@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { errorHandler } from '../../../../../base/common/errors.js';
 import { isEqual } from '../../../../../base/common/resources.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { constObservable, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -16,14 +17,14 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ArtifactIntegrationsSettingId } from '../../../../../platform/artifactIntegrations/common/artifactIntegration.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { ContextKeyValue, IContext } from '../../../../../platform/contextkey/common/contextkey.js';
-import { ActiveEditorContext, IsAuxiliaryWindowContext, MainEditorAreaVisibleContext } from '../../../../../workbench/common/contextkeys.js';
+import { ActiveEditorContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext } from '../../../../../workbench/common/contextkeys.js';
 import { StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { ViewContainerLocation } from '../../../../../workbench/common/views.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
@@ -31,17 +32,21 @@ import { IEditorService } from '../../../../../workbench/services/editor/common/
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
-import { ISessionFileChange, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISession, ISessionFileChange, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { SESSIONS_FLOATING_DETAILS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
-import { DesktopChangesEditorTransitionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { DesktopChangesEditorTransitionContext, DesktopLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { DesktopChangesTabAvailableContext, DesktopChangesTabMissingContext, HasDockedDetailsContext, DesktopFilesTabAvailableContext, DesktopFilesTabMissingContext } from '../../../../common/agentsWindowContextKeys.js';
+import { SessionChangesEditorInput } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
 import { BrowserEditorInput } from '../../../../../workbench/contrib/browserView/common/browserEditorInput.js';
+import { CanvasInput } from '../../../../../workbench/contrib/canvases/common/canvas.js';
+import { ChatEditorInput } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditor.js';
 import { CustomEditorInput } from '../../../../../workbench/contrib/customEditor/browser/customEditorInput.js';
 import { FileEditorInput } from '../../../../../workbench/contrib/files/browser/editors/fileEditorInput.js';
 import { WebviewInput } from '../../../../../workbench/contrib/webviewPanel/browser/webviewEditorInput.js';
 import { MultiDiffEditor } from '../../../../../workbench/contrib/multiDiffEditor/browser/multiDiffEditor.js';
 import { MultiDiffEditorFileListAvailableContext, observableMultiDiffEditorFileListVisible } from '../../../../../workbench/contrib/multiDiffEditor/common/multiDiffEditor.js';
 import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { EditorInput } from '../../../../../workbench/common/editor/editorInput.js';
 import { DiffEditorInput } from '../../../../../workbench/common/editor/diffEditorInput.js';
 import { IEditorWillOpenEvent, isResourceEditorInput } from '../../../../../workbench/common/editor.js';
@@ -52,7 +57,7 @@ import { REVEAL_CI_CHECKS_COMMAND_ID } from '../../../../../workbench/contrib/se
 import { GitHubCheckConclusion, GitHubCheckStatus } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import '../../../changes/browser/changesActions.js';
 import '../../../changes/browser/changesView.contribution.js';
-import { SESSIONS_FILES_CONTAINER_ID } from '../../../../../workbench/contrib/files/common/files.js';
+import { SESSIONS_FILES_CONTAINER_ID, TEXT_FILE_EDITOR_ID } from '../../../../../workbench/contrib/files/common/files.js';
 import { NewChangesTabAction, NewFileTabAction } from '../../../editor/browser/addTabActions.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IFocusedSessionHostService, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
@@ -408,6 +413,72 @@ suite('DesktopLayoutController', () => {
 				});
 			});
 		}
+	}
+
+	for (const isCreated of [false, true]) {
+		test(`[desktop] hides details revealed beside a canvas in a ${isCreated ? 'created' : 'draft'} session`, async () => {
+			createDesktopController({ activateAux: true, desktopLayout: true });
+			const session = makeSession(URI.parse('session:canvas'), { isCreated, status: isCreated ? SessionStatus.Completed : SessionStatus.Untitled });
+			harness.activeSessionObs.set(session, undefined);
+			harness.visibleSessionsObs.set([session], undefined);
+			await settle();
+			harness.activeEditorInput = makeFileEditor();
+			harness.onDidActiveEditorChange.fire();
+			harness.layoutService.setPartHidden(false, Parts.EDITOR_PART);
+			harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+			await settle();
+
+			const canvas = Object.create(CanvasInput.prototype) as CanvasInput;
+			Object.defineProperty(canvas, 'resource', { value: URI.parse('session-canvas:/test') });
+			harness.activeEditorInput = canvas;
+			harness.onDidActiveEditorChange.fire();
+			await settle();
+			let detailsFocused = false;
+			const hasFocus = sinon.stub(harness.layoutService, 'hasFocus').callsFake(part => part === Parts.AUXILIARYBAR_PART && detailsFocused);
+			store.add(toDisposable(() => hasFocus.restore()));
+			const focusPart = sinon.stub(harness.layoutService, 'focusPart');
+			store.add(toDisposable(() => focusPart.restore()));
+			const state = () => ({
+				editor: harness.layoutService.isVisible(Parts.EDITOR_PART, mainWindow),
+				details: harness.layoutService.isVisible(Parts.AUXILIARYBAR_PART),
+			});
+			const canvasSelected = state();
+			detailsFocused = true;
+			harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+			await settle();
+			const detailsRevealed = state();
+			const focusRestored = focusPart.calledOnceWithExactly(Parts.EDITOR_PART, mainWindow);
+			detailsFocused = false;
+			harness.activeEditorInput = makeFileEditor();
+			harness.onDidActiveEditorChange.fire();
+			await settle();
+			const fileSelected = state();
+			harness.activeEditorInput = canvas;
+			harness.onDidActiveEditorChange.fire();
+			await settle();
+			harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+			harness.layoutService.setPartHidden(true, Parts.EDITOR_PART);
+			await settle();
+			const detailsOnly = state();
+			harness.layoutService.setPartHidden(false, Parts.EDITOR_PART);
+			await settle();
+			const editorRestored = state();
+			harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+			harness.activeEditorInput = makeFileEditor();
+			harness.onDidActiveEditorChange.fire();
+			await settle();
+			const fileSelectedDuringReveal = state();
+
+			assert.deepStrictEqual({ canvasSelected, detailsRevealed, focusRestored, fileSelected, detailsOnly, editorRestored, fileSelectedDuringReveal }, {
+				canvasSelected: { editor: true, details: false },
+				detailsRevealed: { editor: true, details: false },
+				focusRestored: true,
+				fileSelected: { editor: true, details: true },
+				detailsOnly: { editor: false, details: true },
+				editorRestored: { editor: true, details: false },
+				fileSelectedDuringReveal: { editor: true, details: true },
+			});
+		});
 	}
 
 	test('[desktop] keeps editor and detail visibility unchanged when switching sessions', async () => {
@@ -1484,6 +1555,30 @@ suite('DesktopLayoutController', () => {
 		);
 	});
 
+	test('[desktop] a side chat tab of a quick chat hides its Details while it is active, and only then', async () => {
+		createDesktopController({ desktopLayout: true, activateAux: true });
+		harness.activeSessionObs.set(makeSession(URI.parse('session:quick'), { isQuickChat: true }), undefined);
+		await timeout(0);
+		harness.partVisibility.set(Parts.EDITOR_PART, true);
+		harness.partVisibility.set(Parts.AUXILIARYBAR_PART, true);
+		const browserEditor = Object.create(BrowserEditorInput.prototype) as BrowserEditorInput;
+		Object.defineProperty(browserEditor, 'resource', { value: URI.parse('browser://test') });
+		const sideChat = Object.create(ChatEditorInput.prototype) as ChatEditorInput;
+		Object.defineProperty(sideChat, 'resource', { value: URI.parse('chat://side') });
+		const detailsVisibleWith = async (editor: EditorInput) => {
+			harness.activeEditorInput = editor;
+			harness.onDidActiveEditorChange.fire();
+			await timeout(0);
+			return harness.partVisibility.get(Parts.AUXILIARYBAR_PART);
+		};
+
+		assert.deepStrictEqual({
+			browser: await detailsVisibleWith(browserEditor),
+			sideChat: await detailsVisibleWith(sideChat),
+			browserAfterSideChat: await detailsVisibleWith(browserEditor),
+		}, { browser: true, sideChat: false, browserAfterSideChat: true });
+	});
+
 	test('[desktop] keeps the side pane visible when a quick chat is active among multiple sessions', async () => {
 		createDesktopController({ desktopLayout: true, activateAux: true });
 		const workspaceSession = makeSession(URI.parse('session:workspace'));
@@ -1660,13 +1755,13 @@ suite('DesktopLayoutController', () => {
 		});
 	});
 
-	for (const composition of [
-		{ editor: false, auxiliaryBar: true },
-		{ editor: true, auxiliaryBar: true },
-		{ editor: true, auxiliaryBar: false },
-		{ editor: false, auxiliaryBar: false },
+	for (const { composition, noWorkspace } of [
+		{ composition: { editor: false, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: true, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: true, auxiliaryBar: false }, noWorkspace: { editor: true, auxiliaryBar: false } },
+		{ composition: { editor: false, auxiliaryBar: false }, noWorkspace: { editor: false, auxiliaryBar: false } },
 	]) {
-		test(`[desktop] draft replacement preserves ${JSON.stringify(composition)} after managed tabs settle`, async () => {
+		test(`[desktop] draft replacement shows ${JSON.stringify(composition)} as Editor only in No workspace and restores it after managed tabs settle`, async () => {
 			createDesktopController({ desktopLayout: true, activateAux: true });
 			const workspace = makeSession(URI.parse('session:workspace'), { isCreated: false, status: SessionStatus.Untitled });
 			const quickChat = makeSession(URI.parse('session:quick'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
@@ -1675,21 +1770,69 @@ suite('DesktopLayoutController', () => {
 			await timeout(0);
 			harness.partVisibility.set(Parts.EDITOR_PART, composition.editor);
 			harness.partVisibility.set(Parts.AUXILIARYBAR_PART, composition.auxiliaryBar);
-			harness.setPartHiddenCalls.length = 0;
+			const visibility = () => ({
+				editor: harness.partVisibility.get(Parts.EDITOR_PART),
+				auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+			});
 
 			harness.activeSessionObs.set(quickChat, undefined);
 			await timeout(0);
+			const noWorkspaceVisibility = visibility();
 			harness.activeSessionObs.set(replacement, undefined);
 			await timeout(0);
 
 			assert.deepStrictEqual({
-				editor: harness.partVisibility.get(Parts.EDITOR_PART),
-				auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
-				visibilityChanges: harness.setPartHiddenCalls,
+				noWorkspace: noWorkspaceVisibility,
+				restored: visibility(),
 			}, {
-				...composition,
-				visibilityChanges: [],
+				noWorkspace,
+				restored: composition,
 			});
+		});
+	}
+
+	async function enterNoWorkspaceFromDetailsOnlyDraft(chatLayoutMode: 'session-shared' | 'chat-shared' | 'chat'): Promise<ISession> {
+		createDesktopController({ desktopLayout: true, activateAux: true, chatLayoutMode, workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const workspace = makeSession(URI.parse('session:workspace'), { isCreated: false, status: SessionStatus.Untitled });
+		const quickChat = makeSession(URI.parse('session:quick'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
+		harness.activeSessionObs.set(workspace, undefined);
+		await timeout(0);
+		harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+		harness.layoutService.setPartHidden(true, Parts.EDITOR_PART);
+		harness.onDidReplaceSession.fire({ from: workspace, to: quickChat });
+		harness.activeSessionObs.set(quickChat, undefined);
+		await timeout(0);
+		return quickChat;
+	}
+
+	async function chooseWorkspace(from: ISession): Promise<{ editor: boolean | undefined; auxiliaryBar: boolean | undefined }> {
+		const replacement = makeSession(URI.parse('session:replacement'), { isCreated: false, status: SessionStatus.Untitled });
+		harness.onDidReplaceSession.fire({ from, to: replacement });
+		harness.activeSessionObs.set(replacement, undefined);
+		await timeout(0);
+		return {
+			editor: harness.partVisibility.get(Parts.EDITOR_PART),
+			auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+		};
+	}
+
+	for (const mode of ['session-shared', 'chat-shared', 'chat'] as const) {
+		test(`[desktop] ${mode}: changing the agent in No workspace still restores a Details-only draft when a workspace is chosen`, async () => {
+			const quickChat = await enterNoWorkspaceFromDetailsOnlyDraft(mode);
+			const otherAgentQuickChat = makeSession(URI.parse('session:quick-other-agent'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
+			harness.onDidReplaceSession.fire({ from: quickChat, to: otherAgentQuickChat });
+			harness.activeSessionObs.set(otherAgentQuickChat, undefined);
+			await timeout(0);
+
+			assert.deepStrictEqual(await chooseWorkspace(otherAgentQuickChat), { editor: false, auxiliaryBar: true });
+		});
+
+		test(`[desktop] ${mode}: closing and reopening the side pane in No workspace keeps it Editor-only when a workspace is chosen`, async () => {
+			const quickChat = await enterNoWorkspaceFromDetailsOnlyDraft(mode);
+			harness.layoutService.toggleSidePane();
+			harness.layoutService.toggleSidePane();
+
+			assert.deepStrictEqual(await chooseWorkspace(quickChat), { editor: true, auxiliaryBar: false });
 		});
 	}
 
@@ -1955,7 +2098,7 @@ suite('DesktopLayoutController', () => {
 		});
 	});
 
-	test('[desktop] Toggle Details targets the multi diff file list while docked and the widget while floating', () => {
+	test('[desktop] Toggle Details targets the multi diff file list, also while the details float, and the details elsewhere', () => {
 		createDesktopController();
 		harness.partVisibility.set(Parts.AUXILIARYBAR_PART, false);
 		const configurationService = new TestConfigurationService();
@@ -1992,60 +2135,112 @@ suite('DesktopLayoutController', () => {
 			textEditorActive: { fileListVisible: false, detailsVisible: true },
 			multiDiffEditorGroupToolbar: { fileListVisible: true, detailsVisible: true },
 		});
+		// The details are hidden while a multi diff editor is active, docked or floating, so it toggles its file list either way.
 		harness.layoutService.setAuxiliaryBarFloating(true);
 		assert.deepStrictEqual({
-			hideWidget: toggle(multiDiffEditorGroup),
-			showWidget: toggle(multiDiffEditorGroup),
+			multiDiffEditorActive: toggle(multiDiffEditorGroup),
+			textEditorActive: toggle(textEditorGroup),
 		}, {
-			hideWidget: { fileListVisible: true, detailsVisible: false },
-			showWidget: { fileListVisible: true, detailsVisible: true },
+			multiDiffEditorActive: { fileListVisible: false, detailsVisible: true },
+			textEditorActive: { fileListVisible: false, detailsVisible: false },
 		});
 	});
 
-	test('[D7 desktop] contributes Toggle Details after Maximize with the editor title layout actions', () => {
+	test('[D7 desktop] contributes two Toggle Details split buttons after Maximize with the editor title layout actions', () => {
 		createDesktopController();
 
-		const items = MenuRegistry.getMenuItems(MenuId.EditorTitleLayout)
-			.filter(isIMenuItem)
-			.filter(item => item.command.id === TOGGLE_DETAILS_COMMAND_ID);
 		const maximizeItem = MenuRegistry.getMenuItems(MenuId.EditorTitleLayout)
 			.filter(isIMenuItem)
 			.find(item => item.command.id === 'workbench.action.agentSessions.maximizeMainEditorPart');
-
-		assert.strictEqual(items.length, 1, 'exactly one Toggle Details item on the editor header');
 		assert.ok(maximizeItem, 'Maximize item should be registered');
-		const when = items[0].when?.serialize() ?? '';
-		const expression = items[0].when;
-		assert.ok(expression);
-		const values: Record<string, ContextKeyValue> = Object.fromEntries(expression.keys().map(key => [key, true]));
-		values[IsAuxiliaryWindowContext.key] = false;
-		const context: IContext = { getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined };
-		const visibleByMode = [false, true].map(floating => {
-			values[`config.${SESSIONS_FLOATING_DETAILS_SETTING}`] = floating;
-			return expression.evaluate(context);
-		});
+		const describe = (submenu: MenuId, includeDropdown: boolean) => {
+			const entries = MenuRegistry.getMenuItems(submenu).filter(isIMenuItem).sort((a, b) => (a.group ?? '').localeCompare(b.group ?? '') || (a.order ?? 0) - (b.order ?? 0));
+			return MenuRegistry.getMenuItems(MenuId.EditorTitleLayout).filter(isISubmenuItem).filter(item => item.submenu === submenu).map(item => ({
+				group: item.group,
+				icon: ThemeIcon.isThemeIcon(item.icon) ? item.icon.id : undefined,
+				afterMaximize: (item.order ?? 0) > (maximizeItem.order ?? 0),
+				isSplitButton: item.isSplitButton,
+				primary: entries.filter(entry => entry.group === 'navigation').map(entry => ({ id: entry.command.id, hasToggled: !!entry.command.toggled })),
+				...(includeDropdown ? {
+					dropdown: entries.filter(entry => entry.group !== 'navigation').map(entry => ({
+						id: entry.command.id,
+						title: typeof entry.command.title === 'string' ? entry.command.title : entry.command.title.value,
+						group: entry.group,
+						hasToggled: !!entry.command.toggled,
+					})),
+				} : {}),
+			}));
+		};
+		const splitButton = { group: 'navigation', icon: Codicon.listSelection.id, afterMaximize: true, isSplitButton: { excludePrimaryActionFromDropdown: true }, primary: [{ id: TOGGLE_DETAILS_COMMAND_ID, hasToggled: true }] };
+
+		// The details positions of the first split button are contributed and tested with the Details Position submenu.
 		assert.deepStrictEqual({
-			group: items[0].group,
-			icon: ThemeIcon.isThemeIcon(items[0].command.icon) ? items[0].command.icon.id : undefined,
-			order: items[0].order,
-			afterMaximize: (items[0].order ?? 0) > (maximizeItem.order ?? 0),
-			hasToggled: !!items[0].command.toggled,
-			gatedOnEditorArea: when.includes(MainEditorAreaVisibleContext.key),
-			gatedOnDockedDetails: when.includes(HasDockedDetailsContext.key),
-			gatedOnMultiDiffEditorFileList: when.includes(MultiDiffEditorFileListAvailableContext.key),
-			visibleByMode,
+			details: describe(Menus.DetailsToggle, false),
+			fileList: describe(Menus.MultiDiffFileListToggle, true),
 			commandAvailable: !!CommandsRegistry.getCommand(TOGGLE_DETAILS_COMMAND_ID),
 		}, {
-			group: 'navigation',
-			icon: Codicon.listSelection.id,
-			order: 10,
-			afterMaximize: true,
-			hasToggled: true,
-			gatedOnEditorArea: true,
-			gatedOnDockedDetails: true,
-			gatedOnMultiDiffEditorFileList: true,
-			visibleByMode: [true, false],
+			details: [splitButton],
+			fileList: [{
+				...splitButton,
+				dropdown: [
+					{ id: 'multiDiffEditor.viewFileListAsList', title: 'View as List', group: '1_view', hasToggled: true },
+					{ id: 'multiDiffEditor.viewFileListAsTree', title: 'View as Tree', group: '1_view', hasToggled: true },
+					{ id: 'multiDiffEditor.positionFileListLeft', title: 'Left', group: '2_organize', hasToggled: true },
+					{ id: 'multiDiffEditor.positionFileListRight', title: 'Right', group: '2_organize', hasToggled: true },
+				],
+			}],
 			commandAvailable: true,
+		});
+	});
+
+	test('[D7 desktop] shows the details split button wherever the details can be toggled, including while floating, and the file list split button for multi diff editors', () => {
+		createDesktopController();
+
+		const [details, fileList] = [Menus.DetailsToggle, Menus.MultiDiffFileListToggle].map(submenu => MenuRegistry.getMenuItems(MenuId.EditorTitleLayout)
+			.filter(isISubmenuItem)
+			.find(item => item.submenu === submenu)!);
+		const shown = (activeEditor: string, options: { hasDockedDetails?: boolean; transition?: boolean; fileList?: boolean; floating?: boolean } = {}) => {
+			const values: Record<string, ContextKeyValue> = {
+				[IsSessionsWindowContext.key]: true,
+				[IsAuxiliaryWindowContext.key]: false,
+				[IsTopRightEditorGroupContext.key]: true,
+				[DesktopLayoutContext.key]: true,
+				[MainEditorAreaVisibleContext.key]: true,
+				[HasDockedDetailsContext.key]: options.hasDockedDetails ?? false,
+				[ActiveEditorContext.key]: activeEditor,
+				[DesktopChangesEditorTransitionContext.key]: options.transition ?? false,
+				[MultiDiffEditorFileListAvailableContext.key]: options.fileList ?? false,
+				[`config.${SESSIONS_FLOATING_DETAILS_SETTING}`]: options.floating ?? false,
+			};
+			const context: IContext = { getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined };
+			return [details, fileList].filter(item => item.when?.evaluate(context)).map(item => item === details ? 'details' : 'fileList');
+		};
+		// The Changes tab keeps the toggle even before the detail target is published.
+		assert.deepStrictEqual({
+			changes: shown(SessionChangesEditorInput.EDITOR_ID),
+			changesTransition: shown('', { transition: true }),
+			files: shown(EmptyFileEditorInput.EDITOR_ID, { hasDockedDetails: true }),
+			textFile: shown(TEXT_FILE_EDITOR_ID, { hasDockedDetails: true }),
+			multiDiffWithFileList: shown(MultiDiffEditor.ID, { hasDockedDetails: true, fileList: true }),
+			multiDiffWithoutFileList: shown(MultiDiffEditor.ID, { hasDockedDetails: true }),
+			withoutDockedDetails: shown('test.browserEditor'),
+			// Toggle Details shows and hides the floating details, but keeps toggling the file list of a multi diff editor,
+			// which has no docked details to float.
+			floating: {
+				textFile: shown(TEXT_FILE_EDITOR_ID, { hasDockedDetails: true, floating: true }),
+				changes: shown(SessionChangesEditorInput.EDITOR_ID, { floating: true }),
+				multiDiffWithFileList: shown(MultiDiffEditor.ID, { fileList: true, floating: true }),
+				withoutDockedDetails: shown('test.browserEditor', { floating: true }),
+			},
+		}, {
+			changes: ['details'],
+			changesTransition: ['details'],
+			files: ['details'],
+			textFile: ['details'],
+			multiDiffWithFileList: ['fileList'],
+			multiDiffWithoutFileList: ['details'],
+			withoutDockedDetails: [],
+			floating: { textFile: ['details'], changes: ['details'], multiDiffWithFileList: ['fileList'], withoutDockedDetails: [] },
 		});
 	});
 

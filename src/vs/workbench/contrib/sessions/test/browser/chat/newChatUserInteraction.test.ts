@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ChatSubmitRequestOutcome } from '../../../../chat/browser/chatSubmitRequestHandlerService.js';
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { CancellationError, errorHandler } from '../../../../../../base/common/errors.js';
@@ -99,13 +100,14 @@ suite('Sessions - New chat user-perceived TTFP', () => {
 			},
 			_store: { isDisposed: false },
 			_sending: observableValue('sending', false),
-			_confirmingSend: observableValue('confirmingSend', false),
+			_suppressSendProgress: observableValue('suppressSendProgress', false),
 			_userInteractionSource: sourceOwner,
 			_canSendRequest: constObservable(true),
 			_modelRef: { value: undefined },
 			options: { session: constObservable(h.session), inputVisible: h.sourceVisible, hostVisible: h.hostVisible, sendRequest, confirmSend },
 			instantiationService: h.instantiationService,
-			chatSubmitRequestHandlerService: { tryHandle },
+			// As the service answers for a handler: `true` handled the request, `false` went on
+			chatSubmitRequestHandlerService: { tryHandle: async () => ({ outcome: await tryHandle() ? ChatSubmitRequestOutcome.Handled : ChatSubmitRequestOutcome.Continue }) },
 			storageService: { store: () => { } },
 			logService: { error: () => { } },
 		});
@@ -116,6 +118,7 @@ suite('Sessions - New chat user-perceived TTFP', () => {
 		type Send = (query: string, attachments?: IChatRequestVariableEntry[], background?: boolean, interaction?: NewChatUserInteraction) => Promise<boolean>;
 		const owner = {
 			send: Reflect.get(newSession ? NewChatWidget.prototype : NewChatInSessionWidget.prototype, '_send') as Send,
+			_store: { isDisposed: false },
 			_session: constObservable(h.session),
 			_chat: constObservable(undefined),
 			_paneChat: shownChatOf(constObservable(h.session), h.session.activeChat),
@@ -127,6 +130,10 @@ suite('Sessions - New chat user-perceived TTFP', () => {
 			_pendingBackgroundSends: { set: () => { }, deleteAndDispose: () => { } },
 			agentFeedbackService: { removeFeedback: () => { } },
 			_getWorkspaceRoots: () => [],
+			_reconcileDraftBeforeSend: async (session: ISession) => session,
+			_isCurrentSendTarget: () => true,
+			_hasSelectionFollowedFrom: () => false,
+			_getComparisonIntent: () => undefined,
 			newSessionComposerService: { notifyWillSendRequest: () => { } },
 			sessionsManagementService: {
 				sendNewChatRequest: (_session: ISession, options: ISendRequestOptions) => dispatch(options),

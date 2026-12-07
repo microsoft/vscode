@@ -12,7 +12,9 @@ import { Registry } from '../../../registry/common/platform.js';
 import '../../../request/common/request.js';
 import { AgentHostConfigurationSyncTarget, formatAgentHostConfigurationSyncValueForLog, getAgentHostConfigurationSyncEntries, getAgentHostConfigurationSyncTarget, getGlobalConfigurationValue, inspectValue, resolveAgentHostConfigurationSyncPatch } from '../../common/agentHostConfigurationSync.js';
 import { LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../../common/agentHostResourceService.js';
-import { AgentHostArtifactIntegrationsConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostByokModelsEnabledDefault, AgentHostGitHubArtifactIgnoredChecksConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostArtifactIntegrationsConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostByokModelsEnabledDefault, AgentHostComputerUseEnabledConfigKey, AgentHostGitHubArtifactIgnoredChecksConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostComputerUseEnabledSettingId } from '../../common/agentService.js';
+import { computerUseConfigurationProperties } from '../../common/computerUseConfiguration.js';
 import { artifactToolsConfigurationProperties } from '../../common/artifactToolsConfiguration.js';
 import { ArtifactIntegrationsSettingId } from '../../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentMergeConfigKey, AgentMergeSettingId } from '../../common/agentMerge.js';
@@ -20,6 +22,7 @@ import { ChatMoveConfigKey, ChatMoveSettingId } from '../../common/agentHostChat
 import { chatMoveConfigurationProperties } from '../../common/chatMoveConfiguration.js';
 import product from '../../../product/common/product.js';
 import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../common/githubPullRequestArtifact.js';
+import { AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY, automationBackgroundConfigurationProperties, CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING } from '../../common/automationConfig.js';
 
 const ALL_HOSTS_SETTING = 'test.agentHostSync.allHosts';
 const LOCAL_SETTING = 'test.agentHostSync.local';
@@ -51,8 +54,10 @@ suite('AgentHostConfigurationSync', () => {
 		id: 'testAgentHostSync',
 		type: 'object' as const,
 		properties: {
+			...automationBackgroundConfigurationProperties,
 			...artifactToolsConfigurationProperties,
 			...chatMoveConfigurationProperties,
+			...computerUseConfigurationProperties,
 			[AgentMergeSettingId.Enabled]: { type: 'boolean' as const, default: false, agentHost: { key: AgentMergeConfigKey.Enabled } },
 			[ALL_HOSTS_SETTING]: {
 				type: 'boolean' as const,
@@ -109,6 +114,33 @@ suite('AgentHostConfigurationSync', () => {
 		});
 
 		assert.strictEqual(getGlobalConfigurationValue(configurationService, ALL_HOSTS_SETTING), false);
+	});
+
+	test('mirrors Computer Use opt-in and opt-out to local and remote hosts', () => {
+		const results = [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.RemoteExtensionHost, AgentHostConfigurationSyncTarget.Remote].map(target =>
+			[false, true].map(enabled => resolveAgentHostConfigurationSyncPatch(createConfigurationService({
+				[AgentHostComputerUseEnabledSettingId]: { userValue: enabled, workspaceValue: !enabled },
+			}), target)[AgentHostComputerUseEnabledConfigKey]));
+		assert.deepStrictEqual(results, [[false, true], [false, true], [false, true]]);
+	});
+
+	test('mirrors background Automation opt-in, revocation and removal to every host without accepting workspace opt-in', () => {
+		const layers: IConfigurationValue<boolean>[] = [
+			{},
+			{ workspaceValue: true, workspaceFolderValue: true },
+			{ userValue: true },
+			{ userValue: false, workspaceValue: true },
+			{},
+		];
+		const results = [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.RemoteExtensionHost, AgentHostConfigurationSyncTarget.Remote].map(target =>
+			layers.map(value => resolveAgentHostConfigurationSyncPatch(createConfigurationService({
+				[CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: value,
+			}), target)[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]));
+		assert.deepStrictEqual(results, [
+			[false, false, true, false, false],
+			[false, false, true, false, false],
+			[false, false, true, false, false],
+		]);
 	});
 
 	for (const target of [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.Remote]) {

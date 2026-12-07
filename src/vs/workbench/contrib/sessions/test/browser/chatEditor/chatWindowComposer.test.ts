@@ -11,12 +11,15 @@ import { DisposableStore, IDisposable, toDisposable } from '../../../../../../ba
 import { autorun, constObservable, IObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { extUri, extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotification, INotificationHandle, INotificationService, NotificationMessage } from '../../../../../../platform/notification/common/notification.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
-import { IAction } from '../../../../../../base/common/actions.js';
+import { IAction, toAction } from '../../../../../../base/common/actions.js';
+import { createErrorWithActions } from '../../../../../../base/common/errorMessage.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../../platform/storage/common/storage.js';
@@ -96,6 +99,8 @@ suite('Chat window composer', () => {
 		const storageService = store.add(new TestStorageService());
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(ILogService, new NullLogService());
+		// Folders told apart by case, as a case-sensitive remote's are
+		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
 		instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 			// The local agent host, whose drafts can run in a Dev Container
 			override getProvider<T extends ISessionsProvider>(providerId: string): T | undefined {
@@ -492,6 +497,20 @@ suite('Chat window composer', () => {
 		});
 	});
 
+	test('an explicit New Worktree request is not taken for the remembered preference that otherwise matches it', () => {
+		const store = disposables.add(new DisposableStore());
+		const { instantiationService } = createServices(store);
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/preference'), { target: { folderUri: URI.file('/repo'), placement: 'worktree', placementIsPreference: true } }, async () => { }));
+		const retargets: (boolean | undefined)[] = [];
+		store.add(composer.onDidRetarget(target => retargets.push(target.placementIsPreference)));
+
+		const same = composer.requestTarget({ folderUri: URI.file('/repo'), placement: 'worktree', placementIsPreference: true });
+		const explicit = composer.requestTarget({ folderUri: URI.file('/repo'), placement: 'worktree' });
+
+		assert.deepStrictEqual({ same, explicit, retargets, now: composer.requestedTarget.get()?.placementIsPreference }, { same: true, explicit: true, retargets: [undefined], now: undefined });
+	});
+
 	test('a composer that aims at the folder its host aimed it at follows its host to another folder, such as where the window\'s folder moved; not once the user picked another folder, nor from a folder it does not aim at', () => {
 		const store = disposables.add(new DisposableStore());
 		const { instantiationService } = createServices(store);
@@ -512,6 +531,50 @@ suite('Chat window composer', () => {
 			userPicked: { done: false, aimsAt: '/repo.worktrees/c' },
 			retargets: ['/repo.worktrees/a provider'],
 		});
+	});
+
+	test('a composer announces the targets the user picked, not the ones its host or restoration set', () => {
+		const store = disposables.add(new DisposableStore());
+		const { instantiationService } = createServices(store);
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/picks'), { target: { folderUri: URI.file('/repo'), providerId: 'provider' } }, async () => { }));
+		const picked: string[] = [];
+		store.add(composer.onDidPickTarget(target => picked.push(`${target.folderUri?.path} ${target.modelId}`)));
+
+		composer.setRequestedTarget({ folderUri: URI.file('/host'), modelId: 'host' }, 'background');
+		composer.setRequestedTarget({ folderUri: URI.file('/user'), modelId: 'user' }, 'user');
+
+		assert.deepStrictEqual(picked, ['/user user']);
+	});
+
+	test('a requested target that differs only by the case of a remote folder retargets the composer: its folders are told apart as their provider does', () => {
+		const store = disposables.add(new DisposableStore());
+		const { instantiationService } = createServices(store);
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const upper = URI.parse('vscode-agent-host://host/home/Repo');
+		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/case'), { target: { folderUri: upper, providerId: 'provider', sessionTypeId: 'type' } }, async () => { }));
+		const retargets: string[] = [];
+		store.add(composer.onDidRetarget(target => retargets.push(target.folderUri!.path)));
+
+		const same = composer.requestTarget({ folderUri: upper, providerId: 'provider', sessionTypeId: 'type' });
+		const otherCase = composer.requestTarget({ folderUri: URI.parse('vscode-agent-host://host/home/repo'), providerId: 'provider', sessionTypeId: 'type' });
+
+		assert.deepStrictEqual({ same, otherCase, aimsAt: composer.requestedTarget.get()?.folderUri?.path, retargets }, { same: true, otherCase: true, aimsAt: '/home/repo', retargets: ['/home/repo'] });
+	});
+
+	test('on Windows, a requested target whose folder differs only by the case of its drive or path does not retarget the composer', () => {
+		const store = disposables.add(new DisposableStore());
+		const { instantiationService } = createServices(store);
+		// As a case-insensitive file system tells its folders apart
+		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: extUriIgnorePathCase }));
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/windows'), { target: { folderUri: URI.from({ scheme: 'file', path: '/c:/Users/me/Repo' }), providerId: 'provider' } }, async () => { }));
+		const retargets: string[] = [];
+		store.add(composer.onDidRetarget(target => retargets.push(target.folderUri!.path)));
+
+		const reused = composer.requestTarget({ folderUri: URI.from({ scheme: 'file', path: '/C:/users/ME/repo' }), providerId: 'provider' });
+
+		assert.deepStrictEqual({ reused, aimsAt: composer.requestedTarget.get()?.folderUri?.path, retargets }, { reused: true, aimsAt: '/c:/Users/me/Repo', retargets: [] });
 	});
 
 	test('a background send that fails once its composer followed its host to another folder offers its prompt back, rather than restoring it silently there', () => {
@@ -826,5 +889,40 @@ suite('Chat window composer', () => {
 			sentInBackground: undefined,
 			declined: 'sent',
 		});
+	});
+
+	test('a foreground send that the composer\'s slot lets go of while it is prepared, such as as the composer closes, is followed as a background send: one that fails offers its prompt, along with the failure\'s own actions, one that starts offers nothing; a background send is followed once', async () => {
+		const store = disposables.add(new DisposableStore());
+		const { events, actions, onDidAccept, onDidEnd, slots, createComposer } = createServices(store);
+		const send = (name: string, background: boolean) => {
+			const composer = createComposer();
+			const { slot } = slots[slots.length - 1];
+			composer.input.beginSendAttempt({ inputText: `${name} prompt`, attachments: [] });
+			composer.input.set({ inputText: '', attachments: [] });
+			const session = createSession(name, { folder: '/repo' });
+			if (background) {
+				composer.trackBackgroundSend({ session, query: `${name} prompt`, attachedContext: undefined, requestedInBackground: true, isLatest: () => true });
+			}
+			onDidAccept.fire({ session, owner: slot, background: true });
+			composer.dispose();
+			return { session, slot };
+		};
+		const released = send('released', false);
+		const started = send('started', false);
+		const background = send('background', true);
+		events.length = 0;
+
+		onDidEnd.fire({ session: released.session, owner: released.slot, started: false, readopted: false, error: createErrorWithActions('container failed', [toAction({ id: 'details', label: 'Show Details', run: () => { events.push('details'); } })]) });
+		await actions[0].run();
+		await actions[1].run();
+		onDidEnd.fire({ session: started.session, owner: started.slot, started: true, readopted: false });
+		onDidEnd.fire({ session: background.session, owner: background.slot, started: false, readopted: false, error: new Error('no agent') });
+
+		assert.deepStrictEqual(events, [
+			'notify: Couldn\'t start the session in repo with type: container failed [Show Details, Copy Prompt]',
+			'details',
+			'copied: released prompt',
+			'notify: Couldn\'t start the session in repo with type: no agent [Copy Prompt]',
+		]);
 	});
 });

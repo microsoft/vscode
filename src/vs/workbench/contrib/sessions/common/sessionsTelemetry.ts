@@ -3,16 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isCancellationError } from '../../../../base/common/errors.js';
 import { StringSHA1 } from '../../../../base/common/hash.js';
 import { isRemoteAgentHostSessionType, parseRemoteAgentHostHarness } from '../../../../platform/agentHost/common/agentHostSessionType.js';
-import { RemoteAgentHostConnectionStatus } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { isSSHHostKeyDeniedError } from '../../../../platform/agentHost/common/sshRemoteAgentHost.js';
-import { PROTOCOL_VERSION } from '../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ITelemetryService, normalizeModelRouterTelemetryId } from '../../../../platform/telemetry/common/telemetry.js';
 import { reportSessionArtifactOpen, SessionArtifactOpenSource } from '../../../common/sessionArtifactOpenTelemetry.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID, REMOTE_AGENT_HOST_PROVIDER_PREFIX } from './agentHostSessionsProvider.js';
-import { ISession, SessionArtifactKind } from '../../../services/sessions/common/session.js';
+import { getWellKnownChangesetId, ISession, ISessionWorkspace, SessionArtifactKind } from '../../../services/sessions/common/session.js';
+import { SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 
 /** Bounded provider categories emitted by Agents window telemetry. */
 export type SessionsTelemetryProviderId = 'default-copilot' | 'local-agent-host' | 'remote-agent-host' | 'other';
@@ -26,6 +23,11 @@ export function getSessionsTelemetryProviderId(providerId: string): SessionsTele
 		return 'remote-agent-host';
 	}
 	return 'other';
+}
+
+/** Keeps the built-in `local` and `cloud` environments and reduces any other, such as a remote agent host's, to its provider category. */
+export function getSessionsTelemetryEnvironmentId(environmentId: string): string {
+	return environmentId === 'local' || environmentId === 'cloud' ? environmentId : getSessionsTelemetryProviderId(environmentId);
 }
 
 /** Removes the remote connection authority from an agent session type identifier. */
@@ -136,6 +138,21 @@ export function logSessionsListCompactViewState(telemetryService: ITelemetryServ
 	telemetryService.publicLog2<SessionsListCompactViewStateEvent, SessionsListCompactViewStateClassification>('vscodeAgents.sessionsList/compactViewState', { enabled });
 }
 
+type SessionsListSeparateGroupsAndWorkspacesToggledEvent = {
+	enabled: boolean;
+};
+
+type SessionsListSeparateGroupsAndWorkspacesToggledClassification = {
+	owner: 'lszomoru';
+	comment: 'The user turned Separate Groups and Workspaces on or off in the sessions list (its overflow menu, or the phone\'s view sheet).';
+	enabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether groups and workspaces are separated after the toggle.' };
+};
+
+/** Logs that the user turned Separate Groups and Workspaces on or off in the sessions list. */
+export function logSessionsListSeparateGroupsAndWorkspacesToggled(telemetryService: ITelemetryService, enabled: boolean): void {
+	telemetryService.publicLog2<SessionsListSeparateGroupsAndWorkspacesToggledEvent, SessionsListSeparateGroupsAndWorkspacesToggledClassification>('vscodeAgents.sessionsList/separateGroupsAndWorkspacesToggled', { enabled });
+}
+
 export function logSessionArtifactOpen(telemetryService: ITelemetryService, sessionId: string, kind: SessionArtifactKind, isArtifact: boolean, source: SessionArtifactOpenSource = 'recorded'): void {
 	reportSessionArtifactOpen(telemetryService, { surface: 'agentsWindow', agentSessionId: hashSessionIdForTelemetry(sessionId), kind, isArtifact, source });
 }
@@ -216,11 +233,11 @@ type ChangesViewVersionModeChangeEvent = {
 type ChangesViewVersionModeChangeClassification = {
 	owner: 'osortega';
 	comment: 'Tracks when the user switches the version mode in the Changes panel (Branch Changes, Session Changes, Last Turn).';
-	mode: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The version mode selected by the user.' };
+	mode: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The well-known id of the changeset selected by the user, or other for a provider-defined changeset.' };
 };
 
-export function logChangesViewVersionModeChange(telemetryService: ITelemetryService, mode: string): void {
-	telemetryService.publicLog2<ChangesViewVersionModeChangeEvent, ChangesViewVersionModeChangeClassification>('vscodeAgents.changesView/versionModeChange', { mode });
+export function logChangesViewVersionModeChange(telemetryService: ITelemetryService, changesetId: string): void {
+	telemetryService.publicLog2<ChangesViewVersionModeChangeEvent, ChangesViewVersionModeChangeClassification>('vscodeAgents.changesView/versionModeChange', { mode: getWellKnownChangesetId(changesetId) });
 }
 
 type ChangesViewFileSelectEvent = {
@@ -278,6 +295,174 @@ export function classifySessionWorkspaceTopology(folderCount: number, gitFolderC
 		nonGitFolderCount: folderCount - gitFolderCount,
 		isMultiRoot: folderCount > 1,
 	};
+}
+
+/** What a session's workspace is, for telemetry: no folder (a quick chat), one folder, several folders without a workspace file, or a `.code-workspace` file. */
+export type SessionWorkspaceKind = 'none' | 'folder' | 'folders' | 'workspaceFile';
+
+/** The {@link SessionWorkspaceKind} of a session's workspace. */
+export function getSessionWorkspaceKind(workspace: Pick<ISessionWorkspace, 'folders' | 'workspaceConfig'> | undefined): SessionWorkspaceKind {
+	if (workspace?.workspaceConfig) {
+		return 'workspaceFile';
+	}
+	const folderCount = workspace?.folders.length ?? 0;
+	return folderCount > 1 ? 'folders' : folderCount === 1 ? 'folder' : 'none';
+}
+
+// --- Workspaces and groups of the Agents window ---
+
+/** What the user did with a workspace or a custom group. */
+export type SessionWorkspaceAction = 'create' | 'edit' | 'remove' | 'delete' | 'openInEditor' | 'open';
+
+/** Whether the user acted on a workspace or on a custom group of sessions. */
+export type SessionWorkspaceActionKind = 'workspace' | 'group';
+
+/** Where the user started the action. */
+export type SessionWorkspaceActionSource =
+	/** A sessions list header toolbar, row context menu, row double-click, or the list's own New Group. */
+	| 'sessionsList'
+	/** The New Session composer's workspace picker: a row's toolbar, or a missing workspace's row. */
+	| 'picker'
+	/** The Workspace editor's Remove Workspace... for a missing workspace file. */
+	| 'workspaceEditor'
+	/** An editor window that hands its workspace file to the Agents window. */
+	| 'editorWindow'
+	/** New Workspace... or New Group... run without arguments: from a New menu or the Command Palette, which can't be told apart. */
+	| 'newMenuOrCommandPalette'
+	/** Edit, Remove or Open Workspace in Editor Window run without a workspace, which only the Command Palette does. */
+	| 'commandPalette'
+	| 'unknown';
+
+const sessionWorkspaceActionSources: ReadonlySet<string> = new Set<SessionWorkspaceActionSource>(['sessionsList', 'picker', 'workspaceEditor', 'editorWindow', 'newMenuOrCommandPalette', 'commandPalette', 'unknown']);
+
+/** Whether a command argument is a {@link SessionWorkspaceActionSource}. */
+export function isSessionWorkspaceActionSource(value: unknown): value is SessionWorkspaceActionSource {
+	return typeof value === 'string' && sessionWorkspaceActionSources.has(value);
+}
+
+/** How the action ended. */
+export type SessionWorkspaceActionOutcome = 'done' | 'cancelled' | 'failed';
+
+/**
+ * Why the action failed: a {@link SessionWorkspaceError} code, or `removed` (the workspace or group was removed meanwhile,
+ * such as in another window), `missing` (its workspace file is missing), `unavailable` (it is not on this computer) or
+ * `unknown` (any other error).
+ */
+export type SessionWorkspaceActionError = SessionWorkspaceError['code'] | 'removed' | 'missing' | 'unavailable' | 'unknown';
+
+/** Which fields of a workspace or group a Save changed. */
+export interface ISessionWorkspaceChanges {
+	readonly name: boolean;
+	readonly icon: boolean;
+	readonly color: boolean;
+	/** Whether the set of folders changed, whatever their order. */
+	readonly folders: boolean;
+	/** Whether the default folder, the first, changed. */
+	readonly defaultFolder: boolean;
+}
+
+/** One user act on a workspace or a custom group of the Agents window. */
+export interface ISessionWorkspaceActionTelemetry {
+	readonly action: SessionWorkspaceAction;
+	readonly kind: SessionWorkspaceActionKind;
+	readonly source: SessionWorkspaceActionSource;
+	readonly outcome: SessionWorkspaceActionOutcome;
+	readonly errorCode?: SessionWorkspaceActionError;
+	/** The folders of the workspace acted on; 0 for a group, or when no workspace was picked. */
+	readonly folderCount: number;
+	/** What a done or failed edit changes; nothing otherwise. */
+	readonly changes?: ISessionWorkspaceChanges;
+}
+
+type SessionWorkspaceActionEvent = {
+	action: SessionWorkspaceAction;
+	kind: SessionWorkspaceActionKind;
+	source: SessionWorkspaceActionSource;
+	outcome: SessionWorkspaceActionOutcome;
+	errorCode: string;
+	folderCount: number;
+	nameChanged: boolean;
+	iconChanged: boolean;
+	colorChanged: boolean;
+	foldersChanged: boolean;
+	defaultFolderChanged: boolean;
+};
+
+type SessionWorkspaceActionClassification = {
+	owner: 'lszomoru';
+	comment: 'One user act on a workspace or a custom group of sessions in the Agents window: creating, editing, removing, deleting or opening it, and how that ended. Measures whether people create, use and reuse workspaces.';
+	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the user did: create, edit, remove (keeping its workspace file), delete (also moving its workspace file to the trash), openInEditor (in an editor window), or open (an editor window handed its workspace file to the Agents window).' };
+	kind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the user acted on: workspace, or group (a custom group of sessions).' };
+	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the user started the action: sessionsList, picker (the New Session workspace picker), workspaceEditor, editorWindow, newMenuOrCommandPalette (New Workspace... or New Group... without arguments), commandPalette, or unknown.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How the action ended: done, cancelled by the user, or failed.' };
+	errorCode: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Why a failed action failed: foldersUnknown, noTrash, folderNotWorkspaceFile, readOnly, removed (removed meanwhile), missing (workspace file missing), unavailable (not on this computer) or unknown; empty unless it failed.' };
+	folderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of folders of the workspace acted on; 0 for a group or when no workspace was picked.' };
+	nameChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit changed the name; false for other actions.' };
+	iconChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit changed the icon; false for other actions.' };
+	colorChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit changed the color; false for other actions.' };
+	foldersChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit added or removed folders, whatever their order; false for other actions.' };
+	defaultFolderChanged: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether an edit changed the default folder, the first one; false for other actions.' };
+};
+
+/** Logs one user act on a workspace or a custom group, with no names, paths or URIs. */
+export function logSessionWorkspaceAction(telemetryService: ITelemetryService, data: ISessionWorkspaceActionTelemetry): void {
+	telemetryService.publicLog2<SessionWorkspaceActionEvent, SessionWorkspaceActionClassification>('agents/sessionWorkspaceAction', {
+		action: data.action,
+		kind: data.kind,
+		source: data.source,
+		outcome: data.outcome,
+		errorCode: data.errorCode ?? '',
+		folderCount: data.folderCount,
+		nameChanged: data.changes?.name ?? false,
+		iconChanged: data.changes?.icon ?? false,
+		colorChanged: data.changes?.color ?? false,
+		foldersChanged: data.changes?.folders ?? false,
+		defaultFolderChanged: data.changes?.defaultFolder ?? false,
+	});
+}
+
+/** Where the user changed the folders of a session: the New Session composer, or a running chat. */
+export type SessionFoldersChangeSurface = 'composer' | 'runningChat';
+
+/** Whether the user added folders to a session or removed one. */
+export type SessionFoldersChangeAction = 'add' | 'remove';
+
+/** How the change ended: folders added or removed, trust declined, refused by the session, or cancelled by the user. */
+export type SessionFoldersChangeOutcome = 'added' | 'removed' | 'trustDeclined' | 'refused' | 'cancelled';
+
+/** One user act that adds folders to, or removes a folder from, a session. */
+export interface ISessionFoldersChangeTelemetry {
+	readonly surface: SessionFoldersChangeSurface;
+	readonly action: SessionFoldersChangeAction;
+	readonly outcome: SessionFoldersChangeOutcome;
+	/** The folders the session or chat works in afterwards, its first folder included. */
+	readonly folderCountAfter: number;
+}
+
+type SessionFoldersChangedEvent = {
+	surface: SessionFoldersChangeSurface;
+	action: SessionFoldersChangeAction;
+	outcome: SessionFoldersChangeOutcome;
+	folderCountAfter: number;
+};
+
+type SessionFoldersChangedClassification = {
+	owner: 'lszomoru';
+	comment: 'One user act that adds folders to, or removes a folder from, a session in the Agents window, and how that ended. Measures whether people work in several folders without a workspace.';
+	surface: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the user changed the folders: composer (the New Session composer) or runningChat (a running chat).' };
+	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the user added folders (add) or removed a folder (remove).' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How it ended: added, removed, trustDeclined (the user did not trust the folders), refused (the session could not change its folders), or cancelled (no folder picked, or the chat changed meanwhile).' };
+	folderCountAfter: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of folders the session or chat works in afterwards, its first folder included.' };
+};
+
+/** Logs one user act that adds folders to, or removes a folder from, a session, with no paths or URIs. */
+export function logSessionFoldersChanged(telemetryService: ITelemetryService, data: ISessionFoldersChangeTelemetry): void {
+	telemetryService.publicLog2<SessionFoldersChangedEvent, SessionFoldersChangedClassification>('agents/sessionFoldersChanged', {
+		surface: data.surface,
+		action: data.action,
+		outcome: data.outcome,
+		folderCountAfter: data.folderCountAfter,
+	});
 }
 
 // --- Tunnel agent host discovery ---
@@ -401,148 +586,4 @@ export function logTunnelConnectResolved(telemetryService: ITelemetryService, da
 		success: data.success,
 		failureReason: data.failureReason ?? '',
 	});
-}
-
-// --- SSH agent host connect ---
-
-export type SSHConnectErrorCategory =
-	| 'authentication'
-	| 'cancelled'
-	| 'hostKeyDenied'
-	| 'incompatible'
-	| 'network'
-	| 'other';
-
-export function categorizeSSHConnectError(err: unknown): SSHConnectErrorCategory {
-	if (isCancellationError(err)) {
-		return 'cancelled';
-	}
-	if (isSSHHostKeyDeniedError(err)) {
-		return 'hostKeyDenied';
-	}
-	if (RemoteAgentHostConnectionStatus.fromConnectError(err, [PROTOCOL_VERSION])) {
-		return 'incompatible';
-	}
-	const message = err instanceof Error ? err.message : String(err);
-	if (/authenticat|permission denied|no supported authentication methods|all configured authentication methods failed/i.test(message)) {
-		return 'authentication';
-	}
-	if (/ECONN|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|ETIMEDOUT|network|handshake.*timed out|closed before the handshake completed/i.test(message)) {
-		return 'network';
-	}
-	return 'other';
-}
-
-type SSHConnectAttemptEvent = {
-	operation: string;
-	userInitiated: boolean;
-	attempt: number;
-	durationMs: number;
-	success: boolean;
-	willRetry: boolean;
-	errorCategory: string;
-};
-
-type SSHConnectAttemptClassification = {
-	owner: 'roblourens';
-	comment: 'Tracks SSH agent-host connection attempts so connection and reconnection reliability can be measured.';
-	operation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether this was an explicit connection or a reconnect using a stored SSH config host.' };
-	userInitiated: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the attempt was initiated by an explicit user action rather than automatic connection or reconnection.' };
-	attempt: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Attempt number within the current connection cycle, starting at one.' };
-	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Duration of the complete SSH and Agent Host protocol connection attempt in milliseconds.' };
-	success: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the connection completed through Agent Host protocol initialization.' };
-	willRetry: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether another automatic retry was scheduled after this failed attempt.' };
-	errorCategory: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Bounded failure category (authentication, cancelled, hostKeyDenied, incompatible, network, or other); empty on success.' };
-};
-
-export function logSSHConnectAttempt(telemetryService: ITelemetryService, data: {
-	operation: 'connect' | 'reconnect';
-	userInitiated: boolean;
-	attempt: number;
-	durationMs: number;
-	success: boolean;
-	willRetry: boolean;
-	errorCategory?: SSHConnectErrorCategory;
-}): void {
-	telemetryService.publicLog2<SSHConnectAttemptEvent, SSHConnectAttemptClassification>('vscodeAgents.sshConnect/attempt', {
-		...data,
-		errorCategory: data.errorCategory ?? '',
-	});
-}
-
-// --- Socket lifecycle telemetry ---
-
-export type SocketCloseTrigger =
-	| 'server'
-	| 'sendOnDeadSocket'
-	| 'visibility'
-	| 'offline'
-	| 'malformedFrames'
-	| 'disposed'
-	| 'error';
-
-type SocketCloseEvent = {
-	closeCode: number;
-	wasClean: boolean;
-	lifetimeMs: number;
-	messagesSent: number;
-	messagesReceived: number;
-	messagesDropped: number;
-	trigger: string;
-};
-
-type SocketCloseClassification = {
-	owner: 'osortega';
-	comment: 'Tracks WebSocket close events for agent host connections to measure connection reliability.';
-	closeCode: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'WebSocket close code.' };
-	wasClean: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the close was clean.' };
-	lifetimeMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'How long the socket was alive in milliseconds.' };
-	messagesSent: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Total messages sent.' };
-	messagesReceived: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Total messages received.' };
-	messagesDropped: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Total messages dropped due to non-OPEN socket.' };
-	trigger: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'What triggered the close (server, sendOnDeadSocket, visibility, offline, malformedFrames, disposed, error).' };
-};
-
-export function logSocketClose(telemetryService: ITelemetryService, data: { closeCode: number; wasClean: boolean; lifetimeMs: number; messagesSent: number; messagesReceived: number; messagesDropped: number; trigger: SocketCloseTrigger }): void {
-	telemetryService.publicLog2<SocketCloseEvent, SocketCloseClassification>('vscodeAgents.socket/close', data);
-}
-
-// --- Send dropped telemetry ---
-
-type SendDroppedEvent = {
-	readyState: number;
-	timeSinceLastReceiveMs: number;
-	timeSinceLastSendMs: number;
-};
-
-type SendDroppedClassification = {
-	owner: 'osortega';
-	comment: 'Tracks when a message is silently dropped due to a non-OPEN WebSocket, indicating a zombie socket.';
-	readyState: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'WebSocket readyState at drop time (0=CONNECTING, 1=OPEN, 2=CLOSING, 3=CLOSED).' };
-	timeSinceLastReceiveMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Milliseconds since last received message.' };
-	timeSinceLastSendMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Milliseconds since last sent message.' };
-};
-
-export function logSendDropped(telemetryService: ITelemetryService, data: { readyState: number; timeSinceLastReceiveMs: number; timeSinceLastSendMs: number }): void {
-	telemetryService.publicLog2<SendDroppedEvent, SendDroppedClassification>('vscodeAgents.socket/sendDropped', data);
-}
-
-// --- Visibility resumed telemetry ---
-
-type VisibilityResumedEvent = {
-	hiddenDurationMs: number;
-	socketAlive: boolean;
-	forceClosed: boolean;
-};
-
-type VisibilityResumedClassification = {
-	owner: 'osortega';
-	comment: 'Tracks tab visibility resume events to measure zombie socket detection effectiveness.';
-	hiddenDurationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'How long the tab was hidden in milliseconds.' };
-	socketAlive: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the socket was alive after zombie detection check.' };
-	forceClosed: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the socket was force-closed on resume.' };
-};
-
-export function logVisibilityResumed(telemetryService: ITelemetryService, data: { hiddenDurationMs: number; socketAlive: boolean; forceClosed: boolean }): void {
-	telemetryService.publicLog2<VisibilityResumedEvent, VisibilityResumedClassification>('vscodeAgents.socket/visibilityResumed', data);
 }

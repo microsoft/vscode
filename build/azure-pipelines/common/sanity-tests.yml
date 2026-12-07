@@ -8,28 +8,24 @@ parameters:
   - name: os
     type: string
     default: linux
-  - name: container
-    type: string
-    default: ""
   - name: arch
     type: string
     default: amd64
   - name: args
     type: string
     default: ""
-  # Build pipeline artifacts to download before running. When set, targets resolve from them
-  # instead of the update service, which only serves published builds.
-  - name: artifacts
+  # The Linux containers to test in, as a list of { name, displayName, container, arch }. Each container
+  # is a leg of this job's matrix: Azure DevOps expands a matrix job once, and a job per container would
+  # bring the product build over the limit of events that it evaluates when it expands the templates.
+  # Without containers, the job tests on the agent itself.
+  - name: containers
     type: object
     default: []
-  - name: continueOnError
-    type: boolean
-    default: true
 
 jobs:
   - job: ${{ parameters.name }}
     displayName: ${{ parameters.displayName }}
-    continueOnError: ${{ parameters.continueOnError }}
+    continueOnError: true
     pool:
       name: ${{ parameters.poolName }}
       os: ${{ parameters.os }}
@@ -42,23 +38,39 @@ jobs:
         demands:
           - ImageOverride -equals ACES_VM_SharedPool_Sequoia
     timeoutInMinutes: 30
+    ${{ if ne(length(parameters.containers), 0) }}:
+      strategy:
+        matrix:
+          ${{ each leg in parameters.containers }}:
+            ${{ leg.name }}:
+              SANITY_NAME: ${{ leg.name }}
+              SANITY_DISPLAY_NAME: ${{ leg.displayName }}
+              SANITY_CONTAINER: ${{ leg.container }}
+              SANITY_ARCH: ${{ leg.arch }}
     templateContext:
       outputs:
         - output: pipelineArtifact
           targetPath: $(SCREENSHOTS_DIR)
-          artifactName: screenshots-${{ parameters.name }}-$(System.JobAttempt)
+          artifactName: screenshots-$(SANITY_NAME)-$(System.JobAttempt)
           displayName: Publish Screenshots
           condition: and(succeededOrFailed(), eq(variables.HAS_SCREENSHOTS, 'true'))
           continueOnError: true
           sbomEnabled: false
         - output: pipelineArtifact
           targetPath: $(CRASH_DUMPS_DIR)
-          artifactName: crash-dumps-${{ parameters.name }}-$(System.JobAttempt)
+          artifactName: crash-dumps-$(SANITY_NAME)-$(System.JobAttempt)
           displayName: Publish Crash Dumps
           condition: and(succeededOrFailed(), eq(variables.HAS_CRASH_DUMPS, 'true'))
           continueOnError: true
           sbomEnabled: false
     variables:
+      - ${{ if eq(length(parameters.containers), 0) }}:
+        - name: SANITY_NAME
+          value: ${{ parameters.name }}
+        - name: SANITY_DISPLAY_NAME
+          value: ${{ parameters.displayName }}
+        - name: SANITY_ARCH
+          value: ${{ parameters.arch }}
       - name: SANITY_NODE_VERSION_SPEC
         value: 24.x
       # The sanity tests, with only their dependencies, which `pnpm deploy` copies out of the workspace
@@ -71,30 +83,11 @@ jobs:
         value: $(TEST_DIR)/screenshots
       - name: CRASH_DUMPS_DIR
         value: $(TEST_DIR)/crash-dumps
-      # Kept under TEST_DIR so container runs see it through the volume run-docker.sh mounts at /root.
-      - name: ARTIFACTS_DIR
-        value: $(TEST_DIR)/artifacts
-      - name: ARTIFACTS_ARG
-        ${{ if eq(length(parameters.artifacts), 0) }}:
-          value: ""
-        ${{ elseif ne(parameters.container, '') }}:
-          value: --artifacts-dir /root/artifacts
-        ${{ else }}:
-          value: --artifacts-dir $(ARTIFACTS_DIR)
       # The pnpm store that the cache below restores (restore-pnpm-store.yml needs more of the
       # repository than this job checks out). The job installs only test/sanity, so pnpm's metadata
       # cache, which saves little here, isn't cached with it.
       - name: PNPM_CONFIG_STORE_DIR
         value: $(Pipeline.Workspace)/pnpm-store
-      - name: SETUID_SANDBOX_GREP
-        ${{ if or(eq(length(parameters.artifacts), 0), and(contains(join(',', parameters.artifacts), '_deb-package'), contains(join(',', parameters.artifacts), '_rpm-package'))) }}:
-          value: desktop-linux-(deb|rpm)-
-        ${{ elseif contains(join(',', parameters.artifacts), '_deb-package') }}:
-          value: desktop-linux-deb-
-        ${{ elseif contains(join(',', parameters.artifacts), '_rpm-package') }}:
-          value: desktop-linux-rpm-
-        ${{ else }}:
-          value: ""
     steps:
       - checkout: self
         fetchDepth: 1
@@ -198,8 +191,8 @@ jobs:
 
       - task: Cache@2
         inputs:
-          key: '"pnpm_store" | "sanity" | "$(Agent.OS)" | "${{ parameters.arch }}" | $(Build.SourcesDirectory)/pnpm-lock.yaml'
-          restoreKeys: '"pnpm_store" | "sanity" | "$(Agent.OS)" | "${{ parameters.arch }}"'
+          key: '"pnpm_store" | "sanity" | "$(Agent.OS)" | "$(SANITY_ARCH)" | $(Build.SourcesDirectory)/pnpm-lock.yaml'
+          restoreKeys: '"pnpm_store" | "sanity" | "$(Agent.OS)" | "$(SANITY_ARCH)"'
           path: $(PNPM_CONFIG_STORE_DIR)
           cacheHitVar: PNPM_STORE_RESTORED
         displayName: Restore pnpm store cache
@@ -224,15 +217,6 @@ jobs:
       - template: ./prune-pnpm-store.yml@self
         parameters:
           os: ${{ parameters.os }}
-
-      # After the deploy, which needs an empty folder.
-      - ${{ each artifact in parameters.artifacts }}:
-        - task: DownloadPipelineArtifact@2
-          inputs:
-            artifact: ${{ artifact }}
-            path: $(ARTIFACTS_DIR)/${{ artifact }}
-          retryCountOnTaskFailure: 3
-          displayName: Download ${{ artifact }}
 
       - ${{ if eq(parameters.os, 'windows') }}:
         - script: mkdir "$(SCREENSHOTS_DIR)"
@@ -271,7 +255,7 @@ jobs:
           displayName: Restore WSL installer cache
 
       - ${{ if eq(parameters.os, 'windows') }}:
-        - script: $(TEST_DIR)/scripts/run-win32.cmd -c $(BUILD_COMMIT) -q $(BUILD_QUALITY) -t $(LOG_FILE) -s $(SCREENSHOTS_DIR) -d $(CRASH_DUMPS_DIR) -v $(ARTIFACTS_ARG) ${{ parameters.args }}
+        - script: $(TEST_DIR)/scripts/run-win32.cmd -c $(BUILD_COMMIT) -q $(BUILD_QUALITY) -t $(LOG_FILE) -s $(SCREENSHOTS_DIR) -d $(CRASH_DUMPS_DIR) -v ${{ parameters.args }}
           workingDirectory: $(TEST_DIR)
           displayName: Run Sanity Tests
           env:
@@ -285,7 +269,7 @@ jobs:
           displayName: Capture macOS memory before sanity tests
           continueOnError: true
 
-        - bash: node "$(Build.SourcesDirectory)/build/azure-pipelines/common/captureDarwinMemory.ts" -- $(TEST_DIR)/scripts/run-macOS.sh -c $(BUILD_COMMIT) -q $(BUILD_QUALITY) -t $(LOG_FILE) -s $(SCREENSHOTS_DIR) -d $(CRASH_DUMPS_DIR) -v $(ARTIFACTS_ARG) ${{ parameters.args }}
+        - bash: node "$(Build.SourcesDirectory)/build/azure-pipelines/common/captureDarwinMemory.ts" -- $(TEST_DIR)/scripts/run-macOS.sh -c $(BUILD_COMMIT) -q $(BUILD_QUALITY) -t $(LOG_FILE) -s $(SCREENSHOTS_DIR) -d $(CRASH_DUMPS_DIR) -v ${{ parameters.args }}
           workingDirectory: $(TEST_DIR)
           displayName: Run Sanity Tests
           env:
@@ -298,8 +282,8 @@ jobs:
           continueOnError: true
 
       # Native Linux host
-      - ${{ if and(eq(parameters.container, ''), eq(parameters.os, 'linux')) }}:
-        - bash: $(TEST_DIR)/scripts/run-ubuntu.sh -c $(BUILD_COMMIT) -q $(BUILD_QUALITY) -t $(LOG_FILE) -s $(SCREENSHOTS_DIR) -d $(CRASH_DUMPS_DIR) -v $(ARTIFACTS_ARG) ${{ parameters.args }}
+      - ${{ if and(eq(length(parameters.containers), 0), eq(parameters.os, 'linux')) }}:
+        - bash: $(TEST_DIR)/scripts/run-ubuntu.sh -c $(BUILD_COMMIT) -q $(BUILD_QUALITY) -t $(LOG_FILE) -s $(SCREENSHOTS_DIR) -d $(CRASH_DUMPS_DIR) -v ${{ parameters.args }}
           workingDirectory: $(TEST_DIR)
           displayName: Run Sanity Tests
           env:
@@ -307,25 +291,24 @@ jobs:
             GITHUB_PASSWORD: $(sanity-tests-password)
 
       # Linux Docker container
-      - ${{ if ne(parameters.container, '') }}:
+      - ${{ if ne(length(parameters.containers), 0) }}:
         - task: Docker@1
           displayName: Login to Container Registry
           inputs:
-            azureSubscriptionEndpoint: vscode
+            azureSubscriptionEndpoint: vscodehub-ro
             azureContainerRegistry: vscodehub.azurecr.io
             command: login
 
         - bash: |
             $(TEST_DIR)/scripts/run-docker.sh \
-              --container "${{ parameters.container }}" \
-              --arch "${{ parameters.arch }}" \
+              --container "$(SANITY_CONTAINER)" \
+              --arch "$(SANITY_ARCH)" \
               --quality "$(BUILD_QUALITY)" \
               --commit "$(BUILD_COMMIT)" \
               --test-results "/root/results.xml" \
               --screenshots-dir "/root/screenshots" \
               --crash-dumps-dir "/root/crash-dumps" \
               --verbose \
-              $(ARTIFACTS_ARG) \
               ${{ parameters.args }}
           workingDirectory: $(TEST_DIR)
           displayName: Run Sanity Tests
@@ -333,23 +316,22 @@ jobs:
             GITHUB_ACCOUNT: $(sanity-tests-account)
             GITHUB_PASSWORD: $(sanity-tests-password)
 
-      # Installed DEB/RPM packages must also work without the user namespace sandbox.
-      - ${{ if and(eq(parameters.os, 'linux'), ne(parameters.container, ''), ne(parameters.container, 'alpine'), ne(parameters.arch, 'arm'), ne(variables.SETUID_SANDBOX_GREP, '')) }}:
+        # Installed DEB/RPM packages must also work without the user namespace sandbox.
         - bash: |
             $(TEST_DIR)/scripts/run-docker.sh \
-              --container "${{ parameters.container }}" \
-              --arch "${{ parameters.arch }}" \
+              --container "$(SANITY_CONTAINER)" \
+              --arch "$(SANITY_ARCH)" \
               --quality "$(BUILD_QUALITY)" \
               --commit "$(BUILD_COMMIT)" \
               --test-results "/root/results-setuid.xml" \
               --screenshots-dir "/root/screenshots" \
               --crash-dumps-dir "/root/crash-dumps" \
               --verbose \
-              $(ARTIFACTS_ARG) \
               --setuid-sandbox \
-              --grep "$(SETUID_SANDBOX_GREP)"
+              --grep "desktop-linux-(deb|rpm)-"
           workingDirectory: $(TEST_DIR)
           displayName: Run DEB/RPM Sanity Tests (Setuid Sandbox)
+          condition: and(succeeded(), ne(variables.SANITY_CONTAINER, 'alpine'), ne(variables.SANITY_ARCH, 'arm'))
 
       - ${{ if eq(parameters.os, 'windows') }}:
         - script: |
@@ -383,6 +365,6 @@ jobs:
           testResultsFiles: |
             $(LOG_FILE)
             $(TEST_DIR)/results-setuid.xml
-          testRunTitle: ${{ parameters.displayName }}
+          testRunTitle: $(SANITY_DISPLAY_NAME)
         displayName: Publish Test Results
         condition: succeededOrFailed()

@@ -20,7 +20,7 @@ import { AbstractPolicyService, IPolicyService, PolicyDefinition } from '../../.
 import { FilePolicyService } from '../../../policy/common/filePolicyService.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { PolicyCategory } from '../../../../base/common/policy.js';
+import { PolicyCategory, PolicyName } from '../../../../base/common/policy.js';
 
 class TestPolicyService extends AbstractPolicyService {
 
@@ -30,6 +30,27 @@ class TestPolicyService extends AbstractPolicyService {
 		this.updateCount++;
 		return Promise.resolve();
 	}
+}
+
+/** Counts the listeners of its policy changes. */
+class ListenerCountingPolicyService extends TestPolicyService {
+
+	listeners = 0;
+
+	override readonly onDidChange: Event<readonly PolicyName[]> = (listener, thisArgs, disposables) => {
+		this.listeners++;
+		const listening = this._onDidChange.event(listener, thisArgs);
+		const result = toDisposable(() => {
+			this.listeners--;
+			listening.dispose();
+		});
+		if (Array.isArray(disposables)) {
+			disposables.push(result);
+		} else {
+			disposables?.add(result);
+		}
+		return result;
+	};
 }
 
 suite('PolicyConfiguration', () => {
@@ -166,6 +187,16 @@ suite('PolicyConfiguration', () => {
 			hasIncludedPolicy: true,
 			hasExcludedPolicy: true,
 		});
+	});
+
+	test('initialize: initializing again does not listen again', async () => {
+		const countingPolicyService = disposables.add(new ListenerCountingPolicyService());
+		const configuration = disposables.add(new PolicyConfiguration(defaultConfiguration, countingPolicyService, new NullLogService()));
+
+		await configuration.initialize();
+		await configuration.initialize();
+
+		assert.strictEqual(countingPolicyService.listeners, 1);
 	});
 
 	test('initialize: with policies', async () => {

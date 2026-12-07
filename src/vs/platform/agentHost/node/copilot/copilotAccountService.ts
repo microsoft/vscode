@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotClient, CopilotSession, EntraAuthOptions, EntraTokenProvider, EntraTokenProviderArgs, EntraTokenProviderResult } from '@github/copilot-sdk';
+import type { CopilotClient, CopilotSession, EntraAuthOptions, EntraTokenProvider, EntraTokenProviderArgs, EntraTokenProviderResult } from '@microsoft/copilot-sdk';
 import { raceCancellation, raceCancellationError, raceTimeout, Sequencer } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
@@ -16,7 +16,7 @@ import { createDecorator, IInstantiationService } from '../../../instantiation/c
 import { ILogService } from '../../../log/common/log.js';
 import type { AuthenticateParams } from '../../common/agent.js';
 import type { CopilotAccountContext, ICopilotServiceChoice } from '../../common/copilotAccountContext.js';
-import { copilotEntraAuthorizationServer, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources } from '../../common/copilotEntraAuthentication.js';
+import { copilotEntraAuthorizationServer, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources, copilotServiceForResource } from '../../common/copilotEntraAuthentication.js';
 import type { ProtectedResourceMetadata } from '../../common/state/protocol/state.js';
 import { AhpErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
@@ -148,7 +148,7 @@ export class CopilotAccountService extends Disposable implements ICopilotAccount
 		if (!session || !flowId) {
 			throw new CancellationError();
 		}
-		const step = await session.rpc.accounts.login.advance({ flowId, input: choice.selectionId });
+		const step = await session.rpc.accounts.login.advance({ flowId, input: choice.accountId });
 		this.assertCurrent(attempt);
 		if (step.kind !== 'completed' || step.result.status !== 'completed') {
 			throw new Error('The selected Copilot service was not activated.');
@@ -255,19 +255,19 @@ export class CopilotAccountService extends Disposable implements ICopilotAccount
 			}
 			let selected: ICopilotServiceChoice | undefined;
 			if (step.kind === 'completed' && step.result.status === 'needs-account-selection') {
-				const choices = (step.result.accounts ?? []).filter(account => account.kind === (expected.service === 'm365' ? 'loki' : 'entraEmu'));
+				const choices = (step.result.accounts ?? []).filter(account => account.kind === (expected.service === 'm365' ? 'microsoft365Copilot' : 'entraEmu'));
 				if (choices.length !== 1 || !sameService(toServiceChoice(choices[0]), expected)) {
 					throw new ProtocolError(AhpErrorCodes.AuthRequired, localize('copilot.conversationServiceUnavailable', "The selected Copilot service is unavailable for this conversation."));
 				}
 				selected = toServiceChoice(choices[0]);
-				step = await raceCancellationError(session.rpc.accounts.login.advance({ flowId: flow.flowId, input: selected.selectionId }), token);
+				step = await raceCancellationError(session.rpc.accounts.login.advance({ flowId: flow.flowId, input: selected.accountId }), token);
 			}
 			if (step.kind !== 'completed' || step.result.status !== 'completed' || step.result.host !== expected.host) {
 				throw new ProtocolError(AhpErrorCodes.AuthRequired, localize('copilot.conversationLoginFailed', "The runtime did not authenticate this conversation with the selected Copilot service."));
 			}
 			const active = await raceCancellationError(readActiveAccount(session), token);
 			if (!sameService(active, expected) || active.host !== step.result.host || active.accountName !== step.result.login
-				|| selected && (active.selectionId !== selected.selectionId || active.accountName !== selected.accountName)) {
+				|| selected && (active.accountId !== selected.accountId || active.accountName !== selected.accountName)) {
 				throw new ProtocolError(AhpErrorCodes.AuthRequired, localize('copilot.conversationLoginMismatch', "The runtime did not confirm this conversation's completed Copilot login."));
 			}
 		} finally {
@@ -321,6 +321,12 @@ export class CopilotAccountService extends Disposable implements ICopilotAccount
 		if (isCancelled()) {
 			return { kind: 'cancelled' };
 		}
+		// The runtime checks both services at every sign-in and cannot be told which one is wanted.
+		// A Microsoft 365 Copilot session uses the GitHub token for nothing, so that check is declined.
+		const selected = this.state.get();
+		if (selected.kind === 'ready' && selected.choice.service === 'm365' && resource && copilotServiceForResource(resource.resource) === 'github') {
+			return { kind: 'unavailable' };
+		}
 		if (!attempt || request.clientId !== this.authentication!.options.clientId || request.accountId && request.accountId !== attempt.entraAccountId) {
 			return this.authentication!.options.tokenProvider!(request, cancellation);
 		}
@@ -361,11 +367,33 @@ export class CopilotAccountService extends Disposable implements ICopilotAccount
 		const runtime = await raceCancellationError(attempt.client, attempt.cancellation.token);
 		this.assertCurrent(attempt);
 		const session = await runtime.createSession({
-			clientName: AGENT_HOST_COPILOT_CLIENT_NAME, configDirectory: this._home.home.fsPath,
-			enableConfigDiscovery: false, enableSessionStore: false, enableManagedSettings: true,
-			availableTools: [], disabledMcpServers: ['github-mcp-server'],
-			requestExtensions: false, requestCanvasRenderer: false, enableSessionTelemetry: false, enableHostGitOperations: false,
-			infiniteSessions: { enabled: false }, memory: { enabled: false },
+			clientName: AGENT_HOST_COPILOT_CLIENT_NAME,
+			configDirectory: this._home.home.fsPath,
+			enableConfigDiscovery: false,
+			state: {
+				enableCrossSessionStore: false,
+				infiniteSessions: { enabled: false },
+				memory: { enabled: false },
+			},
+			github: {
+				fetchManagedSettings: true,
+				telemetryEnabled: false,
+			},
+			tools: {
+				availableTools: [],
+			},
+			mcp: {
+				disabledServers: ['github-mcp-server'],
+			},
+			extensions: {
+				enabled: false,
+			},
+			canvases: {
+				requestRenderer: false,
+			},
+			git: {
+				enableHostGitOperations: false,
+			},
 		});
 		attempt.session = session;
 		this.assertCurrent(attempt);
@@ -419,19 +447,19 @@ async function readLoginOutcome(session: CopilotSession, result: CompletedLogin)
 		throw new Error('Microsoft service discovery did not return selectable accounts.');
 	}
 	const choices = (result.accounts ?? []).map(toServiceChoice);
-	if (choices.length !== 2 || new Set(choices.map(choice => choice.resource)).size !== 2 || new Set(choices.map(choice => choice.selectionId)).size !== 2) {
+	if (choices.length !== 2 || new Set(choices.map(choice => choice.resource)).size !== 2 || new Set(choices.map(choice => choice.accountId)).size !== 2) {
 		throw new Error('Microsoft discovery did not return distinct supported services.');
 	}
 	return { kind: 'choiceRequired', choices };
 }
 
 function toServiceChoice(account: LoginAccount): ICopilotServiceChoice {
-	const service = account.kind === 'entraEmu' ? 'github' : account.kind === 'loki' ? 'm365' : undefined;
+	const service = account.kind === 'entraEmu' ? 'github' : account.kind === 'microsoft365Copilot' ? 'm365' : undefined;
 	const resource = service && copilotEntraResources.get(service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience);
-	if (!service || !resource || !account.selectionId || !account.host || !account.login) {
+	if (!service || !resource || !account.accountId || !account.host || !account.login) {
 		throw new Error('The runtime returned an unsupported Microsoft service choice.');
 	}
-	return { service, resource, selectionId: account.selectionId, host: account.host, accountName: account.login };
+	return { service, resource, accountId: account.accountId, host: account.host, accountName: account.login };
 }
 
 function resourceForChoice(choice: ICopilotServiceChoice): ProtectedResourceMetadata {
@@ -440,20 +468,16 @@ function resourceForChoice(choice: ICopilotServiceChoice): ProtectedResourceMeta
 }
 
 async function readActiveAccount(session: CopilotSession): Promise<ICopilotServiceChoice> {
-	const result = await session.rpc.accounts.get({ query: { kind: 'activeAccount' } });
-	const account = result.kind === 'activeAccount' ? result.account : undefined;
-	const authSelectionId = result.kind === 'activeAccount' ? result.authSelectionId : undefined;
-	const selectionId = authSelectionId ?? account?.selectionId;
-	if (!account?.active || !selectionId || !account.derivedFrom
-		|| authSelectionId && account.selectionId && authSelectionId !== account.selectionId) {
+	const { account } = await session.rpc.accounts.getActive();
+	if (!account?.active || !account.derivedFrom) {
 		throw new ProtocolError(AhpErrorCodes.AuthRequired, 'The runtime did not confirm an active derived Copilot account.');
 	}
-	return toServiceChoice({ ...account, selectionId });
+	return toServiceChoice(account);
 }
 
 async function confirmAccount(session: CopilotSession, choice: ICopilotServiceChoice): Promise<void> {
 	const active = await readActiveAccount(session);
-	if (active.selectionId !== choice.selectionId || !sameServiceAccount(active, choice)) {
+	if (active.accountId !== choice.accountId || !sameServiceAccount(active, choice)) {
 		throw new ProtocolError(AhpErrorCodes.AuthRequired, 'The runtime did not confirm the intended Copilot account and service.');
 	}
 }

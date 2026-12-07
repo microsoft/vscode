@@ -1580,6 +1580,20 @@ suite('Response', () => {
 		]);
 	});
 
+	test('what a model router reports later updates its row', () => {
+		const response = store.add(new Response([]));
+		const picked = { kind: 'autoModeResolution' as const, router: 'Daily Driver', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini' } };
+		response.updateContent({ kind: 'autoModeResolution', router: 'Daily Driver' });
+		response.updateContent(picked);
+		response.updateContent({ kind: 'markdownContent', content: new MarkdownString('Working on it.') });
+		response.updateContent({ ...picked, decisionChat: 'ahp-chat:/decisions' });
+
+		assert.deepStrictEqual(response.value.map(part => part.kind === 'autoModeResolution' ? part : { kind: part.kind }), [
+			{ ...picked, decisionChat: 'ahp-chat:/decisions' },
+			{ kind: 'markdownContent' },
+		]);
+	});
+
 	test('system notification remains distinct from later response content', () => {
 		const response = store.add(new Response([]));
 		response.updateContent({ kind: 'systemNotification', content: new MarkdownString('Background command completed') });

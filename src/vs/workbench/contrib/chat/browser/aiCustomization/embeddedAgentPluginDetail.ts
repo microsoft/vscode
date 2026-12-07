@@ -12,23 +12,21 @@ import { disposableTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
+import { jsonStringifyEquals } from '../../../../../base/common/equals.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { asTextOrError, IRequestService } from '../../../../../platform/request/common/request.js';
 import { localize } from '../../../../../nls.js';
-import { AgentPluginItemKind, IAgentPluginItem, IInstalledPluginItem } from '../agentPluginEditor/agentPluginItems.js';
-import { getGitHubRepositorySourceUri, getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, getMarketplacePluginSourceUri, IMarketplacePlugin } from '../../common/plugins/pluginMarketplaceService.js';
+import { IMarketplacePluginItem } from '../agentPluginEditor/agentPluginItems.js';
+import { getMarketplacePluginRepositoryUri, getMarketplacePluginSourceUri, IMarketplacePlugin } from '../../common/plugins/pluginMarketplaceService.js';
 import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
-import { ContributionEnablementState, isContributionEnabled } from '../../common/enablement.js';
-import { ICustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { defaultButtonStyles, getButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { IAgentPlugin, IAgentPluginService, setAgentPluginEnablement } from '../../common/plugins/agentPluginService.js';
-import { createPolicyManagedEnablementAction, createUninstallPluginAction, getPluginPolicyEnablement, isPluginPolicyBlocked, isPluginRequiredByPolicy, removePluginWithMarketplaceOwnership } from '../agentPluginActions.js';
+import { UninstallPluginAction } from '../agentPluginActions.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, dirname, isEqual, joinPath } from '../../../../../base/common/resources.js';
@@ -42,17 +40,21 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import type { IContextMenuProvider } from '../../../../../base/browser/contextmenu.js';
 import { AnchorAlignment } from '../../../../../base/browser/ui/contextview/contextview.js';
-import { getPluginInclusionLabel } from './aiCustomizationPresentation.js';
 import { getTeamProvidedPluginTooltip, isTeamProvidedVisible, TeamProvidedTag } from './customizationTeamProvenance.js';
-import { autorun, IReader, waitForState } from '../../../../../base/common/observable.js';
-import { detectPluginFormat, getPluginManifestComponent, parsePlugin, readMarkdownComponents, readPluginManifest, resolvePluginComponentDirs } from '../../../../../platform/agentPlugins/common/pluginParsers.js';
+import { OrganizationManagedTag } from './customizationOrganizationPolicy.js';
+import { autorun, derived, IObservable, waitForState } from '../../../../../base/common/observable.js';
 import { IAgentPluginRepositoryService } from '../../common/plugins/agentPluginRepositoryService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { AUTOMATION_BLUEPRINT_FILE_SUFFIX, parseAutomationBlueprint } from '../../common/automations/automationBlueprint.js';
+import { readPluginContents } from '../../common/plugins/pluginContentsReader.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
+import { ICustomizationHarnessService, ICustomizationItemAction } from '../../common/customizationHarnessService.js';
+import { getHarnessPluginDisplayName } from './aiCustomizationItemsModel.js';
+import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, IHarnessPluginDetailInput, isHarnessPluginDetailInput, PluginDetailInput } from './customizationHarnessPlugins.js';
 
 const $ = DOM.$;
 const INSTALL_REGISTRATION_TIMEOUT = 10_000;
+const emptyPluginContents: ICustomizationPluginContents = { agents: [], skills: [], commands: [], instructions: [], hooks: [], mcpServers: [], automations: [] };
 
 export interface IPluginReadme {
 	readonly content: string;
@@ -72,27 +74,25 @@ export class PluginReadmeRenderGuard {
 	}
 }
 
+/**
+ * Loads the README of the plugin `input` shows. An installed plugin's README is read from its content folder,
+ * in whichever URI space its harness reports it. Resolves `undefined` when the plugin has no README.
+ */
 export async function loadPluginReadme(
-	item: IAgentPluginItem,
+	input: PluginDetailInput,
 	fileService: Pick<IFileService, 'readFile'>,
 	requestService: Pick<IRequestService, 'request'>,
 ): Promise<IPluginReadme | undefined> {
-	const readmeUri = item.kind === AgentPluginItemKind.Installed
-		? joinPath(item.plugin.uri, 'README.md')
-		: item.readmeUri;
+	if (isHarnessPluginDetailInput(input)) {
+		const contentUri = input.plugin.contentUri;
+		return contentUri ? readPluginReadmeFile(joinPath(contentUri, 'README.md'), fileService) : undefined;
+	}
+	const readmeUri = input.readmeUri;
 	if (!readmeUri) {
 		return undefined;
 	}
 	if (readmeUri.scheme === Schemas.file || readmeUri.scheme === Schemas.vscodeRemote) {
-		try {
-			const content = await fileService.readFile(readmeUri);
-			return { content: content.value.toString(), baseUri: readmeUri };
-		} catch (error) {
-			if (error instanceof FileOperationError && error.fileOperationResult === FileOperationResult.FILE_NOT_FOUND) {
-				return undefined;
-			}
-			throw error;
-		}
+		return readPluginReadmeFile(readmeUri, fileService);
 	}
 	if (readmeUri.scheme === Schemas.https) {
 		let fetchedUri = readmeUri;
@@ -106,19 +106,34 @@ export async function loadPluginReadme(
 	throw new Error(`Unsupported plugin README URI scheme: ${readmeUri.scheme}`);
 }
 
-export async function waitForInstalledPlugin(
-	agentPluginService: Pick<IAgentPluginService, 'plugins'>,
-	expectedUri: URI,
-	token: CancellationToken,
-): Promise<IAgentPlugin | undefined> {
+async function readPluginReadmeFile(readmeUri: URI, fileService: Pick<IFileService, 'readFile'>): Promise<IPluginReadme | undefined> {
 	try {
-		const plugins = await waitForState(
-			agentPluginService.plugins,
-			plugins => plugins.some(plugin => isEqual(plugin.uri, expectedUri)),
-			undefined,
-			token,
-		);
-		return plugins.find(plugin => isEqual(plugin.uri, expectedUri));
+		const content = await fileService.readFile(readmeUri);
+		return { content: content.value.toString(), baseUri: readmeUri };
+	} catch (error) {
+		if (error instanceof FileOperationError && error.fileOperationResult === FileOperationResult.FILE_NOT_FOUND) {
+			return undefined;
+		}
+		throw error;
+	}
+}
+
+/**
+ * Waits until the harness whose plugin operations `pluginOperations` holds reports a plugin installed at
+ * `contentUri`. Resolves `undefined` when cancelled first.
+ */
+export async function waitForInstalledPlugin(
+	pluginOperations: IObservable<ICustomizationPluginOperations | undefined>,
+	contentUri: URI,
+	token: CancellationToken,
+): Promise<IHarnessPluginDetailInput | undefined> {
+	const installed = derived(reader => {
+		const operations = pluginOperations.read(reader);
+		const plugin = operations?.plugins.read(reader).items.find(candidate => isEqual(candidate.contentUri, contentUri));
+		return operations && plugin ? { plugin, operations } : undefined;
+	});
+	try {
+		return await waitForState(installed, input => input !== undefined, undefined, token);
 	} catch (error) {
 		if (isCancellationError(error)) {
 			return undefined;
@@ -146,27 +161,29 @@ export function resolvePluginSkillUri(reference: URI, skills: readonly { readonl
 	return result;
 }
 
-export function resolveInstalledPluginSkillLink(item: IAgentPluginItem, link: string): URI | undefined {
-	return item.kind === AgentPluginItemKind.Installed && isContributionEnabled(item.plugin.enablement.get()) && !isPluginPolicyBlocked(item.plugin)
-		? resolvePluginSkillUri(URI.parse(link), item.plugin.skills.get())
+/**
+ * The skill of an installed plugin that a README link points to. Only an active plugin's skills can be opened.
+ */
+export function resolveInstalledPluginSkillLink(plugin: ICustomizationPlugin | undefined, link: string): URI | undefined {
+	return plugin?.enablement.effective && plugin.contents
+		? resolvePluginSkillUri(URI.parse(link), plugin.contents.skills.flatMap(skill => skill.uri ? [{ uri: skill.uri }] : []))
 		: undefined;
 }
 
-/** What the active session reports about an installed plugin, which the plugin alone may not know. */
-export interface IInstalledPluginSessionState {
-	/** Whether to show the plugin as managed by the user's GitHub Team. */
-	isInstalledPluginTeamProvided(item: IInstalledPluginItem, reader: IReader | undefined): boolean;
-	/** Whether the plugin is active. A session can turn on a plugin that the user has not enabled globally. */
-	isInstalledPluginEnabled(item: IInstalledPluginItem, reader: IReader | undefined): boolean;
-}
-
 /**
- * The status shown beside an installed plugin's name, or `undefined` when it needs none. A plugin that is
- * active in the session needs none, even when the user has not enabled it globally.
+ * The status shown beside an installed plugin's name, or `undefined` while the plugin is active in the session.
  */
-export function getInstalledPluginStatusLabel(item: IInstalledPluginItem, sessionState: IInstalledPluginSessionState | undefined, reader?: IReader): string | undefined {
-	const enabled = isContributionEnabled(item.plugin.enablement.read(reader)) || sessionState?.isInstalledPluginEnabled(item, reader) === true;
-	return enabled && !isPluginPolicyBlocked(item.plugin) ? undefined : getPluginInclusionLabel(item.plugin);
+export function getInstalledPluginStatusLabel(plugin: ICustomizationPlugin): string | undefined {
+	const { enablement } = plugin;
+	if (enablement.effective) {
+		return undefined;
+	}
+	if (enablement.organizationRequiredEnabled === false) {
+		return localize('pluginBlockedByOrganization', "Blocked by Organization");
+	}
+	return enablement.workspace === false
+		? localize('pluginDisabledWorkspace', "Disabled (Workspace)")
+		: localize('pluginDisabled', "Disabled");
 }
 
 /**
@@ -184,6 +201,9 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	readonly onDidRequestOpenSection = this._onDidRequestOpenSection.event;
 	private readonly _onDidUninstall = this._register(new Emitter<void>());
 	readonly onDidUninstall = this._onDidUninstall.event;
+	private readonly _onDidBecomeUnavailable = this._register(new Emitter<void>());
+	/** Fires when the shown installed plugin no longer belongs to the active session's harness, for example after the session changed. */
+	readonly onDidBecomeUnavailable = this._onDidBecomeUnavailable.event;
 	private readonly _onDidChangeContent = this._register(new Emitter<void>());
 	readonly onDidChangeContent = this._onDidChangeContent.event;
 
@@ -193,6 +213,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private readonly nameRowEl: HTMLElement;
 	private readonly nameEl: HTMLElement;
 	private readonly statusBadgeEl: HTMLElement;
+	private readonly managedTag: OrganizationManagedTag;
 	private readonly teamTag: TeamProvidedTag;
 	private readonly titleActionsEl: HTMLElement;
 	private readonly descriptionEl: HTMLElement;
@@ -204,33 +225,35 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private readonly readmeContentEl: HTMLElement;
 	private readonly emptyEl: HTMLElement;
 	private readonly renderDisposables = this._register(new DisposableStore());
+	private readonly titleActionDisposables = this._register(new MutableDisposable<DisposableStore>());
+	private readonly contributionDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private readonly copyStateReset = this._register(new MutableDisposable());
 	private readonly narrowLayoutUpdate = this._register(new MutableDisposable());
 	private readonly inputStateAutorun = this._register(new MutableDisposable());
 	private readonly installWaitDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private readonly contributionLoadDisposables = this._register(new MutableDisposable<DisposableStore>());
-	private readonly pluginRepositoryDisposables = this._register(new MutableDisposable<DisposableStore>());
 
-	private current: IAgentPluginItem | undefined;
-	private sessionState: IInstalledPluginSessionState | undefined;
+	private current: PluginDetailInput | undefined;
+	/** The latest state the harness reports for {@link current} while it shows an installed plugin. */
+	private installedPlugin: ICustomizationPlugin | undefined;
+	/** What the harness read on demand of the installed plugin's contents, which replaces what its inventory reports. */
+	private installedPluginContentDetails: Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined;
+	/** The input whose plugin this page is uninstalling, which its harness stops listing before the uninstall completes. */
+	private uninstalling: IHarnessPluginDetailInput | undefined;
 	private primaryActionButton: Button | undefined;
 	private narrowLayout = false;
 	private readonly readmeRenderGuard = new PluginReadmeRenderGuard();
-	private updateEnablementAction: (() => void) | undefined;
 	private pluginVersionRowEl: HTMLElement | undefined;
 	private pluginVersionValueEl: HTMLElement | undefined;
-	private pluginRepositoryRowEl: HTMLElement | undefined;
-	private pluginRepositoryValueEl: HTMLElement | undefined;
-	private renderedPolicyEnablement: boolean | undefined;
-	private renderedRepository: string | undefined;
 	private readonly factHoverGroupId = generateUuid();
+	/** The plugin operations of the active harness, which install marketplace plugins. */
+	private readonly activePluginOperations: IObservable<ICustomizationPluginOperations | undefined>;
 
 	constructor(
 		parent: HTMLElement,
 		@ILabelService private readonly labelService: ILabelService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@IOpenerService private readonly openerService: IOpenerService,
-		@IAgentPluginService private readonly agentPluginService: IAgentPluginService,
 		@IPluginInstallService private readonly pluginInstallService: IPluginInstallService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
@@ -242,9 +265,10 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		@IAgentPluginRepositoryService private readonly agentPluginRepositoryService: IAgentPluginRepositoryService,
 		@IPathService private readonly pathService: IPathService,
 		@ILogService private readonly logService: ILogService,
-		@ICustomizationMarketplaceInstallService private readonly marketplaceInstallService: ICustomizationMarketplaceInstallService,
+		@ICustomizationHarnessService harnessService: ICustomizationHarnessService,
 	) {
 		super();
+		this.activePluginOperations = derived(this, reader => harnessService.activeOperations.read(reader)?.plugins.read(reader));
 
 		this.root = DOM.append(parent, $('.ai-customization-embedded-detail.embedded-plugin-detail'));
 		const targetWindow = DOM.getWindow(this.root);
@@ -269,6 +293,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		this.nameEl = DOM.append(this.nameRowEl, $('h2.embedded-detail-name'));
 		this.nameEl.setAttribute('role', 'heading');
 		this.statusBadgeEl = DOM.append(this.nameRowEl, $('.inline-badge.embedded-detail-status-badge'));
+		this.managedTag = this._register(new OrganizationManagedTag(this.nameRowEl, this.hoverService));
 		this.teamTag = this._register(new TeamProvidedTag(this.nameRowEl, this.hoverService));
 		this.titleActionsEl = DOM.append(this.headerEl, $('.embedded-detail-title-actions'));
 
@@ -324,51 +349,61 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		return this.primaryActionButton;
 	}
 
-	/** Shows `item`. `sessionState` supplies what the active session reports about an installed plugin. */
-	setInput(item: IAgentPluginItem, sessionState?: IInstalledPluginSessionState): void {
-		this.sessionState = sessionState;
+	/**
+	 * Shows `input`. An installed plugin follows what its harness reports about it, such as its enablement and
+	 * contents, for as long as the harness lists it and remains the active session's harness.
+	 */
+	setInput(input: PluginDetailInput): void {
 		this.installWaitDisposables.clear();
 		this.contributionLoadDisposables.clear();
-		this.current = item;
-		this.renderedRepository = getPluginSourceUri(item, this.marketplaceInstallService.installations.get())?.toString();
-		this.renderItem();
-		if (item.kind === AgentPluginItemKind.Installed) {
-			this.renderedPolicyEnablement = getPluginPolicyEnablement(item.plugin);
-			this.inputStateAutorun.value = autorun(reader => {
-				item.plugin.enablement.read(reader);
-				const policyEnablement = getPluginPolicyEnablement(item.plugin, reader);
-				this.readTeamProvided(item, reader);
-				this.sessionState?.isInstalledPluginEnabled(item, reader);
-				item.plugin.version?.read(reader);
-				const installations = this.marketplaceInstallService.installations.read(reader);
-				const repository = getPluginRepository(item, installations);
-				const source = getPluginSourceUri(item, installations);
-				const sourceString = source?.toString();
-				if (this._store.isDisposed || this.current !== item) {
-					return;
-				}
-				if (policyEnablement !== this.renderedPolicyEnablement) {
-					this.renderedPolicyEnablement = policyEnablement;
-					this.renderedRepository = sourceString;
-					this.renderItem();
-					return;
-				}
-				if (sourceString !== this.renderedRepository) {
-					this.renderedRepository = sourceString;
-					this.updatePluginRepositoryFact(repository, source);
-				}
-				this.updateInstalledState(item);
-			});
-		} else {
+		this.current = input;
+		this.installedPlugin = undefined;
+		this.installedPluginContentDetails = undefined;
+		if (!isHarnessPluginDetailInput(input)) {
 			this.inputStateAutorun.clear();
+			this.renderItem();
+			return;
 		}
+		this.inputStateAutorun.value = autorun(reader => {
+			if (this.activePluginOperations.read(reader) !== input.operations) {
+				// The harness released the operations, which no longer change the plugin.
+				this._onDidBecomeUnavailable.fire();
+				return;
+			}
+			const inventory = input.operations.plugins.read(reader);
+			const plugin = inventory.items.find(candidate => candidate.id === input.plugin.id);
+			if (this._store.isDisposed || this.current !== input) {
+				return;
+			}
+			if (!plugin && inventory.resolved && this.uninstalling !== input) {
+				// The plugin was uninstalled elsewhere.
+				this._onDidBecomeUnavailable.fire();
+				return;
+			}
+			const previous = this.installedPlugin;
+			if (previous && (!plugin || plugin === previous)) {
+				return;
+			}
+			this.installedPlugin = plugin ?? input.plugin;
+			if (!previous || !isEqual(previous.contentUri, this.installedPlugin.contentUri)) {
+				this.renderItem();
+			} else {
+				// What the page read of the plugin is out of date when the plugin's content changed, but not when only its
+				// enablement did, or when the harness reports its contents for the first time.
+				if (previous.version !== this.installedPlugin.version || previous.contents && !jsonStringifyEquals(previous.contents, this.installedPlugin.contents)) {
+					this.loadInstalledPluginContentDetails(input, this.installedPlugin);
+				}
+				this.updateInstalledPlugin(input, this.installedPlugin);
+			}
+		});
 	}
 
 	clearInput(): void {
 		this.installWaitDisposables.clear();
 		this.contributionLoadDisposables.clear();
 		this.current = undefined;
-		this.sessionState = undefined;
+		this.installedPlugin = undefined;
+		this.installedPluginContentDetails = undefined;
 		this.inputStateAutorun.clear();
 		this.renderItem();
 	}
@@ -376,135 +411,200 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private renderItem(): void {
 		const readmeRenderGeneration = this.readmeRenderGuard.begin();
 		this.renderDisposables.clear();
-		this.pluginRepositoryDisposables.clear();
-		this.updateEnablementAction = undefined;
+		this.titleActionDisposables.clear();
+		this.contributionDisposables.clear();
 		this.pluginVersionRowEl = undefined;
 		this.pluginVersionValueEl = undefined;
-		this.pluginRepositoryRowEl = undefined;
-		this.pluginRepositoryValueEl = undefined;
 		const item = this.current;
 		const hasItem = !!item;
 		this.emptyEl.style.display = hasItem ? 'none' : '';
 		this.root.classList.toggle('is-empty', !hasItem);
-		this.updateTeamTag();
+		DOM.clearNode(this.titleActionsEl);
+		this.primaryActionButton = undefined;
+		DOM.clearNode(this.factsEl);
+		DOM.clearNode(this.contributionsListEl);
+		DOM.clearNode(this.readmeContentEl);
 		if (!item) {
 			this.nameEl.textContent = '';
-			this.statusBadgeEl.textContent = '';
-			this.statusBadgeEl.style.display = 'none';
-			DOM.clearNode(this.titleActionsEl);
-			this.primaryActionButton = undefined;
+			this.updateStatusBadge(undefined);
+			this.managedTag.update(undefined);
+			this.teamTag.update(undefined);
 			this.descriptionEl.textContent = '';
-			DOM.clearNode(this.factsEl);
 			this.sourceFactsEl.style.display = 'none';
-			DOM.clearNode(this.contributionsListEl);
 			this.contributionsEl.style.display = 'none';
-			DOM.clearNode(this.readmeContentEl);
 			this.readmeEl.style.display = 'none';
 			this._onDidChangeContent.fire();
 			return;
 		}
 
-		this.nameEl.textContent = item.name;
-		this.updateStatusBadge(item);
-		DOM.clearNode(this.titleActionsEl);
-		this.primaryActionButton = undefined;
-		DOM.clearNode(this.factsEl);
-		DOM.clearNode(this.contributionsListEl);
-
-		this.renderTitleActions(item);
-		this.renderFacts(item);
-		this.renderContributions(item);
+		this.sourceFactsEl.style.display = '';
+		if (isHarnessPluginDetailInput(item)) {
+			const plugin = this.installedPlugin ?? item.plugin;
+			this.renderInstalledPluginHeader(item, plugin);
+			this.appendPluginVersionFact(plugin.version);
+			if (plugin.contentUri) {
+				this.appendFact(this.factsEl, localize('pluginDetailLocation', "Location"), this.createLocationValue(plugin.contentUri));
+			}
+			this.loadInstalledPluginContentDetails(item, plugin);
+			this.renderInstalledPluginContributions(plugin);
+		} else {
+			this.nameEl.textContent = item.name;
+			this.updateStatusBadge(undefined);
+			this.managedTag.update(undefined);
+			this.teamTag.update(undefined);
+			this.renderMarketplaceInstallAction(item);
+			this.renderMarketplaceFacts(item);
+			this.renderMarketplaceContributions(item);
+			const description = item.description.trim();
+			this.descriptionEl.textContent = description || localize('pluginNoDescription', "No description provided.");
+			this.descriptionEl.style.display = '';
+		}
 		this.renderReadme(item, readmeRenderGeneration);
-
-		const itemDescription = item.description.trim();
-		const description = item.kind === AgentPluginItemKind.Installed && item.location?.trim() === itemDescription
-			? item.plugin.fromMarketplace?.description?.trim() ?? ''
-			: itemDescription;
-		this.descriptionEl.textContent = description || (item.kind === AgentPluginItemKind.Marketplace ? localize('pluginNoDescription', "No description provided.") : '');
-		this.descriptionEl.style.display = this.descriptionEl.textContent ? '' : 'none';
 		this._onDidChangeContent.fire();
 	}
 
-	private updateInstalledState(item: Extract<IAgentPluginItem, { kind: AgentPluginItemKind.Installed }>): void {
-		this.updateStatusBadge(item);
-		this.updateEnablementAction?.();
-		this.updateTeamTag();
-		this.updatePluginVersionFact(item);
+	/** Re-renders what can change while an installed plugin is shown, keeping its location and README. */
+	private updateInstalledPlugin(input: IHarnessPluginDetailInput, plugin: ICustomizationPlugin): void {
+		this.renderInstalledPluginHeader(input, plugin);
+		this.updatePluginVersionFact(plugin.version);
+		DOM.clearNode(this.contributionsListEl);
+		this.renderInstalledPluginContributions(plugin);
 		this._onDidChangeContent.fire();
 	}
 
-	private updateStatusBadge(item: IAgentPluginItem): void {
-		const status = item.kind === AgentPluginItemKind.Installed ? getInstalledPluginStatusLabel(item, this.sessionState) : undefined;
-		this.statusBadgeEl.textContent = status ?? '';
-		this.statusBadgeEl.style.display = status ? '' : 'none';
+	private renderInstalledPluginHeader(input: IHarnessPluginDetailInput, plugin: ICustomizationPlugin): void {
+		this.nameEl.textContent = getHarnessPluginDisplayName(plugin);
+		this.updateStatusBadge(getInstalledPluginStatusLabel(plugin));
+		const organizationControl = getHarnessPluginOrganizationControl(plugin);
+		this.managedTag.update(organizationControl);
+		this.teamTag.update(isTeamProvidedVisible(plugin.teamProvided, organizationControl !== undefined) ? getTeamProvidedPluginTooltip() : undefined);
+		const description = plugin.description?.trim() ?? '';
+		this.descriptionEl.textContent = description;
+		this.descriptionEl.style.display = description ? '' : 'none';
+		this.renderInstalledPluginTitleActions(input, plugin);
 	}
 
-	/** Shows the Team tag for an installed plugin the user's GitHub Team assigns, unless the organization manages it. */
-	private updateTeamTag(): void {
-		const item = this.current;
-		const teamProvided = item?.kind === AgentPluginItemKind.Installed && this.readTeamProvided(item, undefined);
-		this.teamTag.update(teamProvided ? getTeamProvidedPluginTooltip() : undefined);
+	private updateStatusBadge(label: string | undefined): void {
+		this.statusBadgeEl.textContent = label ?? '';
+		this.statusBadgeEl.style.display = label ? '' : 'none';
 	}
 
-	private readTeamProvided(item: IInstalledPluginItem, reader: IReader | undefined): boolean {
-		return this.sessionState
-			? this.sessionState.isInstalledPluginTeamProvided(item, reader)
-			: isTeamProvidedVisible(item.plugin.teamProvided?.read(reader), getPluginPolicyEnablement(item.plugin, reader) !== undefined);
-	}
-
-	private renderTitleActions(item: IAgentPluginItem): void {
-		if (item.kind === AgentPluginItemKind.Marketplace) {
-			const installButton = this.renderDisposables.add(new Button(this.titleActionsEl, { ...defaultButtonStyles, ariaLabel: localize('installPluginAria', "Install {0}", item.name) }));
-			this.primaryActionButton = installButton;
-			installButton.label = localize('install', "Install");
-			this.renderDisposables.add(installButton.onDidClick(async () => {
-				installButton.label = localize('installing', "Installing...");
-				installButton.enabled = false;
-				const marketplacePlugin = toMarketplacePlugin(item);
-				try {
-					await this.pluginInstallService.installPlugin(marketplacePlugin);
-					if (this._store.isDisposed || this.current !== item) {
-						return;
-					}
-					const waitDisposables = new DisposableStore();
-					this.installWaitDisposables.value = waitDisposables;
-					const waitCts = new CancellationTokenSource();
-					waitDisposables.add({ dispose: () => waitCts.dispose(true) });
-					waitDisposables.add(disposableTimeout(() => waitCts.cancel(), INSTALL_REGISTRATION_TIMEOUT));
-					const expectedUri = this.pluginInstallService.getPluginInstallUri(marketplacePlugin);
-					const plugin = await waitForInstalledPlugin(this.agentPluginService, expectedUri, waitCts.token);
-					if (this.installWaitDisposables.value === waitDisposables) {
-						this.installWaitDisposables.clear();
-					}
-					if (this._store.isDisposed || this.current !== item) {
-						return;
-					}
-					if (plugin) {
-						installButton.label = localize('installed', "Installed");
-						this.setInput(this.toInstalledPluginItem(plugin));
-					} else {
-						installButton.label = localize('install', "Install");
-						installButton.enabled = true;
-					}
-				} catch (error) {
+	private renderMarketplaceInstallAction(item: IMarketplacePluginItem): void {
+		const installButton = this.renderDisposables.add(new Button(this.titleActionsEl, { ...defaultButtonStyles, ariaLabel: localize('installPluginAria', "Install {0}", item.name) }));
+		this.primaryActionButton = installButton;
+		installButton.label = localize('install', "Install");
+		this.renderDisposables.add(installButton.onDidClick(async () => {
+			installButton.label = localize('installing', "Installing...");
+			installButton.enabled = false;
+			const marketplacePlugin = toMarketplacePlugin(item);
+			try {
+				await this.pluginInstallService.installPlugin(marketplacePlugin);
+				if (this._store.isDisposed || this.current !== item) {
+					return;
+				}
+				const waitDisposables = new DisposableStore();
+				this.installWaitDisposables.value = waitDisposables;
+				const waitCts = new CancellationTokenSource();
+				waitDisposables.add({ dispose: () => waitCts.dispose(true) });
+				waitDisposables.add(disposableTimeout(() => waitCts.cancel(), INSTALL_REGISTRATION_TIMEOUT));
+				const expectedUri = this.pluginInstallService.getPluginInstallUri(marketplacePlugin);
+				const installed = await waitForInstalledPlugin(this.activePluginOperations, expectedUri, waitCts.token);
+				if (this.installWaitDisposables.value === waitDisposables) {
 					this.installWaitDisposables.clear();
-					if (this._store.isDisposed || this.current !== item) {
-						return;
-					}
+				}
+				if (this._store.isDisposed || this.current !== item) {
+					return;
+				}
+				if (installed) {
+					installButton.label = localize('installed', "Installed");
+					this.setInput(installed);
+				} else {
 					installButton.label = localize('install', "Install");
 					installButton.enabled = true;
-					this.notificationService.error(localize('pluginInstallFailed', "Unable to install plugin: {0}", getErrorMessage(error)));
 				}
-			}));
-			return;
+			} catch (error) {
+				this.installWaitDisposables.clear();
+				if (this._store.isDisposed || this.current !== item) {
+					return;
+				}
+				installButton.label = localize('install', "Install");
+				installButton.enabled = true;
+				this.notificationService.error(localize('pluginInstallFailed', "Unable to install plugin: {0}", getErrorMessage(error)));
+			}
+		}));
+	}
+
+	/**
+	 * Renders the enablement and Uninstall actions of an installed plugin. Re-rendering keeps keyboard focus in the
+	 * actions, which change after one of them runs.
+	 */
+	private renderInstalledPluginTitleActions(input: IHarnessPluginDetailInput, plugin: ICustomizationPlugin): void {
+		const hadFocus = DOM.isAncestorOfActiveElement(this.titleActionsEl);
+		const disposables = new DisposableStore();
+		this.titleActionDisposables.value = disposables;
+		DOM.clearNode(this.titleActionsEl);
+		const name = getHarnessPluginDisplayName(plugin);
+		const buttons: (Button | ButtonWithDropdown)[] = [];
+
+		// The organization tag explains why enablement can't be changed.
+		if (plugin.enablement.organizationRequiredEnabled === undefined) {
+			const [toggle, ...scopeActions] = getHarnessPluginEnablementActions(plugin, input.operations);
+			let button: Button | ButtonWithDropdown;
+			const run = async (action: ICustomizationItemAction) => {
+				button.enabled = false;
+				try {
+					await action.run();
+					status(action.checked === undefined
+						? localize('pluginEnablementScopeChanged', "Scope changed for {0}.", name)
+						: action.checked ? localize('pluginDisabledStatus', "{0} disabled.", name) : localize('pluginEnabledStatus', "{0} enabled.", name));
+				} catch (error) {
+					if (!this._store.isDisposed && this.current === input) {
+						this.notificationService.error(localize('pluginEnablementFailed', "Unable to change plugin enablement: {0}", getErrorMessage(error)));
+					}
+				} finally {
+					button.enabled = toggle.enabled !== false;
+				}
+			};
+			if (scopeActions.length > 0) {
+				const contextMenuProvider: IContextMenuProvider = {
+					showContextMenu: delegate => this.contextMenuService.showContextMenu({
+						...delegate,
+						anchorAlignment: AnchorAlignment.RIGHT,
+					}),
+				};
+				const dropdownActions = scopeActions.map(scopeAction => {
+					const action = disposables.add(new Action(scopeAction.id, scopeAction.label, undefined, scopeAction.enabled !== false, () => run(scopeAction)));
+					action.tooltip = scopeAction.tooltip ?? '';
+					return action;
+				});
+				button = disposables.add(new ButtonWithDropdown(this.titleActionsEl, {
+					...defaultButtonStyles,
+					secondary: true,
+					supportIcons: true,
+					contextMenuProvider,
+					addPrimaryActionToDropdown: false,
+					actions: { getActions: () => dropdownActions },
+					ariaLabel: toggle.label,
+				}));
+			} else {
+				button = disposables.add(new Button(this.titleActionsEl, { ...defaultButtonStyles, secondary: true, ariaLabel: toggle.label }));
+			}
+			button.label = toggle.label;
+			button.enabled = toggle.enabled !== false;
+			if (toggle.tooltip) {
+				disposables.add(this.hoverService.setupDelayedHover(button.element, { content: toggle.tooltip }, { setupKeyboardEvents: true }));
+			}
+			disposables.add(button.onDidClick(() => run(toggle)));
+			buttons.push(button);
 		}
 
-		this.renderEnablementSplitButton(item);
-
-		const uninstallAction = createUninstallPluginAction(item.plugin, () => removePluginWithMarketplaceOwnership(item.plugin, this.marketplaceInstallService));
-		if (uninstallAction) {
-			this.renderDisposables.add(uninstallAction);
-			const uninstallButton = this.renderDisposables.add(new Button(this.titleActionsEl, {
+		const requiredByOrganization = plugin.enablement.organizationRequiredEnabled === true;
+		if (plugin.removable || requiredByOrganization) {
+			const uninstallAction = disposables.add(new UninstallPluginAction(async () => {
+				await input.operations.uninstall(plugin.id);
+				return true;
+			}, !plugin.removable && requiredByOrganization));
+			const uninstallButton = disposables.add(new Button(this.titleActionsEl, {
 				...defaultButtonStyles,
 				secondary: true,
 				supportIcons: true,
@@ -512,119 +612,44 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 			}));
 			uninstallButton.label = uninstallAction.label;
 			uninstallButton.enabled = uninstallAction.enabled;
+			buttons.push(uninstallButton);
 			if (uninstallAction.requiredByOrganization) {
-				this.renderDisposables.add(this.hoverService.setupDelayedHover(uninstallButton.element, { content: uninstallAction.tooltip }, { setupKeyboardEvents: true }));
+				disposables.add(this.hoverService.setupDelayedHover(uninstallButton.element, { content: uninstallAction.tooltip }, { setupKeyboardEvents: true }));
 			}
-			this.renderDisposables.add(uninstallButton.onDidClick(async () => {
+			disposables.add(uninstallButton.onDidClick(async () => {
+				this.uninstalling = input;
 				try {
 					const removed = await uninstallAction.runAndGetResult();
-					if (removed && !this._store.isDisposed && this.current === item) {
+					if (removed && !this._store.isDisposed && this.current === input) {
 						this._onDidUninstall.fire();
 					}
 				} catch (error) {
-					if (!this._store.isDisposed && this.current === item) {
+					if (!this._store.isDisposed && this.current === input) {
 						this.notificationService.error(localize('pluginUninstallFailed', "Unable to uninstall plugin: {0}", getErrorMessage(error)));
+					}
+				} finally {
+					if (this.uninstalling === input) {
+						this.uninstalling = undefined;
 					}
 				}
 			}));
 		}
+
+		if (hadFocus) {
+			buttons.find(candidate => candidate.enabled)?.focus();
+		}
 	}
 
-	private renderEnablementSplitButton(item: Extract<IAgentPluginItem, { kind: AgentPluginItemKind.Installed }>): void {
-		// The disabled Uninstall action already explains that the organization requires this plugin.
-		if (isPluginRequiredByPolicy(item.plugin)) {
-			return;
-		}
-		const policyAction = createPolicyManagedEnablementAction(item.plugin, this.notificationService);
-		if (policyAction) {
-			const policyLabel = localize('pluginManagedByOrganization', "Managed by Organization");
-			const button = this.renderDisposables.add(new Button(this.titleActionsEl, { ...defaultButtonStyles, secondary: true, supportIcons: true, ariaLabel: policyLabel }));
-			button.label = policyLabel;
-			this.renderDisposables.add(button.onDidClick(() => policyAction.run()));
-			this.renderDisposables.add(policyAction);
-			return;
-		}
-
-		let enablementButton: Button | ButtonWithDropdown;
-		const setEnablement = async (state: ContributionEnablementState) => {
-			enablementButton.enabled = false;
-			try {
-				await setAgentPluginEnablement(item.plugin, this.agentPluginService.enablementModel, state);
-				status(localize('pluginInclusionChanged', "{0}. {1}.", item.name, getPluginInclusionLabel(item.plugin)));
-			} catch (error) {
-				this.notificationService.error(localize('pluginEnablementFailed', "Unable to change plugin enablement: {0}", getErrorMessage(error)));
-			} finally {
-				enablementButton.enabled = true;
-			}
-		};
-		if (item.plugin.copilotCliInstallation) {
-			const button = this.renderDisposables.add(new Button(this.titleActionsEl, { ...defaultButtonStyles, secondary: true }));
-			enablementButton = button;
-			this.updateEnablementAction = () => {
-				button.label = isContributionEnabled(item.plugin.enablement.get()) ? localize('disablePluginGlobally', "Disable Globally") : localize('enablePluginGlobally', "Enable Globally");
-			};
-			this.updateEnablementAction();
-			this.renderDisposables.add(button.onDidClick(() => setEnablement(
-				isContributionEnabled(item.plugin.enablement.get()) ? ContributionEnablementState.DisabledProfile : ContributionEnablementState.EnabledProfile)));
-			return;
-		}
-		const contextMenuProvider: IContextMenuProvider = {
-			showContextMenu: delegate => this.contextMenuService.showContextMenu({
-				...delegate,
-				anchorAlignment: AnchorAlignment.RIGHT,
-			}),
-		};
-		const alternateAction = this.renderDisposables.add(new Action('plugin.alternateScope', '', undefined, true, async () => {
-			const state = getPluginEnablementActionState(item.plugin.enablement.get());
-			await setEnablement(state.alternateState);
-		}));
-		const splitButton = this.renderDisposables.add(new ButtonWithDropdown(this.titleActionsEl, {
-			...defaultButtonStyles,
-			secondary: true,
-			supportIcons: true,
-			contextMenuProvider,
-			addPrimaryActionToDropdown: false,
-			actions: {
-				getActions: () => {
-					const state = getPluginEnablementActionState(item.plugin.enablement.get());
-					alternateAction.label = state.alternateLabel;
-					return [alternateAction];
-				},
-			},
-			ariaLabel: '',
-		}));
-		enablementButton = splitButton;
-		this.updateEnablementAction = () => {
-			const state = getPluginEnablementActionState(item.plugin.enablement.get());
-			splitButton.element.classList.toggle('embedded-detail-disable-button', state.isEnabled);
-			splitButton.element.classList.toggle('embedded-detail-enable-button', !state.isEnabled);
-			splitButton.label = state.primaryLabel;
-			splitButton.element.setAttribute('aria-label', state.primaryLabel);
-		};
-		this.updateEnablementAction();
-		this.renderDisposables.add(splitButton.onDidClick(() => setEnablement(getPluginEnablementActionState(item.plugin.enablement.get()).primaryState)));
-	}
-
-	private toInstalledPluginItem(plugin: IAgentPlugin): IAgentPluginItem {
-		return {
-			kind: AgentPluginItemKind.Installed,
-			name: plugin.label || basename(plugin.uri),
-			description: plugin.fromMarketplace?.description ?? '',
-			marketplace: plugin.fromMarketplace?.marketplace,
-			plugin,
-		};
-	}
-
-	private renderMarketplaceLink(label: string, uri: URI | undefined, disposables = this.renderDisposables): HTMLElement {
+	private renderMarketplaceLink(label: string, uri: URI | undefined): HTMLElement {
 		if (uri) {
 			const link = $('a.embedded-detail-fact-link') as HTMLAnchorElement;
 			link.href = uri.toString();
 			link.textContent = label;
-			disposables.add(this.hoverService.setupDelayedHover(link, {
+			this.renderDisposables.add(this.hoverService.setupDelayedHover(link, {
 				content: label,
 				style: HoverStyle.Pointer,
 			}, { groupId: this.factHoverGroupId }));
-			disposables.add(DOM.addDisposableListener(link, 'click', e => {
+			this.renderDisposables.add(DOM.addDisposableListener(link, 'click', e => {
 				e.preventDefault();
 				this.openerService.open(uri);
 			}));
@@ -636,57 +661,28 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		}
 	}
 
-	private renderFacts(item: IAgentPluginItem): void {
-		this.sourceFactsEl.style.display = '';
-		if (item.kind === AgentPluginItemKind.Marketplace) {
-			this.appendPluginVersionFact(item);
-			this.appendFact(this.factsEl, localize('pluginDetailMarketplace', "Marketplace"), this.renderMarketplaceLink(item.marketplace, getMarketplaceUri(item)));
-			return;
+	private renderMarketplaceFacts(item: IMarketplacePluginItem): void {
+		this.appendPluginVersionFact(item.version);
+		this.appendFact(this.factsEl, localize('pluginDetailMarketplace', "Marketplace"), this.renderMarketplaceLink(item.marketplace, getMarketplaceUri(item)));
+		const repository = getMarketplacePluginRepositoryUri(item);
+		if (repository) {
+			this.appendFact(this.factsEl, localize('pluginDetailRepository', "Repository"), this.renderMarketplaceLink(getGitHubRepositoryLabel(repository), getMarketplacePluginSourceUri(item) ?? repository));
 		}
-
-		this.appendPluginVersionFact(item);
-		if (item.marketplace) {
-			this.appendFact(this.factsEl, localize('pluginDetailMarketplace', "Marketplace"), this.renderMarketplaceLink(item.marketplace, item.plugin.fromMarketplace ? getMarketplaceUri(item.plugin.fromMarketplace) : undefined));
-		}
-		this.appendPluginRepositoryFact(item);
-		this.appendFact(this.factsEl, localize('pluginDetailLocation', "Location"), this.createLocationValue(item.plugin.uri));
 	}
 
-	private appendPluginVersionFact(item: IAgentPluginItem): void {
+	private appendPluginVersionFact(version: string | undefined): void {
 		const row = DOM.append(this.factsEl, $('.embedded-detail-fact-row'));
 		DOM.append(row, $('.embedded-detail-fact-label')).textContent = localize('pluginDetailVersion', "Version");
 		this.pluginVersionValueEl = DOM.append(row, $('.embedded-detail-fact-value'));
 		this.pluginVersionRowEl = row;
-		this.updatePluginVersionFact(item);
+		this.updatePluginVersionFact(version);
 	}
 
-	private updatePluginVersionFact(item: IAgentPluginItem): void {
-		const version = getPluginVersion(item);
+	private updatePluginVersionFact(version: string | undefined): void {
+		const trimmed = version?.trim();
 		if (this.pluginVersionRowEl && this.pluginVersionValueEl) {
-			this.pluginVersionRowEl.style.display = version ? '' : 'none';
-			this.pluginVersionValueEl.textContent = version ?? '';
-		}
-	}
-
-	private appendPluginRepositoryFact(item: Extract<IAgentPluginItem, { kind: AgentPluginItemKind.Installed }>): void {
-		this.pluginRepositoryRowEl = DOM.append(this.factsEl, $('.embedded-detail-fact-row'));
-		DOM.append(this.pluginRepositoryRowEl, $('.embedded-detail-fact-label')).textContent = localize('pluginDetailRepository', "Repository");
-		this.pluginRepositoryValueEl = DOM.append(this.pluginRepositoryRowEl, $('.embedded-detail-fact-value.has-actions'));
-		const installations = this.marketplaceInstallService.installations.get();
-		this.updatePluginRepositoryFact(getPluginRepository(item, installations), getPluginSourceUri(item, installations));
-	}
-
-	private updatePluginRepositoryFact(repository: URI | undefined, source: URI | undefined): void {
-		this.pluginRepositoryDisposables.clear();
-		if (!this.pluginRepositoryRowEl || !this.pluginRepositoryValueEl) {
-			return;
-		}
-		DOM.clearNode(this.pluginRepositoryValueEl);
-		this.pluginRepositoryRowEl.style.display = repository ? '' : 'none';
-		if (repository) {
-			const disposables = new DisposableStore();
-			this.pluginRepositoryDisposables.value = disposables;
-			this.pluginRepositoryValueEl.appendChild(this.renderMarketplaceLink(getGitHubRepositoryLabel(repository), source ?? repository, disposables));
+			this.pluginVersionRowEl.style.display = trimmed ? '' : 'none';
+			this.pluginVersionValueEl.textContent = trimmed ?? '';
 		}
 	}
 
@@ -703,11 +699,16 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		}
 	}
 
+	/** Shows where a plugin's content is. Its path can be copied when it is a path on some machine, and revealed when that is this one. */
 	private createLocationValue(uri: URI): HTMLElement {
 		const container = $('.embedded-detail-location-value');
 		const label = DOM.append(container, $('span.embedded-detail-location-label'));
 		label.textContent = this.labelService.getUriLabel(uri, { relative: true });
-		label.title = uri.fsPath || uri.toString();
+		const hasPath = uri.scheme === Schemas.file || uri.scheme === Schemas.vscodeRemote;
+		label.title = hasPath ? uri.fsPath : uri.toString();
+		if (!hasPath) {
+			return container;
+		}
 		const copyPluginPathLabel = localize('copyPluginPath', "Copy Plugin Path");
 		let copyPluginPathTooltip = copyPluginPathLabel;
 		const inlineButtonStyles = getButtonStyles({
@@ -721,7 +722,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		copyButton.label = `$(${Codicon.copy.id})`;
 		this.renderDisposables.add(this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), copyButton.element, () => copyPluginPathTooltip));
 		this.renderDisposables.add(copyButton.onDidClick(async () => {
-			await this.clipboardService.writeText(uri.fsPath || uri.toString());
+			await this.clipboardService.writeText(uri.fsPath);
 			copyButton.label = `$(${Codicon.check.id})`;
 			copyPluginPathTooltip = localize('copiedPluginPath', "Copied");
 			copyButton.setTitle(copyPluginPathTooltip);
@@ -732,6 +733,9 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 				copyButton.setTitle(copyPluginPathTooltip);
 			}, 1200);
 		}));
+		if (uri.scheme !== Schemas.file) {
+			return container;
+		}
 		const openPluginFolderLabel = localize('openPluginFolder', "Open Plugin Folder");
 		const openButton = this.renderDisposables.add(new Button(container, { ...inlineButtonStyles, secondary: true, supportIcons: true, title: openPluginFolderLabel, ariaLabel: openPluginFolderLabel }));
 		openButton.element.classList.add('embedded-detail-copy-button');
@@ -747,12 +751,14 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		return container;
 	}
 
-	private async renderReadme(item: IAgentPluginItem, renderGeneration: number): Promise<void> {
+	private async renderReadme(item: PluginDetailInput, renderGeneration: number): Promise<void> {
 		DOM.clearNode(this.readmeContentEl);
 		this.readmeEl.style.display = '';
 		let readme: IPluginReadme | undefined;
 		try {
-			readme = await loadPluginReadme(item, this.fileService, this.requestService);
+			// An installed plugin's README is read from where its harness currently reports its content.
+			const readmeInput = isHarnessPluginDetailInput(item) && this.installedPlugin ? { ...item, plugin: this.installedPlugin } : item;
+			readme = await loadPluginReadme(readmeInput, this.fileService, this.requestService);
 		} catch {
 			if (!this._store.isDisposed && this.current === item && this.readmeRenderGuard.isCurrent(renderGeneration)) {
 				const message = DOM.append(this.readmeContentEl, $('.plugin-detail-readme-message'));
@@ -780,7 +786,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		markdown.baseUri = readme.baseUri;
 		const rendered = this.renderDisposables.add(this.markdownRendererService.render(markdown, {
 			actionHandler: (link, markdownString) => {
-				const skillUri = resolveInstalledPluginSkillLink(item, link);
+				const skillUri = resolveInstalledPluginSkillLink(this.installedPlugin, link);
 				if (skillUri) {
 					this._onDidRequestOpenSkill.fire(skillUri);
 					return;
@@ -803,23 +809,58 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		super.dispose();
 	}
 
-	private renderContributions(item: IAgentPluginItem): void {
-		if (item.kind === AgentPluginItemKind.Marketplace) {
-			this.contributionsEl.style.display = '';
-			const loading = DOM.append(this.contributionsListEl, $('.plugin-detail-contribution-empty'));
-			loading.textContent = localize('pluginMarketplaceContributionsLoading', "Loading contribution details...");
-			const loadDisposables = new DisposableStore();
-			this.contributionLoadDisposables.value = loadDisposables;
-			const cts = new CancellationTokenSource();
-			loadDisposables.add({ dispose: () => cts.dispose(true) });
-			void this.loadMarketplaceContributions(item, cts.token);
-			return;
-		}
-
-		this.renderContributionEntries(getInstalledPluginContributionEntries(item), true);
+	private renderInstalledPluginContributions(plugin: ICustomizationPlugin): void {
+		const disposables = new DisposableStore();
+		this.contributionDisposables.value = disposables;
+		// What the page read is shown also while the harness hasn't reported the plugin's other contents.
+		const contents = this.installedPluginContentDetails ? { ...(plugin.contents ?? emptyPluginContents), ...this.installedPluginContentDetails } : plugin.contents;
+		// Only an active plugin's customizations are listed in their sections, so only those can be opened.
+		this.renderContributionEntries(getPluginContributionEntries(contents), plugin.enablement.effective, disposables);
 	}
 
-	private async loadMarketplaceContributions(item: Extract<IAgentPluginItem, { kind: AgentPluginItemKind.Marketplace }>, token: CancellationToken): Promise<void> {
+	/** Lets the harness read what the plugin's contents leave out, such as hook events, while the plugin is shown. */
+	private loadInstalledPluginContentDetails(input: IHarnessPluginDetailInput, plugin: ICustomizationPlugin): void {
+		this.installedPluginContentDetails = undefined;
+		if (!input.operations.resolveContentDetails) {
+			this.contributionLoadDisposables.clear();
+			return;
+		}
+		const loadDisposables = new DisposableStore();
+		this.contributionLoadDisposables.value = loadDisposables;
+		const cts = new CancellationTokenSource();
+		loadDisposables.add({ dispose: () => cts.dispose(true) });
+		void this.resolveInstalledPluginContentDetails(input, plugin.id, cts.token);
+	}
+
+	private async resolveInstalledPluginContentDetails(input: IHarnessPluginDetailInput, pluginId: string, token: CancellationToken): Promise<void> {
+		let details: Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined;
+		try {
+			details = await input.operations.resolveContentDetails?.(pluginId, token);
+		} catch (error) {
+			this.logService.trace(`[EmbeddedAgentPluginDetail] Could not read the content details of the plugin '${pluginId}': ${getErrorMessage(error)}`);
+			return;
+		}
+		if (!details || token.isCancellationRequested || this._store.isDisposed || this.current !== input) {
+			return;
+		}
+		this.installedPluginContentDetails = details;
+		DOM.clearNode(this.contributionsListEl);
+		this.renderInstalledPluginContributions(this.installedPlugin ?? input.plugin);
+		this._onDidChangeContent.fire();
+	}
+
+	private renderMarketplaceContributions(item: IMarketplacePluginItem): void {
+		this.contributionsEl.style.display = '';
+		const loading = DOM.append(this.contributionsListEl, $('.plugin-detail-contribution-empty'));
+		loading.textContent = localize('pluginMarketplaceContributionsLoading', "Loading contribution details...");
+		const loadDisposables = new DisposableStore();
+		this.contributionLoadDisposables.value = loadDisposables;
+		const cts = new CancellationTokenSource();
+		loadDisposables.add({ dispose: () => cts.dispose(true) });
+		void this.loadMarketplaceContributions(item, cts.token);
+	}
+
+	private async loadMarketplaceContributions(item: IMarketplacePluginItem, token: CancellationToken): Promise<void> {
 		let entries: IPluginContributionEntry[];
 		try {
 			entries = await loadMarketplacePluginContributionEntries(
@@ -844,11 +885,11 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 			return;
 		}
 		DOM.clearNode(this.contributionsListEl);
-		this.renderContributionEntries(entries, false);
+		this.renderContributionEntries(entries, false, this.renderDisposables);
 		this._onDidChangeContent.fire();
 	}
 
-	private renderContributionEntries(entries: readonly IPluginContributionEntry[], interactive: boolean): void {
+	private renderContributionEntries(entries: readonly IPluginContributionEntry[], interactive: boolean, disposables: DisposableStore): void {
 		this.contributionsEl.style.display = entries.length > 0 ? '' : 'none';
 		for (const entry of entries) {
 			const section = DOM.append(this.contributionsListEl, $('.plugin-detail-contribution-section'));
@@ -861,24 +902,25 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 			const list = DOM.append(group, $('.plugin-detail-contribution-list'));
 			for (const contribution of entry.items) {
 				const row = DOM.append(list, $('.plugin-detail-contribution-row'));
-				if (interactive && entry.kind === 'skills' && contribution.uri) {
+				const uri = contribution.uri;
+				if (interactive && entry.kind === 'skills' && uri) {
 					const button = DOM.append(row, $('button.plugin-detail-contribution-name.plugin-detail-contribution-link')) as HTMLButtonElement;
 					button.type = 'button';
 					button.textContent = contribution.name;
 					button.setAttribute('aria-label', localize('openSkillContribution', "Open skill {0}", contribution.name));
-					this.renderDisposables.add(DOM.addDisposableListener(button, 'click', () => this._onDidRequestOpenSkill.fire(contribution.uri!)));
-				} else if (interactive && entry.kind === 'agents' && contribution.uri) {
+					disposables.add(DOM.addDisposableListener(button, 'click', () => this._onDidRequestOpenSkill.fire(uri)));
+				} else if (interactive && entry.kind === 'agents' && uri) {
 					const button = DOM.append(row, $('button.plugin-detail-contribution-name.plugin-detail-contribution-link')) as HTMLButtonElement;
 					button.type = 'button';
 					button.textContent = contribution.name;
 					button.setAttribute('aria-label', localize('openAgentContribution', "Open agent {0}", contribution.name));
-					this.renderDisposables.add(DOM.addDisposableListener(button, 'click', () => this._onDidRequestOpenAgent.fire(contribution.uri!)));
+					disposables.add(DOM.addDisposableListener(button, 'click', () => this._onDidRequestOpenAgent.fire(uri)));
 				} else if (interactive && entry.kind === 'mcp') {
 					const button = DOM.append(row, $('button.plugin-detail-contribution-name.plugin-detail-contribution-link')) as HTMLButtonElement;
 					button.type = 'button';
 					button.textContent = contribution.name;
 					button.setAttribute('aria-label', localize('openMcpSectionForContribution', "Open MCP Servers"));
-					this.renderDisposables.add(DOM.addDisposableListener(button, 'click', () => this._onDidRequestOpenSection.fire(AICustomizationManagementSection.McpServers)));
+					disposables.add(DOM.addDisposableListener(button, 'click', () => this._onDidRequestOpenSection.fire(AICustomizationManagementSection.McpServers)));
 				} else {
 					const name = DOM.append(row, $('.plugin-detail-contribution-name'));
 					name.textContent = contribution.name;
@@ -898,7 +940,7 @@ interface IPluginContributionEntry {
 	readonly items: readonly { name: string; description?: string; uri?: URI }[];
 }
 
-function toMarketplacePlugin(item: Extract<IAgentPluginItem, { kind: AgentPluginItemKind.Marketplace }>): IMarketplacePlugin {
+function toMarketplacePlugin(item: IMarketplacePluginItem): IMarketplacePlugin {
 	return {
 		name: item.name,
 		description: item.description,
@@ -912,24 +954,40 @@ function toMarketplacePlugin(item: Extract<IAgentPluginItem, { kind: AgentPlugin
 	};
 }
 
-function getInstalledPluginContributionEntries(item: Extract<IAgentPluginItem, { kind: AgentPluginItemKind.Installed }>): IPluginContributionEntry[] {
-	const plugin = item.plugin;
-	const entries: IPluginContributionEntry[] = [];
-	appendContributionEntry(entries, 'agents', localize('pluginDetailAgents', "Agents"), plugin.agents.get());
-	appendContributionEntry(entries, 'skills', localize('pluginDetailSkills', "Skills"), plugin.skills.get());
-	appendContributionEntry(entries, 'commands', localize('pluginDetailCommands', "Commands"), plugin.commands.get());
-	appendContributionEntry(entries, 'instructions', localize('pluginDetailInstructions', "Instructions"), plugin.instructions.get());
-	appendContributionEntry(entries, 'mcp', localize('pluginDetailMcpServers', "MCP Servers"), plugin.mcpServerDefinitions.get().map(server => ({ name: server.name })));
-	appendContributionEntry(entries, 'hooks', localize('pluginDetailHooks', "Hooks"), plugin.hooks.get().map(hook => ({ name: hook.originalId, description: localize('pluginDetailHookCommands', "{0} commands", hook.hooks.length) })));
-	appendContributionEntry(entries, 'automations', localize('pluginDetailAutomations', "Automations"), plugin.automations.get().map(automation => ({
-		name: automation.blueprint.name,
-		description: automation.blueprint.description,
-	})));
-	return entries;
+/**
+ * The Contains section of a plugin, from what it contains.
+ */
+function getPluginContributionEntries(contents: ICustomizationPluginContents | undefined): IPluginContributionEntry[] {
+	return getHarnessPluginContentGroups(contents).map((group): IPluginContributionEntry => {
+		switch (group.kind) {
+			case 'agents':
+				return { kind: group.kind, label: localize('pluginDetailAgents', "Agents"), items: group.items };
+			case 'skills':
+				return { kind: group.kind, label: localize('pluginDetailSkills', "Skills"), items: group.items };
+			case 'commands':
+				return { kind: group.kind, label: localize('pluginDetailCommands', "Commands"), items: group.items };
+			case 'instructions':
+				return { kind: group.kind, label: localize('pluginDetailInstructions', "Instructions"), items: group.items };
+			case 'mcp':
+				return { kind: group.kind, label: localize('pluginDetailMcpServers', "MCP Servers"), items: group.items };
+			case 'hooks':
+				return {
+					kind: group.kind,
+					label: localize('pluginDetailHooks', "Hooks"),
+					items: group.items.map(hook => ({
+						name: hook.name,
+						...(hook.commandCount !== undefined ? { description: localize('pluginDetailHookCommands', "{0} commands", hook.commandCount) } : {}),
+						uri: hook.uri,
+					})),
+				};
+			case 'automations':
+				return { kind: group.kind, label: localize('pluginDetailAutomations', "Automations"), items: group.items };
+		}
+	});
 }
 
 export async function loadMarketplacePluginContributionEntries(
-	item: Extract<IAgentPluginItem, { kind: AgentPluginItemKind.Marketplace }>,
+	item: IMarketplacePluginItem,
 	repositoryService: Pick<IAgentPluginRepositoryService, 'ensurePluginSource' | 'getPluginInstallUri'>,
 	fileService: IFileService,
 	pathService: { userHome(): Promise<URI> | URI },
@@ -941,109 +999,15 @@ export async function loadMarketplacePluginContributionEntries(
 	if (token.isCancellationRequested) {
 		return [];
 	}
-
 	const pluginUri = repositoryService.getPluginInstallUri(marketplacePlugin);
-	const userHome = await pathService.userHome();
-	const [parsed, format] = await Promise.all([
-		parsePlugin(pluginUri, fileService, undefined, userHome, pluginUri),
-		detectPluginFormat(pluginUri, fileService),
-	]);
-	const manifest = await readPluginManifest(pluginUri, format, fileService);
-	const commandDirs = resolvePluginComponentDirs(pluginUri, format, 'commands', 'commands', getPluginManifestComponent(format, 'commands', manifest), pluginUri);
-	const automationDirs = resolvePluginComponentDirs(pluginUri, format, 'automations', 'automations', getPluginManifestComponent(format, 'automations', manifest), pluginUri);
-	const [commands, automationResources] = await Promise.all([
-		readMarkdownComponents(commandDirs, fileService, { containmentRoot: pluginUri }),
-		readMarkdownComponents(automationDirs, fileService, { containmentRoot: pluginUri }),
-	]);
-	const automations: { name: string; description?: string }[] = [];
-	for (const resource of automationResources) {
-		if (!resource.uri.path.toLowerCase().endsWith(AUTOMATION_BLUEPRINT_FILE_SUFFIX)) {
-			continue;
-		}
-		try {
-			const content = await fileService.readFile(resource.uri);
-			const blueprint = parseAutomationBlueprint(content.value.toString());
-			automations.push({ name: blueprint.name, description: blueprint.description });
-		} catch (error) {
-			logService.warn(`[EmbeddedAgentPluginDetail] Failed to inspect automation '${resource.uri.toString()}': ${getErrorMessage(error)}`);
-		}
-	}
-
-	const entries: IPluginContributionEntry[] = [];
-	appendContributionEntry(entries, 'agents', localize('pluginDetailAgents', "Agents"), parsed.agents);
-	appendContributionEntry(entries, 'skills', localize('pluginDetailSkills', "Skills"), parsed.skills);
-	appendContributionEntry(entries, 'commands', localize('pluginDetailCommands', "Commands"), commands);
-	appendContributionEntry(entries, 'instructions', localize('pluginDetailInstructions', "Instructions"), parsed.instructions);
-	appendContributionEntry(entries, 'mcp', localize('pluginDetailMcpServers', "MCP Servers"), parsed.mcpServers.map(server => ({ name: server.name })));
-	appendContributionEntry(entries, 'hooks', localize('pluginDetailHooks', "Hooks"), parsed.hooks.map(hook => ({ name: hook.originalId, description: localize('pluginDetailHookCommands', "{0} commands", hook.commands.length) })));
-	appendContributionEntry(entries, 'automations', localize('pluginDetailAutomations', "Automations"), automations);
-	return entries;
-}
-
-function appendContributionEntry(entries: IPluginContributionEntry[], kind: string, label: string | undefined, items: readonly { name: string; description?: string; uri?: URI }[]): void {
-	if (label && items.length > 0) {
-		entries.push({ kind, label, items });
-	}
-}
-
-export function getPluginVersion(item: IAgentPluginItem): string | undefined {
-	const version = item.kind === AgentPluginItemKind.Marketplace
-		? item.version
-		: item.plugin.version?.get() ?? item.plugin.fromMarketplace?.version;
-	return version?.trim() || undefined;
-}
-
-export function getPluginRepository(item: IAgentPluginItem, installations: Pick<ICustomizationMarketplaceInstallationSnapshot, 'findByTarget'>): URI | undefined {
-	const marketplacePlugin = item.kind === AgentPluginItemKind.Marketplace ? item : item.plugin.fromMarketplace;
-	const marketplaceRepository = marketplacePlugin ? getMarketplacePluginRepositoryUri(marketplacePlugin) : undefined;
-	if (marketplaceRepository || item.kind === AgentPluginItemKind.Marketplace) {
-		return marketplaceRepository;
-	}
-	const installedResource = installations.findByTarget({ kind: 'plugin', uri: item.plugin.uri })?.resource;
-	return getGitHubRepositoryUri(installedResource?.repository);
-}
-
-export function getPluginSourceUri(item: IAgentPluginItem, installations: Pick<ICustomizationMarketplaceInstallationSnapshot, 'findByTarget'>): URI | undefined {
-	const marketplacePlugin = item.kind === AgentPluginItemKind.Marketplace ? item : item.plugin.fromMarketplace;
-	const marketplaceSource = marketplacePlugin ? getMarketplacePluginSourceUri(marketplacePlugin) : undefined;
-	if (marketplaceSource || item.kind === AgentPluginItemKind.Marketplace) {
-		return marketplaceSource;
-	}
-	const installedResource = installations.findByTarget({ kind: 'plugin', uri: item.plugin.uri })?.resource;
-	const installation = installedResource?.installation;
-	if (installedResource && installation?.kind === 'plugin') {
-		return getGitHubRepositorySourceUri(installedResource.repository, installation.ref, installation.path);
-	}
-	return getGitHubRepositoryUri(installedResource?.repository);
+	return getPluginContributionEntries(await readPluginContents(pluginUri, fileService, await pathService.userHome(), logService));
 }
 
 function getGitHubRepositoryLabel(repository: URI): string {
 	return repository.path.slice(1);
 }
 
-function getPluginEnablementActionState(current: ContributionEnablementState): {
-	readonly isEnabled: boolean;
-	readonly primaryLabel: string;
-	readonly primaryState: ContributionEnablementState;
-	readonly alternateLabel: string;
-	readonly alternateState: ContributionEnablementState;
-} {
-	const isEnabled = isContributionEnabled(current);
-	const isWorkspaceScope = current === ContributionEnablementState.EnabledWorkspace || current === ContributionEnablementState.DisabledWorkspace;
-	const profileLabel = isEnabled ? localize('disablePlugin', "Disable") : localize('enablePlugin', "Enable");
-	const workspaceLabel = isEnabled ? localize('disablePluginWorkspace', "Disable (Workspace)") : localize('enablePluginWorkspace', "Enable (Workspace)");
-	const profileState = isEnabled ? ContributionEnablementState.DisabledProfile : ContributionEnablementState.EnabledProfile;
-	const workspaceState = isEnabled ? ContributionEnablementState.DisabledWorkspace : ContributionEnablementState.EnabledWorkspace;
-	return {
-		isEnabled,
-		primaryLabel: isWorkspaceScope ? workspaceLabel : profileLabel,
-		primaryState: isWorkspaceScope ? workspaceState : profileState,
-		alternateLabel: isWorkspaceScope ? profileLabel : workspaceLabel,
-		alternateState: isWorkspaceScope ? profileState : workspaceState,
-	};
-}
-
-function getMarketplaceUri(item: Pick<IMarketplacePlugin | Extract<IAgentPluginItem, { kind: AgentPluginItemKind.Marketplace }>, 'marketplaceReference'>): URI | undefined {
+function getMarketplaceUri(item: Pick<IMarketplacePlugin | IMarketplacePluginItem, 'marketplaceReference'>): URI | undefined {
 	if (item.marketplaceReference.githubRepo) {
 		return URI.parse(`https://github.com/${item.marketplaceReference.githubRepo}`);
 	}

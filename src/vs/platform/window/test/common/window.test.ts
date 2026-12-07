@@ -4,13 +4,31 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { isLinux, isWeb } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { extractChatSessionToOpen, getMacOSWindowControlsPosition, isValidCopilotCliSessionId, parseExternalAgentsWindowNewSessionLinkUri } from '../../common/window.js';
+import { extractChatSessionToOpen, getMacOSWindowControlsPosition, getWindowControlsStyle, isValidCopilotCliSessionId, parseExternalAgentsWindowNewSessionLinkUri, WindowControlsStyle } from '../../common/window.js';
+import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 
 suite('window', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	(isLinux && !isWeb ? test : test.skip)('defaults to native window controls on Linux and honors the configured style', () => {
+		assert.deepStrictEqual([
+			{},
+			{ controlsStyle: 'native' },
+			{ controlsStyle: 'custom' },
+			{ controlsStyle: 'hidden' },
+			{ titleBarStyle: 'native', controlsStyle: 'hidden' },
+		].map(window => getWindowControlsStyle(new TestConfigurationService({ window }))), [
+			WindowControlsStyle.NATIVE,
+			WindowControlsStyle.NATIVE,
+			WindowControlsStyle.CUSTOM,
+			WindowControlsStyle.HIDDEN,
+			WindowControlsStyle.NATIVE,
+		]);
+	});
 
 	test('preserves legacy macOS traffic-light positioning without a fixed inset', () => {
 		assert.deepStrictEqual({

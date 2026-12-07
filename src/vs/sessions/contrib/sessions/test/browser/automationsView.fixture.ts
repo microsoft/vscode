@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ISessionAgentMergeService, SessionAgentMergeService } from '../../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DataTransfers } from '../../../../../base/browser/dnd.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -26,7 +27,7 @@ import { IListService, ListService } from '../../../../../platform/list/browser/
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { getEntryAddress, IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
@@ -37,6 +38,7 @@ import { IAutomationDialogService } from '../../../../../workbench/contrib/chat/
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { IAutomationRunner } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { AutomationCatalogueState, IAutomationProviderDescriptor, IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
+import { setShowDisabledAutomations } from '../../../../../workbench/contrib/chat/common/automations/automationViewState.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
@@ -57,10 +59,12 @@ import { ISessionsManagementService } from '../../../../../workbench/contrib/ses
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { AutomationsCustomViewContribution } from '../../browser/views/automationsView.js';
+import { registerAutomationHistoryFixtureMenus } from '../../../automations/test/browser/automationsTableTestUtils.js';
 import '../../../../browser/media/style.css';
 
 const WORKSPACE = URI.parse('file:///workspaces/vscode');
 const ITestAgentSessionsService = createDecorator<object>('agentSessions');
+registerAutomationHistoryFixtureMenus();
 
 class FixtureActionViewItemService extends Disposable implements IActionViewItemService {
 
@@ -221,6 +225,8 @@ interface IAutomationsFixtureOptions {
 	readonly width: number;
 	readonly height: number;
 	readonly populated: boolean;
+	readonly data?: IAutomationsFixtureData;
+	readonly showDisabled?: boolean;
 	readonly catalogueState?: AutomationCatalogueState;
 	readonly unavailableProviders?: readonly IAutomationProviderDescriptor[];
 	readonly pluginTemplate?: boolean;
@@ -259,6 +265,22 @@ const UNAVAILABLE_PROVIDERS: readonly IAutomationProviderDescriptor[] = [
 ];
 
 export default defineThemedFixtureGroup({ path: 'sessions/automations/' }, {
+	...Object.fromEntries((['Empty', 'Enabled', 'Mixed', 'Disabled'] as const).flatMap(personal =>
+		(['Empty', 'Enabled', 'Mixed', 'Disabled'] as const).flatMap(shared =>
+			[false, true].map(showDisabled => [
+				`MatrixPersonal${personal}Shared${shared}ShowDisabled${showDisabled ? 'On' : 'Off'}`,
+				defineComponentFixture({
+					render: ctx => renderAutomations(ctx, {
+						width: 1000, height: 900, populated: false, showDisabled,
+						data: {
+							automations: [...createStateAutomations('user', personal), ...createStateAutomations('repository', shared)],
+							runs: [],
+						},
+					}),
+				}),
+			]),
+		),
+	)),
 	Populated: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast'],
@@ -427,7 +449,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/automations/' }, {
 });
 
 async function renderAutomations(ctx: ComponentFixtureContext, options: IAutomationsFixtureOptions): Promise<void> {
-	const data = options.repositoryOnly ? createRepositoryOnlyData() : options.cloud ? createCloudData() : options.populated ? createPopulatedData() : { automations: [], runs: [] };
+	const data = options.data ?? (options.repositoryOnly ? createRepositoryOnlyData() : options.cloud ? createCloudData() : options.populated ? createPopulatedData() : { automations: [], runs: [] });
 	const configurationService = new TestConfigurationService({
 		chat: { automations: { enabled: true } },
 		[RemoteAgentHostsEnabledSettingId]: true,
@@ -483,6 +505,11 @@ async function renderAutomations(ctx: ComponentFixtureContext, options: IAutomat
 			reg.defineInstance(IAgentHostConnectionsService, new class extends mock<IAgentHostConnectionsService>() { }());
 			reg.define(IMenuService, MenuService);
 			reg.defineInstance(IConfigurationService, configurationService);
+			if (options.showDisabled !== undefined) {
+				const storageService = ctx.disposableStore.add(new InMemoryStorageService());
+				setShowDisabledAutomations(storageService, options.showDisabled);
+				reg.defineInstance(IStorageService, storageService);
+			}
 			reg.defineInstance(IContextKeyService, contextKeyService);
 			reg.defineInstance(IFileService, new class extends mock<IFileService>() { }());
 			reg.defineInstance(IUriIdentityService, new class extends mock<IUriIdentityService>() {
@@ -512,6 +539,7 @@ async function renderAutomations(ctx: ComponentFixtureContext, options: IAutomat
 				override isSessionPinned(): boolean { return false; }
 				override getStatusIcon() { return Codicon.circleSmallFilled; }
 			}());
+			reg.define(ISessionAgentMergeService, SessionAgentMergeService);
 			reg.defineInstance(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 				override readonly onDidChangeProviders = Event.None;
 				override getProviders() { return []; }
@@ -627,10 +655,26 @@ function createRepositoryOnlyData(): IAutomationsFixtureData {
 		automations: createPopulatedData().automations.slice(0, 2).map(automation => ({
 			...automation,
 			ownership: 'repository',
+			isCreatedByCurrentUser: true,
 			targetDisplay: { label: 'example/private-project', icon: Codicon.cloud },
 		})),
 		runs: [],
 	};
+}
+
+function createStateAutomations(ownership: 'user' | 'repository', state: 'Empty' | 'Enabled' | 'Mixed' | 'Disabled'): IAutomationDescriptor[] {
+	const enabledStates = state === 'Empty' ? [] : state === 'Mixed' ? [true, false] : [state === 'Enabled'];
+	const label = ownership === 'user' ? 'Personal' : 'Shared';
+	return enabledStates.map(enabled => createAutomation({
+		id: `${ownership}-${enabled ? 'enabled' : 'disabled'}`,
+		name: `${label} ${enabled ? 'enabled' : 'disabled'}`,
+		prompt: 'Review recent changes and suggest focused improvements.',
+		schedule: { interval: 'hourly', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 },
+		ownership,
+		enabled,
+		isCreatedByCurrentUser: true,
+		targetDisplay: { label: ownership === 'user' ? 'vscode' : 'example/project', icon: Codicon.folder },
+	}));
 }
 
 function createPopulatedData(): IAutomationsFixtureData {

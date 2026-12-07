@@ -6,6 +6,7 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { compareFileNames } from '../../../../../base/common/comparers.js';
 import { escapeMarkdownSyntaxTokens } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, IObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -28,6 +29,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { Menus } from '../menus.js';
 import { getAgentHostConnectionStatusLabel, isAgentHostEnvironmentAvailable, isAgentHostProvider, isRemoteSessionCreationEnvironment } from '../../common/agentHostSessionsProvider.js';
 import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js';
@@ -36,12 +38,13 @@ import { ISessionsProvider } from '../../common/sessionsProvider.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IAction } from '../../../../../base/common/actions.js';
-import { OPEN_REMOTES_EDITOR_COMMAND_ID } from '../../common/sessionCommands.js';
+import { getManageRemoteEnvironmentsDescription, OPEN_REMOTES_EDITOR_COMMAND_ID } from '../../common/sessionCommands.js';
 import { registerPickerKeybindingPresentation } from './newChatPickerKeybinding.js';
 import { createSessionPickerToolbar } from './sessionPickerToolbar.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../common/chatConstants.js';
+import { LocalDevContainerEnvironmentHost } from '../../common/devContainerAgentHostService.js';
 
 export interface ISessionCreationEnvironment {
 	readonly id: string;
@@ -65,13 +68,20 @@ export function getSessionCreationEnvironments(providers: readonly ISessionsProv
 	if (cloud.length) {
 		environments.push({ id: 'cloud', kind: 'cloud', label: localize('environmentPicker.cloud', "Cloud"), icon: Codicon.cloud, providerIds: cloud.map(provider => provider.id) });
 	}
+	const remotes: ISessionCreationEnvironment[] = [];
 	for (const provider of visible) {
 		const environment = getRemoteSessionCreationEnvironment(provider);
 		if (environment) {
-			environments.push(environment);
+			remotes.push(environment);
 		}
 	}
+	environments.push(...remotes.sort((a, b) => compareFileNames(a.label, b.label)));
 	return environments;
+}
+
+/** Labels the environment that runs the selected folder in the Dev Container that the folder configures, unlike standalone Dev Containers. */
+export function getFolderDevContainerEnvironmentLabel(): string {
+	return localize('environmentPicker.container', "Dev Container for Folder");
 }
 
 /** Describes a remote independently of picker visibility so an existing draft can retain its destination. */
@@ -82,7 +92,7 @@ export function getRemoteSessionCreationEnvironment(provider: ISessionsProvider,
 	return {
 		id: containerRequested ? `container:${provider.id}` : provider.id,
 		kind: containerRequested ? 'container' : 'remote',
-		label: containerRequested ? localize('environmentPicker.container', "Dev Container") : provider.label,
+		label: containerRequested ? getFolderDevContainerEnvironmentLabel() : provider.label,
 		icon: containerRequested ? Codicon.remote : provider.icon, providerIds: [provider.id],
 		description: getAgentHostConnectionStatusLabel(provider.connectionStatus.get()),
 	};
@@ -154,6 +164,8 @@ export class SessionEnvironmentPicker extends Disposable {
 		private readonly selected: IObservable<ISessionCreationEnvironment | undefined>,
 		private readonly select: (environment: ISessionCreationEnvironment) => Promise<void>,
 		private readonly getActions: (environment: ISessionCreationEnvironment) => IAction[] = () => [],
+		/** A line shown below an environment, such as what switching to it changes for the draft. */
+		private readonly getDetail: (environment: ISessionCreationEnvironment) => string | undefined = () => undefined,
 		@IActionWidgetService private readonly actionWidgetService: IActionWidgetService,
 		@IMenuService private readonly menuService: IMenuService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
@@ -168,6 +180,7 @@ export class SessionEnvironmentPicker extends Disposable {
 		@IRemoteAgentHostService private readonly remoteAgentHostService: IRemoteAgentHostService,
 		@IMissionControlEnvironmentService private readonly environmentService: IMissionControlEnvironmentService,
 		@IExtensionRemoteAgentHostsService private readonly extensionRemoteAgentHostsService: IExtensionRemoteAgentHostsService,
+		@IWorkbenchEnvironmentService private readonly workbenchEnvironmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 	}
@@ -242,11 +255,14 @@ export class SessionEnvironmentPicker extends Disposable {
 		}
 		const remotesEnabled = this.configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId);
 		const environmentPickerEnabled = this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING);
-		const showManage = remotesEnabled && environmentPickerEnabled && this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
+		// Only the Agents window has the Remote Environments editor that Manage Remote Environments opens
+		const canManage = remotesEnabled && environmentPickerEnabled && this.workbenchEnvironmentService.isSessionsWindow;
+		const showManage = canManage && this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
 		const items: IActionListItem<IEnvironmentPickerItem>[] = this.environments.get().map(environment => ({
 			kind: ActionListItemKind.Action,
 			label: environment.label,
 			description: environment.description,
+			detail: this.getDetail(environment),
 			hover: { content: this.getEnvironmentHover(environment, escapeMarkdownSyntaxTokens) },
 			ariaDescription: this.getEnvironmentHover(environment, text => text),
 			submenuActions: showManage && this.isManagedInRemotes(environment) ? undefined : this.getActions(environment),
@@ -272,10 +288,10 @@ export class SessionEnvironmentPicker extends Disposable {
 				}
 			}
 		}
-		if (remotesEnabled && environmentPickerEnabled) {
+		if (canManage) {
 			logSettingExperimentTrigger(this.telemetryService, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
 			if (showManage) {
-				const manageHover = localize('environmentPicker.manageHover', "Add, connect, and manage remote environments");
+				const manageHover = getManageRemoteEnvironmentsDescription();
 				items.push(
 					{ kind: ActionListItemKind.Separator, label: '' },
 					{
@@ -302,7 +318,7 @@ export class SessionEnvironmentPicker extends Disposable {
 				}
 			},
 		}, trigger, undefined, [], {
-			getAriaLabel: item => [item.description, item.ariaDescription].reduce<string>((label, part) => typeof part === 'string' && part
+			getAriaLabel: item => [item.description, item.detail, item.ariaDescription].reduce<string>((label, part) => typeof part === 'string' && part
 				? localize('environmentPicker.item', "{0}, {1}", label, part) : label, item.label ?? ''),
 			getWidgetAriaLabel: () => localize('environmentPicker.title', "Environment"),
 		}, ENVIRONMENT_PICKER_LIST_OPTIONS);
@@ -320,6 +336,9 @@ export class SessionEnvironmentPicker extends Disposable {
 			case 'remote': {
 				const label = escape(environment.label);
 				const connection = this.getConnection(environment);
+				if (connection === 'devContainer') {
+					return localize('environmentPicker.devContainerHover', "Run this session in a dev container on {0}", escape(this.getDevContainerHostLabel(environment) ?? ''));
+				}
 				if (connection === 'githubEnvironment') {
 					return localize('environmentPicker.githubEnvironmentHover', "Run this session on {0}, shared through GitHub Environments", label);
 				}
@@ -341,7 +360,7 @@ export class SessionEnvironmentPicker extends Disposable {
 
 	private isManagedInRemotes(environment: ISessionCreationEnvironment): boolean {
 		const connection = this.getConnection(environment);
-		if (connection === 'githubEnvironment') {
+		if (connection === 'githubEnvironment' || connection === 'devContainer') {
 			return true;
 		}
 		switch (connection?.type) {
@@ -356,11 +375,28 @@ export class SessionEnvironmentPicker extends Disposable {
 		}
 	}
 
-	/** The connection behind a remote environment, or `'githubEnvironment'` for a host shared through GitHub Environments. */
-	private getConnection(environment: ISessionCreationEnvironment): 'githubEnvironment' | RemoteAgentHostConnection | undefined {
+	private getDevContainerHostLabel(environment: ISessionCreationEnvironment): string | undefined {
+		const provider = environment.kind === 'remote' && this.sessionsProvidersService.getProvider(environment.providerIds[0]);
+		const host = provider && isAgentHostProvider(provider) ? provider.devContainerEnvironmentHost : undefined;
+		if (host === LocalDevContainerEnvironmentHost) {
+			return localize('environmentPicker.devContainerThisComputer', "this computer");
+		}
+		return host && (this.remoteAgentHostService.getDisplayNameOverride(host)
+			?? this.remoteAgentHostService.configuredEntries.find(entry => getEntryAddress(entry) === host)?.name
+			?? host);
+	}
+
+	/**
+	 * The connection behind a remote environment, `'githubEnvironment'` for a host shared through GitHub Environments,
+	 * or `'devContainer'` for a Dev Container environment.
+	 */
+	private getConnection(environment: ISessionCreationEnvironment): 'githubEnvironment' | 'devContainer' | RemoteAgentHostConnection | undefined {
 		const provider = environment.kind === 'remote' && this.sessionsProvidersService.getProvider(environment.providerIds[0]);
 		if (!provider || !isAgentHostProvider(provider) || !provider.remoteAddress) {
 			return undefined;
+		}
+		if (provider.devContainerEnvironmentHost) {
+			return 'devContainer';
 		}
 		if (this.environmentService.enabled && this.environmentService.accountKey
 			&& this.environmentService.hosts.get().some(host => host.kind === 'user-local' && cloudSandboxAddress(host.id) === provider.remoteAddress)) {

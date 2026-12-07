@@ -321,6 +321,10 @@ interface ITreeRendererOptions<T> {
 	readonly twistieAdditionalCssClass?: (element: T) => string | undefined;
 }
 
+interface ITreeRendererConstructionOptions<T> extends ITreeRendererOptions<T> {
+	readonly identityProvider?: IIdentityProvider<T>;
+}
+
 interface Collection<T> {
 	readonly elements: T[];
 	readonly onDidChange: Event<T[]>;
@@ -358,7 +362,9 @@ export class TreeRenderer<T, TFilterData, TRef, TTemplateData> implements IListR
 
 	private shouldRenderIndentGuides: boolean = false;
 	private activeIndentNodes = new Set<ITreeNode<T, TFilterData>>();
+	private activeIndentNodeIds = new Set<string>();
 	private indentGuidesDisposable: IDisposable = Disposable.None;
+	private readonly identityProvider: IIdentityProvider<T> | undefined;
 
 	private readonly disposables = new DisposableStore();
 
@@ -368,9 +374,10 @@ export class TreeRenderer<T, TFilterData, TRef, TTemplateData> implements IListR
 		onDidChangeCollapseState: Event<ICollapseStateChangeEvent<T, TFilterData>>,
 		private readonly activeNodes: Collection<ITreeNode<T, TFilterData>>,
 		private readonly renderedIndentGuides: SetMap<ITreeNode<T, TFilterData>, HTMLDivElement>,
-		options: ITreeRendererOptions<T> = {}
+		options: ITreeRendererConstructionOptions<T> = {}
 	) {
 		this.templateId = renderer.templateId;
+		this.identityProvider = options.identityProvider;
 		this.updateOptions(options);
 
 		Event.map(onDidChangeCollapseState, e => e.node)(this.onDidChangeNodeTwistieState, this, this.disposables);
@@ -549,7 +556,7 @@ export class TreeRenderer<T, TFilterData, TRef, TTemplateData> implements IListR
 			const parent = this.model.getNode(parentRef);
 			const guide = $<HTMLDivElement>('.indent-guide', { style: `width: ${this.indent}px` });
 
-			if (this.activeIndentNodes.has(parent)) {
+			if (this.isActiveIndentNode(parent)) {
 				guide.classList.add('active');
 			}
 
@@ -603,6 +610,34 @@ export class TreeRenderer<T, TFilterData, TRef, TTemplateData> implements IListR
 		});
 
 		this.activeIndentNodes = set;
+		this.activeIndentNodeIds = new Set();
+
+		if (this.identityProvider) {
+			for (const node of set) {
+				if (node.depth > 0) {
+					this.activeIndentNodeIds.add(this.identityProvider.getId(node.element).toString());
+				}
+			}
+		}
+	}
+
+	/**
+	 * Whether the guides of a node's children are active. A node that replaced an active node of the
+	 * same identity, such as when `setChildren` replaces every node, is active too: the active nodes
+	 * only update a tick after the model changes, and until then its guides would hide and fade back in.
+	 */
+	private isActiveIndentNode(node: ITreeNode<T, TFilterData>): boolean {
+		if (this.activeIndentNodes.has(node)) {
+			return true;
+		}
+
+		if (!this.identityProvider || node.depth === 0 || this.activeIndentNodeIds.size === 0 || !this.activeIndentNodeIds.has(this.identityProvider.getId(node.element).toString())) {
+			return false;
+		}
+
+		// Track the node, so that the next update of the active nodes deactivates its guides if it is no longer active.
+		this.activeIndentNodes.add(node);
+		return true;
 	}
 
 	dispose(): void {
@@ -807,6 +842,7 @@ export interface IFindWidgetStyles {
 
 export interface IFindWidgetOptions {
 	readonly history?: string[];
+	readonly ariaDescribedBy?: string;
 	readonly styles?: IFindWidgetStyles;
 	/** Returns focus to the results when they span more than one tree. */
 	readonly focusTree?: () => void;
@@ -861,7 +897,7 @@ class FindWidget<T, TFilterData> extends Disposable {
 		contextViewProvider: IContextViewProvider,
 		placeholder: string,
 		toggleContributions: ITreeFindToggleContribution[] = [],
-		options?: IFindWidgetOptions
+		options?: IFindWidgetOptions,
 	) {
 		super();
 
@@ -894,6 +930,9 @@ class FindWidget<T, TFilterData> extends Disposable {
 			history: new Set(history),
 			hoverLifecycleOptions,
 		}));
+		if (options?.ariaDescribedBy) {
+			this.findInput.inputBox.inputElement.setAttribute('aria-describedby', options.ariaDescribedBy);
+		}
 
 		this.actionbar = this._register(new ActionBar(this.elements.actionbar));
 
@@ -933,7 +972,7 @@ class FindWidget<T, TFilterData> extends Disposable {
 			}
 		}));
 
-		const closeAction = this._register(new Action('close', localize('close', "Close"), 'codicon codicon-close', true, () => this.dispose()));
+		const closeAction = this._register(new Action('close', localize('close', "Close"), 'codicon codicon-close', true, () => this._onDidDisable.fire()));
 		this.actionbar.push(closeAction, { icon: true, label: false });
 
 		this.onDidChangeValue = this.findInput.onDidChange;
@@ -958,8 +997,9 @@ class FindWidget<T, TFilterData> extends Disposable {
 		this.findInput.focus();
 	}
 
-	select() {
-		this.findInput.select();
+	select(atEnd = false) {
+		const end = this.value.length;
+		this.findInput.inputBox.select(atEnd ? { start: end, end } : null);
 
 		// Reposition to last in history
 		this.findInput.inputBox.addToHistory(true);
@@ -974,7 +1014,6 @@ class FindWidget<T, TFilterData> extends Disposable {
 	}
 
 	override async dispose(): Promise<void> {
-		this._onDidDisable.fire();
 		this.elements.root.classList.add('disabled');
 		await timeout(300);
 		super.dispose();
@@ -1040,10 +1079,13 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 		return !!this.widget;
 	}
 
-	open(): void {
+	open(initialPattern?: string): void {
 		if (this.widget) {
 			this.widget.focus();
-			this.widget.select();
+			if (initialPattern !== undefined) {
+				this.widget.value += initialPattern;
+			}
+			this.widget.select(initialPattern !== undefined);
 			return;
 		}
 
@@ -1061,8 +1103,8 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 
 		this.widget.focus();
 
-		this.widget.value = this.previousPattern;
-		this.widget.select();
+		this.widget.value = initialPattern ?? this.previousPattern;
+		this.widget.select(initialPattern !== undefined);
 
 		this._onDidChangeOpenState.fire(true);
 	}
@@ -1083,7 +1125,11 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 
 		this.previousPattern = this.pattern;
 		this.onDidChangeValue('');
-		this.tree.domFocus();
+		if (this.options.focusTree) {
+			this.options.focusTree();
+		} else {
+			this.tree.domFocus();
+		}
 
 		this._onDidChangeOpenState.fire(false);
 	}
@@ -1130,6 +1176,7 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 	dispose() {
 		this._history = undefined;
 		this._onDidChangePattern.dispose();
+		this._onDidChangeOpenState.dispose();
 		this.enabledDisposables.dispose();
 		this.disposables.dispose();
 	}

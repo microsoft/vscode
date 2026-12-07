@@ -76,6 +76,8 @@ class DefaultAccountProvider implements IDefaultAccountProvider {
 	}
 
 	async signOut(): Promise<void> { }
+	async rememberMicrosoftAccount(): Promise<void> { }
+	async forgetMicrosoftAccount(): Promise<void> { }
 }
 
 suite('AccountPolicyService', () => {
@@ -1576,6 +1578,40 @@ suite('AccountPolicyService', () => {
 
 		assert.strictEqual(service.gateInfo.state, AccountPolicyGateState.Restricted);
 		assert.strictEqual(service.gateInfo.reason, AccountPolicyGateUnsatisfiedReason.WrongProvider);
+	});
+
+	test('gate active, signed in with a Microsoft account linked to a GitHub account: the linked account\'s organizations decide', async () => {
+		class GitHubConfiguredProvider extends DefaultAccountProvider {
+			override getDefaultAccountAuthenticationProvider(): IDefaultAccountAuthenticationProvider {
+				return { id: 'github', name: 'GitHub', enterprise: false };
+			}
+		}
+		const gateFor = async (linkedFrom: IDefaultAccount) => {
+			const account: IDefaultAccount = {
+				...linkedFrom,
+				authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false },
+				linkedGitHubAccount: BASE_DEFAULT_ACCOUNT,
+			};
+			const managed = disposables.add(new FakeManagedPolicyService());
+			managed.setPolicy(APPROVED_ACCOUNT_ORGANIZATIONS_POLICY_NAME, JSON.stringify(['ApprovedOrg']));
+			const accountService = disposables.add(new DefaultAccountService(TestProductService));
+			accountService.setDefaultAccountProvider(new GitHubConfiguredProvider(account, {}));
+			await accountService.refresh();
+			const service = disposables.add(new AccountPolicyService(logService, accountService, managed));
+			const defaultConfiguration = disposables.add(new DefaultConfiguration(new NullLogService()));
+			await defaultConfiguration.initialize();
+			const config = disposables.add(new PolicyConfiguration(defaultConfiguration, service, new NullLogService()));
+			await config.initialize();
+			return { state: service.gateInfo.state, reason: service.gateInfo.reason };
+		};
+
+		assert.deepStrictEqual({
+			approved: await gateFor(APPROVED_ORG_ACCOUNT),
+			notApproved: await gateFor(UNAPPROVED_ORG_ACCOUNT),
+		}, {
+			approved: { state: AccountPolicyGateState.Satisfied, reason: undefined },
+			notApproved: { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved },
+		});
 	});
 
 	test('explicit `restrictedValue` is honored when gate is restricted', async () => {

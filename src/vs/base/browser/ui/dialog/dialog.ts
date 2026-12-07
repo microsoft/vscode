@@ -71,6 +71,8 @@ export interface IDialogOptions {
 	readonly disableCloseAction?: boolean;
 	readonly disableCloseButton?: boolean;
 	readonly disableDefaultAction?: boolean;
+	/** Closes the dialog, like Escape, when the user presses the mouse outside of it. */
+	readonly closeOnClickOutside?: boolean;
 	/**
 	 * Temporary escape hatch for dialogs that embed widgets whose popups mount
 	 * at window root (outside the dialog DOM). Needed because the focus trap
@@ -416,6 +418,9 @@ export class Dialog extends Disposable {
 				const isArrowNavigation = evt.equals(KeyCode.RightArrow) || evt.equals(KeyCode.LeftArrow);
 				const isEditableTarget = isHTMLElement(e.target) && (isEditableElement(e.target) || e.target.isContentEditable);
 				if (evt.equals(KeyCode.Tab) || evt.equals(KeyMod.Shift | KeyCode.Tab) || isArrowNavigation && !isEditableTarget) {
+					if (isHTMLElement(e.target) && this.options.isExternalFocusAllowed?.(e.target)) {
+						return;
+					}
 
 					// Build a list of focusable elements in their visual order
 					const focusableElements: { focus: () => void }[] = [];
@@ -514,6 +519,11 @@ export class Dialog extends Disposable {
 			}, true));
 
 			this._register(addDisposableListener(window, 'keyup', e => {
+				// Preserve native activation, such as Space on checkboxes, in permitted popups.
+				if (isHTMLElement(e.target) && this.options.isExternalFocusAllowed?.(e.target)) {
+					return;
+				}
+
 				EventHelper.stop(e, true);
 				const evt = new StandardKeyboardEvent(e);
 
@@ -521,6 +531,17 @@ export class Dialog extends Disposable {
 					close();
 				}
 			}, true));
+
+			// On mouse down rather than click, so that selecting text in the dialog doesn't close it when the mouse is released outside
+			const modalElement = this.modalElement;
+			if (this.options.closeOnClickOutside && !this.options.disableCloseAction && modalElement) {
+				this._register(addDisposableListener(modalElement, EventType.MOUSE_DOWN, e => {
+					if (e.target === modalElement) {
+						EventHelper.stop(e, true);
+						close();
+					}
+				}));
+			}
 
 			// Detect focus out
 			this._register(addDisposableListener(this.element, 'focusout', e => {

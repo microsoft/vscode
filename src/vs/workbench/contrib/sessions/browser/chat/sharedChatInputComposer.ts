@@ -7,6 +7,7 @@ import './media/chatInput.css';
 import './media/sharedChatInputComposer.css';
 import * as dom from '../../../../../base/browser/dom.js';
 import { ActionViewItem } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { IAction, Separator } from '../../../../../base/common/actions.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
@@ -30,7 +31,7 @@ import { Progress } from '../../../../../platform/progress/common/progress.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { scrollbarShadow } from '../../../../../platform/theme/common/colorRegistry.js';
 import { EDITOR_DRAG_AND_DROP_BACKGROUND } from '../../../../common/theme.js';
-import { IChatSubmitRequestHandlerService } from '../../../chat/browser/chatSubmitRequestHandlerService.js';
+import { ChatSubmitRequestOutcome, IChatSubmitRequestHandlerService } from '../../../chat/browser/chatSubmitRequestHandlerService.js';
 import { combineVoiceInput } from '../../../chat/browser/voiceClient/voiceInputUtils.js';
 import { ChatDynamicVariableModel } from '../../../chat/browser/attachments/chatDynamicVariables.js';
 import { getDynamicVariablesForWidget, getSelectedToolAndToolSetsForWidget } from '../../../chat/browser/attachments/chatVariables.js';
@@ -42,7 +43,7 @@ import { ChatInputNoticeHost } from '../../../chat/browser/widget/input/chatInpu
 import { IChatInputHostModelSelection } from '../../../chat/browser/widget/input/chatInputPart.js';
 import { ModelComparisonAvailableContext } from '../../../chat/browser/widget/input/modelPicker/modelPickerComparison.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
-import { IChatDraft } from '../../../chat/common/attachments/chatDraft.js';
+import { IChatDraft, remapChatDraftResources } from '../../../chat/common/attachments/chatDraft.js';
 import { IChatRequestVariableEntry, toFileVariableEntry, toPasteVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { IChatModelReference, IChatService } from '../../../chat/common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../../chat/common/constants.js';
@@ -58,19 +59,22 @@ import { activeSessionViewBackground, activeSessionViewForeground, agentsPanelBa
 import { IWorkspaceSelectionSnapshot } from '../../../../services/sessions/common/workspaceSelection.js';
 import { ISessionsProvidersService, observeSessionSandboxToggle } from '../sessionsProvidersService.js';
 import { ISessionHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../services/sessions/browser/sessionHost.js';
-import { IChat } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession } from '../../../../services/sessions/common/session.js';
+import { WorkspaceNotTrustedError } from '../../common/sessionsManagement.js';
 import { ChatInputCanScheduleContext, ChatInputSupportsBackgroundContext } from '../../common/contextkeys.js';
 import { ISessionInputPickerVisibility, SessionInputPickerVisibility } from '../../common/sessionPickerVisibility.js';
 import { WorkbenchHoverDelegate } from '../../../../../platform/hover/browser/hover.js';
 import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
 import { readNewChatDraftState, writeNewChatDraftState } from '../../common/newChatDraftState.js';
 import { MobileSessionTypePicker } from './mobile/mobileSessionTypePicker.js';
-import { getLabeledPickerResponsiveItems, hasSendableNewChatContent, IComposerRepositoryControls, INewChatComposerInputOptions, syncInputGitHubContextAttachments } from './newChatComposerInput.js';
+import { createNewChatComposerLayout, getLabeledPickerResponsiveItems, hasSendableNewChatContent, IComposerRepositoryControls, INewChatComposerInputOptions, syncInputGitHubContextAttachments } from './newChatComposerInput.js';
 import { createSessionModelCommands, INewChatModelPickerService, NewChatModelPickerService } from './newChatModelPicker.js';
+import { createNewSessionControlToolbar } from './newSessionConfigToolbars.js';
 import { INewChatVoiceComposer, INewChatVoiceTargetService, NEW_CHAT_VOICE_SENTINEL, NewChatVoiceInputDecorations } from './newChatVoice.js';
 import { INewSessionComposer, INewSessionComposerPicker, INewSessionPromptOptionsController, INewSessionTargetLabels, NewSessionPromptOptionsState, NewSessionWorkspacePreselectionSource } from '../newSessionComposerService.js';
 import { NewSessionPromptOptionsPresenter } from './newSessionPromptOptions.js';
 import { NewChatUserInteraction } from './newChatUserInteraction.js';
+import { getUnstartedSessionError, offerUnstartedSessionPrompt } from './unstartedSessionPrompt.js';
 import { hasSendableModelSelection } from './sessionModelPickerState.js';
 import { ISessionModelSelection, SessionModelSelection } from './sessionModelSelection.js';
 import { SessionReferenceCompletions } from './sessionReferenceCompletions.js';
@@ -81,6 +85,7 @@ import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.j
 import { installMobileChipLaneScroll } from '../mobile/mobileChipLaneScroll.js';
 import { shownChatOf } from '../../../../services/sessions/common/sessionPane.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 
 /** Body height the composer lays its chat widget out with; the transcript is hidden, so it only bounds the input. */
 const COMPOSER_LAYOUT_HEIGHT = 200;
@@ -95,6 +100,7 @@ export type ComposerBusyState = '' | 'initializing' | 'sending';
 
 /** What the composer is waiting on, shown as progress in its input toolbar. */
 export const SharedChatInputComposerBusyContext = new RawContextKey<ComposerBusyState>('sessionsSharedChatInputComposerBusy', '', localize('sessionsSharedChatInputComposerBusy', "What the new-session composer is waiting on, if anything."));
+export const SeparateSessionControlsContext = new RawContextKey<boolean>('sessionsSeparateComposerControls', false);
 
 /** A client-side slash command parsed from the composer's input. */
 interface IClientSlashCommand {
@@ -163,6 +169,9 @@ class RepositoryConfigSeparatorActionViewItem extends ActionViewItem {
  * toolbar and the input's own model commands and notifications act on it.
  */
 export class SharedChatInputComposer extends Disposable implements INewSessionComposer, INewChatVoiceComposer {
+	get selectEnvironment(): INewSessionComposer['selectEnvironment'] {
+		return this.options.selectEnvironment;
+	}
 
 	private static readonly _backgroundComposers = new WeakMap<IChatWidget, SharedChatInputComposer>();
 
@@ -203,9 +212,11 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 	private _boundResource: URI | undefined;
 	/** Attachments added before the input renders, such as a host's initial context. */
 	private readonly _pendingAttachments: IChatRequestVariableEntry[] = [];
+	/** Remaps of the draft's resources made before its input is restored, which the saved input it restores needs too; `undefined` once restored. */
+	private _remapsBeforeRestore: ((resource: URI) => URI | undefined)[] | undefined = [];
 	private readonly _sending = observableValue(this, false);
-	/** Whether the host is asking to confirm a send. Other sends stay blocked, but nothing shows progress yet. */
-	private readonly _confirmingSend = observableValue(this, false);
+	/** Blocks duplicate sends without showing progress while confirming a send or choosing a send time. */
+	private readonly _suppressSendProgress = observableValue(this, false);
 	/** Releases the in-flight send's visibility tracking, also when the composer is disposed mid-send. */
 	private readonly _userInteractionSource = this._register(new MutableDisposable());
 	/** A send's wait for the session to be ready to send, which settles as the composer is disposed. */
@@ -215,6 +226,9 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 	readonly onDidChangeInput = this._onDidChangeInput.event;
 	private readonly _onDidChangeAttachments = this._register(new Emitter<void>());
 	readonly onDidChangeAttachments = this._onDidChangeAttachments.event;
+	private readonly _onDidRemoveAttachments = this._register(new Emitter<readonly IChatRequestVariableEntry[]>());
+	/** Fires when the user removes attachments from the input, not when the input is cleared or replaced. */
+	readonly onDidRemoveAttachments = this._onDidRemoveAttachments.event;
 	private readonly _onDidFocus = this._register(new Emitter<void>());
 	readonly onDidFocus = this._onDidFocus.event;
 	/** Fires with the model the user selects for the session, once applied: not as the session's model changes otherwise. */
@@ -241,6 +255,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		@ISessionHost parentHost: ISessionHost,
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@IClipboardService private readonly clipboardService: IClipboardService,
 	) {
 		super();
 		this.host = parentHost;
@@ -281,13 +296,23 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 
 	// #region Rendering
 
-	render(parent: HTMLElement, root: HTMLElement): void {
-		const container = this._container = dom.append(parent, dom.$('.new-chat-input-container.sessions-shared-chat-input'));
+	/**
+	 * @param root The host's view, which bounds where the chat pet moves.
+	 * @param options.notices Where the input's notices show.
+	 * @param options.dropTarget The element around the input, such as the host's whole view, where what the input attaches,
+	 * such as a file, can be dropped. Only the input itself when not set. Drags that a pane around the view places, such as
+	 * a session, still go to the input over the input only.
+	 */
+	render(parent: HTMLElement, root: HTMLElement, options?: { readonly notices?: HTMLElement; readonly dropTarget?: HTMLElement }): void {
+		const { input: container, controls } = createNewChatComposerLayout(parent, !!this.options.separateSessionControls, options?.notices);
+		this._container = container;
 		this._register(toDisposable(() => container.remove()));
+		this._register(toDisposable(() => controls.remove()));
 
 		const widgetContainer = dom.append(container, dom.$('.sessions-shared-chat-widget'));
 		const widgetContextKeyService = this._widgetContextKeyService = this._register(this.contextKeyService.createScoped(widgetContainer));
 		const busyContextKey = SharedChatInputComposerBusyContext.bindTo(widgetContextKeyService);
+		SeparateSessionControlsContext.bindTo(widgetContextKeyService).set(!!this.options.separateSessionControls);
 		ChatInputSupportsBackgroundContext.bindTo(widgetContextKeyService).set(!!this.options.supportsBackground);
 		const comparisonAvailable = ModelComparisonAvailableContext.bindTo(widgetContextKeyService);
 		this._register(autorun(reader => comparisonAvailable.set(this.options.modelPickerComparison?.available.read(reader) ?? false)));
@@ -317,6 +342,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 				enableImplicitContext: false,
 				supportsChangingModes: false,
 				isSessionsWindow: true,
+				dndContainer: options?.dropTarget,
 				inputEditorMinLines: 2,
 				inputEditorOptions: this.options.inputEditorOptions,
 				inputEditorPadding: COMPOSER_INPUT_EDITOR_PADDING,
@@ -333,6 +359,18 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 				hostModelSelection: this._createHostModelSelection(),
 				deferredNotificationsEnabled: this.options.deferredNotificationsEnabled,
 				ownsDraftVoiceSession,
+				resolveVoiceTarget: () => {
+					if (this.options.voiceTarget === false) {
+						return undefined;
+					}
+					const transition = this.newChatVoiceTargetService.beginVoiceTransition();
+					try {
+						this.newChatVoiceTargetService.setActive(this);
+					} finally {
+						transition.dispose();
+					}
+					return NEW_CHAT_VOICE_SENTINEL;
+				},
 				hostSubmit: {
 					canSubmit: derived(this, reader => this._canSendRequest.read(reader) && !this._sending.read(reader)),
 					hasContent: this.options.hasAdditionalSendContent,
@@ -374,6 +412,11 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			this._onDidChangeAttachments.fire();
 			this._onDidChangeInput.fire();
 		}));
+		this._register(widget.input.onDidChangeContext(({ removed }) => {
+			if (removed?.length) {
+				this._onDidRemoveAttachments.fire(removed);
+			}
+		}));
 		this._register(this.instantiationService.createInstance(SessionReferenceCompletions, widget, () => this.options.session.get()));
 		if (this.options.supportsBackground) {
 			SharedChatInputComposer._backgroundComposers.set(widget, this);
@@ -409,7 +452,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			getJumpGameElement: this.options.getChatPetJumpGameElement,
 		}));
 
-		this._renderSessionControls(parent);
+		this._renderSessionControls(controls, widgetInstantiationService);
 		this._restoreInput(widget);
 		this._bindChatModel();
 
@@ -453,7 +496,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 	/** Shows progress in the input toolbar while the draft initializes or the host sends, after a short delay. */
 	private _renderBusyState(busyContextKey: IContextKey<ComposerBusyState>): void {
 		const busy = derived<ComposerBusyState>(this, reader => {
-			const sending = this._sending.read(reader) && !this._confirmingSend.read(reader);
+			const sending = this._sending.read(reader) && !this._suppressSendProgress.read(reader);
 			const comparisonSending = sending && !!this.options.modelPickerComparison?.summary.read(reader);
 			return sending && !comparisonSending ? 'sending' : this.options.loading.read(reader) ? 'initializing' : '';
 		});
@@ -469,18 +512,15 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		}));
 	}
 
-	/**
-	 * Renders the session controls row after the input, as a sibling the host's
-	 * layout positions, for example above the input on phones.
-	 */
-	private _renderSessionControls(parent: HTMLElement): void {
-		const bottomContainer = dom.append(parent, dom.$('.new-chat-bottom-container.sessions-shared-chat-input-controls'));
-		this._register(toDisposable(() => bottomContainer.remove()));
+	private _renderSessionControls(bottomContainer: HTMLElement, widgetInstantiationService: IInstantiationService): void {
 		if (this.options.inputVisible) {
 			const inputVisible = this.options.inputVisible;
 			this._register(autorun(reader => bottomContainer.classList.toggle('hidden', !inputVisible.read(reader))));
 		}
 		const secondaryControlsContainer = this._repositoryControlsHome = dom.append(bottomContainer, dom.$('.new-chat-secondary-controls-container'));
+		const sessionControls = this.options.separateSessionControls
+			? this._register(createNewSessionControlToolbar(dom.append(secondaryControlsContainer, dom.$('.new-chat-session-controls')), widgetInstantiationService, localize('sessionsSharedChatInput.sessionControlsAria', "Session controls")))
+			: undefined;
 		const repositoryControlsContainer = this._repositoryControlsContainer = dom.append(secondaryControlsContainer, dom.$('.new-chat-repo-config-container'));
 		this._register(dom.addDisposableListener(repositoryControlsContainer, dom.EventType.KEY_DOWN, event => this._navigateRepositionedRepositoryControls(event)));
 		let repositoryToolbar: MenuWorkbenchToolBar | undefined;
@@ -526,9 +566,12 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			const repositoryControlCount = repositoryControlsContainer.parentElement === secondaryControlsContainer
 				? (repositoryToolbar?.getItemsLength() ?? 0) + (hostRepositoryControls?.visible.get() ? 1 : 0)
 				: 0;
-			bottomContainer.classList.toggle('empty', repositoryControlCount + statusToolbar.getItemsLength() === 0);
+			bottomContainer.classList.toggle('empty', repositoryControlCount + (sessionControls?.getItemsLength() ?? 0) + statusToolbar.getItemsLength() === 0);
 		};
 		this._updateBottomContainerVisibility = updateVisibility;
+		if (sessionControls) {
+			this._register(sessionControls.onDidChangeMenuItems(updateVisibility));
+		}
 		if (repositoryToolbar) {
 			this._register(repositoryToolbar.onDidChangeMenuItems(updateVisibility));
 		}
@@ -625,20 +668,27 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		// bound model had.
 		const inputText = widget.getInput();
 		const attachments = [...widget.attachmentModel.attachments];
-		const references = [...getDynamicVariablesForWidget(widget)];
+		const references = this._getDraftReferences(widget) ?? [];
 		this._bindingModel = true;
 		try {
 			widget.setModel(ref.object);
-			// The references refer to the prompt, which differs from the input editor's text while it shows inline attachment pills.
-			if (widget.inputEditor.getValue() !== inputText) {
-				this.setInputValue(inputText);
-			}
-			widget.attachmentModel.clearAndSetContext(...attachments);
-			widget.getContrib<ChatDynamicVariableModel>(ChatDynamicVariableModel.ID)?.setInputState({ [ChatDynamicVariableModel.ID]: references });
+			this._setInputContext(widget, inputText, attachments, references);
 		} finally {
 			this._bindingModel = false;
 		}
 		this._modelRef.value = ref;
+	}
+
+	/**
+	 * Gives the input `attachments` and `references`. The references refer to `inputText`, the prompt, which differs from
+	 * the input editor's text while it shows inline attachment pills.
+	 */
+	private _setInputContext(widget: ChatWidget, inputText: string, attachments: readonly IChatRequestVariableEntry[], references: readonly IDynamicVariable[]): void {
+		if (widget.inputEditor.getValue() !== inputText) {
+			this.setInputValue(inputText);
+		}
+		widget.attachmentModel.clearAndSetContext(...attachments);
+		widget.getContrib<ChatDynamicVariableModel>(ChatDynamicVariableModel.ID)?.setInputState({ [ChatDynamicVariableModel.ID]: references });
 	}
 
 	// #endregion
@@ -746,7 +796,9 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 	}
 
 	private _getDraftReferences(widget: ChatWidget): IDynamicVariable[] | undefined {
-		const references = getDynamicVariablesForWidget(widget);
+		// The draft is restored before the widget's asynchronous model binding completes.
+		const inputReferences = widget.viewModel ? undefined : widget.getContrib<ChatDynamicVariableModel>(ChatDynamicVariableModel.ID)?.variables;
+		const references = inputReferences ? widget.input.inlineAttachments?.project(inputReferences)?.references ?? inputReferences : getDynamicVariablesForWidget(widget);
 		return references.length ? [...references] : undefined;
 	}
 
@@ -763,6 +815,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			widget.attachmentModel.addContext(...this._pendingAttachments.splice(0));
 		}
 		this._restoreDraftState();
+		this._remapsBeforeRestore = undefined;
 		// Only once the host's input is restored and the queued context is merged into it, so neither overwrites it.
 		if (this.options.inputSnapshot || this.options.onDidChangeDraft) {
 			this._register(this._trackInputSnapshot(widget));
@@ -807,6 +860,51 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		return true;
 	}
 
+	restoreUnsentInput(input: IChatDraft): boolean {
+		const widget = this._widget;
+		if (!widget?.input || this.getInputValue() || this.attachments.length || this.options.inputSnapshot?.isSubmitting || !this._showRestoredInput(widget, input)) {
+			return false;
+		}
+		status(localize('sharedChatInputComposer.unsentInputRestored', "The prompt of the session that wasn't started is back in the composer."));
+		return true;
+	}
+
+	/**
+	 * Gives back the input of a send that did not go out once the composer is gone: to the composer that shows now, else,
+	 * while none shows, to the saved draft that the next composer restores, unless that has input of its own. Otherwise,
+	 * such as while the composer that shows has input of its own, which it saves over the saved draft, a notification
+	 * offers to restore it, once the composer can take it, or to copy it. A failure of the send that its host left to the
+	 * composer to report, `error`, is reported along with it.
+	 */
+	private _giveBackUnsentInput(input: IChatDraft, session: ISession | undefined, error: unknown): void {
+		const restore = () => this.options.restoreUnsentInput?.(input) ?? 'gone';
+		const reportError = () => {
+			if (error !== undefined) {
+				this.notificationService.error(getUnstartedSessionError(error));
+			}
+		};
+		const taken = restore();
+		if (taken === 'restored') {
+			reportError();
+			return;
+		}
+		if (taken === 'gone' && this.options.shouldPersistInput?.() !== false) {
+			let saved: IChatDraft | undefined;
+			try {
+				saved = readNewChatDraftState(this.storageService);
+			} catch {
+				// A saved draft that can't be read has no input to keep.
+			}
+			if (!saved?.inputText && !saved?.attachments.length) {
+				writeNewChatDraftState(this.storageService, input);
+				reportError();
+				return;
+			}
+		}
+		// The services of the composer's scope, such as its instantiation service, can be gone by now, such as after its pane closed.
+		offerUnstartedSessionPrompt({ notificationService: this.notificationService, clipboardService: this.clipboardService, sessionsProvidersService: this.sessionsProvidersService }, session, { input, isAlive: () => true, restore }, error);
+	}
+
 	private _writeInputSnapshot(widget: ChatWidget): void {
 		if (this._widget === widget && !this._bindingModel) {
 			const draft = { inputText: this.getInputValue(), attachments: [...this.attachments], references: this._getDraftReferences(widget) };
@@ -846,6 +944,9 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			}
 		}
 		if (draft) {
+			for (const mapResource of this._remapsBeforeRestore ?? []) {
+				draft = remapChatDraftResources(draft, mapResource);
+			}
 			this.setInputValue(draft.inputText);
 			if (draft.attachments.length) {
 				this._widget?.attachmentModel.addContext(...draft.attachments);
@@ -867,7 +968,10 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		if (!this.options.canSchedule?.get() || !this.options.scheduleRequest || this._sending.get() || !this.hasInput) {
 			throw new Error(localize('sendLater.composerUnavailable', "Send Later is not available for this composition."));
 		}
-		this._sending.set(true, undefined);
+		transaction(tx => {
+			this._sending.set(true, tx);
+			this._suppressSendProgress.set(true, tx);
+		});
 		this.setInputEnabled(false);
 		const input = this.getDraft();
 		try {
@@ -878,7 +982,10 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 				onDidClearInput();
 			}
 		} finally {
-			this._sending.set(false, undefined);
+			transaction(tx => {
+				this._sending.set(false, tx);
+				this._suppressSendProgress.set(false, tx);
+			});
 			this.setInputEnabled(true);
 		}
 	}
@@ -900,6 +1007,28 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		this._restoreDraftReferences(draft);
 		this.saveState();
 		return true;
+	}
+
+	/**
+	 * Replaces the resources of the draft's attachments and inline references that `mapResource` maps, such as when its
+	 * workspace moves to another connection of its agent host, after which the source's resources cannot be read.
+	 */
+	remapDraftResources(mapResource: (resource: URI) => URI | undefined): void {
+		if (this._remapsBeforeRestore) {
+			// Its queued context and saved input are restored into the input as it renders.
+			this._remapsBeforeRestore.push(mapResource);
+			const { attachments } = remapChatDraftResources({ inputText: '', attachments: this._pendingAttachments }, mapResource);
+			this._pendingAttachments.splice(0, this._pendingAttachments.length, ...attachments);
+		}
+		const widget = this._widget;
+		if (!widget) {
+			return;
+		}
+		const draft = this.getDraft();
+		const remapped = remapChatDraftResources(draft, mapResource);
+		if (remapped !== draft) {
+			this._setInputContext(widget, draft.inputText, remapped.attachments, remapped.references ?? []);
+		}
 	}
 
 	// #endregion
@@ -1164,7 +1293,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		if (this.options.confirmSend) {
 			transaction(tx => {
 				this._sending.set(true, tx);
-				this._confirmingSend.set(true, tx);
+				this._suppressSendProgress.set(true, tx);
 			});
 			// The request is already captured, so edits made while the host confirms would be lost.
 			widget.input.setInputEnabled(false, this.options.preserveInputFocusOnSend);
@@ -1175,7 +1304,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			} finally {
 				transaction(tx => {
 					this._sending.set(false, tx);
-					this._confirmingSend.set(false, tx);
+					this._suppressSendProgress.set(false, tx);
 				});
 				if (this._widget === widget && widget.input) {
 					widget.input.setInputEnabled(true);
@@ -1213,8 +1342,16 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		let ownsClearedDraft: (() => boolean) | undefined;
 		let attemptId: string | undefined;
 		let sent = false;
-		const restoreInput = () => {
-			if (isInputAlive() && !this.getInputValue() && !widget.attachmentModel.attachments.length) {
+		const sentSession = this.options.session.get();
+		// `error`: a failure of the send that its host left to the composer to report.
+		const restoreInput = (error?: unknown) => {
+			if (!isInputAlive()) {
+				// The composer is gone, such as when the session of its draft was removed because the request did not start it.
+				if (this.options.restoreUnsentInput && !this.options.inputSnapshot) {
+					const failure = error !== undefined && !isCancellationError(error) && !(error instanceof WorkspaceNotTrustedError) ? error : undefined;
+					this._giveBackUnsentInput({ inputText: rawQuery, attachments: [...attachments], references: references.length ? references : undefined }, sentSession, failure);
+				}
+			} else if (!this.getInputValue() && !widget.attachmentModel.attachments.length) {
 				this.setInputValue(rawQuery);
 				widget.attachmentModel.addContext(...attachments);
 				// The send cleared the inline references along with the text.
@@ -1226,12 +1363,18 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		};
 		try {
 			const session = this.options.session.get();
-			const handled = !hasAdditionalSendContent && !!session && await this.chatSubmitRequestHandlerService.tryHandle({
+			const outcome = !hasAdditionalSendContent && !!session ? (await this.chatSubmitRequestHandlerService.tryHandle({
 				sessionResource: session.resource,
 				providerId: session.providerId,
 				sessionId: session.sessionId,
 				input: query,
-			});
+			})).outcome : ChatSubmitRequestOutcome.Continue;
+			const handled = outcome === ChatSubmitRequestOutcome.Handled;
+			if (outcome === ChatSubmitRequestOutcome.Cancelled) {
+				// Stopped by the handler: neither sent nor cleared
+				userInteraction?.cancel('notDispatched');
+				return false;
+			}
 			// The handler can wait, during which the composer can be closed or move to another draft, also with the same input:
 			// the request is for the draft it was written for, so it is never sent to another, nor once that is closed, and the
 			// input, now another draft's, stays as it is, also where the handler acted on the request, which then dropped nothing.
@@ -1285,7 +1428,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			return true;
 		} catch (error) {
 			userInteraction?.cancel(isCancellationError(error) ? 'cancelled' : 'error');
-			restoreInput();
+			restoreInput(error);
 			this.logService.error('[SharedChatInputComposer] Failed to send request', error);
 			return false;
 		} finally {

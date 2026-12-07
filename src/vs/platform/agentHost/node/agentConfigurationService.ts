@@ -25,7 +25,7 @@ import { AgentHostMultipleChatProvidersEnabledEnvVar } from '../common/agentServ
 import { automationRootConfigSchema } from '../common/automationConfig.js';
 import { sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
 import { ISessionSandboxPaths, SESSION_SANDBOX_PATHS_CHANGED } from '../common/sandboxPathGrant.js';
-import { agentHostProxyConfigSchema, clientOwnedApprovalRootConfigKeys, platformRootSchema, type ISchema, type SchemaDefinition, type SchemaValue } from '../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, agentHostProxyConfigSchema, clientOwnedApprovalRootConfigKeys, platformRootSchema, type ISchema, type SchemaDefinition, type SchemaValue } from '../common/agentHostSchema.js';
 import { ProtocolError } from '../common/state/sessionProtocol.js';
 import { ActionType, type ActionOrigin } from '../common/state/sessionActions.js';
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
@@ -41,21 +41,6 @@ import { ISessionSandboxState, readChatSandboxState, readSessionSandboxState, wi
 import { getSessionSandboxOverrides, resolveSandboxEnabled } from './sessionSandbox.js';
 
 export const IAgentConfigurationService = createDecorator<IAgentConfigurationService>('agentConfigurationService');
-
-/**
- * @deprecated Use {@link getEffectiveWorkingDirectories} instead, which preserves every root instead of collapsing to the primary.
- */
-export function getEffectiveWorkingDirectory(stateManager: AgentHostStateManager, session: ProtocolURI): string | undefined {
-	const own = stateManager.getSessionState(session)?.workingDirectories?.[0];
-	if (own !== undefined) {
-		return own;
-	}
-	const parentInfo = parseSubagentSessionUri(session);
-	if (parentInfo) {
-		return stateManager.getSessionState(parentInfo.parentSession.toString())?.workingDirectories?.[0];
-	}
-	return undefined;
-}
 
 export function getEffectiveWorkingDirectories(stateManager: AgentHostStateManager, session: ProtocolURI): string[] | undefined {
 	const state = stateManager.getSessionState(session);
@@ -1439,11 +1424,18 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 	 */
 	private _loadPersistedPlatformRootConfig(parsed: Record<string, unknown>): Record<string, unknown> {
 		const values: Record<string, unknown> = { ...platformRootSchema.validateOrDefault(parsed, {}) };
+		const policyRestricted = values[AgentHostAutoApprovePolicyRestrictedConfigKey] === true;
 		// Approval and policy values are a snapshot of one client's settings and
 		// are re-pushed on every connect, so restoring them could re-grant an
 		// approval that was tightened while the host was stopped.
 		for (const key of clientOwnedApprovalRootConfigKeys) {
 			delete values[key];
+		}
+		// Restoring a policy restriction cannot grant anything. It keeps work that
+		// starts before a client republishes policy, such as due automations, from
+		// running with approval modes the last known policy forbids.
+		if (policyRestricted) {
+			values[AgentHostAutoApprovePolicyRestrictedConfigKey] = true;
 		}
 		return values;
 	}

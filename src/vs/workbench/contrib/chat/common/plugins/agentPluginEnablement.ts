@@ -43,12 +43,24 @@ export class AgentPluginEnablementService extends EnablementModel implements IAg
 		return super.readProfileEnabled(this._getIdentity(key, reader), reader);
 	}
 
+	override readWorkspaceEnabled(key: string, reader?: IReader): boolean | undefined {
+		return super.readWorkspaceEnabled(this._getIdentity(key, reader), reader);
+	}
+
 	override setEnabled(key: string, state: ContributionEnablementState, tx?: ITransaction): void {
 		super.setEnabled(this._getIdentity(key), state, tx);
 	}
 
+	override setGlobalEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
+		super.setGlobalEnabled(this._getIdentity(key), enabled, tx);
+	}
+
 	override setDefaultEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
 		super.setDefaultEnabled(this._getIdentity(key), enabled, tx);
+	}
+
+	override clearWorkspaceEnabled(key: string, tx?: ITransaction): void {
+		super.clearWorkspaceEnabled(this._getIdentity(key), tx);
 	}
 
 	override remove(key: string): void {
@@ -116,6 +128,10 @@ class AgentPluginPolicyEnablementModel implements IEnablementModel {
 		return this.policyEnablement?.read(reader).get(key) ?? this.base.readProfileEnabled(key, reader);
 	}
 
+	readWorkspaceEnabled(key: string, reader?: IReader): boolean | undefined {
+		return this.base.readWorkspaceEnabled?.(key, reader);
+	}
+
 	canSetEnabled(key: string, state: ContributionEnablementState): boolean {
 		return !this.policyEnablement?.get().has(key) && (this.base.canSetEnabled?.(key, state) ?? true);
 	}
@@ -127,8 +143,21 @@ class AgentPluginPolicyEnablementModel implements IEnablementModel {
 		this.base.setEnabled(key, state, tx);
 	}
 
+	setGlobalEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
+		if (!this.canSetEnabled(key, enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile)) {
+			return;
+		}
+		this.base.setGlobalEnabled?.(key, enabled, tx);
+	}
+
 	setDefaultEnabled(key: string, enabled: boolean, tx?: ITransaction): void {
 		this.base.setDefaultEnabled?.(key, enabled, tx);
+	}
+
+	clearWorkspaceEnabled(key: string, tx?: ITransaction): void {
+		if (!this.policyEnablement?.get().has(key)) {
+			this.base.clearWorkspaceEnabled?.(key, tx);
+		}
 	}
 
 	remove(key: string): void {

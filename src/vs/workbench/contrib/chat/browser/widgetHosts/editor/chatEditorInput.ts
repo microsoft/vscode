@@ -31,7 +31,7 @@ import { EditorInput, IEditorCloseHandler } from '../../../../../common/editor/e
 import { IEditorGroup } from '../../../../../services/editor/common/editorGroupsService.js';
 import { IChatModelReference, IChatService } from '../../../common/chatService/chatService.js';
 import { IChatSessionsService, isAgentHostTarget, localChatSessionType } from '../../../common/chatSessionsService.js';
-import { ChatAgentLocation, ChatEditorTitleMaxLength, SessionTypeSelectionReason, getDefaultNewChatSessionType, getDefaultNewChatSessionTypeAndReasonFromServices, getLocalFallbackSessionTypeSelectionReason, isLocalAgentHostSessionTypeDisabledByPolicy, isNewChatSessionTypeUsable, managedPolicyRequiresAgentHostMessage } from '../../../common/constants.js';
+import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatEditorTitleMaxLength, SessionTypeSelectionReason, getDefaultNewChatSessionType, getDefaultNewChatSessionTypeAndReasonFromServices, getLocalFallbackSessionTypeSelectionReason, isLocalAgentHostSessionTypeDisabledByPolicy, isNewChatSessionTypeUsable, getLocalChatFallbackRefusal, getAgentHostSessionResource } from '../../../common/constants.js';
 import { IChatEditingSession, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { IChatModel } from '../../../common/model/chatModel.js';
 import { LocalChatSessionUri, getChatSessionType, getNewChatSessionResource, isUntitledChatSession } from '../../../common/model/chatUri.js';
@@ -229,6 +229,19 @@ export class ChatEditorInput extends EditorInput implements IEditorCloseHandler 
 
 		// If a preferred title was provided in options, use it
 		return this.options.title?.preferred || undefined;
+	}
+
+	/**
+	 * A chat that was opened from a session's chat, such as a subagent's or a model router's decisions, names
+	 * that session: several of them can have the same title.
+	 */
+	override getDescription(): string | undefined {
+		const resource = this._sessionResource;
+		if (!resource || !new URLSearchParams(resource.query).has(CHAT_SUBAGENT_RESOURCE_QUERY_PARAM)) {
+			return undefined;
+		}
+		const parent = getAgentHostSessionResource(resource);
+		return this.chatService.getSession(parent)?.title || this.chatService.getSessionTitle(parent)?.trim() || undefined;
 	}
 
 	override getTitle(verbosity?: Verbosity): string {
@@ -450,8 +463,9 @@ export class ChatEditorInput extends EditorInput implements IEditorCloseHandler 
 	}
 
 	private assertLocalFallbackAllowed(): void {
-		if (requiresCopilotAgentHost(this.managedSettingsService, this.configurationService)) {
-			throw new Error(managedPolicyRequiresAgentHostMessage());
+		const refusal = getLocalChatFallbackRefusal(this.configurationService, this.workspaceContextService.getWorkspace(), requiresCopilotAgentHost(this.managedSettingsService, this.configurationService), this.localChatAvailabilityService.hidden.get());
+		if (refusal) {
+			throw new Error(refusal);
 		}
 	}
 

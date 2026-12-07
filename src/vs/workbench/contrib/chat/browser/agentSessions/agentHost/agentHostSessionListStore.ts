@@ -12,14 +12,15 @@ import { AgentSession, type IAgentSessionMetadata } from '../../../../../../plat
 import { IAgentHostConnectionsService, IAgentHostSessionSchemeAlias } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import type { IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { ActionType, type IIsArchivedChangedAction, type IIsReadChangedAction, type INotification, type SessionAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
-import { readSessionMatchesByProjectRoot, readSessionMultiRootMetadata, SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { readSessionMatchesByProjectRoot, readSessionMultiRootMetadata, readSessionWorkspaceless, SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IWorkspaceContextService, type IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { Schemas } from '../../../../../../base/common/network.js';
-import { IObservable } from '../../../../../../base/common/observable.js';
+import { IObservable, runOnChange } from '../../../../../../base/common/observable.js';
 import { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { ChatIsArchivedChangedAction, ChatIsReadChangedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
+import { matchesWindowWorkspaceFile } from '../../../common/sessionWorkspaceFile.js';
 
 /**
  * Minimal agent-host connection surface needed by the session list store.
@@ -114,11 +115,18 @@ export class AgentHostSessionListStore extends Disposable {
 		private readonly _connection: IAgentHostSessionListConnection,
 		private readonly _options: {
 			readonly filterToWorkspace?: boolean;
+			readonly listAllSessions?: IObservable<boolean>;
 			readonly sessionSchemeAlias?: IAgentHostSessionSchemeAlias;
 			readonly connectionAuthority?: string;
 			readonly retainUnlistedProvider?: (provider: string) => boolean;
 			/** Retain unlisted sessions whose existence is owned by another inventory. */
 			readonly retainSession?: (session: URI) => boolean;
+			/**
+			 * Also lists a session whose project (repository root) is a folder of the window, such as one working in a
+			 * worktree of it, while true. A session without a workspace, such as a quick chat, stays unlisted: only the
+			 * Sessions list shows those.
+			 */
+			readonly matchProjectRoot?: IObservable<boolean>;
 		} = {},
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@ILogService private readonly _logService: ILogService,
@@ -127,6 +135,18 @@ export class AgentHostSessionListStore extends Disposable {
 		super();
 
 		this._register(this._connection.onDidNotification(n => this._onNotification(n)));
+
+		// Matching by project narrows the list as it turns off, and widens it as it turns on, which only the host's list supplies
+		if (this._options.matchProjectRoot) {
+			this._register(runOnChange(this._options.matchProjectRoot, () => {
+				if (this._listsAllSessions()) {
+					return;
+				}
+				this._cacheValid = false;
+				this._filterEntriesToWorkspace();
+				void this.refresh(CancellationToken.None);
+			}));
+		}
 
 		// Sessions may have changed on the host while the connection was down.
 		if (this._connection.onDidReconnect) {
@@ -140,7 +160,7 @@ export class AgentHostSessionListStore extends Disposable {
 		// folders changes, since filtering depends on it. The agent host itself
 		// doesn't know which workspace this VS Code window has open.
 		const onDidChangeWorkspace = () => {
-			if (this._options.filterToWorkspace === false) {
+			if (this._listsAllSessions()) {
 				return;
 			}
 			this._cacheValid = false;
@@ -151,6 +171,13 @@ export class AgentHostSessionListStore extends Disposable {
 		// Also as the window's workspace changes without its folders, such as as Save Workspace As turns a folder into a
 		// workspace file
 		this._register(this._workspaceContextService.onDidChangeWorkbenchState(onDidChangeWorkspace));
+		if (this._options.listAllSessions) {
+			this._register(runOnChange(this._options.listAllSessions, () => {
+				this._cacheValid = false;
+				this._filterEntriesToWorkspace();
+				void this.refresh(CancellationToken.None);
+			}));
+		}
 	}
 
 	getSessions(provider: string): readonly IAgentHostSessionListEntry[] {
@@ -524,10 +551,10 @@ export class AgentHostSessionListStore extends Disposable {
 
 	/** Uses workspace-file provenance for multi-root workspaces and path containment otherwise. */
 	private _isSessionInWorkspace(entry: IAgentHostSessionListEntry): boolean {
-		if (this._options.filterToWorkspace === false) {
+		if (this._listsAllSessions()) {
 			return true;
 		}
-		const inWorkspace = this._computeSessionInWorkspace(entry);
+		const inWorkspace = this._computeSessionInWorkspace(entry) || this._matchesProjectRoot(entry.summary);
 		// A legacy session is matched by its repository root, which must be a local
 		// path; a remote project (e.g. an `https://` repo URL) silently matches
 		// nothing. Excluding one is legitimate, so only report the broken input, and
@@ -539,25 +566,59 @@ export class AgentHostSessionListStore extends Disposable {
 		return inWorkspace;
 	}
 
+	private _listsAllSessions(): boolean {
+		return this._options.filterToWorkspace === false || this._options.listAllSessions?.get() === true;
+	}
+
+	/**
+	 * Whether the session's project is a folder of the window, while matching by project (`matchProjectRoot`). Not a session
+	 * of a multi-root workspace, which only the windows of its workspace file list, nor one without a workspace, which only
+	 * the Sessions list shows, nor any in a workspace window, which lists only the sessions of its own workspace file.
+	 */
+	private _matchesProjectRoot(summary: SessionSummary): boolean {
+		if (!summary.project?.uri || !this._options.matchProjectRoot?.get() || readSessionMultiRootMetadata(summary._meta) || readSessionWorkspaceless(summary._meta)) {
+			return false;
+		}
+		const project = URI.parse(summary.project.uri);
+		const workspace = this._workspaceContextService.getWorkspace();
+		// A workspace window has only the sessions of its own workspace file, which this session does not record
+		if (matchesWindowWorkspaceFile(URI.isUri(workspace.configuration) ? workspace.configuration : undefined, undefined) === false) {
+			return false;
+		}
+		// Also the folder's own location while it is at another, such as a worktree of it: the window's workspace
+		return workspace.folders.some(folder => extUriBiasedIgnorePathCase.isEqual(project, folder.uri))
+			|| (!workspace.configuration && !!workspace.uri && extUriBiasedIgnorePathCase.isEqual(project, workspace.uri));
+	}
+
+	/**
+	 * While matching by project (`matchProjectRoot`), the session's first working directory, the folder it started in, which
+	 * alone matches it to a window: the folders its nested chats add later, also of other repositories, do not. `undefined`
+	 * for a session without a workspace or folder, and of a multi-root workspace, which match by all its folders as otherwise.
+	 */
+	private _firstWorkingDirectory(summary: SessionSummary): URI | undefined {
+		if (!this._options.matchProjectRoot?.get() || readSessionMultiRootMetadata(summary._meta) || readSessionWorkspaceless(summary._meta)) {
+			return undefined;
+		}
+		const first = summary.workingDirectories?.[0];
+		return first ? URI.parse(first) : undefined;
+	}
+
 	private _computeSessionInWorkspace(entry: IAgentHostSessionListEntry): boolean {
 		const workingDirectories = this._containmentCandidates(entry.summary);
 		const workspace = this._workspaceContextService.getWorkspace();
 		const folders = workspace.folders;
 		const configuration = workspace.configuration;
-		const multiRoot = readSessionMultiRootMetadata(entry.summary._meta);
-		if (multiRoot) {
-			// A multi-root window matches strictly by workspace-file identity so two
-			// different `.code-workspace` files that share a folder don't cross over.
-			if (URI.isUri(configuration)) {
-				return extUriBiasedIgnorePathCase.isEqual(URI.parse(multiRoot.workspaceFile), configuration);
-			}
-			// An empty window shows every session; a single-folder (or other
-			// non-multi-root) window falls back to working-directory containment,
-			// or its primary location, as for any other session.
-			return folders.length === 0 || this._matchesAnyFolder(workingDirectories, folders) || this._matchesPrimaryLocation(entry.summary, workingDirectories);
-		}
-		if (folders.length === 0) {
+		const windowWorkspaceFile = URI.isUri(configuration) ? configuration : undefined;
+		// An empty window shows every session
+		if (!windowWorkspaceFile && folders.length === 0) {
 			return true;
+		}
+		// By the workspace file the session records, not by the folders it shares with the window: a workspace window has only
+		// the sessions of its own file, a single-folder window none of a workspace file
+		const multiRoot = readSessionMultiRootMetadata(entry.summary._meta);
+		const byWorkspaceFile = matchesWindowWorkspaceFile(windowWorkspaceFile, multiRoot ? URI.parse(multiRoot.workspaceFile) : undefined);
+		if (byWorkspaceFile !== undefined) {
+			return byWorkspaceFile;
 		}
 		return this._matchesAnyFolder(workingDirectories, folders) || this._matchesPrimaryLocation(entry.summary, workingDirectories);
 	}
@@ -620,7 +681,8 @@ export class AgentHostSessionListStore extends Disposable {
 	 * session and must not drop out of the list the moment it migrates.
 	 */
 	private _containmentCandidates(summary: SessionSummary): readonly URI[] {
-		const candidates = summary.workingDirectories?.map(directory => URI.parse(directory)) ?? [];
+		const first = this._firstWorkingDirectory(summary);
+		const candidates = first ? [first] : summary.workingDirectories?.map(directory => URI.parse(directory)) ?? [];
 		if (summary.project?.uri && readSessionMatchesByProjectRoot(summary._meta)) {
 			const project = URI.parse(summary.project.uri);
 			// A project can be a remote (e.g. `https://github.com/owner/repo`), whose

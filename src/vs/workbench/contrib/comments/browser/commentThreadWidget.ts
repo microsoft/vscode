@@ -46,9 +46,16 @@ export interface ICommentThreadWidgetOptions {
 	/**
 	 * Lets only the comments scroll, within the height set by {@link CommentThreadWidget.layoutCommentsHeight}, so that
 	 * the reply and the additional actions below them stay in view. When the thread is too short even for those, such
-	 * as in a short editor, the whole body scrolls.
+	 * as in a short editor, the whole body scrolls. Each comment shows its body in full rather than scrolling it within
+	 * its own height, and a long comment can be collapsed instead.
 	 */
 	readonly scrollableComments?: boolean;
+	/** The title to show for a non-empty thread that has no label. */
+	readonly defaultTitle?: string;
+	/** Shows a comment icon beside the thread title. */
+	readonly showTitleIcon?: boolean;
+	/** Shows each comment's reaction picker, when it has no reactions, beside the comment's actions. */
+	readonly reactionPickerInTitle?: boolean;
 }
 
 export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends Disposable implements ICommentThreadWidget {
@@ -164,7 +171,9 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 				collapseAction: this._options?.collapseAction
 			},
 			this._commentMenus,
-			this._commentThread
+			this._commentThread,
+			this._options?.defaultTitle,
+			this._options?.showTitleIcon
 		));
 
 		this._header.updateCommentThread(this._commentThread);
@@ -217,7 +226,8 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 			this._pendingEdits,
 			this._scopedInstantiationService,
 			this,
-			!!this._options?.scrollableComments
+			!!this._options?.scrollableComments,
+			!!this._options?.reactionPickerInTitle
 		) as unknown as CommentThreadBody<T>;
 		this._register(this._body);
 		this._setAriaLabel();
@@ -359,6 +369,22 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 	private _refresh(dimension: dom.Dimension) {
 		this._body.layout();
 		this._onDidResize.fire(dimension);
+	}
+
+	/**
+	 * Resolves once the reply has its final content, which can be after {@link display} resolves. Until then, the
+	 * thread can be shorter than it will be.
+	 */
+	async whenReplyInitialized(): Promise<void> {
+		await this._commentReply?.whenInitialized;
+	}
+
+	/**
+	 * Focuses the reply if it was to take focus before the thread was in the document, such as when the thread is shown
+	 * only once its reply is initialized.
+	 */
+	focusReplyIfPending(): void {
+		this._commentReply?.focusIfPending();
 	}
 
 	override dispose() {

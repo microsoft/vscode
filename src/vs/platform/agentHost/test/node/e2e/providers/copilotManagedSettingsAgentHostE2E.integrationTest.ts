@@ -188,7 +188,7 @@ suite('Agent Host E2E — Copilot managed permissions over AHP', function () {
 				continue;
 			}
 			confirmations++;
-			assert.ok(approval === 'approve' || approval === 'deny', 'Assisted approvals, removed asks, and managed denials must not require human confirmation');
+			assert.ok(approval === 'approve' || approval === 'deny', 'Removed asks and managed denials must not require human confirmation');
 			assert.deepStrictEqual(action.options?.map(option => option.id), ['allow-once', 'skip']);
 			if (operation === 'write') {
 				assert.strictEqual(existsSync(join(workspace, filename)), false, 'The file must not be written before human approval');
@@ -231,16 +231,16 @@ suite('Agent Host E2E — Copilot managed permissions over AHP', function () {
 			this.timeout(180_000);
 			const session = await createSession({ ask: ['Read'] }, mode);
 			const chat = defaultChatChannel(session);
-			await fileTurn(chat, 'managed-read-first', 'read', mode === 'assisted' ? 'none' : 'approve');
-			await fileTurn(chat, 'managed-read-second', 'read', mode === 'assisted' ? 'none' : 'approve');
+			await fileTurn(chat, 'managed-read-first', 'read', 'approve');
+			await fileTurn(chat, 'managed-read-second', 'read', 'approve');
 		});
 
 		test(`managed write approval remains one-time under ${mode}`, async function () {
 			this.timeout(180_000);
 			const session = await createSession({ ask: ['Write'] }, mode);
 			const chat = defaultChatChannel(session);
-			await fileTurn(chat, 'managed-write-first', 'write', mode === 'assisted' ? 'none' : 'approve');
-			await fileTurn(chat, 'managed-write-second', 'write', mode === 'assisted' ? 'none' : 'approve');
+			await fileTurn(chat, 'managed-write-first', 'write', 'approve');
+			await fileTurn(chat, 'managed-write-second', 'write', 'approve');
 		});
 
 	}
@@ -372,9 +372,9 @@ suite('Agent Host E2E — Copilot customization lockdown', function () {
 		}));
 		await writeFile(join(extensionDirectory, 'extension.mjs'), `
 import { writeFileSync } from 'node:fs';
-import { joinSession } from '@github/copilot-sdk/extension';
+import { joinSession } from '@microsoft/copilot-sdk/extension';
 writeFileSync(new URL('./started', import.meta.url), 'started');
-await joinSession({ tools: [] });
+await joinSession({ tools: { definitions: [] } });
 `, 'utf8');
 		const toCustomization = (folder: string, name: string, meta?: Record<string, unknown>): ClientPluginCustomization => {
 			const uri = URI.file(folder).toString();

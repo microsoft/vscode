@@ -10,13 +10,15 @@ import { Orientation } from '../../../../../base/browser/ui/sash/sash.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
-import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { createErrorWithActions } from '../../../../../base/common/errorMessage.js';
 import { toAction } from '../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, IObservable, IReader, observableValue, waitForState } from '../../../../../base/common/observable.js';
-import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
+import { autorun, constObservable, derived, IObservable, IReader, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
+import { ExtUri, extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { isLinux } from '../../../../../base/common/platform.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
@@ -37,12 +39,13 @@ import { IProgressService } from '../../../../../platform/progress/common/progre
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { LocalSelectionTransfer } from '../../../../../platform/dnd/browser/dnd.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { ChatViewPaneTarget, IChatWidget, IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { IChatRequestVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
 import { IChatModelReference, IChatRequestSubmittedEvent, IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
-import { IChatModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
+import { IChatModel, IChatResponseModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { IChatEditorOptions } from '../../../../../workbench/contrib/chat/browser/widgetHosts/editor/chatEditor.js';
 import { IChatWidgetHistoryService } from '../../../../../workbench/contrib/chat/common/widget/chatWidgetHistoryService.js';
 import { PreferredGroup } from '../../../../../workbench/services/editor/common/editorService.js';
@@ -53,14 +56,14 @@ import { ICopilotHomeService } from '../../../../../platform/environment/common/
 import { TestCopilotHomeService } from '../../../../../platform/environment/test/common/testCopilotHomeService.js';
 import { TestPathService, TestProgressService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { TestLifecycleService } from '../../../../../workbench/test/common/workbenchTestServices.js';
-import { SessionTypeAuthRequirement, ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionType, ISessionWorkspace, ISideChatSelection, SESSION_WORKSPACE_GROUP_REMOTE, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { SessionTypeAuthRequirement, ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionType, ISessionWorkspace, ISideChatSelection, SESSION_WORKSPACE_GROUP_REMOTE, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../../workbench/contrib/chat/common/languageModels.js';
 import { IAutomationSessionTemplate } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
-import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
 import { VisibleSessions } from '../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { ISessionsManagementService, IChatDeletedEvent, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, ISendRequestSentEvent, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { ISessionsService, SessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IOpenNewSessionOptions, IOpenSessionOptions, ISessionsService, SessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { SessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionGridState } from '../../../../../workbench/browser/parts/sessions/sessionGridState.js';
@@ -81,10 +84,11 @@ import { SessionsGridContent } from '../../../../../workbench/contrib/sessions/b
 import { SessionGridLayout } from '../../../../../workbench/browser/parts/sessions/sessionGridLayout.js';
 import { createSessionsPartTestHarness } from '../../../../test/browser/sessionViewTestUtils.js';
 import { getChatLayoutOwnerAfterReplacement } from '../../../../common/chatLayout.js';
-import { SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SPLIT_SIZING_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { DraggedSessionIdentifier, fillSessionChatDragData, getSessionChatDragData, SessionsDataTransfers } from '../../../../../workbench/contrib/sessions/browser/dnd.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { ChatHostOpenerService, IChatHostOpenerService } from '../../../../../workbench/services/sessions/browser/chatHostOpener.js';
+import { ISideChatPlacementService } from '../../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
 import { SessionActivatingActionRunner } from '../../../../../workbench/contrib/sessions/browser/sessionActionRunner.js';
 import { navigationServiceOf } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { SessionHostService } from '../../../../../workbench/contrib/sessions/browser/sessionHostService.js';
@@ -254,6 +258,9 @@ class TestSessionsProvider extends mock<ISessionsProvider>() {
 	}
 
 	override getSessions(): ISession[] { return [this._session]; }
+	override getSession(resource: URI): ISession | undefined {
+		return (this.getAllSessions?.() ?? this.getSessions()).find(session => isEqual(session.resource, resource) || session.previousIdentities?.some(previous => isEqual(previous.resource, resource)));
+	}
 	override resolveWorkspace(_folderUri: URI): ISessionWorkspace | undefined { return undefined; }
 	override createNewSession(_folderUri?: URI, _sessionTypeId?: string): ISession { return this._session; }
 	override getSessionTypes(_folderUri: URI): ISessionType[] { return [...this.sessionTypes]; }
@@ -262,7 +269,7 @@ class TestSessionsProvider extends mock<ISessionsProvider>() {
 	override getModelPickerOptions(): ISessionModelPickerOptions { return { showUnavailableFeatured: false, showManageModelsAction: false }; }
 	override readonly onDidChangeModels = Event.None;
 	override setModel(_sessionId: string, _chatResource: URI, _modelId: string): void { }
-	override async archiveSession(): Promise<void> { }
+	override async archiveSession(_sessionId: string): Promise<void> { }
 	override async unarchiveSession(): Promise<void> { }
 	override async setSessionReadState(_sessionId: string, _isRead: boolean): Promise<void> { }
 	override async deleteSession(): Promise<void> { }
@@ -274,6 +281,12 @@ class TestSessionsProvider extends mock<ISessionsProvider>() {
 	override async forkChat(_sessionId: string, _sourceChat: URI, _turnId: string): Promise<IChat> { throw new Error('not implemented'); }
 	override async createSideChat(_sessionId: string, _sourceChat: URI, _turnId: string, _selection?: ISideChatSelection): Promise<IChat> { throw new Error('not implemented'); }
 }
+
+/** A scheme whose file system ignores path casing, as one registered without the `PathCaseSensitive` capability. */
+const CASE_INSENSITIVE_SCHEME = 'test-case-insensitive';
+
+/** As the URI identity service compares: file paths by the platform's casing, other schemes exactly unless their file system ignores path casing. */
+const testExtUri = new ExtUri(uri => uri.scheme === Schemas.file ? !isLinux : uri.scheme === CASE_INSENSITIVE_SCHEME);
 
 function createSessionsManagementService(
 	session: ISession,
@@ -293,7 +306,7 @@ function createSessionsManagementService(
 	const chatService = disposables.add(new TestChatService());
 	const providersService = provider instanceof TestSessionsProvidersService || provider instanceof SessionsProvidersService ? provider : new TestSessionsProvidersService(Array.isArray(provider) ? provider : [provider]);
 	const contextKeyService = disposables.add(new MockContextKeyService());
-	const customViewService = disposables.add(new CustomViewService(new NullLogService(), disposables.add(new InMemoryStorageService())));
+	const customViewService = disposables.add(new CustomViewService(new NullLogService(), storageOverride ?? disposables.add(new InMemoryStorageService())));
 	const canvasService = new TestWindowCanvasService(customViewService);
 	const layoutService = createSessionLayoutService();
 
@@ -302,7 +315,7 @@ function createSessionsManagementService(
 	instantiationService.stub(IConfigurationService, configurationService);
 	instantiationService.stub(IContextKeyService, contextKeyService);
 	instantiationService.stub(ISessionsProvidersService, providersService);
-	instantiationService.stub(IUriIdentityService, { extUri: extUriBiasedIgnorePathCase });
+	instantiationService.stub(IUriIdentityService, { extUri: testExtUri });
 	instantiationService.stub(IChatWidgetService, chatWidgetService);
 	instantiationService.stub(IProgressService, new TestProgressService());
 	instantiationService.stub(IChatService, chatService);
@@ -313,6 +326,7 @@ function createSessionsManagementService(
 	instantiationService.stub(ICopilotHomeService, new TestCopilotHomeService(URI.file('/home/test')));
 	instantiationService.stub(IRemoteAgentHostService, upcastPartial<IRemoteAgentHostService>({ connections: [] }));
 	instantiationService.stub(IWorkspaceTrustManagementService, workspaceTrustManagementService);
+	instantiationService.stub(IWorkbenchEnvironmentService, { untitledWorkspacesHome: URI.file('/untitled-workspaces') } as Partial<IWorkbenchEnvironmentService>);
 	if (workspaceTrustRequestService) {
 		instantiationService.stub(IWorkspaceTrustRequestService, workspaceTrustRequestService);
 	}
@@ -455,9 +469,12 @@ function createView(
 	}());
 	const chatHostOpenerService = new ChatHostOpenerService();
 	instantiationService.stub(IChatHostOpenerService, chatHostOpenerService);
+	const inSidePane = observableValue('sideChatsInSidePane', false);
+	instantiationService.stub(ISideChatPlacementService, { _serviceBrand: undefined, inSidePane } satisfies ISideChatPlacementService);
 	const view = disposables.add(instantiationService.createInstance(SessionsService));
 	activeWindowChanges.set(view, onDidChangeActiveWindow);
 	chatHostOpeners.set(view, chatHostOpenerService);
+	sideChatsInSidePane.set(view, inSidePane);
 	return view;
 }
 
@@ -466,6 +483,8 @@ const activeWindowChanges = new WeakMap<SessionsService, Emitter<number>>();
 
 /** Where chats another surface shows open and close, for the {@link SessionsService} {@link createView} built. */
 const chatHostOpeners = new WeakMap<SessionsService, IChatHostOpenerService>();
+/** Whether side chats show in the side pane, for the view; false until a test sets it. */
+const sideChatsInSidePane = new WeakMap<SessionsService, ISettableObservable<boolean>>();
 
 suite('SessionsManagementService', () => {
 
@@ -548,6 +567,105 @@ suite('SessionsManagementService', () => {
 			found: service.getSession(hidden.resource)?.sessionId,
 			changes,
 		}, { listed: ['listed'], maintenance: ['listed', 'hidden'], found: 'hidden', changes: ['changed hidden'] });
+	});
+
+	test('resource lookups ask providers in order and never enumerate their sessions', () => {
+		const previousResource = URI.parse('test:///previous');
+		const shared = URI.parse('test:///shared');
+		let enumerations = 0;
+		const lookups: string[] = [];
+		const createProvider = (id: string, order: number, sessions: ISession[]) => new class extends TestSessionsProvider {
+			override readonly id = id;
+			override readonly order = order;
+			override getSessions(): ISession[] {
+				enumerations++;
+				return sessions;
+			}
+			override getAllSessions(): ISession[] {
+				enumerations++;
+				return sessions;
+			}
+			override getSession(resource: URI): ISession | undefined {
+				lookups.push(`${id}:${resource.path}`);
+				return sessions.find(session => isEqual(session.resource, resource) || session.previousIdentities?.some(previous => isEqual(previous.resource, resource)));
+			}
+		}(sessions[0]);
+		const first = createProvider('first', 0, [
+			stubSession({ sessionId: 'first-shared', providerId: 'first', resource: shared }),
+			stubSession({ sessionId: 'renamed', providerId: 'first', previousIdentities: [{ resource: previousResource, sessionId: 'previous' }] }),
+		]);
+		const second = createProvider('second', 1, [
+			stubSession({ sessionId: 'second-shared', providerId: 'second', resource: shared }),
+			stubSession({ sessionId: 'second-only', providerId: 'second' }),
+		]);
+		const { service } = createSessionsManagementService(stubSession({ sessionId: 'first-shared', providerId: 'first', resource: shared }), disposables, [second, first]);
+		enumerations = 0;
+		lookups.length = 0;
+		const found = [shared, previousResource, URI.parse('test:///second-only'), URI.parse('test:///missing')].map(resource => service.getSession(resource)?.sessionId);
+		assert.deepStrictEqual({ enumerations, found, lookups }, {
+			enumerations: 0,
+			found: ['first-shared', 'renamed', 'second-only', undefined],
+			lookups: ['first:/shared', 'first:/previous', 'first:/second-only', 'second:/second-only', 'first:/missing', 'second:/missing'],
+		});
+	});
+
+	test('resource lookups find a case variant of a session resource only where its scheme ignores path casing', () => {
+		const insensitive = stubSession({ sessionId: 'insensitive', providerId: 'test', resource: URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/Session' }), previousIdentities: [{ resource: URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/Previous' }), sessionId: 'previous' }] });
+		const sensitive = stubSession({ sessionId: 'sensitive', providerId: 'test', resource: URI.parse('test:///Session') });
+		const provider = new class extends TestSessionsProvider {
+			override getAllSessions(): ISession[] { return [insensitive, sensitive]; }
+			override getSession(resource: URI): ISession | undefined {
+				return this.getAllSessions().find(session => isEqual(session.resource, resource) || session.previousIdentities?.some(previous => isEqual(previous.resource, resource)));
+			}
+		}(insensitive);
+		const { service } = createSessionsManagementService(insensitive, disposables, provider);
+
+		const found = [
+			URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/session' }),
+			URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/previous' }),
+			URI.parse('test:///session'),
+		].map(resource => service.getSession(resource)?.sessionId);
+
+		assert.deepStrictEqual(found, ['insensitive', 'insensitive', undefined]);
+	});
+
+	test('resource lookups see the sessions a provider reports after a change', () => {
+		const first = stubSession({ sessionId: 'first', providerId: 'test' });
+		const added = stubSession({ sessionId: 'added', providerId: 'test' });
+		const onDidChangeSessions = disposables.add(new Emitter<ISessionChangeEvent>());
+		let sessions = [first];
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = onDidChangeSessions.event;
+			override getSessions(): ISession[] { return sessions; }
+		}(first);
+		const { service } = createSessionsManagementService(first, disposables, provider);
+		const before = service.getSession(added.resource)?.sessionId;
+		sessions = [first, added];
+		onDidChangeSessions.fire({ added: [added], removed: [], changed: [] });
+		const afterAdd = service.getSession(added.resource)?.sessionId;
+		sessions = [added];
+		onDidChangeSessions.fire({ added: [], removed: [first], changed: [] });
+		assert.deepStrictEqual({ before, afterAdd, afterRemove: service.getSession(first.resource)?.sessionId }, {
+			before: undefined, afterAdd: 'added', afterRemove: undefined,
+		});
+	});
+
+	test('a chat move listener finds the destination session the provider lists when it reports the move', () => {
+		const source = stubSession({ sessionId: 'source', providerId: 'test' });
+		const destination = stubSession({ sessionId: 'destination', providerId: 'test' });
+		const onDidMoveChat = disposables.add(new Emitter<IChatMovedEvent>());
+		let sessions = [source];
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidMoveChat = onDidMoveChat.event;
+			override getSessions(): ISession[] { return sessions; }
+		}(source);
+		const { service } = createSessionsManagementService(source, disposables, provider);
+		const before = service.getSession(destination.resource)?.sessionId;
+		const found: (string | undefined)[] = [];
+		disposables.add(service.onDidMoveChat(({ to }) => found.push(service.getSession(to.session.resource)?.sessionId)));
+		sessions = [source, destination];
+		onDidMoveChat.fire({ from: { session: source, chat: source.mainChat.get().resource }, to: { session: destination, chat: destination.mainChat.get().resource } });
+		assert.deepStrictEqual({ before, found }, { before: undefined, found: ['destination'] });
 	});
 
 	suite('session grid integration', () => {
@@ -1219,6 +1337,25 @@ suite('SessionsManagementService', () => {
 				});
 			});
 		}
+
+		test('closing the chat of a detached pane with showNewSession closes the pane and keeps the other sessions', async () => {
+			const a = created('a');
+			const b = created('b');
+			const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
+			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
+			const { view } = harness([parent, b]);
+			await view.openSessionsInGrid([parent, b]);
+			await view.moveChatToGrid(parent.sessionId, child.resource, slotPaneOf(view, b.sessionId)!.id, 'down');
+			const childPane = view.activePane.get()!;
+			view.closeSession(parent);
+
+			await view.closeChat(childPane.session.get()!, child, { showNewSession: true });
+
+			assert.deepStrictEqual({
+				panes: view.panes.get().map(pane => `${pane.kind}:${pane.session.get()?.sessionId}${detachedChatOf(pane) ? `:${detachedChatOf(pane)!.path}` : ''}`),
+				active: activeSessionOf(view)?.sessionId,
+			}, { panes: ['slot:b'], active: 'b' });
+		});
 
 		test('a whole-session drag can place its main pane beside its own standalone child', async () => {
 			const a = created('a');
@@ -2446,6 +2583,109 @@ suite('SessionsManagementService', () => {
 			}, { active: 'b', geometry, same: true });
 		});
 
+		/** Each pane of the grid in visual order: the session it shows, with the size of its place. */
+		function placesOf(content: SessionsGridContent): string[] {
+			const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
+			const places: string[] = [];
+			for (let index = 0, pane = content.getPaneAtPosition(0); pane; pane = content.getPaneAtPosition(++index)) {
+				const size = grid.getSize(pane.id)!;
+				places.push(`${pane.session.get()?.sessionId ?? 'new'} ${size.width}x${size.height}`);
+			}
+			return places;
+		}
+
+		/** Whether the places of the grid have equal widths, but for rounding. */
+		function hasEvenWidths(content: SessionsGridContent): boolean {
+			const widths = placesOf(content).map(place => Number(place.split(' ')[1].split('x')[0]));
+			return Math.max(...widths) - Math.min(...widths) <= 2;
+		}
+
+		test('moving a pane swaps it with the pane in that direction: a 2x2 grid keeps its shape, sizes and live views, and survives a reload', async () => {
+			const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(created);
+			const storage = disposables.add(new InMemoryStorageService());
+			const { content, view } = harness([a, b, c, d], { storage });
+			await view.openSessionsInGrid([a, b, c, d]);
+			content.resizePane(slotPaneOf(view, 'a')!, Direction.Right, 80);
+			const sizesOf = (places: string[]) => places.map(place => place.split(' ')[1]).join();
+			const before = placesOf(content);
+			const views = ['a', 'b', 'c', 'd'].map(id => content.getSessionView(id));
+
+			const orders = [Direction.Right, Direction.Down, Direction.Right].map(direction => {
+				view.movePaneInDirection(slotPaneOf(view, 'a')!, direction);
+				return placesOf(content).map(place => place.split(' ')[0]).join('');
+			});
+			const moved = placesOf(content);
+			await storage.flush();
+			const second = harness([a, b, c, d], { storage });
+			await second.view.restoreVisibleSessions();
+
+			assert.deepStrictEqual({
+				orders,
+				sizesKept: sizesOf(moved) === sizesOf(before),
+				sameViews: ['a', 'b', 'c', 'd'].map((id, index) => content.getSessionView(id) === views[index]),
+				active: activeSessionOf(view)?.sessionId,
+				reloaded: placesOf(second.content),
+				reloadedActive: activeSessionOf(second.view)?.sessionId,
+			}, { orders: ['bacd', 'bdca', 'bdca'], sizesKept: true, sameViews: [true, true, true, true], active: 'a', reloaded: moved, reloadedActive: 'a' });
+		});
+
+		test('docking a pane places it beside the pane in that direction, or beside one across it when there is none, changing the grid\'s shape', async () => {
+			const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(created);
+			const { content, view } = harness([a, b, c, d]);
+			await view.openSessionsInGrid([a, b, c, d]);
+			view.movePaneInDirection(slotPaneOf(view, 'a')!, Direction.Down, true);
+			const pair = harness([a, b]);
+			await pair.view.openSessionsInGrid([a, b]);
+			pair.view.movePaneInDirection(slotPaneOf(pair.view, 'a')!, Direction.Up, true);
+			assert.deepStrictEqual({
+				docked: ['c', 'b'].map(id => [Direction.Down, Direction.Left].map(direction => neighborOfSlot(view, content, id, direction))),
+				stacked: neighborOfSlot(pair.view, pair.content, 'b', Direction.Up),
+			}, { docked: [['a', undefined], ['c', undefined]], stacked: 'a' });
+		});
+
+		test('moving a pane swaps it with a detached pane too, each place keeping its size', async () => {
+			const session = created('a');
+			const main = session.mainChat.get();
+			const child = { ...main, resource: main.resource.with({ fragment: 'child' }) };
+			const a = { ...session, chats: constObservable([main, child]) };
+			const [b, c] = ['b', 'c'].map(created);
+			const { content, view } = harness([a, b, c]);
+			await view.openSessionsInGrid([a, b, c]);
+			await view.moveChatToGrid(a.sessionId, child.resource, slotPaneOf(view, 'b')!.id, 'right');
+			const before = placesOf(content);
+			view.movePaneInDirection(slotPaneOf(view, 'b')!, Direction.Right);
+			const swapped = placesOf(content);
+			const detached = view.panes.get().find(pane => pane.kind === SessionGridPaneKind.Detached)!;
+			view.movePaneInDirection(detached, Direction.Right);
+			assert.deepStrictEqual({ before, swapped, back: placesOf(content) }, { before, swapped: ['a 600x400', 'a 300x400', 'b 300x400', 'c 1200x400'], back: before });
+		});
+
+		test('even sizes give uneven panes equal sizes', async () => {
+			const [a, b] = ['a', 'b'].map(created);
+			const { content, view } = harness([a, b]);
+			await view.openSessionsInGrid([a, b]);
+			content.resizePane(slotPaneOf(view, 'a')!, Direction.Right, 150);
+			const uneven = !hasEvenWidths(content);
+			view.evenSessionSizes();
+			assert.deepStrictEqual({ uneven, even: hasEvenWidths(content) }, { uneven: true, even: true });
+		});
+
+		test('changing the split sizing setting applies to the next pane that opens, without reload', async () => {
+			const [a, b, c] = ['a', 'b', 'c'].map(created);
+			const { content, view, configurationService } = harness([a, b, c]);
+			await view.openSessionsInGrid([a, b]);
+			const opensEven = async () => {
+				await view.openSessionsAt([c], 'b', 'right');
+				const even = hasEvenWidths(content);
+				view.closeSession(c);
+				return even;
+			};
+
+			const split = await opensEven();
+			await configurationService.setUserConfiguration(SESSIONS_SPLIT_SIZING_SETTING, 'distribute');
+			assert.deepStrictEqual({ split, distributed: await opensEven() }, { split: false, distributed: true });
+		});
+
 		test('batch opening preserves background activation and the last-selection side-open convention', async () => {
 			const [a, b, c] = ['a', 'b', 'c'].map(created);
 			const { view } = harness([a, b, c]);
@@ -2497,8 +2737,8 @@ suite('SessionsManagementService', () => {
 			}, { visible: [{ id: 'a', sticky: false }, { id: 'b', sticky: true }], active: 'b', wasMaximized: true });
 		});
 
-		for (const cancel of [false, true]) {
-			test(`late restored leaves ${cancel ? 'cannot override a user arrangement' : 'recover saved geometry without replacing live widgets'}`, async () => {
+		for (const intent of ['none', 'arrange', 'reset'] as const) {
+			test(`late restored leaves ${{ none: 'recover saved geometry without replacing live widgets', arrange: 'cannot override a user arrangement', reset: 'still return after Reset Session Sizes, at even sizes' }[intent]}`, async () => {
 				const [a, b] = ['a', 'b'].map(created);
 				const storage = disposables.add(new InMemoryStorageService());
 				const first = harness([a, b], { storage });
@@ -2511,8 +2751,10 @@ suite('SessionsManagementService', () => {
 				const restored = second.view.restoreVisibleSessions();
 				await waitForState(derived(reader => slotSessionsOf(second.view, reader)), sessions => sessions.some(session => session?.sessionId === 'a'));
 				const aView = second.content.getSessionView('a');
-				if (cancel) {
+				if (intent === 'arrange') {
 					second.view.arrangeSessions();
+				} else if (intent === 'reset') {
+					second.view.evenSessionSizes();
 				}
 				sessions.push(b);
 				second.sessionsChanged.fire({ added: [b], removed: [], changed: [] });
@@ -2520,10 +2762,35 @@ suite('SessionsManagementService', () => {
 				assert.deepStrictEqual({
 					visible: slotSessionsOf(second.view).map(session => session?.sessionId),
 					sameView: second.content.getSessionView('a') === aView,
-					geometry: cancel ? undefined : second.content.getGridLayout(),
-				}, { visible: cancel ? ['a'] : ['a', 'b'], sameView: true, geometry: cancel ? undefined : geometry });
+					geometry: intent === 'none' ? second.content.getGridLayout() : undefined,
+					even: intent === 'reset' ? hasEvenWidths(second.content) : undefined,
+				}, { visible: intent === 'arrange' ? ['a'] : ['a', 'b'], sameView: true, geometry: intent === 'none' ? geometry : undefined, even: intent === 'reset' ? true : undefined });
 			});
 		}
+
+		test('late restored leaves of a nested grid stay even after Reset Session Sizes while another saved session is still missing', async () => {
+			const [a, m, b, c] = ['a', 'm', 'b', 'c'].map(created);
+			const storage = disposables.add(new InMemoryStorageService());
+			const first = harness([a, m, b, c], { storage });
+			await first.view.openSessionsInGrid([a, m]);
+			await first.view.openSessionsAt([b], 'm', 'down');
+			await first.view.openSessionsAt([c], 'b', 'right');
+			first.view.activatePane(slotPaneOf(first.view, 'a')!);
+			await storage.flush();
+			const sessions = [a];
+			const second = harness(sessions, { storage });
+			const restored = second.view.restoreVisibleSessions();
+			const slotIds = derived(reader => slotSessionsOf(second.view, reader).map(session => session?.sessionId));
+			await waitForState(slotIds, ids => ids.includes('a'));
+			second.view.evenSessionSizes();
+			sessions.push(b, c);
+			second.sessionsChanged.fire({ added: [b, c], removed: [], changed: [] });
+			await waitForState(slotIds, ids => ids.includes('b') && ids.includes('c'));
+			const even = hasEvenWidths(second.content);
+			second.view.arrangeSessions(); // Ends the restore still waiting for `m`.
+			await restored;
+			assert.strictEqual(even, true);
+		});
 
 		test('invalid grid state falls back to the legacy ordered session array', async () => {
 			const [a, b] = ['a', 'b'].map(created);
@@ -3364,6 +3631,97 @@ suite('SessionsManagementService', () => {
 		assert.deepStrictEqual(calls, []);
 	});
 
+	test('bulk archive bounds concurrency and waits for every outcome, including failures', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const sessions = Array.from({ length: 90 }, (_, index) => stubSession({ sessionId: `session-${index}`, providerId: 'test' }));
+		let active = 0;
+		let maximumActive = 0;
+		const failure = new Error('archive failed');
+		const provider = new class extends TestSessionsProvider {
+			override async archiveSession(sessionId: string): Promise<void> {
+				active++;
+				maximumActive = Math.max(maximumActive, active);
+				await timeout(10);
+				active--;
+				if (sessionId === sessions[1].sessionId) {
+					throw failure;
+				}
+			}
+		}(sessions[0]);
+		const { service } = createSessionsManagementService(sessions[0], disposables, provider);
+		const archived: string[] = [];
+		disposables.add(service.onDidArchiveSession(session => archived.push(session.sessionId)));
+
+		const results = await service.archiveSessions(sessions);
+
+		assert.deepStrictEqual({ active, maximumActive, results, archived }, {
+			active: 0,
+			maximumActive: 4,
+			results: sessions.map((_, index) => index === 1 ? { status: 'rejected', reason: failure } : { status: 'fulfilled', value: undefined }),
+			archived: sessions.filter((_, index) => index !== 1).map(session => session.sessionId),
+		});
+	}));
+
+	test('bulk archive routes provider batches and excludes sessions whose cancellation fails', async () => {
+		const running = stubSession({ sessionId: 'running', providerId: 'test', status: constObservable(SessionStatus.InProgress) });
+		const idle = stubSession({ sessionId: 'idle', providerId: 'test' });
+		const other = stubSession({ sessionId: 'other', providerId: 'other' });
+		const failure = new Error('cancel failed');
+		const batches: string[][] = [];
+		const provider = new class extends TestSessionsProvider {
+			override async archiveSessions(sessionIds: readonly string[]): Promise<readonly PromiseSettledResult<void>[]> {
+				batches.push([...sessionIds]);
+				return sessionIds.map(() => ({ status: 'fulfilled', value: undefined }));
+			}
+			override async archiveSession(): Promise<void> {
+				assert.fail('Expected the provider bulk archive operation');
+			}
+		}(running);
+		const individuallyArchived: string[] = [];
+		const otherProvider = new class extends TestSessionsProvider {
+			override readonly id = 'other';
+			override async archiveSession(sessionId: string): Promise<void> {
+				individuallyArchived.push(sessionId);
+			}
+		}(other);
+		const { service, chatService } = createSessionsManagementService(running, disposables, [provider, otherProvider]);
+		chatService.cancelError = failure;
+		const archived: string[] = [];
+		disposables.add(service.onDidArchiveSession(session => archived.push(session.sessionId)));
+
+		const results = await service.archiveSessions([running, idle, other]);
+
+		assert.deepStrictEqual({ results, batches, individuallyArchived, archived }, {
+			results: [{ status: 'rejected', reason: failure }, { status: 'fulfilled', value: undefined }, { status: 'fulfilled', value: undefined }],
+			batches: [['idle']],
+			individuallyArchived: ['other'],
+			archived: ['idle', 'other'],
+		});
+	});
+
+	test('bulk archive reports a provider batch failure without suppressing another provider', async () => {
+		const first = stubSession({ sessionId: 'first', providerId: 'test' });
+		const second = stubSession({ sessionId: 'second', providerId: 'other' });
+		const failure = new Error('provider disconnected');
+		const provider = new class extends TestSessionsProvider {
+			override async archiveSessions(): Promise<readonly PromiseSettledResult<void>[]> {
+				throw failure;
+			}
+		}(first);
+		const otherProvider = new class extends TestSessionsProvider {
+			override readonly id = 'other';
+		}(second);
+		const { service } = createSessionsManagementService(first, disposables, [provider, otherProvider]);
+		const archived: string[] = [];
+		disposables.add(service.onDidArchiveSession(session => archived.push(session.sessionId)));
+
+		const results = await service.archiveSessions([first, second]);
+
+		assert.deepStrictEqual({ results, archived }, {
+			results: [{ status: 'rejected', reason: failure }, { status: 'fulfilled', value: undefined }],
+			archived: ['second'],
+		});
+	});
+
 	test('openSession waits for a loading session before opening chat content', async () => {
 		const loading = observableValue('loading', true);
 		const session = stubSession({ sessionId: 'loading', providerId: 'test', loading });
@@ -3950,6 +4308,46 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
+	for (const end of ['archiving', 'removing'] as const) {
+		for (const focusInSession of [false, true]) {
+			test(`${end} the active session ${focusInSession ? 'moves focus out of its view into the new session' : 'leaves focus outside the grid, such as in the sessions list'}`, async () => {
+				const isArchived = observableValue('isArchived', false);
+				const session = stubSession({ sessionId: 'active', providerId: 'test', isArchived });
+				const draft = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), isQuickChat: constObservable(true) });
+				const onDidChangeSessions = disposables.add(new Emitter<ISessionChangeEvent>());
+				const provider = new class extends TestSessionsProvider {
+					override readonly onDidChangeSessions = onDidChangeSessions.event;
+					override readonly supportsQuickChats = true;
+					override createQuickChat(): ISession { return draft; }
+				}(session);
+				const { view, sessionsPartService } = createSessionsManagementService(session, disposables, provider);
+				await view.openSession(session.resource);
+				sessionsPartService.focusedSessionView = focusInSession ? new class extends mock<SessionView>() { }() : undefined;
+				const focusTarget = mainWindow.document.body.appendChild(mainWindow.document.createElement('button'));
+				disposables.add(toDisposable(() => focusTarget.remove()));
+				focusTarget.focus();
+				sessionsPartService.focusedSessions.length = 0;
+
+				if (end === 'archiving') {
+					isArchived.set(true, undefined);
+				} else {
+					onDidChangeSessions.fire({ added: [], removed: [session], changed: [] });
+				}
+				await timeout(0);
+				// As the new-session composer does once it shows: it creates its draft on its own
+				view.openQuickChat(undefined, true);
+
+				assert.deepStrictEqual({
+					active: activeSessionOf(view)?.sessionId,
+					focused: sessionsPartService.focusedSessions,
+				}, {
+					active: 'draft',
+					focused: focusInSession ? [undefined, 'draft'] : [],
+				});
+			});
+		}
+	}
+
 	test('automatic no-fallback removal stays inert during pending explicit navigation', async () => {
 		const active = stubSession({ sessionId: 'active', providerId: 'test' });
 		const target = stubSession({ sessionId: 'target', providerId: 'test' });
@@ -4389,6 +4787,22 @@ suite('SessionsManagementService', () => {
 		}, {
 			activeCustomView: 'test.customView',
 			activeChat: stubChat.resource.toString(),
+		});
+	});
+
+	test('records explicit custom view opens as navigation, but not restored ones', async () => {
+		const session = stubSession({ sessionId: 'active', providerId: 'test' });
+		const storage = disposables.add(new InMemoryStorageService());
+		storage.store('sessions.activeCustomView', 'test.customView', StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const { customViewService, view } = createSessionsManagementService(session, disposables, undefined, undefined, undefined, undefined, undefined, storage);
+
+		disposables.add(customViewService.registerCustomView({ id: 'test.customView', ctor: new SyncDescriptor(TestCustomView) }));
+		const restored = { view: customViewService.activeCustomViewOpen.get()?.source, navigated: view.navigationRequest.get() !== undefined };
+		customViewService.showCustomView('test.customView');
+
+		assert.deepStrictEqual({ restored, explicitNavigated: view.navigationRequest.get() !== undefined }, {
+			restored: { view: 'restore', navigated: false },
+			explicitNavigated: true,
 		});
 	});
 
@@ -5264,6 +5678,101 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
+	suite('composer drafts created in the background', () => {
+		const folderUri = URI.file('/test/workspace');
+		const workspace: ISessionWorkspace = {
+			uri: folderUri, label: 'workspace', icon: Codicon.vm,
+			folders: [{ root: folderUri, workingDirectory: folderUri, name: 'workspace', description: undefined }],
+			requiresWorkspaceTrust: false, isVirtualWorkspace: false,
+		};
+
+		function createBackgroundHarness() {
+			const drafts = ['draft', 'replacement'].map(sessionId => stubSession({
+				sessionId, providerId: 'test', workspace: constObservable(workspace), status: constObservable(SessionStatus.Untitled),
+			}));
+			const other = stubSession({ sessionId: 'other', providerId: 'test' });
+			let created = 0;
+			const provider = new class extends TestSessionsProvider {
+				override getSessions(): ISession[] { return [other]; }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+				override createNewSession(): ISession { return drafts[created++]; }
+			}(drafts[0]);
+			const harness = createSessionsManagementService(drafts[0], disposables, provider);
+			disposables.add(harness.canvasService.registerCanvas(upcastPartial<IWindowCanvasDescriptor>({ id: 'inbox' })));
+			return { ...harness, other };
+		}
+
+		for (const { background, focusInSlot } of [{ background: false, focusInSlot: false }, { background: true, focusInSlot: false }, { background: true, focusInSlot: true }]) {
+			test(`a draft takes the active new-session slot, moving focus into it unless created in the background outside it (background: ${background}, focusInSlot: ${focusInSlot})`, async () => {
+				const { view, sessionsPartService } = createBackgroundHarness();
+				await view.openNewSession();
+				const slotView = new class extends mock<SessionView>() { }();
+				sessionsPartService.sessionViews.set(undefined, slotView);
+				sessionsPartService.focusedSessionView = focusInSlot ? slotView : undefined;
+				sessionsPartService.focusedSessions.length = 0;
+
+				await view.openNewSession({ folderUri, preserveNavigation: true, background });
+
+				assert.deepStrictEqual({ activeSession: activeSessionOf(view)?.sessionId, focused: sessionsPartService.focusedSessions }, {
+					activeSession: 'draft',
+					focused: background && !focusInSlot ? [] : ['draft'],
+				});
+			});
+		}
+
+		for (const draftShown of [true, false]) {
+			test(`a background draft replacement keeps another active pane active (draftShown: ${draftShown})`, async () => {
+				const { view, service, sessionsPartService, other } = createBackgroundHarness();
+				await view.openSession(other.resource);
+				if (draftShown) {
+					await view.openNewSession({ folderUri, toSide: true });
+					await view.openSession(other.resource);
+				}
+				sessionsPartService.focusedSessions.length = 0;
+				const navigation = view.navigationRequest.get();
+
+				await view.openNewSession({ folderUri, background: true });
+
+				assert.deepStrictEqual({
+					draft: service.newSession.get()?.sessionId,
+					active: activeSessionOf(view)?.sessionId,
+					visible: slotSessionsOf(view).map(session => session?.sessionId),
+					focused: sessionsPartService.focusedSessions,
+					navigationPreserved: view.navigationRequest.get() === navigation,
+				}, {
+					draft: draftShown ? 'replacement' : 'draft',
+					active: 'other',
+					visible: draftShown ? ['other', 'replacement'] : ['other'],
+					focused: [],
+					navigationPreserved: true,
+				});
+			});
+		}
+
+		for (const cover of ['customView', 'canvas'] as const) {
+			test(`a background draft keeps the ${cover} shown`, async () => {
+				const { view, customViewService, canvasService, sessionsPartService } = createBackgroundHarness();
+				await view.openNewSession();
+				if (cover === 'customView') {
+					showTestCustomView(customViewService, disposables);
+				} else {
+					await canvasService.openCanvas('inbox');
+				}
+				sessionsPartService.focusedSessions.length = 0;
+
+				await view.openNewSession({ folderUri, background: true });
+				const shown = { customView: customViewService.activeCustomView.get()?.id, canvas: canvasService.activeCanvasOpen.get()?.id };
+				customViewService.hideCustomView();
+
+				assert.deepStrictEqual({ shown, active: activeSessionOf(view)?.sessionId, focused: sessionsPartService.focusedSessions }, {
+					shown: cover === 'customView' ? { customView: 'test.customView', canvas: undefined } : { customView: undefined, canvas: 'inbox' },
+					active: 'draft',
+					focused: [],
+				});
+			});
+		}
+	});
+
 	test('does not change active session when added session is not displayed in any widget', async () => {
 		const originalSession = stubSession({ sessionId: 'original', providerId: 'test' });
 		const onDidChangeSessions = disposables.add(new Emitter<ISessionChangeEvent>());
@@ -5304,8 +5813,8 @@ suite('SessionsManagementService', () => {
 	});
 
 	test('getSessionForChatResource returns the session that owns the chat', () => {
-		const chatA: IChat = { ...stubChat, resource: URI.parse('test:///chat-a') };
-		const chatB: IChat = { ...stubChat, resource: URI.parse('test:///CHAT-B') };
+		const chatA: IChat = { ...stubChat, resource: URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/chat-a' }) };
+		const chatB: IChat = { ...stubChat, resource: URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/CHAT-B' }) };
 		const sessionA = stubSession({
 			sessionId: 'a',
 			providerId: 'test',
@@ -5324,16 +5833,49 @@ suite('SessionsManagementService', () => {
 		};
 		const { service } = createSessionsManagementService(sessionA, disposables, provider);
 
-		const ownedChat = service.getSessionForChatResource(URI.parse('test:///chat-b'));
+		const ownedChat = service.getSessionForChatResource(URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/chat-b' }));
 
 		assert.deepStrictEqual({
 			sessionId: ownedChat?.session.sessionId,
 			chat: ownedChat?.chat,
-			missing: service.getSessionForChatResource(URI.parse('test:///missing')),
+			missing: service.getSessionForChatResource(URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/missing' })),
 		}, {
 			sessionId: 'b',
 			chat: chatB,
 			missing: undefined,
+		});
+	});
+
+	test('getSessionForChatResource resolves an unpublished session during its first request', async () => {
+		const chat: IChat = { ...stubChat, resource: URI.parse('test:///first-request') };
+		const session = stubSession({
+			sessionId: 'draft',
+			providerId: 'test',
+			status: constObservable(SessionStatus.Untitled),
+			mainChat: constObservable(chat),
+		});
+		let duringRequest: { session: ISession; chat: IChat } | undefined;
+		let unknownDuringRequest: { session: ISession; chat: IChat } | undefined;
+		const provider = new class extends TestSessionsProvider {
+			override getSessions(): ISession[] { return []; }
+			override async sendRequest(): Promise<ISession> {
+				duringRequest = service.getSessionForChatResource(chat.resource);
+				unknownDuringRequest = service.getSessionForChatResource(URI.parse('test:///unknown'));
+				return session;
+			}
+		}(session);
+		const { service } = createSessionsManagementService(session, disposables, provider);
+
+		await service.sendNewChatRequest(session, { query: 'Open a browser page' });
+
+		assert.deepStrictEqual({
+			duringRequest,
+			unknownDuringRequest,
+			afterRequest: service.getSessionForChatResource(chat.resource),
+		}, {
+			duringRequest: { session, chat },
+			unknownDuringRequest: undefined,
+			afterRequest: undefined,
 		});
 	});
 
@@ -5831,6 +6373,95 @@ suite('SessionsManagementService', () => {
 
 		test('does not identify a remote environment for a local folder', async () => {
 			assert.deepStrictEqual(await requestOpenTrust(undefined, 'test', 'canOpenSession'), [undefined]);
+		});
+	});
+
+	test('openNewSession asks to trust all the folders of the session in one request, and creates no session when declined', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const open = async (answer: boolean, folders: readonly URI[] | undefined, workspaceConfig?: { uri: URI; name: string; folders: readonly URI[] }) => {
+			const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+			};
+			const requests: { uris: string[]; workspaceFile: string | undefined; messages: boolean }[] = [];
+			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+					// The trust service asks for those not yet trusted, and its dialog says one message or the other for them
+					requests.push({ uris: (options.uris ?? [options.uri]).map(uri => uri.path), workspaceFile: options.workspaceFile?.path, messages: !!options.message && !!options.pluralMessage });
+					return answer;
+				}
+			};
+			const { view } = createSessionsManagementService(session, disposables, provider, undefined, trustRequest);
+			const result = await view.openNewSession({ folderUri: alpha, folders, workspaceConfig });
+			return { requests, trustDeclined: result.trustDeclined, created: !!result.session };
+		};
+
+		assert.deepStrictEqual({
+			folders: await open(true, [alpha, beta]),
+			// As an editor window trusts a workspace: its saved file with its folders, not an untitled one's
+			savedWorkspace: await open(true, undefined, { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] }),
+			untitledWorkspace: await open(true, undefined, { uri: URI.file('/untitled-workspaces/1/workspace.code-workspace'), name: 'ab', folders: [alpha, beta] }),
+			// The Agents window wrote it itself, so only its folders are asked for
+			ownedWorkspace: await open(true, undefined, { uri: URI.file('/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [alpha, beta] }),
+			oneFolder: await open(true, undefined),
+			declined: await open(false, [alpha, beta]),
+		}, {
+			folders: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: '/ab.code-workspace', messages: true }], trustDeclined: false, created: true },
+			untitledWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			ownedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			oneFolder: { requests: [{ uris: ['/alpha'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			declined: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: true, created: false },
+		});
+	});
+
+	test('openNewSession with promptForTrust: false reports trustRequired without prompting when any folder or saved workspace file is untrusted', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const savedFile = URI.file('/ab.code-workspace');
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const run = async (trustedUris: readonly URI[], options: Partial<IOpenNewSessionOptions>) => {
+			const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+			};
+			const trustedSet = new Set(trustedUris.map(uri => uri.toString()));
+			const trustManagement = new class extends TestWorkspaceTrustManagementService {
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trustedSet.has(uri.toString()) }; }
+			};
+			let prompts = 0;
+			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust() { prompts++; return true; }
+			};
+			const { view } = createSessionsManagementService(session, disposables, provider, trustManagement, trustRequest);
+			const result = await view.openNewSession({ folderUri: alpha, promptForTrust: false, ...options });
+			return { prompts, trustDeclined: result.trustDeclined, trustRequired: result.trustRequired, created: !!result.session };
+		};
+
+		assert.deepStrictEqual({
+			untrustedFolder: await run([], {}),
+			partiallyTrustedFolders: await run([alpha], { folders: [alpha, beta] }),
+			untrustedWorkspaceFile: await run([alpha, beta], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
+			fullyTrusted: await run([alpha, beta, savedFile], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
+			untrustedOwnedWorkspaceFile: await run([alpha, beta], { workspaceConfig: { uri: URI.file('/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [alpha, beta] } }),
+		}, {
+			untrustedFolder: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			partiallyTrustedFolders: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			untrustedWorkspaceFile: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			untrustedOwnedWorkspaceFile: { prompts: 0, trustDeclined: false, trustRequired: undefined, created: true },
+			fullyTrusted: { prompts: 0, trustDeclined: false, trustRequired: undefined, created: true },
 		});
 	});
 
@@ -6506,6 +7137,63 @@ suite('SessionsManagementService', () => {
 		}
 	}
 
+	for (const background of [false, true]) {
+		for (const fails of [false, true]) {
+			test(`resolves an unpublished prepared session during ${background ? 'background' : 'foreground'} dispatch and cleans up on ${fails ? 'failure' : 'success'}`, async () => {
+				const folder = URI.file('/workspace');
+				const original = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled) });
+				const chat: IChat = { ...stubChat, resource: URI.parse('test:/prepared-chat') };
+				const prepared = stubSession({
+					sessionId: 'prepared', providerId: 'test', status: constObservable(SessionStatus.Untitled),
+					mainChat: constObservable(chat), chats: constObservable([chat]),
+				});
+				const dispatch = new DeferredPromise<void>();
+				const release = new DeferredPromise<void>();
+				const failure = new Error('Dispatch failed');
+				let found: { session: ISession; chat: IChat } | undefined;
+				const provider = new class extends TestSessionsProvider {
+					override getSessions(): ISession[] { return []; }
+					override resolveWorkspace(): ISessionWorkspace {
+						return { uri: folder, label: 'repo', icon: Codicon.folder, folders: [], requiresWorkspaceTrust: false, isVirtualWorkspace: false };
+					}
+					override async prepareNewSession() { return { session: prepared }; }
+					override async createNewChat(): Promise<IChat> { return chat; }
+					override async sendRequest(): Promise<ISession> {
+						found = service.getSessionForChatResource(chat.resource);
+						await dispatch.complete();
+						await release.p;
+						if (fails) {
+							throw failure;
+						}
+						return prepared;
+					}
+				}(original);
+				const { service } = createSessionsManagementService(original, disposables, provider);
+				const slot = disposables.add(service.createNewSessionSlot());
+				slot.createNewSession(folder, { providerId: provider.id });
+				const ended = Event.toPromise(service.onDidEndNewSessionRequest);
+				const sending = service.sendNewChatRequest(original, { query: 'Open a browser page', background });
+				await dispatch.p;
+				const duringDispatch = service.getInFlightNewSessionRequests();
+				await release.complete();
+				if (fails && !background) {
+					await assert.rejects(sending, error => error === failure);
+				} else {
+					await sending;
+				}
+				await ended;
+				assert.deepStrictEqual({
+					found,
+					duringDispatch,
+					afterRequest: service.getSessionForChatResource(chat.resource),
+					inFlight: service.getInFlightNewSessionRequests(),
+				}, {
+					found: { session: prepared, chat }, duringDispatch: [prepared], afterRequest: undefined, inFlight: [],
+				});
+			});
+		}
+	}
+
 	test('sendNewChatRequest routes a prepared draft through its replacement provider', async () => {
 		const folder = URI.file('/workspace');
 		const workspace: ISessionWorkspace = {
@@ -6920,7 +7608,7 @@ suite('SessionsManagementService', () => {
 			afterSend: service.getInFlightNewSessionRequests(),
 		}, {
 			sendRequestStarted: true,
-			whileSending: ['s1'],
+			whileSending: ['s2'],
 			afterSend: [],
 		});
 	});
@@ -7176,6 +7864,130 @@ suite('SessionsManagementService', () => {
 		// The request was sent, but the user's view was not navigated into the session.
 		assert.strictEqual(sendRequestStarted, true);
 		assert.strictEqual(activeSessionOf(view), undefined);
+	});
+
+	test('createAndSendNewChatRequest creates a session of several folders in a workspace, after checking every folder is trusted and that the session folder is the default one', async () => {
+		const main = URI.file('/work/vscode');
+		const docs = URI.file('/work/vscode-docs');
+		const workspaceConfig = { uri: URI.file('/work/agents.code-workspace'), name: 'Agents', folders: [main, docs] };
+		const session = stubSession({ sessionId: 's1', providerId: 'test' });
+		const created: (ISessionsProviderCreateSessionOptions | undefined)[] = [];
+		const provider = new class extends TestSessionsProvider {
+			override resolveWorkspace(folderUri: URI): ISessionWorkspace {
+				return { uri: folderUri, label: 'vscode', icon: Codicon.folder, folders: [], requiresWorkspaceTrust: true, isVirtualWorkspace: false };
+			}
+			override createNewSession(_folderUri?: URI, _sessionTypeId?: string, options?: ISessionsProviderCreateSessionOptions): ISession {
+				created.push(options);
+				return session;
+			}
+			override async sendRequest(): Promise<ISession> { return session; }
+		}(session);
+		const trusted = new Set([main.toString(), docs.toString()]);
+		const trust = new class extends TestWorkspaceTrustManagementService {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.toString()) }; }
+		};
+		const { service } = createSessionsManagementService(session, disposables, provider, trust);
+		const outcome = (promise: Promise<unknown>) => promise.then(() => 'created', (error: Error) => error instanceof WorkspaceNotTrustedError ? 'untrusted' : error.message);
+
+		const results = {
+			inWorkspace: await outcome(service.createAndSendNewChatRequest(main, { query: 'hi' }, { workspaceConfig })),
+			someFolders: await outcome(service.createAndSendNewChatRequest(docs, { query: 'hi' }, { workspaceConfig, folders: [docs] })),
+			notDefault: await outcome(service.createAndSendNewChatRequest(docs, { query: 'hi' }, { workspaceConfig })),
+			untrusted: await outcome(service.createAndSendNewChatRequest(main, { query: 'hi' }, { folders: [main, URI.file('/elsewhere')] })),
+		};
+
+		assert.deepStrictEqual({ results, created: created.map(options => ({ workspaceConfig: options?.workspaceConfig?.name, folders: options?.folders?.map(folder => folder.path) })) }, {
+			results: {
+				inWorkspace: 'created',
+				someFolders: 'created',
+				notDefault: `The session folder ${docs.toString()} is not the default folder of the session's folders.`,
+				untrusted: 'untrusted',
+			},
+			created: [
+				{ workspaceConfig: 'Agents', folders: undefined },
+				{ workspaceConfig: 'Agents', folders: ['/work/vscode-docs'] },
+			],
+		});
+	});
+
+	test('adding and removing a chat\'s folders goes to the provider only for a session that supports chat folders, adding only a trusted folder and removing any but the default folder', async () => {
+		const chat = URI.parse('test:///chat');
+		const folder = URI.file('/work/vscode-docs');
+		const untrusted = URI.file('/elsewhere');
+		const calls: string[] = [];
+		const provider = new class extends TestSessionsProvider {
+			override async addChatFolder(sessionId: string, _chat: URI, added: URI): Promise<void> { calls.push(`add ${sessionId} ${added.path}`); }
+			override async removeChatFolder(sessionId: string, _chat: URI, removed: URI): Promise<void> { calls.push(`remove ${sessionId} ${removed.path}`); }
+		}(stubSession({ sessionId: 'unused', providerId: 'test' }));
+		const main = URI.file('/work/vscode');
+		const supported = stubSession({
+			sessionId: 'supported', providerId: 'test',
+			capabilities: constObservable({ supportsMultipleChats: false, supportsChatFolders: true }),
+			workspace: constObservable({ uri: main, label: 'vscode', icon: Codicon.folder, folders: [{ root: main, workingDirectory: main, name: 'vscode', description: undefined }], requiresWorkspaceTrust: true, isVirtualWorkspace: false }),
+		});
+		const unsupported = stubSession({ sessionId: 'unsupported', providerId: 'test' });
+		const trust = new class extends TestWorkspaceTrustManagementService {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: uri.toString() !== untrusted.toString() }; }
+		};
+		const { service } = createSessionsManagementService(supported, disposables, provider, trust);
+		const outcome = (promise: Promise<unknown>) => promise.then(() => 'done', (error: Error) => error instanceof WorkspaceNotTrustedError ? 'untrusted' : 'unsupported');
+
+		const results = [
+			await outcome(service.addChatFolder(supported, chat, folder)),
+			await outcome(service.removeChatFolder(supported, chat, folder)),
+			await outcome(service.addChatFolder(supported, chat, untrusted)),
+			await outcome(service.addChatFolder(unsupported, chat, folder)),
+			// The default folder stays
+			await outcome(service.removeChatFolder(supported, chat, main)),
+		];
+
+		assert.deepStrictEqual({ calls, results }, {
+			calls: ['add supported /work/vscode-docs', 'remove supported /work/vscode-docs'],
+			results: ['done', 'done', 'untrusted', 'unsupported', 'unsupported'],
+		});
+	});
+
+	test('the default folder of a session\'s folders matches the session folder as the file system compares paths, such as a Windows drive letter in another case', () => {
+		const session = stubSession({ sessionId: 's1', providerId: 'test' });
+		const provider = new class extends TestSessionsProvider {
+			override resolveWorkspace(folderUri: URI): ISessionWorkspace {
+				return { uri: folderUri, label: 'vscode', icon: Codicon.folder, folders: [], requiresWorkspaceTrust: false, isVirtualWorkspace: false };
+			}
+		}(session);
+		const { service } = createSessionsManagementService(session, disposables, provider);
+		const lower = URI.parse('file:///c%3A/work/vscode');
+		const upper = URI.parse('file:///C%3A/Work/VSCode');
+
+		let accepted: boolean;
+		try {
+			service.createNewSession(lower, { folders: [upper, URI.parse('file:///c%3A/work/vscode-docs')] });
+			accepted = true;
+		} catch {
+			accepted = false;
+		}
+
+		// File paths ignore case where the platform's file systems do
+		assert.strictEqual(accepted, !isLinux);
+	});
+
+	test('a quick chat cannot be created in a workspace or in folders, and its provider creates nothing', async () => {
+		const main = URI.file('/work/vscode');
+		const session = stubSession({ sessionId: 's1', providerId: 'test' });
+		let created = 0;
+		const provider = new class extends TestSessionsProvider {
+			override createQuickChat(): ISession { created++; return session; }
+		}(session);
+		const { service } = createSessionsManagementService(session, disposables, provider);
+		const workspaceConfig = { uri: URI.file('/work/agents.code-workspace'), name: 'Agents', folders: [main] };
+		const error = (run: () => unknown) => { try { run(); return undefined; } catch (e) { return (e as Error).message; } };
+
+		const errors = [
+			error(() => service.createQuickChat({ workspaceConfig })),
+			error(() => service.createAutomationQuickChat({ folders: [main] })),
+			await service.createAndSendQuickChatRequest({ query: 'hi' }, { folders: [main] }).then(() => undefined, (e: Error) => e.message),
+		];
+
+		assert.deepStrictEqual({ errors, created }, { errors: new Array(3).fill('A quick chat has no folders: it cannot be created in a workspace or in folders.'), created: 0 });
 	});
 
 	test('createAndSendNewChatRequest publishes the session while its first request is in flight', async () => {
@@ -7928,6 +8740,90 @@ suite('SessionsManagementService', () => {
 			onSessionCreated: async () => { throw new Error('Preparation failed'); },
 		}), /Preparation failed/);
 		assert.deepStrictEqual(calls, ['delete']);
+	});
+
+	test('a canvas draft lists its canvases and resolves to the canvas the new session publishes, observing it until released, without touching the composer draft', async () => {
+		const canvases = observableValue<readonly ISessionCanvas[] | undefined>('canvases', undefined);
+		let observers = 0;
+		const chat: IChat = { ...stubChat, resource: URI.parse('test:///canvas-chat'), canvases, observeCanvases: () => { observers++; return toDisposable(() => observers--); } };
+		const activeSession = stubSession({ sessionId: 'active', providerId: 'test' });
+		const canvasSession = stubSession({ sessionId: 'canvas-session', providerId: 'test', chats: constObservable([chat]), mainChat: constObservable(chat) });
+		const opened: string[] = [];
+		const plan: ISessionCanvasDefinition = { canvasId: 'plan', extensionId: 'agent-plan', extensionSource: 'user', displayName: 'Agent Plan', description: '', requiresInput: false };
+		const provider = new class extends TestSessionsProvider {
+			override readonly supportsQuickChats = true;
+			override createCanvasDraft(): ISessionsProviderCanvasDraft {
+				return {
+					sessionId: 'canvas-draft',
+					canvases: Promise.resolve([plan]),
+					open: async (canvas, instanceId) => {
+						opened.push(`${canvas.canvasId}:${instanceId}`);
+						return canvasSession;
+					},
+					dispose: () => opened.push('disposed'),
+				};
+			}
+		}(activeSession);
+		const { service } = createSessionsManagementService(activeSession, disposables, provider);
+
+		const draft = service.createCanvasDraft();
+		const draftSessionId = draft.sessionId;
+		const listed = (await draft.canvases)?.map(canvas => canvas.canvasId);
+		const reference = draft.open(plan);
+		await timeout(0);
+		const observersWhileOpening = observers;
+		canvases.set([{ resource: URI.parse('ahp-canvas:/other'), instanceId: 'other', title: 'Other', source: undefined }], undefined);
+		canvases.set([
+			{ resource: URI.parse('ahp-canvas:/other'), instanceId: 'other', title: 'Other', source: undefined },
+			{ resource: URI.parse('ahp-canvas:/plan'), instanceId: 'agent-plan-plan', title: 'Agent Plan', source: undefined },
+		], undefined);
+		const result = await reference;
+		const observersWhileHeld = observers;
+		const canvasReference = result?.object;
+		result?.dispose();
+		draft.dispose();
+
+		assert.deepStrictEqual({
+			draftSessionId,
+			listed,
+			opened,
+			observersWhileOpening,
+			observersWhileHeld,
+			observersAfterRelease: observers,
+			reference: canvasReference && { providerId: canvasReference.providerId, session: canvasReference.session.toString(), chat: canvasReference.chat.toString(), canvas: canvasReference.canvas.toString() },
+			newSession: service.newSession.get(),
+		}, {
+			draftSessionId: 'canvas-draft',
+			listed: ['plan'],
+			opened: ['plan:agent-plan-plan', 'disposed'],
+			observersWhileOpening: 1,
+			observersWhileHeld: 1,
+			observersAfterRelease: 0,
+			reference: { providerId: 'test', session: canvasSession.resource.toString(), chat: chat.resource.toString(), canvas: 'ahp-canvas:/plan' },
+			newSession: undefined,
+		});
+	});
+
+	test('a canvas draft stops waiting for its canvas and releases its observation when the service is disposed', async () => {
+		let observers = 0;
+		const chat: IChat = { ...stubChat, resource: URI.parse('test:///canvas-chat'), canvases: observableValue<readonly ISessionCanvas[] | undefined>('canvases', undefined), observeCanvases: () => { observers++; return toDisposable(() => observers--); } };
+		const activeSession = stubSession({ sessionId: 'active', providerId: 'test' });
+		const canvasSession = stubSession({ sessionId: 'canvas-session', providerId: 'test', chats: constObservable([chat]), mainChat: constObservable(chat) });
+		const plan: ISessionCanvasDefinition = { canvasId: 'plan', extensionId: 'agent-plan', extensionSource: 'user', displayName: 'Agent Plan', description: '', requiresInput: false };
+		const provider = new class extends TestSessionsProvider {
+			override readonly supportsQuickChats = true;
+			override createCanvasDraft(): ISessionsProviderCanvasDraft {
+				return { sessionId: 'canvas-draft', canvases: Promise.resolve([plan]), open: async () => canvasSession, dispose: () => { } };
+			}
+		}(activeSession);
+		const { service } = createSessionsManagementService(activeSession, disposables, provider);
+
+		const reference = service.createCanvasDraft().open(plan);
+		await timeout(0);
+		const observersWhileOpening = observers;
+		(service as SessionsManagementService).dispose();
+
+		assert.deepStrictEqual({ observersWhileOpening, reference: await reference, observersAfterDispose: observers }, { observersWhileOpening: 1, reference: undefined, observersAfterDispose: 0 });
 	});
 
 	test('createAndSendQuickChatRequest cancels commit detection and disposes the provisional draft', async () => {
@@ -9434,26 +10330,35 @@ suite('SessionsManagementService', () => {
 			};
 		}
 
-		function multiChatSession(id: string, chats: IChat[]): ISession {
+		function multiChatSession(id: string, chats: IChat[], status?: SessionStatus): ISession {
 			return stubSession({
 				sessionId: id,
 				providerId: 'test',
+				...(status === undefined ? {} : { status: constObservable(status) }),
 				chats: constObservable(chats),
 				mainChat: constObservable(chats[0]),
 				capabilities: constObservable({ supportsMultipleChats: true }),
 			});
 		}
 
-		function setup(sessions: ISession[]) {
+		function setup(sessions: ISession[], storage?: InMemoryStorageService) {
 			const provider = new class extends TestSessionsProvider {
 				constructor() { super(sessions[0]); }
 				override getSessions(): ISession[] { return sessions; }
 			};
-			return createSessionsManagementService(sessions[0], disposables, provider);
+			return createSessionsManagementService(sessions[0], disposables, provider, undefined, undefined, undefined, undefined, storage);
 		}
 
 		const closedTitles = (view: SessionsService) =>
 			(view.activePane.get()?.tabs.closedChats.get() ?? []).map(c => c.title.get());
+
+		/** The titles of the chats of `session` saved as closed, as a reload restores them. */
+		const savedClosedTitles = async (storage: InMemoryStorageService, session: ISession) => {
+			await storage.flush();
+			const states = JSON.parse(storage.get('agentSessions.activeSessionStates', StorageScope.WORKSPACE) ?? '[]') as { sessionResource: string; closedChatResources?: string[] }[];
+			const closed = states.find(state => state.sessionResource === session.resource.toString())?.closedChatResources ?? [];
+			return session.chats.get().filter(c => closed.includes(c.resource.toString())).map(c => c.title.get());
+		};
 
 		test('the active side chat is restored after switching sessions', async () => {
 			const sessionA = multiChatSession('A', [chat('mainA'), chat('sideA', SessionStatus.Completed, ChatOriginKind.SideChat)]);
@@ -9466,6 +10371,80 @@ suite('SessionsManagementService', () => {
 			await view.openSession(sessionA.resource, { restoreOnlySideOrToolChat: true });
 
 			assert.strictEqual(activeChatOf(view)?.title.get(), 'sideA');
+		});
+
+		test('while side chats show in the side pane, the grid shows the chat a side chat came from instead of it, and a surface that claims it opens it', async () => {
+			const peerA = chat('peerA');
+			const sideA: IChat = { ...chat('sideA'), origin: { kind: ChatOriginKind.SideChat, parentChat: peerA.resource } };
+			const sessionA = multiChatSession('A', [chat('mainA'), peerA, sideA]);
+			const { view } = setup([sessionA]);
+			const revealed: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: () => false,
+				claimsChat: claimed => sideChatsInSidePane.get(view)!.get() && claimed.toString() === sideA.resource.toString(),
+				reveal: async shown => { revealed.push(shown.path); },
+				openBeside: async () => { },
+				close: async () => undefined,
+			}));
+			const grid = () => ({ active: activeChatOf(view)?.title.get(), tabs: view.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()) });
+
+			await view.openSession(sessionA.resource);
+			await view.openChat(sessionA, sideA.resource);
+			const before = grid();
+			sideChatsInSidePane.get(view)!.set(true, undefined);
+			const inSidePane = grid();
+			await view.openChat(sessionA, sideA.resource);
+			const opened = { ...grid(), revealed: [...revealed] };
+			sideChatsInSidePane.get(view)!.set(false, undefined);
+
+			assert.deepStrictEqual({ before, inSidePane, opened, after: grid() }, {
+				before: { active: 'sideA', tabs: ['mainA', 'peerA', 'sideA'] },
+				inSidePane: { active: 'peerA', tabs: ['mainA', 'peerA'] },
+				opened: { active: 'peerA', tabs: ['mainA', 'peerA'], revealed: ['/chat/sideA'] },
+				after: { active: 'peerA', tabs: ['mainA', 'peerA', 'sideA'] },
+			});
+		});
+
+		test('a side chat opened before its session loads opens where a surface claims it once it loads, not in the grid', async () => {
+			const mainA = chat('mainA');
+			const sideA: IChat = { ...chat('sideA'), origin: { kind: ChatOriginKind.SideChat, parentChat: mainA.resource } };
+			const chats = observableValue<readonly IChat[]>('chats', [mainA]);
+			const loading = observableValue('loading', true);
+			const sessionA = { ...multiChatSession('A', [mainA]), chats, loading };
+			const { view } = setup([sessionA]);
+			sideChatsInSidePane.get(view)!.set(true, undefined);
+			const revealed: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: () => false,
+				claimsChat: claimed => chats.get().includes(sideA) && claimed.toString() === sideA.resource.toString(),
+				reveal: async shown => { revealed.push(shown.path); },
+				openBeside: async () => { },
+				close: async () => undefined,
+			}));
+
+			const opening = view.openChat(sessionA, sideA.resource);
+			await timeout(0);
+			chats.set([mainA, sideA], undefined);
+			loading.set(false, undefined);
+			await opening;
+
+			assert.deepStrictEqual({ revealed, active: activeChatOf(view)?.title.get() }, { revealed: ['/chat/sideA'], active: 'mainA' });
+		});
+
+		test('a side chat that was the active chat restores as the chat it came from while side chats show in the side pane', async () => {
+			const peerA = chat('peerA');
+			const sideA: IChat = { ...chat('sideA'), origin: { kind: ChatOriginKind.SideChat, parentChat: peerA.resource } };
+			const sessionA = multiChatSession('A', [chat('mainA'), peerA, sideA]);
+			const sessionB = multiChatSession('B', [chat('mainB')]);
+			const { view } = setup([sessionA, sessionB]);
+
+			await view.openSession(sessionA.resource);
+			await view.openChat(sessionA, sideA.resource);
+			await view.openSession(sessionB.resource);
+			sideChatsInSidePane.get(view)!.set(true, undefined);
+			await view.openSession(sessionA.resource);
+
+			assert.strictEqual(activeChatOf(view)?.title.get(), 'peerA');
 		});
 
 		test('the active subagent chat is restored after switching sessions', async () => {
@@ -9535,6 +10514,32 @@ suite('SessionsManagementService', () => {
 			assert.deepStrictEqual({ moved, opened: grid() }, {
 				moved: { visible: [undefined], active: undefined, tabs: undefined },
 				opened: { visible: ['A'], active: 'A', tabs: ['subagentA'] },
+			});
+		});
+
+		test('a session whose main chat is closed leaves the grid when its only other chat moves into a chat window', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')]);
+			const [mainA, chatB] = sessionA.chats.get();
+			const { view } = setup([sessionA]);
+			await view.openSession(sessionA.resource);
+			await view.closeChat(activeSessionOf(view)!, mainA, { allowMainChat: true });
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === chatB.resource.toString(),
+				reveal: async () => { },
+				openBeside: async () => { },
+				close: async () => ({ restore: async () => { } }),
+			}));
+			const grid = () => {
+				const active = view.activePane.get();
+				return { visible: slotSessionsOf(view).map(session => session?.sessionId), active: activeSessionOf(view)?.sessionId, tabs: active?.session.get() ? active.tabs.visibleChatTabs.get().map(chat => chat.title.get()) : undefined };
+			};
+			const before = grid();
+
+			disposables.add(view.hideChatFromGrid(sessionA, chatB.resource));
+
+			assert.deepStrictEqual({ before, moved: grid() }, {
+				before: { visible: ['A'], active: 'A', tabs: ['b'] },
+				moved: { visible: [undefined], active: undefined, tabs: undefined },
 			});
 		});
 
@@ -9804,6 +10809,25 @@ suite('SessionsManagementService', () => {
 			assert.deepStrictEqual({ beside, active: activeChatOf(view)?.title.get() }, { beside: [], active: 'newB' });
 		});
 
+		test('a chat opened with a reference chat that a surface shows but does not open beside it opens in the grid', async () => {
+			const sessionB = multiChatSession('B', [chat('mainB'), chat('forkB', SessionStatus.Completed, ChatOriginKind.Fork)]);
+			const [mainB, forkB] = sessionB.chats.get();
+			const { view } = setup([sessionB]);
+			await view.openSession(sessionB.resource);
+			const beside: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === mainB.resource.toString(),
+				opensBeside: () => false,
+				reveal: async () => { },
+				openBeside: async opened => { beside.push(opened.path); },
+				close: async () => ({ restore: async () => { } }),
+			}));
+
+			await view.openChat(sessionB, forkB.resource, { referenceChatResource: mainB.resource });
+
+			assert.deepStrictEqual({ beside, active: activeChatOf(view)?.title.get() }, { beside: [], active: 'forkB' });
+		});
+
 		test('a session-list open selects the main chat instead of the previously active chat', async () => {
 			const sessionA = multiChatSession('A', [chat('mainA'), chat('sideA', SessionStatus.Completed, ChatOriginKind.SideChat)]);
 			const sessionB = multiChatSession('B', [chat('mainB')]);
@@ -9875,6 +10899,91 @@ suite('SessionsManagementService', () => {
 			assert.deepStrictEqual(closedTitles(view), ['b']);
 		});
 
+		/**
+		 * Session A, in a folder that asks for workspace trust, and session B, without one. Trust resolves on the next
+		 * turn, as it does for a folder the user trusted before, or when `trust.pending` completes while it is set.
+		 */
+		function setupInTrustedFolder() {
+			const folderUri = URI.file('/workspace');
+			const workspace: ISessionWorkspace = {
+				uri: folderUri, label: 'workspace', icon: Codicon.folder,
+				folders: [{ root: folderUri, workingDirectory: folderUri, name: 'workspace', description: undefined }],
+				requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+			};
+			const sessionA = stubSession({
+				sessionId: 'A', providerId: 'test',
+				workspace: constObservable(workspace),
+				chats: constObservable([chat('mainA'), chat('b'), chat('c')]),
+				mainChat: constObservable(chat('mainA')),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+			const sessionB = multiChatSession('B', [chat('mainB')]);
+			const draft = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+			const drafts: string[] = [];
+			const provider = new class extends TestSessionsProvider {
+				override getSessions(): ISession[] { return [sessionA, sessionB]; }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+				override createNewSession(): ISession { drafts.push(draft.sessionId); return draft; }
+			}(sessionA);
+			const trust: { pending?: DeferredPromise<boolean> } = {};
+			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust(): Promise<boolean> {
+					if (trust.pending) {
+						return trust.pending.p;
+					}
+					await timeout(0);
+					return true;
+				}
+			};
+			const { view } = createSessionsManagementService(sessionA, disposables, provider, undefined, trustRequest);
+			return { view, sessionA, sessionB, drafts, trust };
+		}
+
+		test('closing the shown chat with showNewSession shows the new-session view instead of another chat, and keeps the chat closed', async () => {
+			const { view, sessionA } = setupInTrustedFolder();
+			const [, chatB, chatC] = sessionA.chats.get();
+			const closeAsDone = async (shown: IChat, closed: IChat) => {
+				await view.openSession(sessionA.resource);
+				await view.openChat(sessionA, shown.resource);
+				const seen: string[] = [];
+				const observer = autorun(reader => { seen.push(`${activeSessionOf(view, reader)?.sessionId}/${activeChatOf(view, reader)?.title.read(reader)}`); });
+				await view.closeChat(activeSessionOf(view)!, closed, { showNewSession: true });
+				observer.dispose();
+				return seen;
+			};
+
+			const notShown = await closeAsDone(chatB, chatC);
+			const shown = await closeAsDone(chatB, chatB);
+			await view.openSession(sessionA.resource);
+
+			assert.deepStrictEqual({ notShown, shown, reopened: { activeChat: activeChatOf(view)?.title.get(), closed: closedTitles(view) } }, {
+				notShown: ['A/b'],
+				shown: ['A/b', 'draft/Chat'],
+				reopened: { activeChat: 'mainA', closed: ['b', 'c'] },
+			});
+		});
+
+		test('opening another session while showNewSession waits for workspace trust keeps that session, and the chat still closes', async () => {
+			const { view, sessionA, sessionB, drafts, trust } = setupInTrustedFolder();
+			const [, chatB] = sessionA.chats.get();
+			await view.openSession(sessionA.resource);
+			await view.openChat(sessionA, chatB.resource);
+			const pendingTrust = trust.pending = new DeferredPromise<boolean>();
+
+			const closing = view.closeChat(activeSessionOf(view)!, chatB, { showNewSession: true });
+			await view.openSession(sessionB.resource);
+			trust.pending = undefined;
+			pendingTrust.complete(true);
+			await closing;
+			const afterTrust = { active: activeSessionOf(view)?.sessionId, drafts: [...drafts] };
+			await view.openSession(sessionA.resource);
+
+			assert.deepStrictEqual({ afterTrust, reopened: { activeChat: activeChatOf(view)?.title.get(), closed: closedTitles(view) } }, {
+				afterTrust: { active: 'B', drafts: [] },
+				reopened: { activeChat: 'mainA', closed: ['b'] },
+			});
+		});
+
 		test('reopening a closed chat is also persisted across a switch', async () => {
 			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')]);
 			const sessionB = multiChatSession('B', [chat('mainB')]);
@@ -9907,6 +11016,58 @@ suite('SessionsManagementService', () => {
 			await view.openSession(sessionA.resource);
 
 			assert.deepStrictEqual(closedTitles(view), ['side']);
+		});
+
+		test('a closed main chat stays closed after switching away and back, until its session opens from its row', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')], SessionStatus.Completed);
+			const sessionB = multiChatSession('B', [chat('mainB')], SessionStatus.Completed);
+			const storage = disposables.add(new InMemoryStorageService());
+			const { view } = setup([sessionA, sessionB], storage);
+			const [mainA] = sessionA.chats.get();
+			const grid = () => ({ closed: closedTitles(view), active: activeChatOf(view)?.title.get() });
+			const switchAwayAndBack = async (options?: IOpenSessionOptions) => {
+				await view.openSession(sessionB.resource);
+				await view.openSession(sessionA.resource, options);
+			};
+
+			// Saving state in between would write the closed chats from the grid and hide a missing sync.
+			await view.openSession(sessionA.resource);
+			await view.closeChat(activeSessionOf(view)!, mainA, { allowMainChat: true });
+			const closed = grid();
+			await switchAwayAndBack();
+			const switchedBack = { ...grid(), saved: await savedClosedTitles(storage, sessionA) };
+			await switchAwayAndBack({ forceMainChat: true });
+			const fromItsRow = { ...grid(), saved: await savedClosedTitles(storage, sessionA) };
+			await switchAwayAndBack();
+
+			assert.deepStrictEqual({ closed, switchedBack, fromItsRow, switchedBackAgain: grid() }, {
+				closed: { closed: ['mainA'], active: 'b' },
+				switchedBack: { closed: ['mainA'], active: 'b', saved: ['mainA'] },
+				fromItsRow: { closed: [], active: 'mainA', saved: [] },
+				switchedBackAgain: { closed: [], active: 'mainA' },
+			});
+		});
+
+		test('a closed main chat that opens again stays open after switching away and back', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')], SessionStatus.Completed);
+			const sessionB = multiChatSession('B', [chat('mainB')], SessionStatus.Completed);
+			const storage = disposables.add(new InMemoryStorageService());
+			const { view } = setup([sessionA, sessionB], storage);
+			const [mainA] = sessionA.chats.get();
+
+			await view.openSession(sessionA.resource);
+			await view.closeChat(activeSessionOf(view)!, mainA, { allowMainChat: true });
+			const closed = { closed: closedTitles(view), saved: await savedClosedTitles(storage, sessionA) };
+			await view.openChat(sessionA, mainA.resource);
+			const reopened = { closed: closedTitles(view), saved: await savedClosedTitles(storage, sessionA) };
+			await view.openSession(sessionB.resource);
+			await view.openSession(sessionA.resource);
+
+			assert.deepStrictEqual({ closed, reopened, switchedBack: closedTitles(view) }, {
+				closed: { closed: ['mainA'], saved: ['mainA'] },
+				reopened: { closed: [], saved: [] },
+				switchedBack: [],
+			});
 		});
 
 		test('a closed chat stays closed across a restart', async () => {
@@ -9950,6 +11111,47 @@ suite('SessionsManagementService', () => {
 			const second = makeView();
 			await second.restoreVisibleSessions();
 			assert.deepStrictEqual((second.activePane.get()?.tabs.closedChats.get() ?? []).map(c => c.title.get()), ['b']);
+		});
+
+		test('a closed main chat stays closed across a restart', async () => {
+			const mainA = chat('mainA');
+			const chatB = chat('b');
+			const sessionA = stubSession({
+				sessionId: 'A', providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats: constObservable([mainA, chatB]),
+				mainChat: constObservable(mainA),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+			const storage = disposables.add(new InMemoryStorageService());
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(sessionA); }
+				override getSessions(): ISession[] { return [sessionA]; }
+			};
+			const makeView = () => {
+				const instantiationService = disposables.add(new TestInstantiationService());
+				instantiationService.stub(IStorageService, storage);
+				instantiationService.stub(ILogService, new NullLogService());
+				instantiationService.stub(IContextKeyService, disposables.add(new MockContextKeyService()));
+				instantiationService.stub(ISessionsProvidersService, new TestSessionsProvidersService([provider]));
+				instantiationService.stub(IUriIdentityService, { extUri: extUriBiasedIgnorePathCase });
+				instantiationService.stub(IChatWidgetService, new TestChatWidgetService());
+				instantiationService.stub(IProgressService, new TestProgressService());
+				instantiationService.stub(IChatService, new class extends mock<IChatService>() {
+					override readonly onDidSubmitRequest = Event.None;
+				});
+				const service = disposables.add(instantiationService.createInstance(SessionsManagementService));
+				return createView(instantiationService, service, disposables);
+			};
+
+			const first = makeView();
+			await first.openSession(sessionA.resource);
+			await first.closeChat(activeSessionOf(first)!, mainA, { allowMainChat: true });
+			await storage.flush();
+
+			const second = makeView();
+			await second.restoreVisibleSessions();
+			assert.deepStrictEqual({ closed: closedTitles(second), active: activeChatOf(second)?.title.get() }, { closed: ['mainA'], active: 'b' });
 		});
 
 		test('a chat closed in a non-active session stays closed across a restart', async () => {
@@ -10186,6 +11388,91 @@ suite('SessionsManagementService', () => {
 				beforeSave: main.resource.toString(),
 				afterSaveBeforeCatalog: main.resource.toString(),
 				afterCatalog: side.resource.toString(),
+			});
+		});
+
+		test('a closed main chat hides again when the chat the session was left on appears after the session', async () => {
+			const main = chat('main');
+			const side = chat('side', SessionStatus.Completed, ChatOriginKind.SideChat);
+			const storage = disposables.add(new InMemoryStorageService());
+			const sessionWith = (chats: IObservable<readonly IChat[]>) => stubSession({
+				sessionId: 'delayed-closed-main',
+				providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats,
+				mainChat: constObservable(main),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+
+			const firstSession = sessionWith(constObservable([main, side]));
+			const first = setup([firstSession], storage).view;
+			await first.openSession(firstSession.resource);
+			await first.openChat(firstSession, side.resource);
+			await first.closeChat(activeSessionOf(first)!, main, { allowMainChat: true });
+			await storage.flush();
+			first.dispose();
+
+			const chats = observableValue<readonly IChat[]>('delayedChats', [main]);
+			const restoredSession = sessionWith(chats);
+			const second = setup([restoredSession], storage).view;
+			await second.restoreVisibleSessions();
+			const shown = () => ({
+				tabs: second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()),
+				closed: closedTitles(second),
+				activeChat: activeChatOf(second)?.title.get(),
+			});
+			const beforeCatalog = shown();
+
+			chats.set([main, side], undefined);
+
+			assert.deepStrictEqual({ beforeCatalog, afterCatalog: shown(), saved: await savedClosedTitles(storage, restoredSession) }, {
+				beforeCatalog: { tabs: ['main'], closed: [], activeChat: 'main' },
+				afterCatalog: { tabs: ['side'], closed: ['main'], activeChat: 'side' },
+				saved: ['main'],
+			});
+		});
+
+		test('a closed main chat that shows again when the last other chat is deleted stays shown across a restart', async () => {
+			const main = chat('main');
+			const nested = chat('nested');
+			const created = chat('created');
+			const chats = observableValue<readonly IChat[]>('chats', [main, nested]);
+			const session = stubSession({
+				sessionId: 'deleted-last-chat',
+				providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats,
+				mainChat: constObservable(main),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+			const storage = disposables.add(new InMemoryStorageService());
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override getSessions(): ISession[] { return [session]; }
+				override async createNewChat(): Promise<IChat> {
+					chats.set([main, created], undefined);
+					return created;
+				}
+			};
+
+			const first = createSessionsManagementService(session, disposables, provider, undefined, undefined, undefined, undefined, storage).view;
+			await first.openSession(session.resource);
+			await first.openChat(session, nested.resource);
+			await first.closeChat(session, main, { allowMainChat: true });
+			const closed = closedTitles(first);
+			chats.set([main], undefined);
+			const afterDelete = { closed: closedTitles(first), active: activeChatOf(first)?.title.get(), saved: await savedClosedTitles(storage, session) };
+			await first.openNewChatInSession(session);
+			await storage.flush();
+			first.dispose();
+
+			const second = setup([session], storage).view;
+			await second.restoreVisibleSessions();
+
+			assert.deepStrictEqual({ closed, afterDelete, restored: { tabs: second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()), closed: closedTitles(second) } }, {
+				closed: ['main'],
+				afterDelete: { closed: [], active: 'main', saved: [] },
+				restored: { tabs: ['main', 'created'], closed: [] },
 			});
 		});
 	});
@@ -10500,6 +11787,33 @@ suite('SessionsManagementService', () => {
 			assert.deepStrictEqual({ afterClose, afterReopen: grid(view) }, {
 				afterClose: { visible: ['B'], sticky: [false], active: 'B' },
 				afterReopen: { visible: ['A', 'B'], sticky: [true, false], active: 'A' },
+			});
+		});
+
+		test('a session that is going away, such as while deleting it can be undone, is neither remembered as it closes nor reopened once forgotten, and what was closed before stays reopenable', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')]);
+			const sessionB = multiChatSession('B', [chat('mainB')]);
+			const { view, canReopen } = setup([sessionA, sessionB]);
+
+			// Pin B so opening A adds a second slot instead of replacing it.
+			await view.openSession(sessionB.resource);
+			view.toggleSessionStickiness(sessionB);
+			await view.openSession(sessionA.resource);
+			const chatB = sessionA.chats.get().find(c => c.title.get() === 'b')!;
+			await view.closeChat(activeSessionOf(view)!, chatB);
+			view.closeSession(sessionB, { skipHistory: true });
+			await view.reopenLastClosedItem();
+			const afterSkippedClose = { grid: grid(view), open: view.activePane.get()!.tabs.openChats.get().map(c => c.title.get()) };
+
+			view.closeSession(sessionA);
+			view.forgetClosedSession(sessionB);
+			const afterForgettingAnother = canReopen();
+			view.forgetClosedSession(sessionA);
+
+			assert.deepStrictEqual({ afterSkippedClose, afterForgettingAnother, afterForgetting: canReopen() }, {
+				afterSkippedClose: { grid: { visible: ['A'], sticky: [false], active: 'A' }, open: ['mainA', 'b'] },
+				afterForgettingAnother: true,
+				afterForgetting: false,
 			});
 		});
 
@@ -11072,17 +12386,10 @@ suite('SessionsManagementService', () => {
 			});
 		});
 
-		test('closing a slot while its draft is being prepared cancels the send and discards the draft', async () => {
-			const provider = disposables.add(new class extends DraftsProvider {
-				override prepareNewSession(_sessionId: string, token: CancellationToken): Promise<never> {
-					return new Promise((_resolve, reject) => {
-						const listener = token.onCancellationRequested(() => {
-							listener.dispose();
-							reject(new CancellationError());
-						});
-					});
-				}
-			}([draft('a1')]));
+		test('closing a slot while its draft is being prepared lets the request go on: accepted in the background, neither discarded nor cancelled, it ends once', async () => {
+			const provider = disposables.add(new PreparingProvider([draft('a1')]));
+			const preparation = new DeferredPromise<void>();
+			provider.preparation = preparation.p;
 			const { service } = createSessionsManagementService(listed, disposables, provider);
 			const names = new Map<INewSessionDraftSlot, string>();
 			const { log } = recordEvents(service, names);
@@ -11093,9 +12400,87 @@ suite('SessionsManagementService', () => {
 			const sending = service.sendNewChatRequest(slot.newSession.get()!, { query: 'hi' });
 			await timeout(0);
 			slot.dispose();
-			await assert.rejects(sending, (error: Error) => isCancellationError(error));
+			const whilePreparing = { deleted: [...provider.deleted], inFlight: service.getInFlightNewSessionRequests().map(session => session.sessionId) };
+			preparation.complete();
+			await sending;
 
-			assert.deepStrictEqual({ deleted: provider.deleted, log }, { deleted: ['a1'], log: ['discard a1 A'] });
+			assert.deepStrictEqual({ whilePreparing, deleted: provider.deleted, log }, {
+				whilePreparing: { deleted: [], inFlight: ['a1'] },
+				deleted: ['a1'],
+				log: [
+					'accept a1 A background, its draft still a1',
+					'replace a1->a1-prepared A',
+					'willSend a1-prepared A',
+					'end a1-prepared A started=true readopted=false',
+				],
+			});
+		});
+
+		for (const { name, leave, composer } of [
+			{ name: 'New Session replaces it', leave: (service: ISessionsManagementService) => { service.createNewSession(folder); }, composer: 'next' },
+			{ name: 'a quick chat replaces it', leave: (service: ISessionsManagementService) => { service.createQuickChat(); }, composer: 'next' },
+			{ name: 'the main composer discards it', leave: (service: ISessionsManagementService) => service.discardNewSession(), composer: undefined },
+		]) {
+			test(`the main composer's draft whose first request is being prepared goes on when ${name}, and leaves the composer's next draft alone`, async () => {
+				const provider = disposables.add(new PreparingProvider([draft('main'), draft('next')]));
+				const preparation = new DeferredPromise<void>();
+				provider.preparation = preparation.p;
+				const { service, notifications } = createSessionsManagementService(listed, disposables, provider);
+				const { log, ownerOf } = recordEvents(service, new Map());
+				service.createNewSession(folder);
+
+				const sending = service.sendNewChatRequest(service.newSession.get()!, { query: 'hi' });
+				await timeout(0);
+				leave(service);
+				const whilePreparing = { composer: service.newSession.get()?.sessionId, deleted: [...provider.deleted], inFlight: service.getInFlightNewSessionRequests().map(session => session.sessionId), owner: ownerOf('main') };
+				preparation.complete();
+				await sending;
+
+				assert.deepStrictEqual({ whilePreparing, composer: service.newSession.get()?.sessionId, deleted: provider.deleted, notifications, log }, {
+					whilePreparing: { composer, deleted: [], inFlight: ['main'], owner: 'main' },
+					composer,
+					deleted: ['main'],
+					notifications: [],
+					log: [
+						'accept main main background, its draft still main',
+						'replace main->main-prepared main',
+						'willSend main-prepared main',
+						'end main-prepared main started=true readopted=false',
+					],
+				});
+			});
+		}
+
+		test('the request of a draft that the main composer let go of while it was being prepared deletes the draft when it fails', async () => {
+			const provider = disposables.add(new PreparingProvider([draft('main'), draft('next')]));
+			const preparation = new DeferredPromise<void>();
+			provider.preparation = preparation.p;
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const { log, ownerOf } = recordEvents(service, new Map());
+			service.createNewSession(folder);
+
+			const sending = service.sendNewChatRequest(service.newSession.get()!, { query: 'hi' });
+			await timeout(0);
+			service.createNewSession(folder);
+			preparation.error(new Error('container failed'));
+			await assert.rejects(sending, /container failed/);
+
+			assert.deepStrictEqual({
+				composer: service.newSession.get()?.sessionId,
+				deleted: provider.deleted,
+				inFlight: service.getInFlightNewSessionRequests(),
+				owner: ownerOf('main'),
+				log,
+			}, {
+				composer: 'next',
+				deleted: ['main'],
+				inFlight: [],
+				owner: 'none',
+				log: [
+					'accept main main background, its draft still main',
+					'end main main started=false readopted=false error=container failed',
+				],
+			});
 		});
 
 		test('a disposed slot creates no drafts, with either creation API', () => {
@@ -11217,6 +12602,43 @@ suite('SessionsManagementService', () => {
 			tracking.dispose();
 
 			assert.deepStrictEqual({ ends, notifications }, { ends: ['a1-prepared started=false error=a1-prepared failed'], notifications: [] });
+		});
+
+		test('reports once that a slot\'s request was sent, the first time its provider forwards a response for it, in the session it was sent in, and forwards each response to the caller\'s own callback', async () => {
+			const response = upcastPartial<IChatResponseModel>({});
+			const provider = disposables.add(new class extends PreparingProvider {
+				override async sendRequest(sessionId: string, _chatResource?: URI, options?: ISendRequestOptions): Promise<ISession> {
+					options?.onDidCreateResponse?.(undefined, 'queued');
+					options?.onDidCreateResponse?.(response, 'sent');
+					options?.onDidCreateResponse?.(response, 'sent');
+					return super.sendRequest(sessionId);
+				}
+			}([draft('a1'), draft('b1')]));
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const slot = disposables.add(service.createNewSessionSlot());
+			const log: string[] = [];
+			disposables.add(service.onDidDispatchNewSessionRequest(event => log.push(`sent ${event.session.sessionId} ${event.owner === slot ? 'slot' : 'other'}`)));
+			disposables.add(service.onDidEndNewSessionRequest(event => log.push(`end ${event.session.sessionId}`)));
+			const ownResponses: string[] = [];
+			const options: Parameters<ISessionsManagementService['sendNewChatRequest']>[1] = { query: 'background', background: true, onDidCreateResponse: (sent, kind) => ownResponses.push(`${kind} ${!!sent}`) };
+			const sentWithOwnOptions: boolean[] = [];
+			disposables.add(service.onDidSendRequest(event => sentWithOwnOptions.push(event.options === options)));
+
+			const ended = Event.toPromise(Event.filter(service.onDidEndNewSessionRequest, event => event.owner === slot));
+			await service.sendNewChatRequest(slot.createNewSession(folder), options);
+			await ended;
+			await service.sendNewChatRequest(slot.createNewSession(folder), { query: 'foreground' });
+			const unowned = draft('unowned');
+			provider.created.push(unowned);
+			const unownedSent = Event.toPromise(Event.filter(service.onDidSendRequest, event => event.session.sessionId === 'unowned-prepared'));
+			await service.sendNewChatRequest(unowned, { query: 'unowned', background: true });
+			await unownedSent;
+
+			assert.deepStrictEqual({ log, ownResponses, sentWithOwnOptions }, {
+				log: ['sent a1-prepared slot', 'end a1-prepared', 'sent b1-prepared slot', 'end b1-prepared'],
+				ownResponses: ['queued false', 'sent true', 'sent true'],
+				sentWithOwnOptions: [true, false, false],
+			});
 		});
 
 		test('openNewSession creates the draft of the given slot without navigating or changing the main composer\'s draft', async () => {

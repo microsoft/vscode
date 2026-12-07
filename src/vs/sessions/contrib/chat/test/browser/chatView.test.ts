@@ -34,6 +34,7 @@ import { MockContextKeyService } from '../../../../../platform/keybinding/test/c
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { CHAT_WIDGET_VIEW_STATE_CACHE_LIMIT } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { getCompactCodicon } from '../../../../../workbench/contrib/chat/browser/chatIcons.js';
 import { IChatRequestTranscriptContextVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
@@ -75,7 +76,8 @@ import { ISessionsChatBackground, ISessionsChatBackgroundService } from '../../.
 import { DefaultChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chat/defaultChatViewFactory.js';
 import { defaultNewSessionPresentation } from '../../../../../workbench/contrib/sessions/browser/chat/defaultNewSessionPresentation.js';
 import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../../../../workbench/contrib/sessions/common/layoutConstants.js';
-import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
+import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
+import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../../workbench/contrib/sessions/common/theme.js';
 import { SessionsChatViewStateService } from '../../../../../workbench/contrib/sessions/browser/chat/chatViewStateService.js';
 import { NewChatInSessionWidget } from '../../../../../workbench/contrib/sessions/browser/chat/newChatInSessionWidget.js';
 import { NestedChatWorkspaceControls } from '../../../../../workbench/contrib/sessions/browser/chat/nestedChatWorkspacePicker.js';
@@ -357,16 +359,16 @@ suite('Sessions - Chat View', () => {
 			timelineVisibility: state.timelineVisibility,
 			transcriptBetweenEndpoints: Number.parseFloat(state.transcriptOpacity) > 0.85 && Number.parseFloat(state.transcriptOpacity) < 1,
 		});
-		const resting = { bubbleOpacity: 0, requestTint: 'linear-gradient(color(srgb 0 0 0 / 0), color(srgb 0 0 0 / 0))', pillsOpacity: 0, pillsVisibility: 'hidden', timelineOpacity: 0, timelineVisibility: 'hidden', transcriptOpacity: '0.85' };
+		const resting = { bubbleOpacity: 0, requestTint: 'linear-gradient(color(srgb 0.376471 0.376471 0.376471 / 0.4), color(srgb 0.376471 0.376471 0.376471 / 0.4))', pillsOpacity: 0, pillsVisibility: 'hidden', timelineOpacity: 0, timelineVisibility: 'hidden', transcriptOpacity: '0.85' };
 		const revealed = { bubbleOpacity: 0.75, requestTint: 'linear-gradient(color(srgb 0.376471 0.376471 0.376471 / 0.75), color(srgb 0.376471 0.376471 0.376471 / 0.75))', pillsOpacity: 1, pillsVisibility: 'visible', timelineOpacity: 1, timelineVisibility: 'visible', transcriptOpacity: '1' };
 		const fading = { opacityBetweenEndpoints: true, tintBetweenEndpoints: true, pillsVisibility: 'visible', timelineVisibility: 'visible', transcriptBetweenEndpoints: true };
 		assert.deepStrictEqual({ hidden, durations, halfwayIn: isFading(halfwayIn), visible, halfwayOut: isFading(halfwayOut), fadedOut, reducedMotionVisible, reducedMotionAnimations, reducedMotionHidden }, {
-			hidden: resting, durations: [[100, 100], [100, 100], [100, 100]], halfwayIn: fading, visible: revealed, halfwayOut: fading, fadedOut: resting,
+			hidden: resting, durations: [[100, 100, 100], [100, 100], [100, 100]], halfwayIn: fading, visible: revealed, halfwayOut: fading, fadedOut: resting,
 			reducedMotionVisible: revealed, reducedMotionAnimations: [0, 0, 0], reducedMotionHidden: resting,
 		});
 	});
 
-	test('recesses inactive bubble backgrounds independently of their contents', () => {
+	test('fades inactive request bubbles and recesses response backgrounds independently of their contents', () => {
 		const workbench = dom.append(document.body, dom.$('.monaco-workbench.agent-sessions-workbench'));
 		disposables.add(toDisposable(() => workbench.remove()));
 		workbench.style.setProperty('--vscode-chat-requestBubbleBackground', 'rgb(96, 96, 96)');
@@ -433,8 +435,8 @@ suite('Sessions - Chat View', () => {
 		group.classList.add('active-group');
 		const restored = readBubbles();
 
-		const tint = 'color(srgb 0 0 0 / 0)';
-		const hoverTint = tint;
+		const tint = 'color(srgb 0.376471 0.376471 0.376471 / 0.4)';
+		const hoverTint = 'color(srgb 0.501961 0.501961 0.501961 / 0.4)';
 		const dimmed = { background: tint, hoverBackground: hoverTint, wallpaperTint: 'none', responseBackgroundOpacity: '0', effectiveResponseBackgroundOpacity: 0, contentOpacity: '1' };
 		const activeWallpaper = { background: 'rgb(16, 16, 16)', hoverBackground: 'rgb(16, 16, 16)', wallpaperTint: 'linear-gradient(rgb(96, 96, 96), rgb(96, 96, 96))', responseBackgroundOpacity: '1', effectiveResponseBackgroundOpacity: 1, contentOpacity: '1' };
 		const revealed = { ...active, background: 'color(srgb 0.376471 0.376471 0.376471 / 0.75)', hoverBackground: 'color(srgb 0.501961 0.501961 0.501961 / 0.75)', responseBackgroundOpacity: '0.75', effectiveResponseBackgroundOpacity: 0.75 };
@@ -4124,7 +4126,7 @@ suite('Sessions - Chat View', () => {
 		});
 	});
 
-	test('keeps selected chat rows transparent in dark themes', () => {
+	test('keeps the list background behind transparent selected chat rows in dark themes', () => {
 		const workbench = dom.$('.monaco-workbench.vs-dark.agent-sessions-workbench');
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
 		const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
@@ -4132,6 +4134,8 @@ suite('Sessions - Chat View', () => {
 		const list = dom.append(interactiveList, dom.$('.monaco-list'));
 		const scrollable = dom.append(list, dom.$('.monaco-scrollable-element'));
 		const rows = dom.append(scrollable, dom.$('.monaco-list-rows'));
+		// The list styles its composited rows layer with its opaque background, which subpixel antialiased text needs.
+		rows.style.backgroundColor = 'rgb(25, 26, 27)';
 		const focusedRequest = dom.append(rows, dom.$('.monaco-list-row.request.focused'));
 		const selectedResponse = dom.append(rows, dom.$('.monaco-list-row.response.selected'));
 		const selectedPendingDivider = dom.append(rows, dom.$('.monaco-list-row.pending-divider.selected'));
@@ -4158,12 +4162,62 @@ suite('Sessions - Chat View', () => {
 			selectedPendingDivider: dom.getWindow(selectedPendingDivider).getComputedStyle(selectedPendingDivider).backgroundColor,
 			highContrastSelectedResponse: dom.getWindow(highContrastSelectedResponse).getComputedStyle(highContrastSelectedResponse).backgroundColor,
 		}, {
-			rows: 'rgba(0, 0, 0, 0)',
+			rows: 'rgb(25, 26, 27)',
 			focusedRequest: 'rgba(0, 0, 0, 0)',
 			selectedResponse: 'rgba(0, 0, 0, 0)',
 			selectedPendingDivider: 'rgb(255, 0, 0)',
 			highContrastSelectedResponse: 'rgb(255, 0, 0)',
 		});
+	});
+
+	test('keeps the chat rows transparent over a translucent session view background', () => {
+		const workbench = dom.$('.monaco-workbench.vs-dark.agent-sessions-workbench');
+		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
+		const appendRows = (translucentBackground: boolean) => {
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
+			chatView.classList.toggle(TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS, translucentBackground);
+			const list = dom.append(dom.append(chatView, dom.$('.interactive-list')), dom.$('.monaco-list.list_id_translucent_test'));
+			return dom.append(dom.append(list, dom.$('.monaco-scrollable-element')), dom.$('.monaco-list-rows'));
+		};
+		const opaqueRows = appendRows(false);
+		const translucentRows = appendRows(true);
+		const targetDocument = dom.getWindow(workbench).document;
+		// Styles the rows as the list does.
+		const listStyle = dom.append(targetDocument.head, dom.$('style'));
+		listStyle.textContent = '.monaco-list.list_id_translucent_test .monaco-list-rows { background: rgba(38, 64, 96, 0.5); }';
+		targetDocument.body.appendChild(workbench);
+		disposables.add(toDisposable(() => {
+			workbench.remove();
+			listStyle.remove();
+		}));
+
+		assert.deepStrictEqual({
+			rows: dom.getWindow(opaqueRows).getComputedStyle(opaqueRows).backgroundColor,
+			translucentRows: dom.getWindow(translucentRows).getComputedStyle(translucentRows).backgroundColor,
+		}, {
+			rows: 'rgba(38, 64, 96, 0.5)',
+			translucentRows: 'rgba(0, 0, 0, 0)',
+		});
+	});
+
+	test('tracks a translucent session view background when color customizations change the current theme', () => {
+		const colors: { [id: string]: string } = { [activeSessionViewBackground]: '#264060', [inactiveSessionViewBackground]: '#26406080' };
+		const themeService = new TestThemeService(new TestColorTheme(colors));
+		const active = observableValue('active', true);
+		const translucent = observeTranslucentSessionViewBackground(themeService, active);
+		const values: boolean[] = [];
+		disposables.add(autorun(reader => {
+			values.push(translucent.read(reader));
+		}));
+
+		active.set(false, undefined);
+		// A color customization change updates the current theme in place and fires the same theme again.
+		colors[inactiveSessionViewBackground] = '#264060';
+		themeService.fireThemeChange();
+		colors[inactiveSessionViewBackground] = '#26406080';
+		themeService.fireThemeChange();
+
+		assert.deepStrictEqual(values, [false, true, false, true]);
 	});
 
 	test('reserves space for persistent controls over chat backgrounds', () => {

@@ -28,6 +28,7 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../../../../platform/actions/common/actions.js';
 import { IActionWidgetService } from '../../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { InMemoryStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import { MenuService } from '../../../../../../../platform/actions/common/menuService.js';
 import { MenuEntryActionViewItem } from '../../../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../../platform/commands/common/commands.js';
@@ -49,10 +50,12 @@ import { ChatSessionWorkingSetKeptChanges } from '../../../../browser/widget/inp
 import { ChatSessionReviewPreferencesService, IChatSessionReviewPreferencesService } from '../../../../common/editing/chatSessionReviewPreferences.js';
 import { CollapsibleListPool } from '../../../../browser/widget/chatContentParts/chatReferencesContentPart.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind } from '../../../../common/constants.js';
+import { storeSelectedModel } from '../../../../common/chatSelectedModel.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../common/languageModels.js';
 import { IChatSessionsService, SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
-import { ChatMode } from '../../../../common/chatModes.js';
+import { ChatMode, IChatMode } from '../../../../common/chatModes.js';
+import { IChatModelInputState } from '../../../../common/model/chatModel.js';
 import { emptySessionEntryDiff, hasUndecidedChatEditingResourceContextKey, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, IModifiedFileEntryEditorIntegration, ModifiedFileEntryState } from '../../../../common/editing/chatEditingService.js';
 import { LocalChatSessionUri } from '../../../../common/model/chatUri.js';
 import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetInstance, IChatAttachmentWidgetRegistry, IChatImageAttachmentEditor } from '../../../../browser/attachments/chatAttachmentWidgetRegistry.js';
@@ -199,6 +202,29 @@ suite('ChatInputPart', () => {
 		});
 		input.refreshToolbars();
 		assert.deepStrictEqual(updates, ['input', 'execute', 'secondary', 'layout']);
+	});
+
+	test('preserves the saved Agent Host mode when flushing a draft that displays default Agent', () => {
+		const savedMode = { id: 'file:///reviewer.agent.md', kind: ChatModeKind.Agent };
+		const draft = observableValue('draft', upcastPartial<IChatModelInputState>({ mode: savedMode }));
+		const input: ChatInputPart = Object.assign(Object.create(ChatInputPart.prototype), {
+			_inputModelSessionResource: URI.parse('agent-host-copilotcli:/existing'),
+			_inputModel: { state: draft, setState: (state: IChatModelInputState) => draft.set(state, undefined) },
+			_currentModeObservable: observableValue<IChatMode>('mode', ChatMode.Agent),
+			_currentChatModesObservable: constObservable({ findModeById: () => ChatMode.Agent }),
+			_currentLanguageModel: constObservable(undefined),
+			_onDidChangeCurrentChatMode: store.add(new Emitter()),
+			accountPolicyGateService: { gateInfo: {} },
+			configurationService: new TestConfigurationService({ [ChatConfiguration.AgentEnabled]: true }),
+			environmentService: { isSessionsWindow: true },
+			options: { supportsChangingModes: true },
+			logService: new NullLogService(),
+			getCurrentInputState: () => upcastPartial<IChatModelInputState>({ inputText: 'draft', mode: ChatMode.Agent }),
+		});
+		input.flushInputStateToModel();
+		const before = draft.get();
+		input.setChatMode(ChatMode.Agent.id, true, true);
+		assert.deepStrictEqual([before.inputText, before.mode.id, draft.get().mode.id], ['draft', savedMode.id, ChatMode.Agent.id]);
 	});
 
 	test('announces a model once across metadata refreshes and transient loading states', () => {
@@ -625,6 +651,28 @@ suite('ChatInputPart', () => {
 			// Set ahead for a chat that is not bound yet: the bound chat is not revalidated against it.
 			otherChat: { target: 'agent-host-copilotcli', models: [copilot.identifier], revalidations: [] },
 		});
+	});
+
+	test('reads the remembered model of the session type the input validates against before a chat is bound', () => {
+		const sessionType = 'agent-host-copilotcli';
+		const storageService = store.add(new InMemoryStorageService());
+		storeSelectedModel(storageService, ChatAgentLocation.Chat, undefined, 'copilot/gpt-6.1-sol');
+		storeSelectedModel(storageService, ChatAgentLocation.Chat, sessionType, `${sessionType}:claude-sonnet-5.5`);
+		const initialized: (string | undefined)[] = [];
+		const inputPart: { initSelectedModel(): void } = Object.assign(Object.create(ChatInputPart.prototype), {
+			location: ChatAgentLocation.Chat,
+			options: { sessionTypePickerDelegate: { getActiveSessionProvider: () => sessionType } },
+			storageService,
+			_currentSessionTypeObservable: observableValue<string | undefined>('currentSessionType', undefined),
+			_modelSessionTypeOverride: observableValue<undefined>('override', undefined),
+			_modelConfigStore: { clear: () => { } },
+			_modelSelectionController: { initialize: (modelId: string | undefined) => initialized.push(modelId) },
+			chatSessionsService: upcastPartial<IChatSessionsService>({ requiresCustomModelsForSessionType: type => type === sessionType, getChatSessionContribution: () => undefined }),
+		});
+
+		inputPart.initSelectedModel();
+
+		assert.deepStrictEqual(initialized, [`${sessionType}:claude-sonnet-5.5`]);
 	});
 
 	test('catalog conversations select only their acquired environment model pool', () => {

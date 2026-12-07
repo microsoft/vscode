@@ -106,6 +106,14 @@ export function isOpenedAuxiliaryWindow(candidate: IOpenedMainWindow | IOpenedAu
 
 export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions { }
 
+/** A multi-root workspace of an editor window. */
+export interface IAgentsWindowWorkspace {
+	/** The workspace's `.code-workspace` file; absent for an untitled workspace, whose folders are selected without a workspace. */
+	readonly file?: UriComponents;
+	/** The workspace's folders, in their order. Never empty. */
+	readonly folders: readonly UriComponents[];
+}
+
 export interface IAgentsWindowDraft {
 	readonly inputText: string;
 	/** URI-aware serialized chat attachments, including exported image data. */
@@ -220,14 +228,24 @@ export const enum AgentsWindowOpenSource {
 	ParallelWorkSameWindow = 'parallelWorkSameWindow',
 	ParallelWorkAllWindows = 'parallelWorkAllWindows',
 	WelcomeTryOut = 'welcomeTryOut',
+	ChatTip = 'chatTip',
 	CommandLine = 'commandLine',
 	Link = 'link',
 	AgentsLauncher = 'agentsLauncher',
 	Unknown = 'unknown',
 }
 
-/** The IPC channel on which the main process asks the Agents window to show the Agents Launcher. */
+/** The IPC channel on which the main process asks the Agents window to show the Agents Launcher, with its {@link IAgentsLauncherOptions}. */
 export const AGENTS_LAUNCHER_IPC_CHANNEL = 'vscode:showAgentsLauncher';
+
+/** How the Agents Launcher shows, as `workbench.action.agentsLauncher` takes it, such as from the `args` of a keybinding. */
+export interface IAgentsLauncherOptions {
+	/**
+	 * The workspace its composer starts in: `''` for a chat without a workspace, as picking Chat in its workspace picker does.
+	 * The workspace it has stays when undefined. Folder paths are not supported yet.
+	 */
+	readonly workspace?: string;
+}
 
 export function isAgentsWindowOpenSource(value: unknown): value is AgentsWindowOpenSource {
 	switch (value) {
@@ -243,6 +261,7 @@ export function isAgentsWindowOpenSource(value: unknown): value is AgentsWindowO
 		case AgentsWindowOpenSource.ParallelWorkSameWindow:
 		case AgentsWindowOpenSource.ParallelWorkAllWindows:
 		case AgentsWindowOpenSource.WelcomeTryOut:
+		case AgentsWindowOpenSource.ChatTip:
 		case AgentsWindowOpenSource.CommandLine:
 		case AgentsWindowOpenSource.Link:
 		case AgentsWindowOpenSource.AgentsLauncher:
@@ -441,8 +460,7 @@ export function getWindowControlsStyle(configurationService: IConfigurationServi
 		return WindowControlsStyle.NATIVE; // only supported on Windows/Linux desktop with custom titlebar
 	}
 
-	const configuration = configurationService.getValue<IWindowSettings | undefined>('window');
-	const style = configuration?.controlsStyle;
+	const style = configurationService.getValue<WindowControlsStyle>('window.controlsStyle');
 	if (style === WindowControlsStyle.CUSTOM || style === WindowControlsStyle.HIDDEN) {
 		return style;
 	}

@@ -43,6 +43,9 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IRequestService } from '../../../../../platform/request/common/request.js';
 import { PathStyle } from '../../../../../platform/agentHost/common/state/protocol/common/commands.js';
+import { IWorkspaceContextService, toWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
+import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 
 class TestRemoteAgentConnection extends Disposable implements IRemoteAgentConnection {
 	readonly isConnected = true;
@@ -114,6 +117,7 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 				registerAuthority: () => Disposable.None,
 				ensureSyncedCustomizationProvider: () => { },
 			}],
+			[IWorkspaceContextService, new TestContextService()],
 		)));
 		instantiationService.stubInstance(AgentHostProtocolClient, {
 			onDidClose: Event.None,
@@ -124,6 +128,43 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 		instantiationService.set(IInstantiationService, instantiationService);
 		return disposables.add(instantiationService.createInstance(EditorRemoteAgentHostServiceClient));
 	}
+
+	test('routes customization management through the AHP client without a second IPC service', async () => {
+		const calls: unknown[] = [];
+		const session = URI.parse('vendor-session:/opaque');
+		const chat = URI.parse('vendor-chat:/peer');
+		const service = createService({
+			installPlugin: async (...args) => { calls.push(['install', ...args]); },
+			listPluginInstallations: async (...args) => { calls.push(['inventory', ...args]); return []; },
+			uninstallPlugin: async (...args) => { calls.push(['uninstall', ...args]); },
+			setPluginEnabled: async (...args) => { calls.push(['enable', ...args]); },
+			listPluginMarketplaces: async (...args) => { calls.push(['list', ...args]); return []; },
+			addPluginMarketplace: async (...args) => { calls.push(['add', ...args]); return { name: 'test', source: 'repo', managed: false, available: true, isDefault: false }; },
+			browsePluginMarketplace: async (...args) => { calls.push(['browse', ...args]); return []; },
+			removePluginMarketplace: async (...args) => { calls.push(['remove', ...args]); return { removed: true }; },
+			refreshPluginMarketplaces: async (...args) => { calls.push(['refresh', ...args]); return []; },
+		}, 'wsl+test');
+		await service.installPlugin!('copilotcli', { source: 'sample@test' }, session, chat);
+		await service.listPluginInstallations!('copilotcli', session, chat);
+		await service.uninstallPlugin!('copilotcli', { name: 'sample', marketplace: 'test' }, session, chat);
+		await service.setPluginEnabled!('copilotcli', 'sample@test', null, 'repository', session, chat);
+		await service.listPluginMarketplaces!('copilotcli', session, chat);
+		await service.addPluginMarketplace!('copilotcli', session, 'repo', chat);
+		await service.browsePluginMarketplace!('copilotcli', session, 'test', chat);
+		await service.removePluginMarketplace!('copilotcli', session, 'test', true, chat);
+		await service.refreshPluginMarketplaces!('copilotcli', session, 'test', chat);
+		assert.deepStrictEqual(calls, [
+			['install', 'copilotcli', { source: 'sample@test' }, session, chat],
+			['inventory', 'copilotcli', session, chat],
+			['uninstall', 'copilotcli', { name: 'sample', marketplace: 'test' }, session, chat],
+			['enable', 'copilotcli', 'sample@test', null, 'repository', session, chat],
+			['list', 'copilotcli', session, chat],
+			['add', 'copilotcli', session, 'repo', chat],
+			['browse', 'copilotcli', session, 'test', chat],
+			['remove', 'copilotcli', session, 'test', true, chat],
+			['refresh', 'copilotcli', session, 'test', chat],
+		]);
+	});
 
 	function createTransportFactory(channel: IChannel, resolveAuthority: IRemoteAuthorityResolverService['resolveAuthority'], isSessionsWindow = false, logService = new NullLogService(), certificates?: { useHostProxy: boolean; systemCertificates: boolean; authority?: string }, onOptions?: (options: IAgentHostProtocolClientOptions) => void, remoteAuthority = 'codespaces+test', getPreference: IRemoteAgentHostLocationPreferenceService['getPreference'] = () => undefined): () => IClientTransport {
 		const remoteAgentService = new DeferredRemoteAgentService(disposables.add(new TestRemoteAgentConnection(channel, certificates ? certificates.authority ?? 'wsl+test' : remoteAuthority)));
@@ -148,6 +189,7 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 				registerAuthority: () => Disposable.None,
 				ensureSyncedCustomizationProvider: () => { },
 			}],
+			[IWorkspaceContextService, new TestContextService()],
 		)));
 		instantiationService.stubInstance(AgentHostProtocolClient, {
 			onDidClose: Event.None,
@@ -162,15 +204,16 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 		return protocolClientCall?.args[2] as () => IClientTransport;
 	}
 
-	for (const [remoteAuthority, expectedKey] of [
-		['ssh-remote+myhost', 'ssh:myhost'],
-		[`ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'MyHost' })))}`, 'ssh:MyHost'],
-		[`ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'myhost', user: 'me', port: 2222 })))}`, 'me@myhost:2222'],
-		['ssh-remote+me@myhost:2222', 'me@myhost:2222'],
-		['ssh-remote+myhost:2222', undefined],
-		['tunnel+my-tunnel', undefined],
-		['wsl+test', undefined],
-		['dev-container+test', undefined],
+	for (const [remoteAuthority, expectedKey, forwarding] of [
+		['ssh-remote+myhost', 'ssh:myhost', undefined],
+		[`ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'MyHost' })))}`, 'ssh:MyHost', undefined],
+		[`ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'myhost', user: 'me', port: 2222 })))}`, 'me@myhost:2222', undefined],
+		['ssh-remote+me@myhost:2222', 'me@myhost:2222', undefined],
+		['ssh-remote+myhost:2222', undefined, undefined],
+		['tunnel+my-tunnel', undefined, undefined],
+		['wsl+test', undefined, undefined],
+		['dev-container+test', undefined, { clientForwarding: true }],
+		['attached-container+test', undefined, { clientForwarding: true }],
 	] as const) {
 		test(`reads the stored location on each connection for ${remoteAuthority}, even if environment resolution fails`, async () => {
 			const calls: unknown[] = [];
@@ -191,7 +234,7 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 			await disposables.add(createTransport()).connect();
 			assert.deepStrictEqual({ keys, calls }, {
 				keys: expectedKey ? [expectedKey, expectedKey, expectedKey] : [],
-				calls: expectedKey ? [{ preferredAgentLocation: 'editor' }, { preferredAgentLocation: 'dedicated' }, undefined] : [undefined, undefined, undefined],
+				calls: expectedKey ? [{ preferredAgentLocation: 'editor' }, { preferredAgentLocation: 'dedicated' }, undefined] : [forwarding, forwarding, forwarding],
 			});
 		});
 	}
@@ -394,6 +437,7 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 				},
 				ensureSyncedCustomizationProvider: () => { },
 			}],
+			[IWorkspaceContextService, new TestContextService(new Workspace('dev-container-ws', [toWorkspaceFolder(URI.parse('vscode-remote://ssh-remote+test/x'))]))],
 		)));
 		instantiationService.stubInstance(AgentHostProtocolClient, protocolClient);
 		instantiationService.set(IInstantiationService, instantiationService);
@@ -436,6 +480,7 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 			registeredFormatters: registeredFormatters.map(formatter => formatter.formatting),
 			toHost: protocolClientCall?.args[3]?.resourceUris?.toAgentHost(URI.parse('vscode-remote://ssh-remote+test/x')).toString(),
 			toClient: protocolClientCall?.args[3]?.resourceUris?.fromAgentHost(URI.file('/x')).toString(),
+			trustCandidates: protocolClientCall?.args[3]?.workspaceTrustCandidates?.getUris().map((uri: URI) => uri.toString()),
 			tcpTargets,
 			openedTcpConnection: openedTcpConnection === tcpConnection,
 		}, {
@@ -453,6 +498,7 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 			}],
 			toHost: 'file:///x',
 			toClient: URI.parse('vscode-remote://ssh-remote+test/x').toString(),
+			trustCandidates: ['vscode-remote://ssh-remote%2Btest/x'],
 			tcpTargets: [{ host: 'canvas.test', port: 4321 }],
 			openedTcpConnection: true,
 		});
@@ -476,6 +522,7 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 				registerAuthority: () => Disposable.None,
 				ensureSyncedCustomizationProvider: () => { },
 			}],
+			[IWorkspaceContextService, new TestContextService()],
 		)));
 		const artifact: IAgentHostDebugLogsArtifact = {
 			kind: 'archive', resource: URI.parse('vscode-agent-host://remote/tmp/logs.zip'),
@@ -522,6 +569,7 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 				registerAuthority: () => Disposable.None,
 				ensureSyncedCustomizationProvider: () => { },
 			}],
+			[IWorkspaceContextService, new TestContextService()],
 		)));
 		const calls: { chat: string; requestId: string; answer: string | undefined }[] = [];
 		instantiationService.stubInstance(AgentHostProtocolClient, {

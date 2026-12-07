@@ -14,6 +14,9 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IChatContextPickService, IChatContextValueItem } from '../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
+import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -30,6 +33,7 @@ import { ExtensionIdentifier } from '../../../../../platform/extensions/common/e
 import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -56,7 +60,7 @@ import { ChatSpeechToTextState, IChatSpeechToTextService } from '../../../../../
 import { IMicCaptureService } from '../../../../../workbench/contrib/chat/browser/voiceClient/micCaptureService.js';
 import { ITtsPlaybackService } from '../../../../../workbench/contrib/chat/browser/voiceClient/ttsPlaybackService.js';
 import { IVoiceSessionController } from '../../../../../workbench/contrib/chat/browser/voiceClient/voiceSessionController.js';
-import { IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
+import { IChatWidget, IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IVoiceInputModeService, VoiceInputMode } from '../../../../../workbench/contrib/chat/browser/voiceInputMode/voiceInputMode.js';
 import { IAICustomizationWorkspaceService } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
@@ -225,6 +229,10 @@ export interface INewChatWidgetFixtureOptions {
 	readonly openComparisonSetup?: boolean;
 	readonly comparisonPrompt?: string;
 	readonly withAttachedContext?: boolean;
+	/** Folders the user adds to the session with Add Context's Folder..., whose agent can work in several folders. */
+	readonly addedSessionFolders?: readonly URI[];
+	/** Gives the last added folder's pill keyboard focus. */
+	readonly focusSessionFolderPill?: boolean;
 	readonly withControlPickers?: boolean;
 	readonly expandSessionOptions?: boolean;
 	readonly withAutoModel?: boolean;
@@ -445,6 +453,8 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 		openComparisonSetup = false,
 		comparisonPrompt,
 		withAttachedContext = false,
+		addedSessionFolders,
+		focusSessionFolderPill = false,
 		withControlPickers = false,
 		expandSessionOptions = true,
 		withAutoModel = false,
@@ -468,7 +478,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 		connectorIds = [connectorId],
 		tipsEnabled = true,
 		// The migration notice outranks tips below the input, connector recommendations included.
-		expectConnectorRecommendation = connectorPrompt !== undefined && connectorRecommendationsSetting && tipsEnabled && (migrationCount === 0 || ignoreMigrations),
+		expectConnectorRecommendation = !phoneLayout && connectorPrompt !== undefined && connectorRecommendationsSetting && tipsEnabled && (migrationCount === 0 || ignoreMigrations),
 		dismissConnector = false,
 		focusConnectorRecommendations = false,
 		host,
@@ -492,7 +502,8 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 	const sessionTypes = createFixtureSessionTypes();
 	const models = withConfiguredModel ? [createFixtureConfiguredModel()] : withAutoModel ? [createFixtureAutoModel()] : [];
 	const provider = createFixtureProvider(workspace, sessionTypes, models, disposableStore, withControlPickers || mobileWorkbench, mobileHost);
-	const activeSession = promptOptions || withWorkspace || withRemoteWorkspace || withAttachedContext ? createFixtureActiveSession(workspace, sessionTypes[0], migrationCount > 0, provider.id) : undefined;
+	const activeSession = promptOptions || withWorkspace || withRemoteWorkspace || withAttachedContext ? createFixtureActiveSession(workspace, sessionTypes[0], migrationCount > 0, provider.id, !!addedSessionFolders) : undefined;
+	const contextPicks: IChatContextValueItem[] = [];
 	const activeSessionObservable = observableValue<ITestSessionWithChat | undefined>('activeSession', activeSession);
 	const composerService = disposableStore.add(new NewSessionComposerService());
 	const sessionsService = new class extends mock<ISessionsService>() {
@@ -542,6 +553,18 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 		colorTheme: context.theme,
 		additionalServices: reg => {
 			registerChatFixtureServices(reg);
+			if (addedSessionFolders) {
+				reg.defineInstance(IChatContextPickService, new class extends mock<IChatContextPickService>() {
+					override readonly items = contextPicks;
+					override registerChatContextItem(item: IChatContextValueItem) {
+						contextPicks.push(item);
+						return toDisposable(() => contextPicks.splice(contextPicks.indexOf(item), 1));
+					}
+				}());
+				reg.defineInstance(IFileDialogService, new class extends mock<IFileDialogService>() {
+					override async showOpenDialog() { return [...addedSessionFolders]; }
+				}());
+			}
 			if (mobileWorkbench) {
 				const presenter = getSingletonServiceDescriptors().find(([id]) => id === IChatPhoneInputPresenter)?.[1];
 				assert(!!presenter, 'The mobile fixture must use the registered phone presenter service.');
@@ -579,10 +602,12 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 					override readonly mainContainer = container;
 					override readonly activeContainer = container;
 					override readonly onDidLayoutContainer = Event.None;
+					override readonly onDidLayoutMainContainer = Event.None;
 					override getContainer() { return container; }
 				}());
 			}
 			reg.defineInstance(IConfigurationService, configurationService);
+			reg.defineInstance(IAgentsModeService, new NullAgentsModeService());
 			reg.defineInstance(IProductService, new class extends mock<IProductService>() {
 				override readonly connectorRecommendations = connectorRecommendations
 					? Object.fromEntries(connectorIds.map(id => [id, fixtureConnectorRecommendations[id]]))
@@ -657,6 +682,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 				override readonly activeContainer = container;
 				override readonly mainContainer = container;
 				override readonly mainContainerDimension = { width, height };
+				override readonly onDidLayoutMainContainer = Event.None;
 				override getContainer() { return container; }
 			}());
 			reg.defineInstance(ISearchService, new class extends mock<ISearchService>() { }());
@@ -697,11 +723,15 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 					return (providerId === provider.id ? provider : undefined) as T | undefined;
 				}
 			}());
+			reg.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
+				override readonly workspaces = constObservable([]);
+			}());
 			reg.defineInstance(ISessionsRecentWorkspacesService, new class extends mock<ISessionsRecentWorkspacesService>() {
 				override readonly onDidChangeRecentWorkspaces = Event.None;
 				override readonly historyLoadState = constObservable('loaded' as const);
 				override getRecentWorkspaces(): IRecentWorkspace[] { return activeSession ? [{ workspace, providerId: provider.id, checked: true, source: 'agents' }] : []; }
 				override getWorkspaceCatalog(): IRecentWorkspace[] { return this.getRecentWorkspaces(); }
+				override watchWorkspaceFile(): IDisposable { return Disposable.None; }
 				override addRecentWorkspace(): void { }
 				override removeRecentWorkspace(): void { }
 				override clearCheckedWorkspace(): void { }
@@ -926,7 +956,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 	disposableStore.add(instantiationService.createInstance(SharedChatInputComposerContribution));
 	disposableStore.add(instantiationService.createInstance(ModelPickerToolbarsContribution));
 	menuService.addItem(Menus.NewSessionChatInputToolbar, { command: { id: CHAT_ATTACH_CONTEXT_ACTION_ID, title: 'Add Context...', icon: Codicon.addCompact }, group: 'navigation', order: -2 });
-	if (withControlPickers || mobileWorkbench) {
+	if (withControlPickers && !mobileWorkbench) {
 		menuService.addItem(Menus.NewSessionChatInputToolbar, { command: { id: COMPOSER_SESSION_CONTROLS_ACTION_ID, title: 'Session Controls' }, group: 'navigation', order: 0 });
 	}
 	// The fixture menu service keeps insertion order.
@@ -952,6 +982,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 			override readonly mainContainer = container;
 			override readonly activeContainer = container;
 			override readonly onDidLayoutContainer = Event.None;
+			override readonly onDidLayoutMainContainer = Event.None;
 			override getContainer() { return container; }
 		}());
 		instantiationService.set(IContextViewService, disposableStore.add(instantiationService.createInstance(ContextViewService)));
@@ -1055,6 +1086,13 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 			const touchTargetInset = -parseFloat(targetWindow.getComputedStyle(configuration, '::after').right);
 			const attachBounds = promptBox.querySelector('.chat-input-toolbar .codicon-add-compact')?.getBoundingClientRect();
 			const sendBounds = promptBox.querySelector('.chat-submit-button .action-label')?.getBoundingClientRect();
+			if (withVoiceInputMode) {
+				const voiceBounds = promptBox.querySelector('.chat-voice-input-mode')?.getBoundingClientRect();
+				const labelBounds = configuration.querySelector('.chat-input-picker-label')?.getBoundingClientRect();
+				assert(!!voiceBounds && !!labelBounds && !!sendBounds && labelBounds.width >= 48
+					&& configurationBounds.right <= voiceBounds.left && voiceBounds.right <= sendBounds.left,
+					'The phone toolbar must leave room for a recognizable model name beside voice and Send.');
+			}
 			assert(!!attachBounds && !!sendBounds
 				&& configurationBounds.left >= attachBounds.right
 				&& configurationBounds.right <= sendBounds.left
@@ -1253,7 +1291,11 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 			await nextFrame();
 		}
 	}
-	if (migrationCount > 0 && !ignoreMigrations) {
+	const migrationNoticeShows = migrationCount > 0 && !ignoreMigrations && !phoneLayout;
+	if (phoneLayout) {
+		const notice = view.element.querySelector<HTMLElement>('.new-chat-migration-notice');
+		assert(!notice || !notice.checkVisibility(), 'Desktop-only customization notices must stay hidden on phones.');
+	} else if (migrationNoticeShows) {
 		const notice = view.element.querySelector<HTMLElement>('.new-chat-migration-notice');
 		const input = view.element.querySelector<HTMLElement>('.new-chat-input-container');
 		assert(!!notice && !!input && targetWindow.getComputedStyle(notice).display !== 'none');
@@ -1274,15 +1316,15 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 			view.prefillInput(connectorPrompt);
 			if (expectConnectorRecommendation) {
 				await waitForFixtureCondition(
-					() => !!view.element.querySelector('.chat-tip-widget a'),
+					() => !!view.element.querySelector('.chat-tip-widget .rendered-markdown a'),
 					'URL-triggered connector tip did not settle.',
 				);
 			}
 		}
 		const connectorTip = view.element.querySelector<HTMLElement>('.chat-tip-widget');
-		const connectorLink = connectorTip?.querySelector<HTMLAnchorElement>('a');
+		const connectorLink = connectorTip?.querySelector<HTMLAnchorElement>('.rendered-markdown a');
 		assert(!!connectorLink === expectConnectorRecommendation,
-			'A connector tip link must appear only for a recognized URL while tips and recommendations are enabled.');
+			'A connector recommendation link must appear only for a recognized URL while its desktop presentation is available.');
 		if (expectConnectorRecommendation) {
 			assert(!!connectorTip && !!connectorLink);
 			const connectorIcon = connectorTip.querySelector<HTMLImageElement>('.chat-tip-icon');
@@ -1303,7 +1345,6 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 	}
 	if (showTip) {
 		// The banners below the input show one at a time, and the migration notice outranks the tip.
-		const migrationNoticeShows = migrationCount > 0 && !ignoreMigrations;
 		const tip = view.element.querySelector<HTMLElement>('.chat-tip-widget');
 		const tipShows = !!tip && targetWindow.getComputedStyle(tip).display !== 'none' && tip.getBoundingClientRect().height > 0;
 		assert(tipShows === !migrationNoticeShows, migrationNoticeShows
@@ -1374,6 +1415,18 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 		assert(!!repositoryConfigContainer
 			&& repositoryConfigContainer.classList.contains('has-no-actions')
 			&& targetWindow.getComputedStyle(repositoryConfigContainer).display === 'none');
+	}
+	if (addedSessionFolders) {
+		// As the user picks Add Context's Folder..., whose dialog returns the folders
+		const addFolder = contextPicks.find(pick => pick.label === 'Folder...');
+		assert(!!addFolder, 'The composer must offer Add Context\'s Folder... while its session can work in more folders.');
+		await addFolder.asAttachment(new class extends mock<IChatWidget>() { }());
+		await nextFrame();
+		const pills = [...promptBox.querySelectorAll<HTMLElement>('.chat-attached-context-attachment')];
+		assert(pills.length === addedSessionFolders.length, 'Each added folder must show as a pill.');
+		if (focusSessionFolderPill) {
+			pills[pills.length - 1].focus();
+		}
 	}
 	if (withAttachedContext) {
 		assert(promptBox.querySelectorAll('.chat-attached-context-attachment').length === createFixtureAttachments().length,
@@ -1691,13 +1744,13 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/newWidget/' }, {
 	}),
 	ConnectorRecommendationsPhone: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['On a phone-sized Agents window, the standard connector tip sits immediately above the bottom-pinned composer without horizontal scrolling.'],
+		expectedVisualDescriptions: ['On a phone-sized Agents window, desktop-only connector recommendations stay hidden above the bottom-pinned composer.'],
 		render: context => renderNewChatWidget(context, { width: 390, height: 760, withWorkspace: true, withControlPickers: true, connectorRecommendations: true, connectorPrompt: 'Compare linear.app/a with notion.so/b and microsoft365.com/c', phoneLayout: true }),
 	}),
 	ConnectorRecommendationsPhoneWithNotices: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: true },
 		deferPaint: true,
-		expectedVisualDescriptions: ['On a phone-sized Agents window, only the migration notice shows immediately above the bottom-pinned composer; the contextual connector tip waits while it shows.'],
+		expectedVisualDescriptions: ['On a phone-sized Agents window, the general context tip remains above the bottom-pinned composer while desktop-only migration notices and connector recommendations stay hidden.'],
 		render: context => renderNewChatWidget(context, { width: 390, height: 760, withWorkspace: true, withControlPickers: true, migrationCount: 4, showTip: true, connectorRecommendations: true, connectorPrompt: 'Compare linear.app/a with notion.so/b and microsoft365.com/c', welcomePhrases: true, phoneLayout: true }),
 	}),
 	NewSessionDefault: defineComponentFixture({
@@ -1844,6 +1897,16 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/newWidget/' }, {
 		expectedVisualDescriptions: ['The new-session composer shows Copilot, microsoft/vscode, and Issue/PR pills. The microsoft/vscode workspace pill has the active treatment after opening the workspace picker. Pill and dropdown labels use the same body text size, and their leading icons use the same base icon size.'],
 		render: context => renderNewChatWidget(context, { withWorkspace: true, openWorkspacePicker: true }),
 	}),
+	NewSessionAddedFolders: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['After adding two folders with Add Context\'s Folder..., the composer shows a folder pill for each, website and docs, above the input, each with a remove button.'],
+		render: context => renderNewChatWidget(context, { withWorkspace: true, addedSessionFolders: FIXTURE_ADDED_SESSION_FOLDERS }),
+	}),
+	NewSessionAddedFolderFocused: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The docs folder pill has keyboard focus, with its remove button, next to the website folder pill.'],
+		render: context => renderNewChatWidget(context, { withWorkspace: true, addedSessionFolders: FIXTURE_ADDED_SESSION_FOLDERS, focusSessionFolderPill: true }),
+	}),
 	NewSessionComparisonSetup: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		virtualTime: { enabled: false },
@@ -1936,6 +1999,8 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/newWidget/' }, {
 		}),
 	}),
 });
+
+const FIXTURE_ADDED_SESSION_FOLDERS: readonly URI[] = [URI.file('/Users/me/code/website'), URI.file('/Users/me/code/docs')];
 
 function createFixtureWorkspace(remote: boolean): ISessionWorkspace {
 	const resource = remote
@@ -2199,7 +2264,7 @@ function createAttachedRepositoryWorkspace(): ISessionWorkspace {
 	};
 }
 
-function createFixtureActiveSession(workspace: ISessionWorkspace, sessionType: ISessionType, withMigrations = false, providerId = 'fixture-provider'): ITestSessionWithChat {
+function createFixtureActiveSession(workspace: ISessionWorkspace, sessionType: ISessionType, withMigrations = false, providerId = 'fixture-provider', supportsChatFolders = false): ITestSessionWithChat {
 	const activeChat = new class extends mock<IChat>() {
 		override readonly resource = URI.parse('fixture-chat://new-session');
 		// Read by model selection: an untitled chat with no model of its own.
@@ -2224,6 +2289,7 @@ function createFixtureActiveSession(workspace: ISessionWorkspace, sessionType: I
 		override readonly mode = constObservable(undefined);
 		override readonly mainChat = constObservable(activeChat);
 		override readonly activeChat = constObservable(activeChat);
+		override readonly capabilities = constObservable({ supportsMultipleChats: false, supportsChatFolders });
 	}();
 }
 

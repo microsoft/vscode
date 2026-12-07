@@ -11,11 +11,12 @@ import { IDefaultAccount, IEntitlementsData } from '../../../../../../base/commo
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { AgentSession, IAgentConnection, IAgentHostService, IAgentResolveSessionConfigParams, IAgentSessionMetadata } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -26,7 +27,7 @@ import { IAgentHostConnectionsService, IAgentHostSessionResolutionPolicy } from 
 import { agentHostAuthority, createAgentHostResourceUriMapper, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
-import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxAddress, cloudSandboxTaskResource, CloudSandboxAuthenticationRequiredError, CloudSandboxEarlyPreparationSettingId, CloudSandboxEnabledSettingId, CloudSandboxSessionFeedEnabledSettingId, CloudSandboxRequestError, ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxConnectOptions, ICloudSandboxCreatedSession, ICloudSandboxCreateSessionRequest, ICloudSandboxDiscoveredSession, ICloudSandboxDiscoveryOptions, ICloudSandboxDiscoveryResult, ICloudSandboxDraftPreparationService, ICloudSandboxReservedSession, ICloudSandboxReserveSessionRequest, ICloudSandboxSessionFeedConnection, ICloudSandboxTask } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxAddress, cloudSandboxTaskResource, CloudSandboxAuthenticationRequiredError, CloudSandboxSessionFeedEnabledSettingId, CloudSandboxRequestError, ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxConnectOptions, ICloudSandboxCreatedSession, ICloudSandboxCreateSessionRequest, ICloudSandboxDiscoveredSession, ICloudSandboxDiscoveryOptions, ICloudSandboxDiscoveryResult, ICloudSandboxDraftPreparationService, ICloudSandboxReservedSession, ICloudSandboxReserveSessionRequest, ICloudSandboxSessionFeedConnection, ICloudSandboxTask } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType, INotification, NotificationType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -65,6 +66,8 @@ import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/ag
 import { AgentSessionProviders } from '../../../browser/agentSessions/agentSessions.js';
 import { DeleteAgentSessionAction } from '../../../browser/agentSessions/agentSessionsActions.js';
 import { AgentSessionsFilter } from '../../../browser/agentSessions/agentSessionsFilter.js';
+import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
+import { LocalChatAvailabilityService } from '../../../common/localChatAvailability.js';
 import { IAgentSession } from '../../../browser/agentSessions/agentSessionsModel.js';
 import { CLOUD_SANDBOX_REPOSITORY_OPTION_GROUP, CLOUD_SANDBOX_SELECT_REPOSITORY_COMMAND_ID, CLOUD_SANDBOX_SESSION_TYPE, EditorCloudSandboxContribution, EditorCloudSandboxSessionContribution } from '../../../browser/remoteAgentHost/editorCloudSandboxContribution.js';
 import { CloudSandboxSessionFeed } from '../../../browser/remoteAgentHost/cloudSandboxSessionFeed.js';
@@ -215,7 +218,6 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	readonly draftModels?: readonly SessionModelInfo[];
 	readonly hostModels?: readonly SessionModelInfo[];
 	readonly initializeResult?: InitializeResult;
-	readonly earlyPreparation?: boolean;
 	readonly cloudSessionsEnabled?: boolean;
 	readonly defaultAccountService?: IDefaultAccountService;
 	readonly reserveSession?: (request: ICloudSandboxReserveSessionRequest) => Promise<ICloudSandboxReservedSession>;
@@ -231,7 +233,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	readonly workspaceFolders?: readonly URI[];
 	readonly repositories?: readonly IGitRepository[];
 	readonly scmRepositories?: readonly IGitRepository[];
-	readonly openRepository?: (root: URI) => Promise<IGitRepository | undefined>;
+	readonly openRepository?: (root: URI, token?: CancellationToken) => Promise<IGitRepository | undefined>;
 	readonly connect?: (options: ICloudSandboxConnectOptions, token: CancellationToken) => Promise<void>;
 	readonly getSessionHistory?: (token: CancellationToken) => Promise<IReplayedTaskHistory>;
 	readonly deleteTask?: (taskId: string, token: CancellationToken) => Promise<void>;
@@ -250,10 +252,8 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		instantiationService.stubInstance(CloudSandboxSessionFeed, options.sessionFeed);
 	}
 	const configuration = new TestConfigurationService({
-		[CloudSandboxEnabledSettingId]: options?.enabled ?? true,
+		[RemoteAgentHostsEnabledSettingId]: options?.enabled ?? true,
 		[CloudSandboxSessionFeedEnabledSettingId]: options?.sessionFeedEnabled ?? true,
-		[RemoteAgentHostsEnabledSettingId]: true,
-		[CloudSandboxEarlyPreparationSettingId]: options?.earlyPreparation ?? false,
 	});
 	instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
 		override async executeCommand<T>(id: string): Promise<T | undefined> {
@@ -647,8 +647,8 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	}());
 	instantiationService.stub(IGitService, new class extends mock<IGitService>() {
 		override get repositories() { return options?.openRepository ? [] : state.repositories; }
-		override async openRepository(root: URI) {
-			return options?.openRepository ? options.openRepository(root) : state.repositories.find(repository => extUriBiasedIgnorePathCase.isEqual(repository.rootUri, root));
+		override async openRepository(root: URI, token?: CancellationToken) {
+			return options?.openRepository ? options.openRepository(root, token) : state.repositories.find(repository => extUriBiasedIgnorePathCase.isEqual(repository.rootUri, root));
 		}
 	}());
 	instantiationService.stub(ISCMService, new class extends mock<ISCMService>() {
@@ -856,8 +856,8 @@ suite('Editor cloud sandbox discovery', () => {
 		h.viewVisibilityChanged.fire({ id: 'unrelated-view', visible: true });
 		await h.setEnabled(CloudSandboxSessionFeedEnabledSettingId, false);
 		await h.setEnabled(CloudSandboxSessionFeedEnabledSettingId, true);
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await timeout(20 * 60_000);
 		await h.refresh('automatic');
 		const before = [...h.networkCalls];
@@ -951,11 +951,11 @@ suite('Editor cloud sandbox discovery', () => {
 		});
 		const shown = h.setChatVisible(true);
 		const token = await started.p;
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		await pending.complete(undefined);
 		await shown;
 		const disabled = { cancelled: token.isCancellationRequested, network: [...h.networkCalls], items: h.items() };
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh('automatic');
 		assert.deepStrictEqual({ disabled, network: h.networkCalls, items: h.items().map(item => item.label) }, {
 			disabled: { cancelled: true, network: ['feed'], items: [] },
@@ -1118,8 +1118,8 @@ suite('Editor cloud sandbox discovery', () => {
 				h.accountChanged.fire(h.state.accountKey);
 				await timeout(0);
 			} else {
-				await h.setEnabled(CloudSandboxEnabledSettingId, false);
-				await h.setEnabled(CloudSandboxEnabledSettingId, true);
+				await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
+				await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 			}
 			const before = h.discoveryRequests.length;
 			await h.setChatVisible(true);
@@ -1158,7 +1158,7 @@ suite('Editor cloud sandbox discovery', () => {
 		const h = createHarness(store, { chatVisible: false, enabled: false });
 		await h.setChatVisible(true);
 		h.state.accountKey = undefined;
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh('automatic');
 		const before = [...h.networkCalls];
 		h.state.accountKey = 'github:signed-in';
@@ -1342,6 +1342,31 @@ suite('Editor cloud sandbox discovery', () => {
 		}, {
 			connectedAddress: address, network: [], created: 0,
 			connected: [{ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name }],
+		});
+	});
+
+	test('maps task and runtime chats to their sandbox environment as tasks come and go', async () => {
+		const h = createHarness(store, { chatVisible: false });
+		const runtimeResource = URI.from({ scheme: sessionType, path: `/${discovered.sessionId}` });
+		const unknownTask = cloudSandboxTaskResource('unknown-task');
+		const lookup = () => [resource, runtimeResource, unknownTask].map(candidate => h.contribution.getChatEnvironmentId(candidate, undefined));
+		const taskEnvironment = derived(reader => h.contribution.getChatEnvironmentId(resource, reader));
+		const observed: (string | undefined)[] = [];
+		store.add(autorun(reader => { observed.push(taskEnvironment.read(reader)); }));
+
+		const before = lookup();
+		await h.setChatVisible(true);
+		await h.contribution.connect({ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name });
+		const listed = lookup();
+		h.state.result = { kind: 'incremental', sessions: [], removedTaskIds: [discovered.taskId] };
+		await h.refresh();
+		const removed = lookup();
+
+		assert.deepStrictEqual({ before, listed, removed, observed }, {
+			before: [undefined, undefined, undefined],
+			listed: [discovered.environmentId, discovered.environmentId, undefined],
+			removed: [undefined, discovered.environmentId, undefined],
+			observed: [undefined, discovered.environmentId, undefined],
 		});
 	});
 
@@ -1614,7 +1639,7 @@ suite('Editor cloud sandbox discovery', () => {
 				h.state.result = { kind: 'incremental', sessions: [], removedTaskIds: [discovered.taskId] };
 				await h.refresh();
 			} else if (teardown === 'feature disable') {
-				await h.setEnabled(CloudSandboxEnabledSettingId, false);
+				await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 			} else if (teardown === 'AI disable') {
 				h.state.hidden = true;
 				h.sentimentChanged.fire();
@@ -1802,8 +1827,8 @@ suite('Editor cloud sandbox discovery', () => {
 		controller.setChatSessionItemArchived!(resource, true);
 		await entered.p;
 		controller.setChatSessionItemArchived!(resource, false);
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh();
 		await pending.complete();
 		await timeout(0);
@@ -1822,7 +1847,7 @@ suite('Editor cloud sandbox discovery', () => {
 		const folder = toAgentHostUri(URI.file('/workspaces/repo'), authority);
 		const otherEnvironment = folder.with({ authority: `${authority}-other` });
 		const before = await Promise.all([folder, otherEnvironment, URI.file(folder.path)].map(uri => h.workspaceTrust.getUriTrustInfo(uri)));
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		const after = await h.workspaceTrust.getUriTrustInfo(folder);
 		assert.deepStrictEqual({
 			before: before.map(info => info.trusted),
@@ -2066,7 +2091,7 @@ suite('Editor cloud sandbox discovery', () => {
 
 	for (const notify of [true, false]) {
 		test(`revoked eligibility rejects stale drafts and actions without losing prompt or attachments (notify=${notify})`, async () => {
-			const h = createHarness(store, { earlyPreparation: true, workspaceFolders: [], repositories: [] });
+			const h = createHarness(store, { workspaceFolders: [], repositories: [] });
 			await h.workspaceTrust.setWorkspaceTrust(true);
 			const draftResource = URI.from({ scheme: CLOUD_SANDBOX_SESSION_TYPE, path: '/untitled-draft' });
 			const provider = h.contentProviders.get(CLOUD_SANDBOX_SESSION_TYPE)!;
@@ -2097,7 +2122,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('revocation while Send awaits preparation releases the reservation without creation or draft replacement', async () => {
 		const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
 		const h = createHarness(store, {
-			earlyPreparation: true, workspaceFolders: [], repositories: [],
+			workspaceFolders: [], repositories: [],
 			reserveSession: () => allocation.p,
 		});
 		await h.workspaceTrust.setWorkspaceTrust(true);
@@ -2251,7 +2276,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('disabling the feature withdraws the draft models vendor', async () => {
 		const h = createHarness(store);
 		await h.refresh();
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		assert.deepStrictEqual(h.languageModelVendors, []);
 	});
 
@@ -2377,38 +2402,36 @@ suite('Editor cloud sandbox discovery', () => {
 		assert.deepStrictEqual(draft.history, []);
 	});
 
-	for (const earlyPreparation of [false, true]) {
-		test(`editor draft preparation stays out of discovery and progress before Send (enabled=${earlyPreparation})`, async () => {
-			const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
-			const h = createHarness(store, {
-				earlyPreparation, workspaceFolders: [], repositories: [],
-				listSessions: async () => ({ kind: 'complete', sessions: [] }),
-				reserveSession: () => allocation.p,
-			});
-			await h.workspaceTrust.setWorkspaceTrust(true);
-			await h.refresh();
-			const widget = h.addDraftWidget();
-			widget.setInput('hello');
-			await timeout(0);
-			const pending = { allocations: h.allocations.length, tasks: h.calls.created, connections: h.calls.connected.length, items: h.items(), progress: [...h.progressMessages] };
-			await allocation.complete(reservedSession());
-			await timeout(0);
-			await h.refresh();
-			const ready = { tasks: h.calls.created, connections: h.calls.connected.length, items: h.items(), progress: [...h.progressMessages] };
-			await h.preparation.clear();
-
-			assert.deepStrictEqual({ pending, ready }, {
-				pending: { allocations: earlyPreparation ? 1 : 0, tasks: 0, connections: 0, items: [], progress: [] },
-				ready: { tasks: 0, connections: 0, items: [], progress: [] },
-			});
+	test('editor draft preparation stays out of discovery and progress before Send', async () => {
+		const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
+		const h = createHarness(store, {
+			workspaceFolders: [], repositories: [],
+			listSessions: async () => ({ kind: 'complete', sessions: [] }),
+			reserveSession: () => allocation.p,
 		});
-	}
+		await h.workspaceTrust.setWorkspaceTrust(true);
+		await h.refresh();
+		const widget = h.addDraftWidget();
+		widget.setInput('hello');
+		await timeout(0);
+		const pending = { allocations: h.allocations.length, tasks: h.calls.created, connections: h.calls.connected.length, items: h.items(), progress: [...h.progressMessages] };
+		await allocation.complete(reservedSession());
+		await timeout(0);
+		await h.refresh();
+		const ready = { tasks: h.calls.created, connections: h.calls.connected.length, items: h.items(), progress: [...h.progressMessages] };
+		await h.preparation.clear();
+
+		assert.deepStrictEqual({ pending, ready }, {
+			pending: { allocations: 1, tasks: 0, connections: 0, items: [], progress: [] },
+			ready: { tasks: 0, connections: 0, items: [], progress: [] },
+		});
+	});
 
 	test('editor Send waits for the pending reservation and submits only the final prompt once', async () => {
 		const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
 		const created: ICloudSandboxCreatedSession = { taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId, claimed: true };
 		const h = createHarness(store, {
-			earlyPreparation: true, workspaceFolders: [], repositories: [],
+			workspaceFolders: [], repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 			reserveSession: () => allocation.p,
 			createSession: async () => created,
@@ -2443,7 +2466,7 @@ suite('Editor cloud sandbox discovery', () => {
 			const reservation = new DeferredPromise<ICloudSandboxReservedSession>();
 			const created: ICloudSandboxCreatedSession = { taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId };
 			const h = createHarness(store, {
-				earlyPreparation: true, workspaceFolders: [], repositories: [],
+				workspaceFolders: [], repositories: [],
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				reserveSession: () => reservation.p,
 				createSession: async () => created,
@@ -2481,7 +2504,7 @@ suite('Editor cloud sandbox discovery', () => {
 		test(`editor cleans a late reservation when the draft is ${abandoned}`, async () => {
 			const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
 			const h = createHarness(store, {
-				earlyPreparation: true, workspaceFolders: [], repositories: [],
+				workspaceFolders: [], repositories: [],
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				reserveSession: () => allocation.p,
 			});
@@ -2506,7 +2529,7 @@ suite('Editor cloud sandbox discovery', () => {
 	}
 
 	test('editor does not prewarm a repository-backed draft with empty input', async () => {
-		const h = createHarness(store, { earlyPreparation: true, listSessions: async () => ({ kind: 'complete', sessions: [] }) });
+		const h = createHarness(store, { listSessions: async () => ({ kind: 'complete', sessions: [] }) });
 		await h.workspaceTrust.setWorkspaceTrust(true);
 		await h.refresh();
 		const widget = h.addDraftWidget();
@@ -2522,7 +2545,6 @@ suite('Editor cloud sandbox discovery', () => {
 				taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId, claimed: true,
 			};
 			const h = createHarness(store, {
-				earlyPreparation: true,
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				createSession: async () => created,
 				connect: async () => { h.contentProviders.set(sessionType, upcastPartial<IChatSessionContentProvider>({})); },
@@ -2562,7 +2584,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('editor waits for repository resolution before reserving the tracked origin', async () => {
 		const resolving = new DeferredPromise<IGitRepository | undefined>();
 		const h = createHarness(store, {
-			earlyPreparation: true, repositories: [],
+			repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 			openRepository: () => resolving.p,
 		});
@@ -2587,7 +2609,6 @@ suite('Editor cloud sandbox discovery', () => {
 		test(`editor releases pending preparation when the ${change} changes with empty hidden input`, async () => {
 			const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
 			const h = createHarness(store, {
-				earlyPreparation: true,
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				reserveSession: () => allocation.p,
 			});
@@ -2627,7 +2648,7 @@ suite('Editor cloud sandbox discovery', () => {
 
 	test('editor keeps preparation when options change without changing repository', async () => {
 		const h = createHarness(store, {
-			earlyPreparation: true, listSessions: async () => ({ kind: 'complete', sessions: [] }),
+			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 		});
 		await h.workspaceTrust.setWorkspaceTrust(true);
 		await h.refresh();
@@ -2643,24 +2664,12 @@ suite('Editor cloud sandbox discovery', () => {
 		});
 	});
 
-	test('editor repository preparation still requires the centralized setting', async () => {
-		const h = createHarness(store, {
-			earlyPreparation: false, listSessions: async () => ({ kind: 'complete', sessions: [] }),
-		});
-		await h.workspaceTrust.setWorkspaceTrust(true);
-		await h.refresh();
-		h.addDraftWidget().setInput('repository prompt');
-		await timeout(0);
-
-		assert.deepStrictEqual({ reservations: h.reservationRequests, tasks: h.calls.created }, { reservations: [], tasks: 0 });
-	});
-
 	test('editor can Send again after cancelled preparation without repeating early allocation', async () => {
 		const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
 		const source = store.add(new CancellationTokenSource());
 		const created: ICloudSandboxCreatedSession = { taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId };
 		const h = createHarness(store, {
-			earlyPreparation: true, workspaceFolders: [], repositories: [],
+			workspaceFolders: [], repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 			reserveSession: () => allocation.p,
 			createSession: async () => created,
@@ -2693,7 +2702,7 @@ suite('Editor cloud sandbox discovery', () => {
 			let failPreflight = true;
 			const created: ICloudSandboxCreatedSession = { taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId };
 			const h = createHarness(store, {
-				earlyPreparation: true, workspaceFolders: [], repositories: [],
+				workspaceFolders: [], repositories: [],
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				beforeTaskRequest: () => { if (failPreflight) { throw error; } },
 				createSession: async () => created,
@@ -2725,7 +2734,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('editor preserves a preflight error when returning unused preparation cannot delete it', async () => {
 		const error = new CloudSandboxAuthenticationRequiredError();
 		const h = createHarness(store, {
-			earlyPreparation: true, workspaceFolders: [], repositories: [],
+			workspaceFolders: [], repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 			beforeTaskRequest: () => { throw error; },
 			deleteTask: async () => { throw new Error('cleanup unavailable'); },
@@ -2751,7 +2760,7 @@ suite('Editor cloud sandbox discovery', () => {
 
 	test('editor retains a claimed environment after an uncertain task-creation failure without replaying', async () => {
 		const h = createHarness(store, {
-			earlyPreparation: true, workspaceFolders: [], repositories: [],
+			workspaceFolders: [], repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 			createSession: async () => { throw new Error('task outcome unknown'); },
 		});
@@ -2998,7 +3007,7 @@ suite('Editor cloud sandbox discovery', () => {
 				environmentId: discovered.environmentId, claimed,
 			};
 			const h = createHarness(store, {
-				earlyPreparation: true, workspaceFolders: [], repositories: [],
+				workspaceFolders: [], repositories: [],
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				createSession: async () => created,
 				connect: async () => {
@@ -3272,6 +3281,28 @@ suite('Editor cloud sandbox discovery', () => {
 			snapshots.push(h.items().map(item => item.resource.path));
 		}
 		assert.deepStrictEqual(snapshots, [[], [], ['/original-task'], []]);
+	});
+
+	test('cancels queued per-folder repository lookups once SCM registers the repository containing them', async () => {
+		const folders = [workspaceFolder, URI.joinPath(workspaceFolder, 'src'), URI.joinPath(workspaceFolder, 'test')];
+		const lookups: { readonly root: string; readonly token: CancellationToken | undefined }[] = [];
+		const h = createHarness(store, {
+			workspaceFolders: folders,
+			repositories: [],
+			scmRepositories: [],
+			openRepository: (root, token) => {
+				lookups.push({ root: root.path, token });
+				return new DeferredPromise<IGitRepository | undefined>().p;
+			},
+		});
+		await h.refresh();
+		h.addRepository(repository(['https://github.com/example/project.git']));
+		assert.deepStrictEqual(lookups.map(({ root, token }) => ({ root, cancelled: token?.isCancellationRequested })), [
+			{ root: '/local/project', cancelled: true },
+			{ root: '/local/project/src', cancelled: true },
+			{ root: '/local/project/test', cancelled: true },
+			{ root: '/local/project', cancelled: false },
+		]);
 	});
 
 	test('a repository lookup completing after a workspace change does not restore unrelated rows', async () => {
@@ -3758,9 +3789,9 @@ suite('Editor cloud sandbox discovery', () => {
 			},
 		});
 		await h.refresh();
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		result = { kind: 'failed', reason: 'Authentication unavailable' };
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh();
 		result = { kind: 'complete', sessions: [{ ...discovered, name: 'Found after signing in' }] };
 		expectRetry = true;
@@ -3978,7 +4009,7 @@ suite('Editor cloud sandbox discovery', () => {
 		assert.deepStrictEqual({ counts, policies: h.policies, removed: h.calls.removed }, { counts: [1, 1, 0], policies: [], removed: [address] });
 	});
 
-	for (const setting of [CloudSandboxEnabledSettingId, RemoteAgentHostsEnabledSettingId]) {
+	for (const setting of [RemoteAgentHostsEnabledSettingId]) {
 		test(`tears down discovery, content, and routing when ${setting} is disabled`, async () => {
 			const h = createHarness(store);
 			await h.refresh();
@@ -4003,7 +4034,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('does not commit a discovery response after the feature is disabled', async () => {
 		const pending = new DeferredPromise<ICloudSandboxDiscoveryResult>();
 		const h = createHarness(store, { listSessions: () => pending.p });
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		await pending.complete({ kind: 'complete', sessions: [discovered] });
 		await h.refresh();
 		assert.deepStrictEqual({ items: h.items(), controllers: h.controllers.size, policies: h.policies }, { items: [], controllers: 0, policies: [] });
@@ -4013,7 +4044,7 @@ suite('Editor cloud sandbox discovery', () => {
 		const h = createHarness(store, { enabled: false });
 		await h.refresh();
 		const before = { discovered: h.calls.discovered, controllers: h.controllers.size };
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh();
 		assert.deepStrictEqual({ before, after: h.items().map(item => item.label) }, { before: { discovered: 0, controllers: 0 }, after: [discovered.name] });
 	});
@@ -4022,8 +4053,11 @@ suite('Editor cloud sandbox discovery', () => {
 		const h = createHarness(store);
 		await h.refresh();
 		const storage = store.add(new InMemoryStorageService());
-		const cloud = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Cloud] }, h.chatSessionsService, storage));
-		const local = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Local] }, h.chatSessionsService, storage));
+		const localChatAvailability = store.add(new LocalChatAvailabilityService());
+		// No sessions, so no worktrees to filter by
+		const emptyAgentSessions = upcastPartial<IAgentSessionsService>({ model: upcastPartial<IAgentSessionsService['model']>({ sessions: [], onDidChangeSessions: Event.None }) });
+		const cloud = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Cloud] }, h.chatSessionsService, storage, emptyAgentSessions, upcastPartial<IUriIdentityService>({ extUri: extUriBiasedIgnorePathCase }), localChatAvailability));
+		const local = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Local] }, h.chatSessionsService, storage, emptyAgentSessions, upcastPartial<IUriIdentityService>({ extUri: extUriBiasedIgnorePathCase }), localChatAvailability));
 		const session = upcastPartial<IAgentSession>({ providerType: sessionType, status: ChatSessionStatus.NeedsInput });
 		assert.deepStrictEqual({ cloud: cloud.exclude(session), local: local.exclude(session), resource: h.items()[0].resource.toString() }, { cloud: false, local: true, resource: resource.toString() });
 	});

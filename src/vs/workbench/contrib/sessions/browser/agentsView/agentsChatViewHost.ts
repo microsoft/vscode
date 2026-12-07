@@ -50,6 +50,7 @@ function toComposerTarget(target: IChatViewNewChatTarget): INewSessionTarget | f
 		modeId: target.modeId,
 		requireDevContainer: target.requireDevContainer,
 		...(target.placement === 'worktree' ? { placement: 'worktree' } : {}),
+		...(target.noWorkspace ? { noWorkspace: true } : {}),
 	};
 }
 
@@ -124,7 +125,7 @@ export class AgentsChatViewHost implements IChatViewHost {
 		if (aimed === false) {
 			return false;
 		}
-		await this._chatPart.openComposer(aimed, { newComposer: true, preserveFocus: options?.preserveFocus });
+		await this._chatPart.openComposer(aimed, { newComposer: true, preserveFocus: options?.preserveFocus, useRememberedPicks: !target });
 		return true;
 	}
 
@@ -137,7 +138,7 @@ export class AgentsChatViewHost implements IChatViewHost {
 		if (!this._available) {
 			return undefined;
 		}
-		await this._chatPart.show(this._composerTarget(), { preserveFocus });
+		await this._chatPart.show(this._composerTarget(), { preserveFocus, useRememberedPicks: true });
 		const active = this._chatPart.activeChat.get();
 		return active ? this._waitForWidget(active.chat.resource) : this._chatPart.getComposerWidget();
 	}
@@ -158,7 +159,7 @@ export class AgentsChatViewHost implements IChatViewHost {
 			if (!owner || generation !== this._generation) {
 				return undefined;
 			}
-			await this._chatPart.openChat(owner.session, owner.chat.resource, { preserveFocus: options?.preserveFocus, restore: options?.restore, commit: options?.commit });
+			await this._chatPart.openChat(owner.session, owner.chat.resource, { preserveFocus: options?.preserveFocus, restore: options?.restore, commit: options?.commit, keepFolder: options?.keepFolder });
 			return await this._waitForWidget(owner.chat.resource);
 		} finally {
 			hold.dispose();

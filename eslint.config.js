@@ -34,6 +34,25 @@ const codeLayers = {
 	'electron-main': ['common', 'node', 'electron-utility'],
 };
 
+// Modules of VS Code's own prompt, plugin, and MCP services, which only the Local customization harness may use.
+// Patterns match the import specifier, which names the compiled `.js` module.
+// See "Service ownership" in src/vs/sessions/AI_CUSTOMIZATIONS.md.
+const localCustomizationServicePaths = [
+	'src/vs/workbench/contrib/chat/common/promptSyntax/service/{promptsService,promptsServiceImpl,agenticSkillsService,chatExtensionCustomizationsService,chatExtensionCustomizationsServiceImpl,disabledPromptFilesStorage}.js',
+	'src/vs/workbench/contrib/chat/common/plugins/{agentPluginEnablement,agentPluginRepositoryService,agentPluginService,agentPluginServiceImpl,fileBackedInstalledPluginsStore,pluginGitCommandService,pluginGitService,pluginInstallService,pluginMarketplaceService,workspacePluginSettingsService}.js',
+	'src/vs/workbench/contrib/chat/browser/{agentPluginRepositoryService,pluginGitCommandService,pluginInstallService}.js',
+	'src/vs/workbench/contrib/mcp/**/!(modelContextProtocol).js',
+	'src/vs/workbench/services/mcp/**',
+].map(pattern => ({
+	pattern,
+	message: 'Only the Local customization harness may use VS Code\'s own prompt, plugin, and MCP services. Pass local data in through a neutral type in chat/common. See "Service ownership" in src/vs/sessions/AI_CUSTOMIZATIONS.md.',
+}));
+
+const chatMustNotImportSessions = {
+	'pattern': 'src/vs/workbench/contrib/sessions/**',
+	'message': 'contrib/chat must not import from contrib/sessions: Sessions depends on chat, never the reverse. See https://github.com/microsoft/vscode/issues/346756'
+};
+
 export default [
 	// Global ignores
 	{
@@ -1510,7 +1529,7 @@ export default [
 					// - electron-main
 					'when': 'hasNode',
 					'allow': [
-						'@github/copilot-sdk',
+						'@microsoft/copilot-sdk',
 						'zod',
 						'@microsoft/dev-tunnels-contracts',
 						'@microsoft/dev-tunnels-management',
@@ -1664,7 +1683,7 @@ export default [
 						'@anthropic-ai/sdk', // used by agentHost for Anthropic API requests
 						'@anthropic-ai/claude-agent-sdk', // used by agentHost for Claude Agent SDK session enumeration / queries
 						'@modelcontextprotocol/sdk/**/*', // used by agentHost for Claude client-tool MCP result types (Phase 10)
-						'@github/copilot-sdk',
+						'@microsoft/copilot-sdk',
 						'zod', // used by agentHost for Claude client-tool MCP input schemas
 						{ 'when': 'hasNode', 'pattern': 'libsodium-wrappers' },
 						{ 'when': 'hasNode', 'pattern': '@hpke/core' },
@@ -2514,10 +2533,51 @@ export default [
 			'local/code-no-restricted-path-imports': [
 				'error',
 				{
+					'paths': [chatMustNotImportSessions]
+				}
+			]
+		}
+	},
+	{
+		// Agent Host harnesses forward customization operations to their host, the same way for local and remote hosts.
+		// This block replaces the options above for these files, so it repeats the contrib/sessions restriction.
+		files: [
+			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/**/*.ts',
+			'src/vs/workbench/contrib/chat/browser/remoteAgentHost/**/*.ts'
+		],
+		ignores: [
+			// Existing violations; remove entries as they are fixed
+			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentCustomizationItemProvider.ts',
+			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostClientCustomizationsService.ts',
+			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.ts',
+			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostMcpServerMigrationProvider.ts',
+			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostMcpServerSupport.ts',
+			'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostMcpServerSupportScope.ts'
+		],
+		rules: {
+			'local/code-no-restricted-path-imports': [
+				'error',
+				{
+					'paths': [chatMustNotImportSessions, ...localCustomizationServicePaths]
+				}
+			]
+		}
+	},
+	{
+		// The harness contracts are shared by every harness, so they depend on no harness implementation.
+		files: [
+			'src/vs/workbench/contrib/chat/common/customizationHarness/**/*.ts'
+		],
+		rules: {
+			'local/code-no-restricted-path-imports': [
+				'error',
+				{
 					'paths': [
+						chatMustNotImportSessions,
+						...localCustomizationServicePaths,
 						{
-							'pattern': 'src/vs/workbench/contrib/sessions/**',
-							'message': 'contrib/chat must not import from contrib/sessions: Sessions depends on chat, never the reverse. See https://github.com/microsoft/vscode/issues/346756'
+							'pattern': 'src/vs/platform/agentHost/**',
+							'message': 'The customization harness contracts are shared by every harness and must not depend on the Agent Host. See "Service ownership" in src/vs/sessions/AI_CUSTOMIZATIONS.md.'
 						}
 					]
 				}
@@ -2621,6 +2681,7 @@ export default [
 			'extensions/markdown-language-features/preview-src/**/*.ts',
 			'extensions/mermaid-markdown-features/preview-src/chat/**/*.ts',
 			'extensions/mermaid-markdown-features/src/**/*.ts',
+			'extensions/pdf-preview/**/*.ts',
 			'extensions/simple-browser/**/*.ts',
 			'extensions/typescript-language-features/**/*.ts',
 		],

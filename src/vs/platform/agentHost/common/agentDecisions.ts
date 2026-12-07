@@ -3,6 +3,16 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { vArray, vLiteral, vNumber, vObj, vOptionalProp, vString, vUnchecked, vUnion } from '../../../base/common/validation.js';
+
+/**
+ * Root config keys: whether directly connected clients may ask decision models with `vscode/askDecisions`, one per
+ * client feature so each can be turned on separately. Asking is allowed while any of them is on.
+ */
+export const NeedsYouDecisionsConfigKey = 'clientDecisions.needsYou';
+export const InboxPrioritiesDecisionsConfigKey = 'clientDecisions.inboxPriorities';
+export const ClientDecisionsConfigKeys = [NeedsYouDecisionsConfigKey, InboxPrioritiesDecisionsConfigKey] as const;
+
 /**
  * One-off questions to a decision model, which answers with probabilities instead of text.
  * These mirror the Copilot SDK's `decisions.ask` contract, which the runtime validates.
@@ -21,12 +31,38 @@ export interface IAgentDecisionsRequest {
 export type IAgentDecisionContext =
 	| { readonly kind: 'text'; readonly text: string }
 	/** A JSON object, or an array of JSON objects. */
-	| { readonly kind: 'json'; readonly value: object };
+	| { readonly kind: 'json'; readonly value: IAgentDecisionJsonObject | IAgentDecisionJsonObject[] };
+
+/** A JSON value as the contract types it, so `undefined` is not allowed. */
+type AgentDecisionJsonValue = null | boolean | number | string | AgentDecisionJsonValue[] | IAgentDecisionJsonObject;
+
+interface IAgentDecisionJsonObject {
+	readonly [key: string]: AgentDecisionJsonValue;
+}
 
 export type IAgentDecisionQuestion =
 	| { readonly kind: 'boolean'; readonly name: string; readonly instructions: string; readonly whenTrue?: string; readonly whenFalse?: string }
 	| { readonly kind: 'choice'; readonly name: string; readonly instructions: string; readonly options: { readonly value: string; readonly description: string }[] }
 	| { readonly kind: 'score'; readonly name: string; readonly instructions: string; readonly levels: { readonly label: string; readonly description: string }[] };
+
+/**
+ * Validates a decisions request received from a client. Only the contract's properties are kept, so a client cannot
+ * add others, such as a token. The runtime validates the rest of the contract, including the JSON context's shape.
+ */
+export const agentDecisionsRequestValidator = vObj({
+	model: vOptionalProp(vString()),
+	context: vUnion(
+		vObj({ kind: vLiteral('text'), text: vString() }),
+		vObj({ kind: vLiteral('json'), value: vUnchecked<Extract<IAgentDecisionContext, { readonly kind: 'json' }>['value']>() }),
+	),
+	questions: vArray(vUnion(
+		vObj({ kind: vLiteral('boolean'), name: vString(), instructions: vString(), whenTrue: vOptionalProp(vString()), whenFalse: vOptionalProp(vString()) }),
+		vObj({ kind: vLiteral('choice'), name: vString(), instructions: vString(), options: vArray(vObj({ value: vString(), description: vString() })) }),
+		vObj({ kind: vLiteral('score'), name: vString(), instructions: vString(), levels: vArray(vObj({ label: vString(), description: vString() })) }),
+	)),
+	timeoutMs: vOptionalProp(vNumber()),
+	purpose: vOptionalProp(vString()),
+});
 
 export interface IAgentDecisionsResult {
 	/** The decision model that answered. */

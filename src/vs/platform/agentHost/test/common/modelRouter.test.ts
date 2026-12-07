@@ -8,8 +8,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
-import { withAgentModelExperimentalMeta } from '../../common/meta/agentModelMeta.js';
-import { IModelRouter, IModelRouterDiagnostic, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter } from '../../common/modelRouter.js';
+import { readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
+import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouteExample, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
 
@@ -21,8 +21,6 @@ const valid = [
 	'routes:',
 	'  - model: claude-haiku-5.5',
 	'    when: Lookups, explanations, small edits.',
-	'    examples:',
-	'      - where is the code for hydrafusion?',
 	'  - model: [claude-opus-5.5, claude-opus-5]  # fallback',
 	'    when: Planning, design, multi-file work.',
 	'    effort: high',
@@ -61,9 +59,44 @@ suite('modelRouter', () => {
 				switching: 'first-turn',
 				guidance: 'Prefer the cheapest model that can do the job.',
 				routes: [
-					{ models: ['claude-haiku-5.5'], when: 'Lookups, explanations, small edits.', examples: ['where is the code for hydrafusion?'] },
-					{ models: ['claude-opus-5.5', 'claude-opus-5'], when: 'Planning, design, multi-file work.', examples: [], effort: 'high' },
+					{ models: ['claude-haiku-5.5'], when: 'Lookups, explanations, small edits.' },
+					{ models: ['claude-opus-5.5', 'claude-opus-5'], when: 'Planning, design, multi-file work.', effort: 'high' },
 				],
+			});
+		});
+
+		test('reads the `examples` list of an earlier version as the end of the route\'s `when`', () => {
+			const read = (examples: string) => {
+				const result = parseModelRouter(withRoutes(`  - model: a\n    when: Lookups.\n    examples:${examples}\n  - model: b\n    when: B.`), 'r.model-router.yaml');
+				return { when: result.router?.routes[0].when, diagnostics: messages(result.diagnostics) };
+			};
+			assert.deepStrictEqual({
+				list: read('\n      - where is "x"?\n      - rename this'),
+				one: read(' rename this'),
+				none: read(' []'),
+				notAList: read('\n      first: rename this'),
+			}, {
+				// The words the decision model was given them in, so that the router routes as it did.
+				list: { when: 'Lookups. Examples: "where is \\"x\\"?"; "rename this"', diagnostics: [] },
+				one: { when: 'Lookups. Examples: "rename this"', diagnostics: [] },
+				none: { when: 'Lookups.', diagnostics: [] },
+				notAList: { when: 'Lookups.', diagnostics: ['Route 1\'s `examples` is ignored: write example requests in `when`.'] },
+			});
+		});
+
+		test('adds a request to the examples a route\'s `when` ends with, as a list of them reads', () => {
+			const listed = parseModelRouter(withRoutes('  - model: a\n    when: Lookups.\n    examples:\n      - rename this\n  - model: b\n    when: B.'), 'r.model-router.yaml').router!.routes[0].when;
+			assert.deepStrictEqual({
+				first: withModelRouteExample('Lookups.\n', 'where is "x"?'),
+				next: withModelRouteExample(listed, 'undo that'),
+				// Text that only mentions examples is not a list of them.
+				mentioned: withModelRouteExample('Examples: of work, such as "a".', 'b'),
+				empty: withModelRouteExample('', 'a'),
+			}, {
+				first: 'Lookups. Examples: "where is \\"x\\"?"',
+				next: 'Lookups. Examples: "rename this"; "undo that"',
+				mentioned: 'Examples: of work, such as "a". Examples: "b"',
+				empty: 'Examples: "a"',
 			});
 		});
 
@@ -99,9 +132,9 @@ suite('modelRouter', () => {
 			].join('\n')), 'workday.model-router.yaml');
 			assert.deepStrictEqual({ routes: parsed.router?.routes, guidance: parsed.router?.guidance, diagnostics: parsed.diagnostics }, {
 				routes: [
-					{ models: ['opus', 'sonnet'], when: 'Building.', examples: [], effort: 'high', name: 'feature', mainAgentGuidance: 'Plan first.' },
-					{ models: ['opus'], when: 'Fixing.', examples: [], name: 'bug-fix' },
-					{ models: ['opus'], when: 'Anything else.', examples: [] },
+					{ models: ['opus', 'sonnet'], when: 'Building.', effort: 'high', name: 'feature', mainAgentGuidance: 'Plan first.' },
+					{ models: ['opus'], when: 'Fixing.', name: 'bug-fix' },
+					{ models: ['opus'], when: 'Anything else.' },
 				],
 				// A route's guidance is for the chat's main agent, never for the routing decision.
 				guidance: '',
@@ -114,25 +147,194 @@ suite('modelRouter', () => {
 			const guided = 'routes:\n  - model: a\n    when: A.\n    guidance: Plan first.';
 			assert.deepStrictEqual({
 				oneGuidedRoute: check(guided),
+				// Nothing is decided for a router's only route, so it needs no `when`.
+				oneGuidedRouteWithoutWhen: check('routes:\n  - model: a\n    guidance: Plan first.'),
 				oneRoute: check('routes:\n  - model: a\n    when: A.'),
+				oneRouteWithoutWhen: check('routes:\n  - model: a'),
 				sameName: check('routes:\n  - name: one\n    model: a\n    when: A.\n  - name: one\n    model: b\n    when: B.'),
 				sameModel: check('routes:\n  - model: a\n    when: A.\n  - model: a\n    when: B.\n    effort: low'),
 				badName: check('routes:\n  - name: Bug_Fix\n    model: a\n    when: A.\n  - model: b\n    when: B.'),
-				switching: check(`switching: auto\n${guided}`),
+				// A chat that moves to another route gets that route's guidance, so the two go together.
+				autoSwitching: check(`switching: auto\n${guided}`),
 				longGuidance: check(`${guided} ${'x'.repeat(4000)}`),
 				// The preview format, which this build no longer reads.
 				playbooks: check('playbooks:\n  one:\n    when: A.\n    main: a'),
 				roles: check(`roles:\n  reviewer:\n    description: Reviews.\n${guided}`),
 			}, {
 				oneGuidedRoute: [],
-				oneRoute: ['A router has 2 to 10 routes; this one has 1.'],
+				oneGuidedRouteWithoutWhen: [],
+				// One route is enough, with guidance or without.
+				oneRoute: [],
+				oneRouteWithoutWhen: [],
 				sameName: ['The name `one` is already route 1\'s; each name belongs to one route.'],
 				sameModel: ['`a` is already in route 1; each model belongs to one route, unless the routes have a `name`.'],
 				badName: ['Route 1\'s `name` is lowercase letters, digits and single hyphens, like `bug-fix`.'],
-				switching: ['A route\'s `guidance` is given to a chat when it starts and kept for that chat, so `switching: auto` can\'t be used with it.'],
+				autoSwitching: [],
 				longGuidance: ['Route 1\'s `guidance` is too long: at most 4000 characters.'],
 				playbooks: ['Write `playbooks` as `routes`: a list where each route has `model` and `when`, and can have a `name` and `guidance`.'],
 				roles: ['`roles` are no longer read. To have a custom agent used, name it in a route\'s `guidance`.'],
+			});
+		});
+
+		test('writes a router that reads back the same, with text that plain YAML would misread', () => {
+			const full: IModelRouter = {
+				name: 'daily-driver',
+				displayName: 'Daily: "Driver"',
+				description: 'Opus for features.\nHaiku for the rest.',
+				effort: 'medium',
+				contextSize: 'long',
+				switching: 'auto',
+				// A line that ends in spaces is a line break in Markdown, and stays one.
+				guidance: 'Prefer the cheapest model that can do the job.  \n\nWhen unsure: ask.',
+				routes: [
+					{ name: 'feature', models: ['claude-opus-5.5', 'vendor/opus,large'], when: 'Building a feature:\n  several files, or a plan.', effort: 'high', contextSize: 'default', mainAgentGuidance: 'Plan first.\nThen run the tests.' },
+					{ models: ['anthropic/claude-haiku-4-5'], when: 'Errors like "E1: failed" #1, and it\'s quick.', mainAgentGuidance: 'Answer in one line.' },
+				],
+			};
+			// What the parser assumes is not written, and a router named after its file needs no name.
+			const { name, ...plain }: IModelRouter = { name: 'plain', description: 'Two models.', effort: 'auto', switching: 'first-turn', guidance: '', routes: [{ models: ['a'], when: 'One.' }, { models: ['b'], when: 'Two.' }] };
+			assert.deepStrictEqual({
+				fileName: modelRouterNameFromDisplayName(' Daily: "Driver" '),
+				full: parseModelRouter(writeModelRouter(full), 'renamed.model-router.yaml'),
+				plain: writeModelRouter(plain),
+				plainRead: parseModelRouter(writeModelRouter(plain), `${name}.model-router.yaml`).router,
+			}, {
+				fileName: 'daily-driver',
+				full: { router: full, diagnostics: [], name: 'daily-driver' },
+				plain: 'version: 1\ndescription: Two models.\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
+				plainRead: { name, ...plain },
+			});
+		});
+
+		test('sets `switching` in a file without changing anything else in it', () => {
+			const withoutKey = '# My routes\ndescription: d\nroutes:\n  - model: a\n';
+			const withKey = 'switching: first-turn # stay put\r\nroutes: []\r\n';
+			assert.deepStrictEqual({
+				added: withModelRouterSwitching(withoutKey, 'auto'),
+				changed: withModelRouterSwitching(withKey, 'auto'),
+				unchanged: withModelRouterSwitching(withKey, 'first-turn'),
+				quotedKey: withModelRouterSwitching('"switching": \'first-turn\'\n"routes": []\n', 'auto'),
+				byteOrderMark: withModelRouterSwitching('\uFEFFswitching: first-turn\nroutes: []\n', 'auto'),
+				read: parseModelRouter(withModelRouterSwitching(valid, 'auto'), 'daily-driver.model-router.yaml').router?.switching,
+			}, {
+				added: '# My routes\ndescription: d\nswitching: true\nroutes:\n  - model: a\n',
+				changed: 'switching: true # stay put\r\nroutes: []\r\n',
+				// The earlier word for `false` already says so.
+				unchanged: withKey,
+				quotedKey: '"switching": true\n"routes": []\n',
+				byteOrderMark: '\uFEFFswitching: true\nroutes: []\n',
+				read: 'auto',
+			});
+		});
+
+		test('writes a changed router over its file, keeping its comments and how unchanged values are written', () => {
+			const file = [
+				'# Keep the quick route cheap',
+				'version: 1',
+				'description: Two routes.',
+				'routes:',
+				'  # The fallback',
+				'  - name: quick',
+				'    model: haiku  # cheap',
+				'    when: Lookups.',
+				'    examples:',
+				'      - What does this regex do?',
+				'  # Gone soon',
+				'  - name: old',
+				'    model: sonnet',
+				'    when: Old work.',
+				'  - name: feature',
+				'    model: opus',
+				'    when: Building.',
+				'    guidance: Plan first.',
+				'',
+			].join('\n');
+			const examples = '    examples:\n      - What does this regex do?\n';
+			// A router named after its file is written without a name, as the form writes it.
+			const { name, ...read } = parseModelRouter(file, 'daily.model-router.yaml').router!;
+			const [quick, , feature] = read.routes;
+			const edit = (routes: IModelRouterEditRoute[], changes: Partial<IModelRouter> = {}, content = file) => editModelRouter(content, `${name}.model-router.yaml`, { ...read, ...changes, routes });
+			assert.deepStrictEqual({
+				when: edit([{ ...quick, when: 'Lookups and\nsmall edits.', from: 0 }, { ...read.routes[1], from: 1 }, { ...feature, from: 2 }]),
+				routes: edit([
+					{ ...quick, name: undefined, effort: 'low', from: 0 },
+					{ ...feature, mainAgentGuidance: undefined, from: 2 },
+					{ models: ['sol'], when: 'Reviews.' },
+				], { displayName: 'Daily Driver', description: 'Three routes.' }),
+				lineEndings: edit([{ ...quick, when: 'Quick.', from: 0 }, { ...read.routes[1], from: 1 }, { ...feature, from: 2 }], {}, `\uFEFF${file.replace(/\n/g, '\r\n')}`),
+				// A display name that is the router's name, which the router is written without.
+				displayName: edit([{ ...quick, from: 0 }, { ...read.routes[1], from: 1 }, { ...feature, from: 2 }], {}, file.replace('version: 1', 'version: 1\ndisplay-name: daily')),
+				// The file is written anew when its routes are reordered.
+				reordered: edit([{ ...feature, from: 2 }, { ...quick, from: 0 }]),
+			}, {
+				// A `when` that is written again takes the place of the examples an earlier version listed.
+				when: file.replace(`    when: Lookups.\n${examples}`, '    when: |\n      Lookups and\n      small edits.\n'),
+				routes: [
+					'# Keep the quick route cheap',
+					'version: 1',
+					'description: Three routes.',
+					'display-name: Daily Driver',
+					'routes:',
+					'  # The fallback',
+					'  - model: haiku  # cheap',
+					'    when: Lookups.',
+					'    examples:',
+					'      - What does this regex do?',
+					'    effort: low',
+					'  - name: feature',
+					'    model: opus',
+					'    when: Building.',
+					'  - model: sol',
+					'    when: Reviews.',
+					'',
+				].join('\n'),
+				displayName: file,
+				lineEndings: `\uFEFF${file.replace('Lookups.', 'Quick.').replace(examples, '').replace(/\n/g, '\r\n')}`,
+				reordered: 'version: 1\ndescription: Two routes.\nroutes:\n  - name: feature\n    model: opus\n    when: Building.\n    guidance: Plan first.\n  - name: quick\n    model: haiku\n    when: \'Lookups. Examples: "What does this regex do?"\'\n',
+			});
+		});
+
+		test('changes a file whose text takes more room than a file may when it is written anew', () => {
+			// On one line with the route's `when`, in the quotes that line needs, every apostrophe of an example is written twice.
+			const file = withRoutes(`  - model: a\n    when: A.\n    examples:\n      - x${'\''.repeat(20 * 1024)}\n  - model: b\n    when: B.`);
+			const { name, ...read } = parseModelRouter(file, 'big.model-router.yaml').router!;
+			const routes = read.routes.map((route, from) => ({ ...route, from }));
+			assert.deepStrictEqual({
+				description: editModelRouter(file, `${name}.model-router.yaml`, { ...read, description: 'Changed.', routes }),
+				// Written again, the `when` no longer fits, and the file is the one that says so.
+				when: errors(editModelRouter(file, `${name}.model-router.yaml`, { ...read, routes: [{ ...routes[0], when: `${routes[0].when}'` }, routes[1]] }), `${name}.model-router.yaml`),
+			}, {
+				description: file.replace('description: Test.', 'description: Changed.'),
+				when: ['A model router file is at most 32 KiB.'],
+			});
+		});
+
+		test('keeps a comment on the line of a changed value, whether the value is written on one line or as a block', () => {
+			const file = [
+				'version: 1',
+				'description: Two routes.',
+				'routes:',
+				'  - model: haiku',
+				'    when: Lookups.  # keep plain',
+				'  - model: opus',
+				'    when: |  # keep block',
+				'      Building',
+				'      features.',
+				'',
+			].join('\n');
+			const { name, ...read } = parseModelRouter(file, 'daily.model-router.yaml').router!;
+			const [quick, feature] = read.routes;
+			const edit = (quickWhen: string, featureWhen: string) => editModelRouter(file, `${name}.model-router.yaml`, { ...read, routes: [{ ...quick, when: quickWhen, from: 0 }, { ...feature, when: featureWhen, from: 1 }] });
+			assert.deepStrictEqual({
+				toBlock: edit('Lookups and\nsmall edits.', 'Building\nand fixing.'),
+				toPlain: edit('Quick.', 'Building.'),
+			}, {
+				toBlock: file
+					.replace('    when: Lookups.  # keep plain', '    when: |  # keep plain\n      Lookups and\n      small edits.')
+					.replace('      features.', '      and fixing.'),
+				toPlain: file
+					.replace('Lookups.  # keep plain', 'Quick.  # keep plain')
+					.replace('    when: |  # keep block\n      Building\n      features.', '    when: Building.  # keep block'),
 			});
 		});
 
@@ -152,12 +354,15 @@ suite('modelRouter', () => {
 			assert.deepStrictEqual(errors(valid.replace('version: 1', 'version: 2')), ['Unsupported version `2`. This version of VS Code reads version 1.']);
 			assert.deepStrictEqual(errors(valid, 'Daily Driver.model-router.yaml'), ['The name must be lowercase letters, digits and single hyphens, like `daily-driver`.']);
 			assert.deepStrictEqual(errors(valid.replace(/^description: .*\n/m, '')), ['Add a `description`; it is shown in the model picker.']);
-			assert.deepStrictEqual(errors(withRoutes('  - model: a\n    when: A.')), ['A router has 2 to 10 routes; this one has 1.']);
+			assert.deepStrictEqual(errors('version: 1\ndescription: Test.\nroutes: []\n'), ['A router has 1 to 10 routes; this one has 0.']);
 			assert.deepStrictEqual(errors(withRoutes(`${twoRoutes}\n  - model: [c, A]\n    when: C.`)), ['`A` is already in route 1; each model belongs to one route, unless the routes have a `name`.']);
 			assert.deepStrictEqual(errors(withRoutes('  - model: a\n  - model: b\n    when: B.')), ['Route 1 needs `when`: when to use this model.']);
 			assert.deepStrictEqual(errors(withRoutes('  - model: a b\n    when: A.\n  - model: b\n    when: B.')), ['Route 1 needs `model`: a model id like `claude-haiku-5.5` or `anthropic/claude-haiku-4-5`, or a list of them in preference order.']);
 			assert.deepStrictEqual(errors(`effort: auto\n${withRoutes('  - model: a\n    when: A.\n    effort: auto\n  - model: b\n    when: B.')}`), ['Route 1\'s `effort` is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`.']);
-			assert.deepStrictEqual(errors(`switching: sometimes\n${withRoutes(twoRoutes)}`), ['`switching` is `auto` or `first-turn`.']);
+			assert.deepStrictEqual(errors(`switching: sometimes\n${withRoutes(twoRoutes)}`), ['`switching` is `true` or `false`.']);
+			// `auto` and `first-turn` are the earlier words for `true` and `false`, and a missing key is `false`.
+			const read = (line: string) => parseModelRouter(`${line}${withRoutes(twoRoutes)}`, 'r.model-router.yaml').router?.switching;
+			assert.deepStrictEqual(['switching: true\n', 'switching: "True"\n', 'switching: auto\n', 'switching: false\n', 'switching: first-turn\n', ''].map(read), ['auto', 'auto', 'auto', 'first-turn', 'first-turn', 'first-turn']);
 		});
 
 		test('warns about unknown and reserved keys but still loads', () => {
@@ -218,7 +423,7 @@ suite('modelRouter', () => {
 				const content = `guidance: |\n  ${control}\n${withRoutes(twoRoutes)}`;
 				assert.ok(content.length < MODEL_ROUTER_MAX_FILE_BYTES);
 				assert.ok(modelRouterDecisionTextBytes(control, []) > MODEL_ROUTER_MAX_DECISION_TEXT_BYTES);
-				assert.deepStrictEqual(errors(content), ['The guidance, `when` and examples together are too long: at most 64 KiB is sent with each decision.']);
+				assert.deepStrictEqual(errors(content), ['The guidance and every `when` together are too long: at most 64 KiB is sent with each decision.']);
 			});
 		});
 	});
@@ -308,8 +513,8 @@ suite('modelRouter', () => {
 				manyFamilies: ['claude-opus', 'claude-sonnet'],
 				unknown: undefined,
 			});
-			const result = resolveModelRouter(router([{ models: ['opus'], when: 'A.', examples: [] }, { models: ['claude', 'lab', 'max', 'pro'], when: 'B.', examples: [] }]), models);
-			assert.deepStrictEqual({ routes: result.routes.map(r => [r.model.id, r.reference]), diagnostics: messages(result.diagnostics) }, {
+			const result = resolveModelRouter(router([{ models: ['opus'], when: 'A.' }, { models: ['claude', 'lab', 'max', 'pro'], when: 'B.' }]), models);
+			assert.deepStrictEqual({ routes: result.routes.map(r => [r.model.id, r.reference]), diagnostics: messages(result.diagnostics), skipped: result.skipped }, {
 				routes: [['claude-opus-5.5', 'opus'], ['acme-pro-2', 'pro']],
 				diagnostics: [
 					'Route 2: `claude` matches more than one model family; use one of `claude-opus`, `claude-sonnet`.',
@@ -317,6 +522,8 @@ suite('modelRouter', () => {
 					'Route 2: acme-max-1 is disabled by policy.',
 					'Route 2 uses `pro` because `claude` is not available.',
 				],
+				// The route found a model it can use, so its row has nothing to say about the others.
+				skipped: [],
 			});
 		});
 
@@ -324,18 +531,22 @@ suite('modelRouter', () => {
 			const models = [model('w', { byok: 'anthropic/Work/claude-haiku-4-5' }), model('h', { byok: 'anthropic/Home/claude-haiku-4-5' }), model('b')];
 			assert.strictEqual(matchModelReference(models, 'anthropic/claude-haiku-4-5')?.kind, 'ambiguous');
 			assert.strictEqual(modelId(matchModelReference(models, 'anthropic/Home/claude-haiku-4-5')), 'h');
-			const result = resolveModelRouter(router([{ models: ['anthropic/claude-haiku-4-5'], when: 'A.', examples: [] }, { models: ['b'], when: 'B.', examples: [] }]), models);
+			const result = resolveModelRouter(router([{ models: ['anthropic/claude-haiku-4-5'], when: 'A.' }, { models: ['b'], when: 'B.' }]), models);
 			assert.deepStrictEqual(result.routes.map(r => r.model.id), ['b']);
 			assert.ok(result.diagnostics[0].message.includes('`anthropic/Work/claude-haiku-4-5`, `anthropic/Home/claude-haiku-4-5`'));
+			// The route is left out, with the ids that tell the two models apart.
+			assert.deepStrictEqual(result.skipped.map(skip => [skip.index, skip.reason === 'unavailable' ? skip.unusable : skip.key]), [
+				[0, [{ kind: 'ambiguousModel', reference: 'anthropic/claude-haiku-4-5', candidates: ['anthropic/Work/claude-haiku-4-5', 'anthropic/Home/claude-haiku-4-5'] }]],
+			]);
 		});
 
 		test('uses fallbacks, skips policy-disabled and missing models, and never picks routing models', () => {
 			const models = [model('auto'), model('model-router:other'), model('opus-5.5', { policy: PolicyState.Disabled }), model('opus-5'), model('sonnet')];
 			const result = resolveModelRouter(router([
-				{ models: ['opus-5.5', 'opus-5'], when: 'A.', examples: [] },
-				{ models: ['gone'], when: 'B.', examples: [] },
-				{ models: ['auto'], when: 'C.', examples: [] },
-				{ models: ['sonnet'], when: 'D.', examples: [] },
+				{ models: ['opus-5.5', 'opus-5'], when: 'A.' },
+				{ models: ['gone'], when: 'B.' },
+				{ models: ['auto'], when: 'C.' },
+				{ models: ['sonnet'], when: 'D.' },
 			]), models);
 			assert.deepStrictEqual(result.routes.map(r => [r.model.id, r.reference]), [['opus-5', 'opus-5'], ['sonnet', 'sonnet']]);
 			assert.deepStrictEqual(messages(result.diagnostics), [
@@ -349,9 +560,9 @@ suite('modelRouter', () => {
 		test('checks the effective fixed effort against the model', () => {
 			const models = [model('a', { efforts: ['low', 'medium', 'high'] }), model('b', { efforts: ['low'] }), model('c')];
 			const result = resolveModelRouter(router([
-				{ models: ['a'], when: 'A.', examples: [] },
-				{ models: ['b'], when: 'B.', examples: [] },
-				{ models: ['c'], when: 'C.', examples: [], effort: 'low' },
+				{ models: ['a'], when: 'A.' },
+				{ models: ['b'], when: 'B.' },
+				{ models: ['c'], when: 'C.', effort: 'low' },
 			], 'high'), models);
 			assert.deepStrictEqual(result.routes.map(r => r.effort), ['high', undefined, undefined]);
 			assert.deepStrictEqual(messages(result.diagnostics), [
@@ -360,8 +571,39 @@ suite('modelRouter', () => {
 			]);
 		});
 
+		test('a router\'s picker row lists its routes that have a model, with what the router sets each to', () => {
+			const contextSizes = { type: 'number' as const, title: 'Context', enum: [200_000, 1_000_000] };
+			const models = [model('a', { efforts: ['low', 'medium', 'high'] }), model('b', { efforts: ['low'] }), { ...model('c'), configSchema: { type: 'object' as const, properties: { [ContextSizeConfigKey]: contextSizes } } }];
+			const routes: IModelRouter['routes'] = [
+				{ models: ['a'], when: 'A.', name: 'build', effort: 'high' },
+				{ models: ['b'], when: 'B.' },
+				{ models: ['c'], when: 'C.', contextSize: 'long' },
+				{ models: ['gone'], when: 'D.' },
+			];
+			const summarize = (candidate: IModelRouter) => summarizeModelRouterRoutes(candidate, resolveModelRouter(candidate, models).routes);
+			// The routes are added to the router's row beside what it already carries.
+			const row = { ...model('row'), _meta: withAgentModelRouterRoutesMeta({ other: 1 }, summarize(router(routes))) };
+			assert.deepStrictEqual({
+				chosen: readAgentModelRouterRoutesMeta(row),
+				kept: row._meta?.other,
+				effortOff: summarize(router(routes, 'off')),
+				// Effort is chosen with the route, so it is not chosen when one route is left.
+				oneRoute: summarize(router(routes.slice(1, 2))),
+				// A row from another host lists only what reads as a route.
+				malformed: readAgentModelRouterRoutesMeta({ ...model('row'), _meta: { 'vscode.chat.modelRouterRoutes': [{ model: 'A', when: 4, effort: 3, contextTokens: -1 }, { name: 'x' }, 'y'] } }),
+				otherModel: readAgentModelRouterRoutesMeta(model('row')),
+			}, {
+				chosen: [{ name: 'build', model: 'a', when: 'A.', effort: 'high' }, { model: 'b', when: 'B.', effort: 'auto' }, { model: 'c', when: 'C.', contextTokens: 1_000_000 }],
+				kept: 1,
+				effortOff: [{ name: 'build', model: 'a', when: 'A.' }, { model: 'b', when: 'B.' }, { model: 'c', when: 'C.', contextTokens: 1_000_000 }],
+				oneRoute: [{ model: 'b', when: 'B.' }],
+				malformed: [{ model: 'A' }],
+				otherModel: [],
+			});
+		});
+
 		test('warns about retiring models and when too few routes are left', () => {
-			const result = resolveModelRouter(router([{ models: ['a'], when: 'A.', examples: [] }, { models: ['gone'], when: 'B.', examples: [] }]), [model('a', { retiring: 'Retires on Dec 1.' })]);
+			const result = resolveModelRouter(router([{ models: ['a'], when: 'A.' }, { models: ['gone'], when: 'B.' }]), [model('a', { retiring: 'Retires on Dec 1.' })]);
 			assert.deepStrictEqual(result.routes[0].retiring, 'Retires on Dec 1.');
 			assert.deepStrictEqual(messages(result.diagnostics), [
 				'Route 1: a is being retired. Retires on Dec 1. Add a newer model to its `model` list.',
@@ -372,27 +614,29 @@ suite('modelRouter', () => {
 
 		test('resolves named routes by name, so two can run on the same model', () => {
 			const named = router([
-				{ models: ['a'], when: 'A.', examples: [], name: 'feature' },
-				{ models: ['gone', 'a'], when: 'B.', examples: [], name: 'bug-fix' },
-				{ models: ['gone'], when: 'C.', examples: [], name: 'quick' },
-				{ models: ['a'], when: 'D.', examples: [] },
+				{ models: ['a'], when: 'A.', name: 'feature' },
+				{ models: ['gone', 'a'], when: 'B.', name: 'bug-fix' },
+				{ models: ['gone'], when: 'C.', name: 'quick' },
+				{ models: ['a'], when: 'D.' },
 				// A pick of `a` could mean the route above or this one.
-				{ models: ['b'], when: 'E.', examples: [], name: 'a' },
+				{ models: ['b'], when: 'E.', name: 'a' },
 			]);
 			const result = resolveModelRouter(named, [model('a'), model('b')]);
-			assert.deepStrictEqual({ routes: result.routes.map(resolved => [resolved.route.name, resolved.model.id]), diagnostics: messages(result.diagnostics) }, {
+			assert.deepStrictEqual({ routes: result.routes.map(resolved => [resolved.route.name, resolved.model.id]), diagnostics: messages(result.diagnostics), skipped: result.skipped.map(skip => [skip.route.name, skip.reason]) }, {
 				routes: [['feature', 'a'], ['bug-fix', 'a'], [undefined, 'a']],
 				diagnostics: [
 					'Route `bug-fix` uses `a` because `gone` is not available.',
 					'Route `quick` (gone) is skipped: none of its models are available on this account.',
 					'Route `a` is skipped: `a` is the name of one route and the model of another.',
 				],
+				// A route that falls back to a later model is still used, so only the other two are left out.
+				skipped: [['quick', 'unavailable'], ['a', 'sharedKey']],
 			});
 		});
 
 		test('applies `context-size` only to models that offer a larger window', () => {
 			const withLong = (id: string): IAgentModelInfo => ({ ...model(id), configSchema: { type: 'object', properties: { [ContextSizeConfigKey]: createContextSizeConfigSchemaPropertyFromLimits(200_000, 1_000_000)! } } });
-			const route = (id: string, contextSize?: 'default' | 'long') => ({ models: [id], when: 'W.', examples: [], ...(contextSize ? { contextSize } : {}) });
+			const route = (id: string, contextSize?: 'default' | 'long') => ({ models: [id], when: 'W.', ...(contextSize ? { contextSize } : {}) });
 			const resolve = (candidate: IModelRouter, models: IAgentModelInfo[]) => {
 				const result = resolveModelRouter(candidate, models);
 				return { sizes: result.routes.map(resolved => resolved.contextSize), diagnostics: messages(result.diagnostics) };

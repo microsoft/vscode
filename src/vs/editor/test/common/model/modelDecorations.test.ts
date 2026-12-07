@@ -133,6 +133,23 @@ suite('Editor Model - Model Decorations', () => {
 		]);
 	});
 
+	test('injected text class names are cleaned', () => {
+		const [id] = thisModel.deltaDecorations([], [{
+			range: new Range(1, 1, 1, 1),
+			options: {
+				description: 'test',
+				before: { content: 'x', inlineClassName: 'a"><b c="d' },
+				after: { content: 'y', inlineClassName: 'my-class other_class' }
+			}
+		}]);
+
+		const options = thisModel.getDecorationOptions(id);
+		assert.deepStrictEqual([options?.before?.inlineClassName, options?.after?.inlineClassName], [
+			'a   b c  d',
+			'my-class other_class'
+		]);
+	});
+
 	test('line decoration', () => {
 		addDecoration(thisModel, 1, 1, 1, 14, 'myType');
 		lineHasDecoration(thisModel, 1, 1, 14, 'myType');
@@ -647,7 +664,7 @@ interface ILightWeightDecoration {
 
 suite('deltaDecorations', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function decoration(id: string, startLineNumber: number, startColumn: number, endLineNumber: number, endColum: number): ILightWeightDecoration {
 		return {
@@ -837,6 +854,28 @@ suite('deltaDecorations', () => {
 		assert.deepStrictEqual(actualDecoration!.hoverMessage, { value: 'hello2' });
 
 		model.dispose();
+	});
+
+	test('hover copy content survives decoration updates and can be cleared', () => {
+		const model = store.add(createTextModel('Hello world!'));
+		const options = { description: 'test', hoverMessage: { value: 'Follow link' } };
+		const [id] = model.deltaDecorations([], [{
+			range: new Range(1, 1, 1, 5),
+			options: { ...options, hoverMessageCopyContent: 'https://example.com' }
+		}]);
+		const copyContents = [model.getDecorationOptions(id)?.hoverMessageCopyContent];
+
+		model.changeDecorations(accessor => {
+			accessor.changeDecorationOptions(id, { ...options, hoverMessageCopyContent: '' });
+		});
+		copyContents.push(model.getDecorationOptions(id)?.hoverMessageCopyContent);
+
+		model.changeDecorations(accessor => {
+			accessor.changeDecorationOptions(id, options);
+		});
+		copyContents.push(model.getDecorationOptions(id)?.hoverMessageCopyContent);
+
+		assert.deepStrictEqual(copyContents, ['https://example.com', '', undefined]);
 	});
 
 	test('model doesn\'t get confused with individual tracked ranges', () => {

@@ -12,8 +12,10 @@ import { autorun, constObservable, IObservable, observableValue, transaction } f
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IProgressService } from '../../../../../../../platform/progress/common/progress.js';
 import { IViewsService } from '../../../../../../services/views/common/viewsService.js';
+import { stubChatViewHostServiceDependencies } from '../../../common/chatViewSessionsListServiceTestUtils.js';
 import { ChatViewHostService } from '../../../../browser/widgetHosts/viewPane/chatViewHostService.js';
-import { DisposableStore, MutableDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { IAction, toAction } from '../../../../../../../base/common/actions.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
@@ -24,9 +26,9 @@ import { NullLogService } from '../../../../../../../platform/log/common/log.js'
 import { AccountPolicyGateState } from '../../../../../../services/policies/common/accountPolicyService.js';
 import { TestContextService, TestStorageService } from '../../../../../../test/common/workbenchTestServices.js';
 import { ChatViewPane } from '../../../../browser/widgetHosts/viewPane/chatViewPane.js';
-import { IChatViewSessionsListProvider } from '../../../../browser/widgetHosts/viewPane/chatViewSessionsList.js';
+import { IChatViewSessionsList, IChatViewSessionsListProvider } from '../../../../browser/widgetHosts/viewPane/chatViewSessionsList.js';
 import { IChatWidgetViewModelChangeEvent } from '../../../../browser/chat.js';
-import { IChatViewHostNewChatOptions, IChatViewHostShownSession, IChatViewNewChatTarget } from '../../../../browser/chatViewHost.js';
+import { IChatViewDropTargetProvider, IChatViewHostNewChatOptions, IChatViewHostService, IChatViewHostShownSession, IChatViewNewChatTarget } from '../../../../browser/chatViewHost.js';
 import { ChatWidget } from '../../../../browser/widget/chatWidget.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { ChatOpenDiagnosticsService } from '../../../../common/chatOpenDiagnosticsService.js';
@@ -44,6 +46,11 @@ import { AgentSessionsViewerOrientation } from '../../../../browser/agentSession
 import { IWorkbenchLayoutService, Position } from '../../../../../../services/layout/browser/layoutService.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../../../common/views.js';
 
+function createChatViewHost(instantiationService: TestInstantiationService): ChatViewHostService {
+	stubChatViewHostServiceDependencies(instantiationService);
+	return instantiationService.createInstance(ChatViewHostService);
+}
+
 /**
  * What the Chat view reads of its seam (IChatViewHostService): the sessions list it shows, and whether it shows only its
  * sessions, which a feature's contribution changes together, as it registers and as it goes.
@@ -51,6 +58,7 @@ import { IViewDescriptorService, ViewContainerLocation } from '../../../../../..
 function createSeam() {
 	const sessionsList = observableValue<IChatViewSessionsListProvider | undefined>('sessionsList', undefined);
 	const sessionsOnly = observableValue('sessionsOnly', false);
+	const sessionsListExpected = observableValue('sessionsListExpected', false);
 	const set = (provider: IChatViewSessionsListProvider | undefined, only: boolean) => transaction(tx => {
 		sessionsList.set(provider, tx);
 		sessionsOnly.set(only, tx);
@@ -59,7 +67,7 @@ function createSeam() {
 		set(provider, only);
 		return toDisposable(() => set(undefined, false));
 	};
-	return { sessionsList, sessionsOnly, provide };
+	return { sessionsList, sessionsOnly, sessionsListExpected, provide };
 }
 
 suite('ChatViewPane sessions refresh', () => {
@@ -154,6 +162,7 @@ suite('ChatViewPane sessions refresh', () => {
 		};
 		const host = {
 			_register: <T extends { dispose(): void }>(value: T) => store.add(value),
+			setSessionsListTitleActive: () => { },
 			instantiationService: {
 				createInstance: (ctor: typeof AgentSessionsControl | typeof AgentSessionsFilter | typeof MenuWorkbenchToolBar) => ctor === AgentSessionsFilter ? filter : Object.assign(toDisposable(() => { }), { context: undefined, setVisible: () => { } }),
 			},
@@ -218,13 +227,15 @@ suite('ChatViewPane sessions refresh', () => {
 			sessionsViewerVisible: true,
 			updateSessionsControlVisibility: () => ({ changed: false, visible: true }),
 			relayout: () => { },
+			updateActions: () => actionUpdates++,
 			sessionsControl: undefined as unknown,
 			sessionsTitleContainer: undefined as HTMLElement | undefined,
 		};
+		let actionUpdates = 0;
 		const createControl = Reflect.get(ChatViewPane.prototype, 'createSessionsControl') as (this: typeof host, parent: HTMLElement) => void;
 		createControl.call(host, document.createElement('div'));
 		const providedControl = control('provided');
-		const state = () => ({ control: host.sessionsControl === providedControl ? 'provided' : `own ${ownLists}`, sessionsOnly: seam.sessionsOnly.get(), sessionsOnlyClass: viewPaneContainer.classList.contains('sessions-only'), title: host.sessionsTitleContainer?.style.display !== 'none', disposed: disposed.splice(0) });
+		const state = () => ({ control: host.sessionsControl === providedControl ? 'provided' : `own ${ownLists}`, sessionsOnly: seam.sessionsOnly.get(), sessionsOnlyClass: viewPaneContainer.classList.contains('sessions-only'), title: host.sessionsTitleContainer?.style.display !== 'none', actionUpdates, disposed: disposed.splice(0) });
 		const steps = [state()];
 
 		const registration = seam.provide(upcastPartial<IChatViewSessionsListProvider>({
@@ -235,9 +246,102 @@ suite('ChatViewPane sessions refresh', () => {
 		steps.push(state());
 
 		assert.deepStrictEqual(steps, [
-			{ control: 'own 1', sessionsOnly: false, sessionsOnlyClass: false, title: true, disposed: [] },
-			{ control: 'provided', sessionsOnly: true, sessionsOnlyClass: true, title: false, disposed: ['own 1'] },
-			{ control: 'own 2', sessionsOnly: false, sessionsOnlyClass: false, title: true, disposed: ['provided'] },
+			{ control: 'own 1', sessionsOnly: false, sessionsOnlyClass: false, title: true, actionUpdates: 0, disposed: [] },
+			{ control: 'provided', sessionsOnly: true, sessionsOnlyClass: true, title: false, actionUpdates: 1, disposed: ['own 1'] },
+			{ control: 'own 2', sessionsOnly: false, sessionsOnlyClass: false, title: true, actionUpdates: 2, disposed: ['provided'] },
+		]);
+	});
+
+	function createExpectedListHost(seam: ReturnType<typeof createSeam>) {
+		seam.sessionsListExpected.set(true, undefined);
+		const counts = { ownLists: 0 };
+		const filter = Object.assign(toDisposable(() => { }), { onDidChange: Event.None, isDefault: () => true });
+		const host = {
+			_register: <T extends { dispose(): void }>(value: T) => store.add(value),
+			instantiationService: {
+				createInstance: (ctor: typeof AgentSessionsControl | typeof AgentSessionsFilter | typeof MenuWorkbenchToolBar) => {
+					if (ctor === AgentSessionsControl) {
+						counts.ownLists++;
+						return upcastPartial<AgentSessionsControl>({ dispose: () => { }, setVisible: () => { } });
+					}
+					return ctor === AgentSessionsFilter ? filter : Object.assign(toDisposable(() => { }), { context: undefined });
+				},
+			},
+			hostService: { onDidChangeFocus: Event.None },
+			chatViewHostService: seam,
+			configurationService: new TestConfigurationService(),
+			onDidChangeBodyVisibility: Event.None,
+			getLocationBasedColors: () => ({ listOverrideStyles: {} }),
+			doUpdateConfiguredSessionsViewerOrientation: () => { },
+			viewPaneContainer: document.createElement('div'),
+			isBodyVisible: () => true,
+			sessionsViewerVisible: true,
+			updateSessionsControlVisibility: () => ({ changed: false, visible: true }),
+			relayout: () => { },
+			updateActions: () => { },
+			sessionsControl: undefined as unknown,
+			sessionsTitleContainer: undefined as HTMLElement | undefined,
+		};
+		const createControl = Reflect.get(ChatViewPane.prototype, 'createSessionsControl') as (this: typeof host, parent: HTMLElement) => void;
+		createControl.call(host, document.createElement('div'));
+		return { host, counts };
+	}
+
+	test('while a provided sessions list is expected but not registered yet, the Chat view creates no list of its own, so none shows that the provided one replaces', () => {
+		const seam = createSeam();
+		const { host, counts } = createExpectedListHost(seam);
+		const providedControl = upcastPartial<AgentSessionsControl>({ dispose: () => { }, setVisible: () => { } });
+		const steps = [{ ownLists: counts.ownLists, control: host.sessionsControl }];
+
+		store.add(seam.provide(upcastPartial<IChatViewSessionsListProvider>({ create: () => ({ control: providedControl, hasHeader: true }) }), true));
+		seam.sessionsListExpected.set(false, undefined);
+		steps.push({ ownLists: counts.ownLists, control: host.sessionsControl });
+
+		assert.deepStrictEqual(steps, [
+			{ ownLists: 0, control: undefined },
+			{ ownLists: 0, control: providedControl },
+		]);
+	});
+
+	test('the title follows the provided sessions list without the body rendered, as of a view restored collapsed', () => {
+		const seam = createSeam();
+		seam.sessionsListExpected.set(true, undefined);
+		const titles: string[] = [];
+		const host = {
+			_register: <T extends { dispose(): void }>(value: T) => store.add(value),
+			chatViewHostService: seam,
+			title: 'Chat',
+			chatTitle: undefined as string | undefined,
+			sessionsListTitleActive: false,
+			sessionsListTitle: 'Sessions',
+			updateTitle(title: string) { titles.push(title); },
+			updateActions: () => { },
+		};
+		const callOnHost = (name: string, ...args: unknown[]) => (Reflect.get(ChatViewPane.prototype, name) as (...args: unknown[]) => void).apply(host, args);
+		Reflect.set(host, 'setSessionsListTitleActive', (active: boolean) => callOnHost('setSessionsListTitleActive', active));
+		callOnHost('registerSessionsListTitle');
+		const steps = [[...titles]];
+
+		const registration = seam.provide(upcastPartial<IChatViewSessionsListProvider>({ create: () => upcastPartial<IChatViewSessionsList>({}) }), false);
+		seam.sessionsListExpected.set(false, undefined);
+		steps.push([...titles]);
+		registration.dispose();
+		steps.push([...titles]);
+
+		assert.deepStrictEqual(steps, [['Sessions'], ['Sessions'], ['Sessions', 'Chat']]);
+	});
+
+	test('when the provided sessions list is no longer expected and none registered, the Chat view creates its own list', () => {
+		const seam = createSeam();
+		const { counts } = createExpectedListHost(seam);
+		const steps = [{ ownLists: counts.ownLists }];
+
+		seam.sessionsListExpected.set(false, undefined);
+		steps.push({ ownLists: counts.ownLists });
+
+		assert.deepStrictEqual(steps, [
+			{ ownLists: 0 },
+			{ ownLists: 1 },
 		]);
 	});
 
@@ -256,6 +360,8 @@ suite('ChatViewPane sessions refresh', () => {
 		};
 		const host = {
 			_register: <T extends { dispose(): void }>(value: T) => store.add(value),
+			setSessionsListTitleActive: () => { },
+			updateActions: () => { },
 			instantiationService: {
 				createInstance: (ctor: typeof AgentSessionsControl | typeof AgentSessionsFilter | typeof MenuWorkbenchToolBar, container?: HTMLElement) => {
 					if (ctor === AgentSessionsControl) {
@@ -382,6 +488,7 @@ suite('ChatViewPane sessions refresh', () => {
 			agentSessionsService: {
 				model: { resolve: async (_provider: string | undefined, _onError: undefined, reason?: ChatSessionRefreshReason) => { reasons.push(reason); } },
 			},
+			onDidChangeContentHeight: Event.None,
 			dispose: () => { },
 			setVisible: () => { },
 		});
@@ -389,6 +496,7 @@ suite('ChatViewPane sessions refresh', () => {
 		const filter = Object.assign(toDisposable(() => { }), { onDidChange: Event.None, isDefault: () => true });
 		const host = {
 			_register: <T extends { dispose(): void }>(value: T) => store.add(value),
+			setSessionsListTitleActive: () => { },
 			instantiationService: {
 				createInstance: (ctor: typeof AgentSessionsControl | typeof AgentSessionsFilter | typeof MenuWorkbenchToolBar) => {
 					if (ctor === AgentSessionsControl) {
@@ -398,7 +506,7 @@ suite('ChatViewPane sessions refresh', () => {
 				},
 			},
 			hostService: { onDidChangeFocus: focusChanged.event },
-			chatViewHostService: { sessionsList: constObservable(undefined), sessionsOnly: constObservable(false) },
+			chatViewHostService: { sessionsList: constObservable(undefined), sessionsOnly: constObservable(false), sessionsListExpected: constObservable(false) },
 			configurationService: new TestConfigurationService(),
 			onDidChangeBodyVisibility: Event.None,
 			getLocationBasedColors: () => ({ listOverrideStyles: {} }),
@@ -415,6 +523,54 @@ suite('ChatViewPane sessions refresh', () => {
 		await toolbar.context.refresh();
 
 		assert.deepStrictEqual(reasons, ['automatic', 'automatic', 'manual']);
+	});
+});
+
+suite('ChatViewPane title actions', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the sessions list fits its title actions by width only in the secondary side bar\'s title, and the title redraws as the view merges, unmerges or moves', () => {
+		const containerLocationChanged = store.add(new Emitter<{ viewContainer: object }>());
+		const container = {};
+		let location = ViewContainerLocation.AuxiliaryBar;
+		const rendered: string[] = [];
+		const host: ChatViewPane & { updateActions(): void } = Object.assign(Object.create(ChatViewPane.prototype), {
+			id: 'chat',
+			_headerVisible: false,
+			element: document.createElement('div'),
+			updateHeader: () => { },
+			_onDidChange: { fire: () => { } },
+			_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
+			chatAgentService: { onDidChangeAgents: Event.None },
+			chatSessionsService: { onDidCommitSession: Event.None },
+			configurationService: { onDidChangeConfiguration: Event.None },
+			layoutService: { onDidChangePanelPosition: Event.None, onDidChangePartVisibility: Event.None },
+			viewDescriptorService: {
+				onDidChangeContainerLocation: containerLocationChanged.event,
+				getViewContainerByViewId: () => container,
+				getViewLocationById: () => location,
+			},
+			updateContextKeys: () => { },
+			updateViewPaneClasses: () => { },
+			registerSessionsListTitle: () => { },
+			sessionsControl: { createActionViewItem: (_action: IAction, _options: unknown, titleFitsWidths: boolean) => ({ titleFitsWidths }) },
+			updateActions: () => rendered.push((host.createActionViewItem(toAction({ id: 'newChat', label: 'New', run: () => { } })) as unknown as { titleFitsWidths: boolean }).titleFitsWidths ? 'split' : 'stock'),
+		});
+		const setHeaderVisible = (visible: boolean) => host.headerVisible = visible;
+		const move = (to: ViewContainerLocation) => {
+			location = to;
+			containerLocationChanged.fire({ viewContainer: container });
+		};
+		(Reflect.get(ChatViewPane.prototype, 'registerListeners') as (this: ChatViewPane) => void).call(host);
+
+		host.updateActions(); // merged in the secondary side bar
+		setHeaderVisible(true); // unmerged: the view's own header
+		setHeaderVisible(true); // unchanged: no redraw
+		setHeaderVisible(false); // merged again
+		move(ViewContainerLocation.Panel); // merged elsewhere
+		move(ViewContainerLocation.AuxiliaryBar);
+
+		assert.deepStrictEqual(rendered, ['split', 'stock', 'split', 'stock', 'split']);
 	});
 });
 
@@ -572,6 +728,40 @@ suite('ChatViewPane session transitions', () => {
 		});
 	}
 
+	test('an agents change while a chat loads does not restore the chat the view showed last over it', async () => {
+		const rig = createPane();
+		rig.nextRef.dispose();
+		const loadedResource = nextResource.with({ path: '/loaded' });
+		const lastResource = nextResource.with({ path: '/last' });
+		const reference = (resource: URI) => Object.assign(toDisposable(() => { }), { object: upcastPartial<IChatModel>({ sessionResource: resource }) });
+		const acquiring = new DeferredPromise<void>();
+		const restoring = new DeferredPromise<void>();
+		const welcomeStateChanged = store.add(new Emitter<void>());
+		Object.assign(rig.widget, { setVisible: () => { } });
+		Object.assign(rig.pane, {
+			_loadingSessionCount: 0,
+			_onDidChangeViewWelcomeState: welcomeStateChanged,
+			chatAgentService: { getDefaultAgent: () => ({}) },
+			// The chat's provider, as of an agent host that is still starting, resolves only after the load waited for it
+			chatService: { acquireOrLoadSession: async (resource: URI) => { await acquiring.p; return reference(resource); } },
+			acquireTransferredOrPersistedSession: async () => { await restoring.p; return { modelRef: reference(lastResource) }; },
+		});
+		// The window starts: the view shows no chat yet, as the load clears it while it waits
+		rig.widget.setModel(undefined);
+		const loading = rig.pane.loadSession(loadedResource);
+		await timeout(0);
+		(Reflect.get(rig.pane, 'onDidChangeAgents') as () => void).call(rig.pane);
+		await acquiring.complete();
+		await loading;
+		await restoring.complete();
+		await rig.pane.restoringSession;
+
+		assert.deepStrictEqual({ shown: rig.widget.viewModel?.sessionResource, bindings: rig.bindings }, {
+			shown: loadedResource,
+			bindings: [undefined, loadedResource],
+		});
+	});
+
 	test('reports a restored chat as restored and a chat that the user loads as opened, also one that supersedes a restore under way', async () => {
 		const shown = (rig: ReturnType<typeof createPane>) => { const value = rig.pane.shownSession.get(); return value && `${value.resource.path} ${value.reason}`; };
 		const savedResource = nextResource.with({ path: '/saved' });
@@ -656,7 +846,7 @@ suite('ChatViewPane session transitions', () => {
 		instantiationService.stub(IViewDescriptorService, upcastPartial<IViewDescriptorService>({}));
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({}));
 		instantiationService.stub(IProgressService, upcastPartial<IProgressService>({}));
-		const host = store.add(instantiationService.createInstance(ChatViewHostService));
+		const host = store.add(createChatViewHost(instantiationService));
 		const stream: string[] = [];
 		store.add(autorun(reader => {
 			const shown = rig.pane.shownSession.read(reader);
@@ -703,7 +893,7 @@ suite('ChatViewPane session transitions', () => {
 		instantiationService.stub(IViewDescriptorService, upcastPartial<IViewDescriptorService>({}));
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({}));
 		instantiationService.stub(IProgressService, upcastPartial<IProgressService>({}));
-		const host = store.add(instantiationService.createInstance(ChatViewHostService));
+		const host = store.add(createChatViewHost(instantiationService));
 		const shown = () => { const value = host.shownSession.get(); return value ? `${value.resource.path} ${value.reason}` : 'none'; };
 
 		// New Chat of its own waits for its new chat, and meanwhile the user opens a chat
@@ -745,7 +935,7 @@ suite('ChatViewPane session transitions', () => {
 		instantiationService.stub(IViewDescriptorService, upcastPartial<IViewDescriptorService>({}));
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({}));
 		instantiationService.stub(IProgressService, upcastPartial<IProgressService>({}));
-		const host = store.add(instantiationService.createInstance(ChatViewHostService));
+		const host = store.add(createChatViewHost(instantiationService));
 		const shown = () => { const value = host.shownSession.get(); return value ? `${value.resource.path} ${value.reason}` : 'none'; };
 
 		// The later New Chat starts while the Chat view acquires the earlier one's new chat
@@ -787,7 +977,7 @@ suite('ChatViewPane session transitions', () => {
 		instantiationService.stub(IViewDescriptorService, upcastPartial<IViewDescriptorService>({}));
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({}));
 		instantiationService.stub(IProgressService, upcastPartial<IProgressService>({}));
-		const host = store.add(instantiationService.createInstance(ChatViewHostService));
+		const host = store.add(createChatViewHost(instantiationService));
 		await host.openSession(chat, { preserveFocus: true });
 		const stream: string[] = [];
 		store.add(autorun(reader => {
@@ -824,7 +1014,7 @@ suite('ChatViewPane session transitions', () => {
 		instantiationService.stub(IViewDescriptorService, upcastPartial<IViewDescriptorService>({}));
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({}));
 		instantiationService.stub(IProgressService, upcastPartial<IProgressService>({}));
-		const host = store.add(instantiationService.createInstance(ChatViewHostService));
+		const host = store.add(createChatViewHost(instantiationService));
 		const start = await host.startSession(untitled, { local: false, importingConversation: false });
 		const stream: string[] = [];
 		store.add(autorun(reader => {
@@ -1061,6 +1251,44 @@ suite('ChatViewPane managed permission rules', () => {
 			});
 		}
 	}
+
+	for (const localHidden of [false, true]) {
+		for (const result of ['missing', 'error'] as const) {
+			test(`New Chat without another agent ${localHidden ? 'reports an error instead of starting Local while Local chats are hidden' : 'falls back to Local'} with ${result} Copilot`, async () => {
+				const selected: string[] = [];
+				const errors: string[] = [];
+				const localModel = { object: upcastPartial<IChatModel>({}), dispose: () => { } };
+				let localStarts = 0;
+				const pane: { acquireDefaultNewSession(token: CancellationToken): Promise<{ modelRef?: IChatModelReference }> } = Object.assign(Object.create(ChatViewPane.prototype), {
+					accountPolicyGateService: { gateInfo: { state: AccountPolicyGateState.Inactive }, onDidChangeGateInfo: Event.None, whenInitialized: async () => { } },
+					managedSettingsService: new NullManagedSettingsService(),
+					configurationService: new TestConfigurationService({ [ChatConfiguration.EditorLocalAgentEnabled]: false }),
+					workspaceContextService: new TestContextService(),
+					storageService: store.add(new TestStorageService()),
+					chatSessionsService: new MockChatSessionsService(),
+					agentHostEnablementService: { enabled: constObservable(false), managedSandboxEnforced: constObservable(false) },
+					localChatAvailabilityService: { hidden: constObservable(localHidden) },
+					logService: new NullLogService(),
+					notificationService: { error: (message: string) => errors.push(message) },
+					chatService: {
+						startNewLocalSession: () => { localStarts++; return localModel; },
+						acquireOrLoadSession: async (resource: URI): Promise<IChatModelReference | undefined> => {
+							selected.push(getChatSessionType(resource));
+							if (result === 'error') {
+								throw new Error('host unavailable');
+							}
+							return undefined;
+						},
+					},
+				});
+				const pending = pane.acquireDefaultNewSession(CancellationToken.None);
+				const rejected = await pending.then(() => false, () => true);
+				assert.deepStrictEqual({ rejected, selected, localStarts, errors }, localHidden
+					? { rejected: true, selected: [SessionType.AgentHostCopilot], localStarts: 0, errors: [result === 'missing' ? 'No agent is available to start a chat yet. Try again once an agent is available.' : 'The chat could not start. Try again or choose another available agent.'] }
+					: { rejected: false, selected: [], localStarts: 1, errors: [] });
+			});
+		}
+	}
 });
 
 suite('ChatViewPane chat open diagnostics', () => {
@@ -1200,9 +1428,8 @@ suite('ChatViewPane widget readiness', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('whenWidget resolves to the widget the body creates, once it is rendered, as the body creates its controls', async () => {
-		const steps: string[] = [];
-		const store = disposables.add(new DisposableStore());
+	/** The Chat view, with what its body reads to create its controls; `steps` says what the widget did. */
+	function createPane(store: DisposableStore, chatViewHostService: Partial<IChatViewHostService>, steps: string[] = []) {
 		const widget = upcastPartial<ChatWidget>({
 			render: () => { steps.push('render'); },
 			setVisible: () => { },
@@ -1212,7 +1439,6 @@ suite('ChatViewPane widget readiness', () => {
 			createInstance: () => ({ onDidChangeHeight: Event.None, dispose: () => { } }),
 			createChild: () => ({ createInstance: (ctor: unknown) => ctor === ChatWidget ? widget : { dispose: () => { } }, dispose: () => { } }),
 		};
-		// The order of the real Chat view: its title control, then its widget, which it renders
 		const pane = Object.assign(Object.create(ChatViewPane.prototype), {
 			_store: store,
 			_widgetCreated: new DeferredPromise<ChatWidget>(),
@@ -1226,14 +1452,48 @@ suite('ChatViewPane widget readiness', () => {
 			onDidChangeBodyVisibility: Event.None,
 			isBodyVisible: () => true,
 			welcomeController: undefined,
-			chatViewHostService: { sessionsOnly: constObservable(false) },
+			chatViewHostService: { sessionsOnly: constObservable(false), dropTarget: constObservable(undefined), ...chatViewHostService },
 			relayout: () => { },
 		}) as ChatViewPane;
+		const createChatControl = () => (Reflect.get(ChatViewPane.prototype, 'createChatControl') as (this: ChatViewPane, parent: HTMLElement) => ChatWidget).call(pane, mainWindow.document.createElement('div'));
+		return { pane, widget, createChatControl };
+	}
+
+	test('whenWidget resolves to the widget the body creates, once it is rendered, as the body creates its controls', async () => {
+		const steps: string[] = [];
+		const store = disposables.add(new DisposableStore());
+		// The order of the real Chat view: its title control, then its widget, which it renders
+		const { pane, widget, createChatControl } = createPane(store, {}, steps);
 		pane.whenWidget.then(created => steps.push(created === widget ? 'resolved to the widget' : `resolved to ${created}`));
 
-		(Reflect.get(ChatViewPane.prototype, 'createChatControl') as (this: ChatViewPane, parent: HTMLElement) => ChatWidget).call(pane, mainWindow.document.createElement('div'));
+		createChatControl();
 		await timeout(0);
 
 		assert.deepStrictEqual(steps, ['render', 'resolved to the widget']);
+	});
+
+	test('the chat opens what a feature drops on it only while no host replaces the Chat view, such as the chat area, where the sessions open then', () => {
+		const store = disposables.add(new DisposableStore());
+		const replaced = observableValue('replaced', true);
+		const targets: string[] = [];
+		const dropTarget: IChatViewDropTargetProvider = {
+			create: () => {
+				targets.push('created');
+				return toDisposable(() => targets.push('disposed'));
+			},
+		};
+		const { createChatControl } = createPane(store, { dropTarget: constObservable(dropTarget), replaced });
+
+		createChatControl();
+		const whileReplaced = [...targets];
+		replaced.set(false, undefined);
+		const hostingItsChats = [...targets];
+		replaced.set(true, undefined);
+
+		assert.deepStrictEqual({ whileReplaced, hostingItsChats, replacedAgain: targets }, {
+			whileReplaced: [],
+			hostingItsChats: ['created'],
+			replacedAgain: ['created', 'disposed'],
+		});
 	});
 });

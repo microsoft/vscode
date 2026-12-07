@@ -24,6 +24,8 @@ export const enum AccessibleViewProviderId {
 	ChatHtmlPreview = 'chatHtmlPreview',
 	CustomizationMigrations = 'customizationMigrations',
 	CustomizationDiscovery = 'customizationDiscovery',
+	ModelRouters = 'modelRouters',
+	AppearanceCustomization = 'appearanceCustomization',
 	Remotes = 'remotes',
 	McpServerConfiguration = 'mcpServerConfiguration',
 	ChatTerminalOutput = 'chatTerminalOutput',
@@ -34,6 +36,7 @@ export const enum AccessibleViewProviderId {
 	QuickChat = 'quickChat',
 	InlineCompletions = 'inlineCompletions',
 	KeybindingsEditor = 'keybindingsEditor',
+	SandboxProfiles = 'sandboxProfiles',
 	Notebook = 'notebook',
 	ReplEditor = 'replEditor',
 	Editor = 'editor',
@@ -59,6 +62,7 @@ export const enum AccessibleViewProviderId {
 	SessionsChat = 'sessionsChat',
 	ArtifactDetails = 'artifactDetails',
 	SessionsStorageCleanup = 'sessionsStorageCleanup',
+	SessionWorkspaceEditor = 'sessionWorkspaceEditor',
 	SessionsChanges = 'sessionsChanges',
 	EmptyFileEditorSearch = 'emptyFileEditorSearch',
 	SessionsListNotification = 'sessionsListNotification',
@@ -68,11 +72,13 @@ export const enum AccessibleViewProviderId {
 	Automations = 'automations',
 	AgentsWindowExtensions = 'agentsWindowExtensions',
 	ConnectionDiagnostics = 'connectionDiagnostics',
+	SessionPorts = 'sessionPorts',
 	BrowserElementCommenting = 'browserElementCommenting',
 	ScreenshotTool = 'screenshotTool',
 	ChatPetAchievements = 'chatPetAchievements',
 	/** Shared by the jump game's accessibility help and current-state view. */
 	ChatPetJumpGame = 'chatPetJumpGame',
+	ChatPlanNudge = 'chatPlanNudge',
 }
 
 export const enum AccessibleViewType {
@@ -91,6 +97,11 @@ export interface IAccessibleViewOptions {
 	 * Defaults to markdown
 	 */
 	language?: string;
+	/**
+	 * Set for content that VS Code did not author, such as model output.
+	 * Its links cannot be opened, and extensions cannot read it or act on it.
+	 */
+	untrustedContent?: boolean;
 	type: AccessibleViewType;
 	/**
 	 * By default, places the cursor on the top line of the accessible view.

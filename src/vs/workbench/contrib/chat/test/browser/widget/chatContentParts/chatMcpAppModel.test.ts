@@ -270,8 +270,9 @@ suite('ChatMcpAppModel', () => {
 					jsonrpc: '2.0', id: 'initialize', method: 'ui/initialize',
 					params: { appInfo: { name: 'test', version: '1' }, appCapabilities: { ...(tools ? { tools: { listChanged: true } } : {}), availableDisplayModes }, protocolVersion: McpApps.LATEST_PROTOCOL_VERSION },
 				});
-				await response;
+				const reply = await response;
 				send({ method: 'ui/notifications/initialized' });
+				return reply;
 			},
 			async respondTools(tools: readonly MCP.Tool[]) {
 				const previous = model.tools.get();
@@ -285,6 +286,14 @@ suite('ChatMcpAppModel', () => {
 			},
 		};
 	}
+
+	test('advertises supported ui/message content in the initialization response', async () => {
+		const fixture = createFixture(McpServerStatus.Ready, async () => resource);
+		const response = await fixture.initialize(false);
+		assert.ok(hasKey(response, { result: true }));
+		const result = response.result as MCP.Result & McpApps.McpUiInitializeResult;
+		assert.deepStrictEqual(result.hostCapabilities.message, { text: {}, image: {}, resourceLink: {} });
+	});
 
 	test('loads on first attach even when the matched server is not Ready', async () => {
 		const read = new DeferredPromise<IMcpAppResourceContent>();
@@ -337,6 +346,24 @@ suite('ChatMcpAppModel', () => {
 		fixture.setServer(McpServerStatus.Ready);
 		await waitForState(fixture.model.loadState, state => state.status === 'loaded');
 		assert.deepStrictEqual({ state: fixture.model.loadState.get(), reads: fixture.reads }, { state: { status: 'loaded' }, reads: 2 });
+	});
+
+	test('starts a stopped server once after a failed load and leaves failed servers to explicit starts', async () => {
+		let starts = 0;
+		const start = async () => { starts++; };
+		const fixture = createFixture(McpServerStatus.Stopped, async () => { throw new Error('MCP server not connected: verification'); });
+		fixture.setServer(McpServerStatus.Stopped, { enabled: true, start });
+		await waitForState(fixture.model.loadState, state => state.status === 'unavailable');
+		const startsAfterFirstLoad = starts;
+
+		fixture.setServer(McpServerStatus.Error, { enabled: true, start });
+		await waitForState(fixture.model.loadState, state => state.status === 'unavailable');
+		const startsAfterFailure = starts;
+
+		await fixture.model.startServer();
+		assert.deepStrictEqual({ startsAfterFirstLoad, startsAfterFailure, starts, reads: fixture.reads }, {
+			startsAfterFirstLoad: 1, startsAfterFailure: 1, starts: 2, reads: 2,
+		});
 	});
 
 	test('keeps errors for a Ready server without auto-retrying and supports manual retry', async () => {
