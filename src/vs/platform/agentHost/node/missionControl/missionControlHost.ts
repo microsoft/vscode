@@ -467,6 +467,7 @@ export class MissionControlHost extends Disposable {
 				relayRootMeta: relay.rootMeta,
 				ahpLogDirectory: this._ahpLogDirectory,
 				advertisedModelProviders: ['copilotcli'],
+				relayModelSources: true,
 				sessionConfigAdapter: missionControlSessionConfigAdapter,
 				sessionSummaryFilter: summary => !readSessionExternal(summary._meta),
 				sessionListAdapter: toMissionControlSessionList,

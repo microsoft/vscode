@@ -56,7 +56,7 @@ import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js'
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { DEFAULT_SESSION_WORKSPACE_ICON, getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { EDIT_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from '../workspaceEditor/sessionWorkspaceEditorInput.js';
 // eslint-disable-next-line local/code-import-patterns -- TODO: move remote host options out of providers
@@ -508,6 +508,11 @@ export class WorkspacePicker extends Disposable {
 		return workspace && this._selectedFolderUri && workspace.folders.length > 0 && this.uriIdentityService.extUri.isEqual(workspace.folders[0], this._selectedFolderUri)
 			? workspace
 			: undefined;
+	}
+
+	/** The current default folder of a workspace of the Workspaces group, while it is listed. */
+	getSessionWorkspaceFolder(uri: URI): URI | undefined {
+		return this._workspacesEnabled.get() ? this.sessionWorkspacesService.getWorkspace(uri)?.folders[0] : undefined;
 	}
 
 	/** The workspace configuration to create the session in: that of the picked workspace's file, when it has one that could be read. */
@@ -3146,7 +3151,7 @@ export class WorkspacePicker extends Disposable {
 		const label = noWorkspaceSelected
 			? this._getSelectedNoWorkspaceLabel()
 			: workspace ? this._getWorkspaceLabel(workspace, this._selectedResolved?.providerId) : localize('pickWorkspace', "workspace");
-		const icon = noWorkspaceSelected ? Codicon.commentDiscussion : workspace?.icon ?? Codicon.project;
+		const icon = noWorkspaceSelected ? Codicon.commentDiscussion : workspace?.icon ?? DEFAULT_SESSION_WORKSPACE_ICON;
 
 		const readOnly = this._isReadOnly();
 		trigger.setAttribute('aria-label', noWorkspaceSelected

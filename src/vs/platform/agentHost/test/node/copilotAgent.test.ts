@@ -1574,7 +1574,7 @@ class ResumePathCopilotAgent extends CopilotAgent {
 		@IAgentHostAuthenticationService authenticationService: IAgentHostAuthenticationService,
 		@IAgentHostClientCommandsRegistry clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
-		super(logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
+		super(false, logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
 	}
 
 	protected override _createCopilotClient(options: CopilotClientOptions): CopilotClient {
@@ -1629,7 +1629,7 @@ class TestableCopilotAgent extends CopilotAgent {
 		@IAgentHostAuthenticationService authenticationService: IAgentHostAuthenticationService,
 		@IAgentHostClientCommandsRegistry clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
-		super(logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
+		super(false, logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
 		this._now = now;
 	}
 
@@ -1802,7 +1802,7 @@ function createTestAgentContext(disposables: Pick<DisposableStore, 'add'>, optio
 		? options.useRealResumePath
 			? instantiationService.createInstance(ResumePathCopilotAgent, options.copilotClient)
 			: instantiationService.createInstance(TestableCopilotAgent, options.copilotClient, options.now ?? Date.now)
-		: instantiationService.createInstance(CopilotAgent);
+		: instantiationService.createInstance(CopilotAgent, false);
 	sessionDataServicesByAgent.set(agent, sessionDataService);
 	sessionStateStoresByAgent.set(agent, sessionStateStore);
 	return { agent, instantiationService, authenticationService, configurationService: configService, worktreeIsolation, managedSettingsService, fileService, stateManager };
@@ -9784,6 +9784,26 @@ suite('CopilotAgent', () => {
 				modelRequests: [{ gitHubToken: 'caller-token' }],
 				policyTokens: ['caller-token'],
 				stops: [1],
+			});
+		});
+
+		test('a caller with its own credential may choose a registered model source\'s model, which its own catalog does not list', async () => {
+			const { agent } = setup();
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'scoped-model-source');
+			const chat = defaultChatUri(session);
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'caller-token', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			await agent.getModelsForCredentials(credentials);
+			const endpoint = { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' } as const;
+			agent.setModelSources([{ id: 'vscode.byok/copilotcli/customendpoint/Example', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, credential: 'key-1', definition: { requiresCredential: true, models: [{ id: 'gpt-x', endpoint }] } }]);
+			const sourceModel = agent.models.get().find(model => model.modelSourceId !== undefined);
+			assert.ok(sourceModel);
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [URI.file(process.cwd())] });
+			const choose = (id: string) => agent.chats.changeModel(chat, { id }, context).then(() => 'chosen', (error: Error) => error.message);
+			assert.deepStrictEqual({ sourceModel: await choose(sourceModel.id), unlisted: await choose('missing-model') }, {
+				sourceModel: 'chosen',
+				unlisted: 'Model \'missing-model\' is not available.',
 			});
 		});
 
@@ -28396,7 +28416,7 @@ suite('CopilotAgent', () => {
 			} satisfies ICustomizationEnablementService);
 			const instantiationService: IInstantiationService = disposables.add(new InstantiationService(services));
 			services.set(IInstantiationService, instantiationService);
-			return { agent: instantiationService.createInstance(CopilotAgent), stateManager };
+			return { agent: instantiationService.createInstance(CopilotAgent, false), stateManager };
 		}
 
 		test('constructs and serves session-addressed calls without the state manager registered', async () => {
@@ -28677,7 +28697,7 @@ suite('CopilotAgent', () => {
 			} as INativeEnvironmentService);
 			const instantiationService: IInstantiationService = disposables.add(new InstantiationService(services));
 			services.set(IInstantiationService, instantiationService);
-			const agent = instantiationService.createInstance(CopilotAgent);
+			const agent = instantiationService.createInstance(CopilotAgent, false);
 			afterTest(() => disposeAgent(agent));
 			const copilotSession = AgentSession.uri('copilotcli', 'titled-session');
 			const claudeSession = AgentSession.uri('claude', 'other-provider-session');
@@ -31291,12 +31311,16 @@ suite('CopilotAgent', () => {
 			};
 		}
 
-		test('new standard Copilot sessions reserve the host UUID only when history sync is enabled', async () => {
+		test('new standard Copilot sessions reserve the host UUID only with consent from a known settings scope', async () => {
 			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
 			const session = AgentSession.uri('ahp-session', sdkId);
 			const chat = defaultChatUri(session);
 			const sharedIdentity: boolean[] = [];
-			for (const enabled of [false, true]) {
+			for (const { enabled, workspace } of [
+				{ enabled: false, workspace: undefined },
+				{ enabled: true, workspace: undefined },
+				{ enabled: true, workspace: null },
+			]) {
 				const agent = createTestAgent(disposables, {
 					copilotClient: new TestCopilotClient([]),
 					sessionDataService: disposables.add(new TestSessionDataService()),
@@ -31305,11 +31329,11 @@ suite('CopilotAgent', () => {
 				afterTest(() => disposeAgent(agent));
 				await agent.authenticate('https://api.github.com', 'token');
 				const result = await agent.chats.createChat(chat, exactChatContext(session, chat, session), {
-					workingDirectories: [URI.file('/workspace')], deferBacking: true,
+					workingDirectories: [URI.file('/workspace')], deferBacking: true, sessionSyncWorkspace: workspace,
 				});
 				sharedIdentity.push(JSON.parse(result!.providerData!).sdkSessionId === sdkId);
 			}
-			assert.deepStrictEqual(sharedIdentity, [false, true]);
+			assert.deepStrictEqual(sharedIdentity, [false, true, false]);
 		});
 
 		test('one createChat entry serves both a deferred first backing and an eager additional backing', async () => {
