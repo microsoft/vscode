@@ -128,6 +128,7 @@ suite('ChatInputPart', () => {
 			root.style.setProperty('--vscode-button-background', 'rgb(0, 122, 204)');
 			root.style.setProperty('--vscode-button-foreground', 'rgb(255, 255, 255)');
 			root.style.setProperty('--vscode-button-hoverBackground', 'rgb(0, 98, 163)');
+			root.style.setProperty('--vscode-icon-foreground', 'rgb(128, 128, 128)');
 			const toolbars = dom.append(root, dom.$('.chat-input-toolbars'));
 			const toolbar = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
 			const actionBar = dom.append(toolbar, dom.$('.monaco-action-bar'));
@@ -136,6 +137,8 @@ suite('ChatInputPart', () => {
 			const primary = container.querySelector<HTMLElement>('.action-container .action-label')!;
 			const primaryStyle = mainWindow.getComputedStyle(primary);
 			const primaryIcon = { fontSize: primaryStyle.fontSize, fontWeight: primaryStyle.fontWeight };
+			const primaryBounds = primary.getBoundingClientRect();
+			const buttonWidth = container.getBoundingClientRect().width;
 			const background = mainWindow.getComputedStyle(container).backgroundColor;
 			const foreground = primaryStyle.color;
 			container.classList.add('hovered');
@@ -145,6 +148,7 @@ suite('ChatInputPart', () => {
 			primary.click();
 			primary.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
 			const dropdown = container.querySelector<HTMLElement>('.dropdown-action-container .action-label')!;
+			const dropdownBounds = dropdown.getBoundingClientRect();
 			const dropdownFocused = mainWindow.document.activeElement === dropdown;
 			dropdown.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', keyCode: 37, bubbles: true }));
 			const primaryFocused = mainWindow.document.activeElement === primary;
@@ -158,6 +162,7 @@ suite('ChatInputPart', () => {
 			assert.deepStrictEqual({
 				sharedControl: container.classList.contains('monaco-dropdown-with-default'),
 				background, hoveredBackground,
+				...(busy ? {} : { buttonWidth, primarySize: [primaryBounds.width, primaryBounds.height], dropdownSize: [dropdownBounds.width, dropdownBounds.height] }),
 				...(busy || !hasText ? {} : { foreground, dropdownForeground: mainWindow.getComputedStyle(dropdown).color }),
 				circularSend: !!container.querySelector('.chat-submit-button'),
 				nestedButtons: container.querySelectorAll('[role="button"] [role="button"]').length,
@@ -170,6 +175,7 @@ suite('ChatInputPart', () => {
 				sharedControl: true, circularSend: false, nestedButtons: 0,
 				background: !busy && hasText ? 'rgb(0, 122, 204)' : 'rgba(0, 0, 0, 0)',
 				hoveredBackground: !busy && hasText ? 'rgb(0, 98, 163)' : 'rgba(0, 0, 0, 0)',
+				...(busy ? {} : { buttonWidth: 44, primarySize: [22, 22], dropdownSize: [22, 22] }),
 				...(busy || !hasText ? {} : { foreground: 'rgb(255, 255, 255)', dropdownForeground: 'rgb(255, 255, 255)' }),
 				dropdownFocused: true, primaryFocused: true,
 				labels: busy ? ['Stop and Send', 'Add to Queue', 'Steer with Message', 'Send Later...'] : extra ? ['Other', 'Send Later...'] : [],
@@ -398,12 +404,13 @@ suite('ChatInputPart', () => {
 			root.style.setProperty('--vscode-button-background', theme.background);
 			root.style.setProperty('--vscode-button-foreground', theme.foreground);
 			root.style.setProperty('--vscode-button-hoverBackground', theme.hover);
+			root.style.setProperty('--vscode-icon-foreground', 'rgb(128, 128, 128)');
 			const toolbars = dom.append(root, dom.$('.chat-input-toolbars'));
 			const toolbar = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
 			const actionBar = dom.append(toolbar, dom.$('.monaco-action-bar'));
 			const button = dom.append(actionBar, dom.$('.action-item.monaco-dropdown-with-default.chat-send-button'));
-			const primary = dom.append(dom.append(button, dom.$('.action-container')), dom.$('a.action-label'));
-			const dropdown = dom.append(dom.append(button, dom.$('.dropdown-action-container')), dom.$('a.action-label'));
+			const primary = dom.append(dom.append(button, dom.$('.action-container')), dom.$('a.action-label.codicon'));
+			const dropdown = dom.append(dom.append(button, dom.$('.dropdown-action-container')), dom.$('a.action-label.codicon'));
 			const appearance = () => ({
 				background: mainWindow.getComputedStyle(button).backgroundColor,
 				primary: mainWindow.getComputedStyle(primary).color,
