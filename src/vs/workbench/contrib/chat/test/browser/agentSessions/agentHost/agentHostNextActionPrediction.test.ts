@@ -192,13 +192,15 @@ suite('AgentHostNextActionPrediction', () => {
 			});
 			const widgets: IChatWidget[] = [];
 			let focusedAnswer: URI | undefined;
+			let hasFocus = true;
+			const focusChanged = store.add(new Emitter<boolean>());
 			const feeder = store.add(new AgentHostNextActionPredictionContribution(
 				suggestions as unknown as IChatInputSuggestionService,
 				drafts,
 				attention,
 				observer,
 				upcastPartial<IChatWidgetService>({ getAllWidgets: () => widgets, onDidAddWidget: Event.None, onDidRemoveWidget: Event.None }),
-				upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None }),
+				upcastPartial<IHostService>({ get hasFocus() { return hasFocus; }, onDidChangeFocus: focusChanged.event }),
 				configuration,
 				upcastPartial<IInstantiationService>({
 					invokeFunction: ((fn: (accessor: { get(): unknown }) => unknown) => {
@@ -240,7 +242,8 @@ suite('AgentHostNextActionPrediction', () => {
 			};
 			store.add(toDisposable(() => chatSessionAttentionRegistry.set(resource, undefined)));
 			const focusAnswer = (uri: URI | undefined) => focusedAnswer = uri;
-			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, setComposer, connections, focusAnswer };
+			const setFocus = (focused: boolean) => focusChanged.fire(hasFocus = focused);
+			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, setComposer, connections, focusAnswer, setFocus };
 		}
 
 		test('renders the reply and reports each outcome once', () => {
@@ -263,6 +266,21 @@ suite('AgentHostNextActionPrediction', () => {
 			push([suggestion('r3')]);
 			push([]);
 			assert.deepStrictEqual(suggestions.set.slice(-2).map(s => s?.text), ['text r3', undefined]);
+		});
+
+		test('a suggestion that came while the window was in the background is reported shown once the user returns, if still on offer, once', () => {
+			const { reports, push, fire, setFocus } = setup();
+			setFocus(false);
+			push([suggestion('withdrawn')]);
+			fire({ state: 'shown' });
+			push([suggestion('r')]);
+			fire({ state: 'shown' });
+			assert.deepStrictEqual(reports, []);
+			setFocus(true);
+			setFocus(false);
+			setFocus(true);
+			fire({ state: 'shown' });
+			assert.deepStrictEqual(reports, [{ suggestionId: 'r', action: 'shown' }]);
 		});
 
 		test('disabling AI revokes sharing and clears offers until AI is enabled again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

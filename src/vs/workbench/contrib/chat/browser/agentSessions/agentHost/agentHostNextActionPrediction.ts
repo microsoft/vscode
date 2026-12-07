@@ -146,6 +146,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private readonly _entries = new Map<string, ChatEntry>();
 	private readonly _connections = this._register(new DisposableMap<IAgentConnection>());
 	private readonly _reported = new Set<string>();
+	/** `shown` reports of suggestions that came while the window was in the background, until the user returns to it. */
+	private readonly _unseen = new Map<string, { readonly entry: ChatEntry; readonly report: IAgentHostNextActionPredictionReport }>();
 	private readonly _submissions: ISubmission[] = [];
 	private readonly _lastPresence = new Map<IAgentConnection, { readonly key: string; readonly sent: Promise<void> }>();
 	/** Counts each connection's (re)connects: a read's reply from before the latest one is stale. */
@@ -245,7 +247,18 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._codeEditors.listCodeEditors().forEach(watchAnswerFocus);
 		this._register(this._codeEditors.onCodeEditorAdd(watchAnswerFocus));
 		this._register(this._codeEditors.onCodeEditorRemove(editor => answerFocus.deleteAndDispose(editor)));
-		this._register(this._hostService.onDidChangeFocus(() => this._presenceScheduler.schedule()));
+		this._register(this._hostService.onDidChangeFocus(focused => {
+			const unseen = focused ? [...this._unseen.values()] : [];
+			if (focused) {
+				this._unseen.clear();
+			}
+			for (const { entry, report } of unseen) {
+				if (this._entries.get(entry.key) === entry && entry.suggestions.some(s => s.id === report.suggestionId && !s.applied)) {
+					this._report(entry, report);
+				}
+			}
+			this._presenceScheduler.schedule();
+		}));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
 			const aiChanged = e.affectsConfiguration(ChatAIDisabledSettingId);
 			if (aiChanged || e.affectsConfiguration(NextActionPredictionEnabledSettingId)) {
@@ -542,6 +555,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const key = JSON.stringify([entry.key, report.suggestionId, report.action]);
 		if (!repeatable) {
 			if (this._reported.has(key)) {
+				return;
+			}
+			// A suggestion is seen once its window has focus, if it is still on offer by then.
+			if (report.action === 'shown' && !this._hostService.hasFocus) {
+				this._unseen.set(key, { entry, report });
 				return;
 			}
 			this._reported.add(key);
