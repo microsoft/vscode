@@ -82,7 +82,8 @@ async function isAbandonedLockFile(lockPath: string): Promise<boolean> {
 		}
 		return Date.now() - stat.mtimeMs >= INVALID_LOCK_FILE_STALE_MS;
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+		// The file was removed, or replaced with the lock directory after `lstat`.
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'EISDIR') {
 			return false;
 		}
 		throw err;
