@@ -99,7 +99,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		super();
 		const provider: InlineCompletionsProvider<ISuggestionList> = {
 			groupId: 'chatInputSuggestion',
-			// A new or withdrawn suggestion refetches in every input showing one, so none keeps a stale one.
 			onDidChangeInlineCompletions: Event.map(this._onDidChangeSuggestions.event, () => undefined),
 			provideInlineCompletions: (model, position, context, token) => this.provide(model, position, context, token),
 			handleItemDidShow: (_list, item) => this.onShown(item),
@@ -151,7 +150,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			const entry = e.suggestedDraftId === undefined ? this.composerEntry(session) : undefined;
 			const draft = e.suggestedDraftId === undefined ? undefined : this.drafts.dispatchingDraft(e.suggestedDraftId);
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
-			// Sent from an input Tab or a word-accept took the suggestion into: the runtime decides whether it counts.
 			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id } : undefined;
 			this._onDidSubmitRequest.fire({
 				session, text: e.text, kind,
@@ -401,7 +399,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		if (!position.equals(end)) {
 			return undefined;
 		}
-		// Shown only on an empty input, or one holding a prefix of the suggestion; never over other text.
 		if (current.trim() && !norm(text).startsWith(norm(current))) {
 			return undefined;
 		}
@@ -432,7 +429,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		if (!e) {
 			return;
 		}
-		// Only ghost text in the chat input hides its placeholder: an answer box's leaves the chat input as it was.
 		if (!item.answerRequestId) {
 			this.markShown(item.session, true);
 		}

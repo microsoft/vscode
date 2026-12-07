@@ -31,7 +31,6 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 	readonly onDidResolveDraft = this._onDidResolveDraft.event;
 
 	setDraft(draft: IChatDraftRequest): void {
-		// One draft per session: a new one replaces the previous one there.
 		for (const d of [...this.byId.values()]) {
 			if (isEqual(d.session, draft.session) && d.id !== draft.id) {
 				this.resolveDraft(d.id, 'expired', { reason: 'superseded' });

@@ -30,7 +30,6 @@ import { IChatWidgetService } from '../../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { agentHostNextActionPredictionRegistry, nextActionChatKey } from './agentHostNextActionPredictionRegistry.js';
 
-
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
 const NOTIFIED_STEERS_KEY = 'chat.nextActionPrediction.notifiedSteers';
@@ -441,7 +440,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const reply = bound ? entry.reply : undefined;
 		const steer = bound ? entry.steer : undefined;
 
-		// A republish of the same reply, with the host's request ids now linked, sets it again.
 		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id) };
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
 		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
@@ -580,7 +578,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const focused = this._hostService.hasFocus;
 		for (const entry of this._entries.values()) {
 			const resource = agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat)?.resource;
-			// Every chat the runtime serves: the host picks the window that speaks for it from these, and reads the composer's focus.
 			if (!this._aiFeaturesEnabled() || !this._supports(entry.connection) || !resource) {
 				continue;
 			}

@@ -2889,7 +2889,6 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'vitest', freeformValue: undefined });
 		});
 
-
 		test('a multi-select question checks every suggested option, with the suggestion\'s own words beside them', () => {
 			const s = stubSuggestions({ selectedOptions: ['Subtasks', 'Reminders'], freeform: 'a weekly review view' });
 			createWidget(createPendingCarousel([{
