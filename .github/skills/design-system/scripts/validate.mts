@@ -203,7 +203,7 @@ async function sharedExamples(root: string, value: unknown, file: string): Promi
 			continue;
 		}
 		for (const comment of token.raw.matchAll(/<!--[\s\S]*?-->/g)) {
-			const marker = /^<!--\s*design-example:\s*(?<id>[a-z0-9]+(?:-[a-z0-9]+)*)\s*-->$/.exec(comment[0])?.groups;
+			const marker = /^<!--[ \t]*design-example:[ \t]*(?<id>[a-z0-9]+(?:-[a-z0-9]+)*)[ \t]*-->$/.exec(comment[0])?.groups;
 			const before = token.raw.slice(0, comment.index).split('\n').at(-1) ?? '';
 			const after = token.raw.slice(comment.index + comment[0].length).split('\n')[0];
 			if (marker && /^ {0,3}$/.test(before) && /^\s*$/.test(after)) {
