@@ -26,6 +26,7 @@ export class Toolbar {
 		private readonly _container: HTMLElement,
 	) {
 		eventBus.on('pagechanging', () => {
+			this._showCount();
 			if (!this._edited) {
 				this._resetPage();
 			}
@@ -92,7 +93,7 @@ export class Toolbar {
 		this._element.inert = !pages;
 		this._element.classList.remove('visible');
 		if (pages) {
-			document.getElementById('pageCount')!.textContent = this._element.dataset.pageCount!.replace('{0}', String(pages));
+			this._showCount();
 			this._pageInput.size = (pageLabels ?? []).reduce((size, label) => Math.max(size, label.length), Math.max(2, String(pages).length));
 			this._resetPage();
 			this.show();
@@ -138,6 +139,14 @@ export class Toolbar {
 		this._pageInput.setRangeText(label?.trim() ? label : String(this._viewer.currentPageNumber), 0, this._pageInput.value.length, 'select');
 		this._edited = false;
 		this._setError('');
+	}
+
+	/** Shows the number of pages, and like the viewer of pdf.js, which of them the current page is when the field shows page labels. */
+	private _showCount(): void {
+		const { dataset } = this._element;
+		document.getElementById('pageCount')!.textContent = this._pageLabels
+			? dataset.pageOfPages!.replace('{0}', String(this._viewer.currentPageNumber)).replace('{1}', String(this._pages))
+			: dataset.pageCount!.replace('{0}', String(this._pages));
 	}
 
 	private _setError(message: string): void {
