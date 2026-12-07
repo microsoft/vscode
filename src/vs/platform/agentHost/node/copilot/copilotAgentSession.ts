@@ -180,7 +180,7 @@ import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilo
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
-import { appliedSteerMessage, automaticAnswerNotification, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
+import { appliedSteerMessage, AutomaticAnswers, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
 import { readNextActionSuggestion, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
@@ -8739,12 +8739,17 @@ export class CopilotAgentSession extends Disposable {
 		));
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		this._wrapperDisposables.add(wrapper.onUserMessage(e => !e.agentId && bridge.messageRecorded(e.data.messageId)));
+		const automaticAnswers = new AutomaticAnswers();
 		this._wrapperDisposables.add(wrapper.onHumanResponseRecorded(e => {
-			const part = automaticAnswerNotification(e.data);
+			automaticAnswers.recorded(e);
+			if (!e.agentId && e.data.actor === 'human_response') {
+				bridge.answerRecorded(e.data.requestId);
+			}
+		}));
+		this._wrapperDisposables.add(wrapper.onToolComplete(e => {
+			const part = automaticAnswers.completed(e);
 			if (part && this._turnId) {
 				this._emitAction({ type: ActionType.ChatResponsePart, turnId: this._turnId, part });
-			} else if (!e.agentId && e.data.actor === 'human_response') {
-				bridge.answerRecorded(e.data.requestId);
 			}
 		}));
 		this._nextActionPrediction = bridge;

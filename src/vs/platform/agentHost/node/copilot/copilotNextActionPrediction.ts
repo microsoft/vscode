@@ -33,18 +33,32 @@ export function appliedSteerMessage(text: string): Message {
 	return { text: withoutModelNote(text), origin: { kind: MessageKind.Agent }, _meta: withNextActionPredictionSteer(undefined) };
 }
 
-export function automaticAnswerNotification(data: SessionEventPayload<'human_response.recorded'>['data']): ResponsePart | undefined {
-	// The pinned SDK's actor type predates `automatic_answer`.
-	if ((data.actor as string) !== 'automatic_answer') {
-		return undefined;
+/** The note for the model that ends the tool result of an answer Next Action Prediction gave, and no other. */
+const automaticAnswerNote = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
+
+/**
+ * Labels the answers Next Action Prediction gave as the assistant's, by their tool result's note, with the answer their
+ * record holds. Its actor, host automation, is other host automation's too.
+ */
+export class AutomaticAnswers {
+	private readonly _answers = new Map<string, string>();
+
+	recorded(e: SessionEventPayload<'human_response.recorded'>): void {
+		const r = e.data.response;
+		if (!e.agentId && e.data.toolCallId) {
+			this._answers.set(e.data.toolCallId, r.responseKind === 'user_input' ? r.answer : r.responseKind === 'ask_user' ? Object.values(r.content).flat().join(', ') : '');
+		}
 	}
-	const r = data.response;
-	const answer = r.responseKind === 'user_input' ? r.answer : r.responseKind === 'ask_user' ? Object.values(r.content).flat().join(', ') : '';
-	return {
-		kind: ResponsePartKind.SystemNotification,
-		content: localize('copilot.answeredByAssistant', "Answered by your assistant: {0}", answer),
-		_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }),
-	};
+
+	completed(e: SessionEventPayload<'tool.execution_complete'>): ResponsePart | undefined {
+		const answer = this._answers.get(e.data.toolCallId);
+		this._answers.delete(e.data.toolCallId);
+		return answer !== undefined && e.data.result?.content.endsWith(automaticAnswerNote) ? {
+			kind: ResponsePartKind.SystemNotification,
+			content: localize('copilot.answeredByAssistant', "Answered by your assistant: {0}", answer),
+			_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }),
+		} : undefined;
+	}
 }
 
 export const ATTRIBUTION_REPORT_TIMEOUT_MS = 1000;

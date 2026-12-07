@@ -27,7 +27,7 @@ import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '
 import { COPILOT_FUSION_PHASE_AGENT_NAME, formatFusionReviewContent, getFusionPhaseToolCallId, isCopilotFusionEvent, getFusionPhasePresentation, isProvisionalFusionConversationEvent } from './copilotFusionProgress.js';
 import { FusionReplayState } from './copilotFusionReplay.js';
 import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
-import { appliedSteerMessage, automaticAnswerNotification, isNextActionPredictionSteer, withoutModelNote } from './copilotNextActionPrediction.js';
+import { appliedSteerMessage, AutomaticAnswers, isNextActionPredictionSteer, withoutModelNote } from './copilotNextActionPrediction.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
 import { buildChatErrorInfoFromCopilotSdkFields } from './copilotSdkChatError.js';
 import { buildMcpChannel, buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
@@ -696,6 +696,7 @@ export async function mapSessionEvents(
 	const subagentModels = new Map<string, string>();
 	const subagentConfigurations = new Map<string, IAgentRuntimeModelConfiguration>();
 	const fusionReplay = new FusionReplayState(events);
+	const automaticAnswers = new AutomaticAnswers();
 
 	const recordSubagentModel = (parentToolCallId: string | undefined, model: string | undefined, configuration?: IAgentRuntimeModelConfiguration): void => {
 		if (!parentToolCallId || !model) {
@@ -1118,19 +1119,19 @@ export async function mapSessionEvents(
 				}
 				const completedPart = makeToolCallPart(d.toolCallId, d, info, sessionUriStr, routingSession, providerId, rawSessionId, routingChatUri, storedEdits, storedResources, subagentInfoByToolCallId.get(d.toolCallId), pathMapper, workingDirectory, resolveAgentName, resolveAgentChat, binaryAssets, readEventTimestamp(e));
 				builder.responseParts.push(completedPart);
+				const automaticAnswer = automaticAnswers.completed(e);
+				if (automaticAnswer) {
+					builder.responseParts.push(automaticAnswer);
+				}
 				// Background task launch completion is not a child-turn boundary.
 				if (!parentToolCallId && subagentInfoByToolCallId.has(d.toolCallId) && info.parameters?.mode !== 'background') {
 					flushSubagent(d.toolCallId);
 				}
 				break;
 			}
-			case 'human_response.recorded': {
-				const part = automaticAnswerNotification(e.data);
-				if (part && parentBuilder) {
-					parentBuilder.responseParts.push(part);
-				}
+			case 'human_response.recorded':
+				automaticAnswers.recorded(e);
 				break;
-			}
 			case 'skill.invoked': {
 				const synth = synthesizeSkillToolCall(e.data, e.id, options?.resolveSkill);
 				const parentToolCallId = resolveParentToolCallId(e.agentId, undefined);

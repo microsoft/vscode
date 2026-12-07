@@ -2752,25 +2752,31 @@ suite('mapSessionEvents — history replay', () => {
 		});
 	});
 
-	test('an answer Next Action Prediction gave never shows its note for the model in history', async () => {
-		const note = '\n\n<system_reminder>The assistant answered this, not the user.</system_reminder>';
+	test('an answer Next Action Prediction gave is labeled the assistant\'s by its note, which never shows in history; other host automation is not', async () => {
+		const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
+		const ask = (toolCallId: string, answer: string, content: string): ISessionEvent[] => [
+			{ type: 'tool.execution_start', data: { toolCallId, toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
+			{ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } },
+			{ type: 'tool.execution_complete', data: { toolCallId, success: true, result: { content } } },
+		];
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
-			{ type: 'tool.execution_start', data: { toolCallId: 'ask-nap', toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
-			{ type: 'human_response.recorded', data: { actor: 'automatic_answer', requestId: 'q1', toolCallId: 'ask-nap', response: { responseKind: 'user_input', question: 'Which helper file?', answer: 'greetings.py', wasFreeform: false } } },
-			{ type: 'tool.execution_complete', data: { toolCallId: 'ask-nap', success: true, result: { content: `User selected: greetings.py${note}` } } },
+			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`),
+			...ask('ask-host', 'salutations.py', 'User selected: salutations.py'),
 			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
 		];
 
 		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
-		const label = turns[0].responseParts[0];
 
 		assert.deepStrictEqual({
-			kinds: turns[0].responseParts.map(p => p.kind),
+			parts: turns[0].responseParts.map(p => p.kind === ResponsePartKind.SystemNotification ? p.content : p.kind),
 			shown: JSON.stringify(turns).includes('User selected: greetings.py'),
 			note: JSON.stringify(turns).includes('system_reminder'),
-			label: label.kind === ResponsePartKind.SystemNotification ? label.content : undefined,
-		}, { kinds: [ResponsePartKind.SystemNotification, ResponsePartKind.ToolCall, ResponsePartKind.Markdown], shown: true, note: false, label: 'Answered by your assistant: greetings.py' });
+		}, {
+			parts: [ResponsePartKind.ToolCall, 'Answered by your assistant: greetings.py', ResponsePartKind.ToolCall, ResponsePartKind.Markdown],
+			shown: true,
+			note: false,
+		});
 	});
 
 	test('strips prompt scaffolding from user message content', async () => {
