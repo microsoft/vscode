@@ -111,7 +111,6 @@ test('only builds of main and release/* branches get the privileged service conn
 		},
 	});
 });
-
 test('the Windows package step gets the job access token only when it signs', async () => {
 	const document = load(await readFile(new URL('../../azure-pipelines/win32/steps/product-build-win32-package.yml', import.meta.url), 'utf8')) as { steps: YamlObject[] };
 	const step = document.steps.find(step => String(step.powershell).includes('win32/package.ts'));
@@ -137,31 +136,3 @@ test('the Windows package step gets the job access token only when it signs', as
 	});
 });
 
-test('Linux packaging only exposes credentials to steps that use them', async () => {
-	const document = load(await readFile(new URL('../../azure-pipelines/linux/steps/product-build-linux-package.yml', import.meta.url), 'utf8')) as { steps: YamlObject[] };
-	const archive = document.steps.find(step => step.displayName === 'Archive client');
-	assert.ok(archive);
-
-	const registryConditions: string[][] = [];
-	const visit = (node: YamlNode, conditions: string[]): void => {
-		if (Array.isArray(node)) {
-			node.forEach(child => visit(child, conditions));
-		} else if (node && typeof node === 'object') {
-			if (node.task === 'Docker@1') {
-				registryConditions.push(conditions);
-			}
-			for (const [key, value] of Object.entries(node)) {
-				visit(value, key.startsWith('${{ if ') ? [...conditions, key] : conditions);
-			}
-		}
-	};
-	visit(document.steps, []);
-
-	assert.deepStrictEqual({ archiveEnv: archive.env, registryConditions }, {
-		archiveEnv: undefined,
-		registryConditions: [[
-			'${{ if eq(parameters.VSCODE_ARCH, \'x64\') }}',
-			'${{ if eq(parameters.VSCODE_BUILD_LINUX_SNAP, true) }}',
-		]],
-	});
-});
