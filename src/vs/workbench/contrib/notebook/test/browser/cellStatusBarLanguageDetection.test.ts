@@ -104,9 +104,12 @@ suite('Notebook cell language detection lifetime', () => {
 		await provider.provideCellStatusBarItems(first.uri, 0, CancellationToken.None);
 		const other = openNotebook('other');
 		await provider.provideCellStatusBarItems(other.uri, 0, CancellationToken.None);
-		const sizeBeforeClose = cacheSize();
+		const firstCellUri = first.cells[0].uri;
+		const otherCellUri = other.cells[0].uri;
+		const cache = (provider as unknown as { cache: { size: number; has(uri: URI): boolean } }).cache;
+		const sizeBeforeClose = cache.size;
 		closeNotebook(first);
-		assert.deepStrictEqual([sizeBeforeClose, cacheSize()], [2, 1]);
+		assert.deepStrictEqual([sizeBeforeClose, cache.size, cache.has(firstCellUri), cache.has(otherCellUri)], [2, 1, false, true]);
 	});
 
 	test('unchanged live cells reuse their detected language', async () => {
