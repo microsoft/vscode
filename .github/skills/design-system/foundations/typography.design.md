@@ -64,11 +64,11 @@ The shared UI ramp has no intermediate weight such as 500. Preserve inherited an
 
 Preserve the component's line-height and tracking. The registry defines no shared role-specific scale for these metrics.
 
-The specimen shows the workbench baseline, not a prescription for every text surface.
+The specimen shows the [workbench baseline](../../../../src/vs/workbench/browser/media/style.css), not a prescription for every text surface.
 
 ### Baseline specimen
 
-Workbench baseline: {fontSize} text with {lineHeight} line-height. Individual widgets can override this.
+Individual widgets can override the default workbench font size and line-height.
 
 ## Font families
 
