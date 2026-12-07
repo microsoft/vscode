@@ -300,6 +300,23 @@ suite('Base IPC', function () {
 			assert.strictEqual(errors.length, 1);
 			assert.ok(errors[0] instanceof SyntaxError);
 		});
+
+		test('channel server receives event subscription arguments', async function () {
+			const subscriptionArguments: { recursive: boolean }[] = [];
+			const server = store.add(new TestIPCServer());
+			server.registerChannel('subscriptions', {
+				call: () => Promise.reject(new Error('not implemented')),
+				listen: (_ctx, _event, arg: { recursive: boolean }) => {
+					subscriptionArguments.push(arg);
+					return Event.None;
+				}
+			});
+			const client = store.add(server.createConnection('client1'));
+			store.add(client.getChannel('subscriptions').listen('onDidChange', { recursive: true })(() => { }));
+			await timeout(0);
+
+			assert.deepStrictEqual(subscriptionArguments, [{ recursive: true }]);
+		});
 	});
 
 	suite('one to one', function () {
