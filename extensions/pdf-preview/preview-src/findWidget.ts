@@ -207,10 +207,13 @@ export class FindWidget {
 
 	private _find(type: '' | 'again', findPrevious: boolean): void {
 		this._onDidRefresh = undefined;
+		// A new query supersedes the steps held back before it
+		if (!type) {
+			this._pending = [];
+		}
 		if (this._replacing) {
-			// A new query supersedes the steps held back before it. Like in pdf.js, a step after it
-			// searches the new query right away.
-			this._pending = type ? [...this._pending.filter(([pendingType]) => pendingType), [type, findPrevious]] : [[type, findPrevious]];
+			// Like in pdf.js, a step after a new query searches it right away
+			this._pending = [...this._pending.filter(([pendingType]) => pendingType), [type, findPrevious]];
 		} else {
 			this._eventBus.dispatch('find', { source: null, type, query: this._input.value, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious, matchDiacritics: false });
 		}
