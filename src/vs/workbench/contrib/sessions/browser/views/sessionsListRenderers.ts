@@ -35,6 +35,7 @@ import { OS } from '../../../../../base/common/platform.js';
 import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
 import { MenuId, IMenuService, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { DropdownWithPrimaryActionViewItem } from '../../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
 import { createActionViewItem, getFlatContextMenuActions } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
@@ -2769,11 +2770,12 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				}
 			}));
 		} else if (element.workspace) {
-			// A workspace's section: the icon and color of its workspace file
+			// A workspace's section: the icon and color of its workspace file; a folder that is no workspace shows as a folder
+			const isFolder = !element.workspace.known && !hasWorkspaceFileExtension(element.workspace.uri);
 			renderSessionHeaderIcon(
 				template,
 				element.sessions,
-				getSessionWorkspaceIcon(element.workspace.icon),
+				isFolder ? Codicon.folder : getSessionWorkspaceIcon(element.workspace.icon),
 				this.showUnreadInCollapsedSections,
 				this.sessionsWithFailingCI,
 				this.headerStatusTrigger,

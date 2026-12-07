@@ -4808,6 +4808,22 @@ suite('Sessions - SessionsList', () => {
 			]);
 		});
 
+		test('a workspace row shows its workspace\'s icon, else the project icon, and a folder that is no workspace a folder, in both sidebar layouts', () => {
+			const icons = (separateNavigation: boolean) => {
+				const { container } = render(harness => {
+					(harness.instantiationService.get(ISessionWorkspacesService) as TestSessionWorkspacesService).managedWorkspaces.set([{ ...agents, icon: 'rocket' }, usersAgents], undefined);
+				}, separateNavigation);
+				return [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].flatMap(row => {
+					const icon = row.querySelector('.session-section-icon');
+					const id = icon && [...icon.classList].find(name => name.startsWith('codicon-'));
+					return id ? [`${row.querySelector('.session-section-label')?.textContent}: ${id}`] : [];
+				});
+			};
+
+			const expected = ['Release: codicon-folder-library', 'Agents: codicon-rocket', 'Fix: codicon-layers', 'Agents: codicon-project', 'tools: codicon-folder'];
+			assert.deepStrictEqual({ tree: icons(false), separateNavigation: icons(true) }, { tree: expected, separateNavigation: expected });
+		});
+
 		test('each top-level header but the first has a gap above it, and an empty workspace says so', () => {
 			const empty: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Empty.code-workspace'), name: 'Empty', folders: [URI.file('/work/notes')], owned: true };
 			const { container } = render(harness => {
