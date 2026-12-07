@@ -427,9 +427,11 @@ export function parseCompareTurnsChangesetUri(uri: URI): { ownerUri: URI; origin
  * chat, in place of the session's cumulative entry.
  *
  * The first two chat entries (`Branch`, `Uncommitted`) are
- * included only when Git state is available. The backing per-changeset states
- * are still registered for every owner; only the catalogue advertisement is
- * conditional.
+ * included only when Git state is available. An owner without Git state of its
+ * own whose folders have repositories inside them (`hasNestedRepositories`)
+ * lists their `Uncommitted` changes, after its checkpoint entries. The backing
+ * per-changeset states are still registered for every owner; only the
+ * catalogue advertisement is conditional.
  *
  * The Agent Merge entry is advertised by the chat that owns the enabled folder.
  * It uses the chat-owned compare-turns URI template because the repair range
@@ -441,7 +443,7 @@ export function parseCompareTurnsChangesetUri(uri: URI): { ownerUri: URI; origin
  * `workspaceless` is the owner's own decision: the per-chat decision for a chat channel, the session marker for the session channel.
  * `branchChangesetBaseBranch` is resolved by the host using the same precedence as the branch diff.
  */
-export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boolean, workspaceless: boolean, state?: ISessionWithDefaultChat, branchChangesetOwnerUri: URI = ownerUri, resolveAgentMergeOwner?: (folderKey: string, recordedChat: URI | undefined) => URI | undefined, branchChangesetBaseBranch?: string): Changeset[] {
+export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boolean, workspaceless: boolean, state?: ISessionWithDefaultChat, branchChangesetOwnerUri: URI = ownerUri, resolveAgentMergeOwner?: (folderKey: string, recordedChat: URI | undefined) => URI | undefined, branchChangesetBaseBranch?: string, hasNestedRepositories = false): Changeset[] {
 	// Session that failed to create
 	if (!state || state.lifecycle === SessionLifecycle.Failed) {
 		return [];
@@ -499,13 +501,19 @@ export function buildDefaultChangesetCatalog(ownerUri: URI, isDefaultChat: boole
 		: [];
 
 	if (!gitState) {
-		// No git repository
+		// No git repository, or only repositories inside its folders
 		return [...chatSessionChangeset, {
 			label: thisTurnChangesetLabel(),
 			description: thisTurnChangesetDescription(),
 			uriTemplate: buildTurnChangesetUriTemplate(ownerUri),
 			changeKind: ChangesetKind.Turn
 		},
+		...(hasNestedRepositories ? [{
+			label: uncommittedChangesetLabel(),
+			description: uncommittedChangesetDescription(),
+			uriTemplate: buildUncommittedChangesetUri(ownerUri),
+			changeKind: ChangesetKind.Uncommitted
+		}] : []),
 		...agentMergeChangeset] satisfies Changeset[];
 	}
 

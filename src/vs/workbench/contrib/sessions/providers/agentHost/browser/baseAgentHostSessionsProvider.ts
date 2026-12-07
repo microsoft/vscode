@@ -48,7 +48,7 @@ import { supportsAgentHostWorktreeDiskUsage } from '../../../../../../platform/a
 import { supportsAgentHostManagedWorktrees, supportsAgentHostWorktreeCleanup, supportsForceWorktreeCleanup, supportsPrepareSessionWorktreeCleanup } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeCleanupMeta.js';
 import { getCustomizationDisabledReason, isCustomizationEnabled, withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { readCodexAccountInfo } from '../../../../../../platform/agentHost/common/codexAccount.js';
-import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangesetUri, ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../../platform/github/common/githubUrls.js';
 import { getEffectiveAgents } from '../../../../../../platform/agentHost/common/customAgents.js';
@@ -112,7 +112,7 @@ import { buildMutableConfigSchema, IAgentHostMcpServer, IAgentHostSessionsProvid
 import { agentHostSessionWorkspaceKey, buildAgentHostChatWorkspaceWithScratchFolders, type IFolderGitHubInfoResolver, withoutScratchFolders } from '../../../common/agentHostSessionWorkspace.js';
 import { USE_WORKTREE_SETTING, isSessionConfigComplete } from '../../../common/sessionConfig.js';
 import { linkKey } from '../../../common/sessionLinks.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionRepositoryKind, SessionStatus, SessionTypeAuthRequirement, toSessionId, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionRepositoryKind, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
 import { dedupeLinks, partitionSessionArtifacts, type IRecordedGitHubReference } from './agentHostSessionArtifacts.js';
 import { AgentHostArtifactIntegrations, mapArtifactModelChats } from './agentHostArtifactIntegrations.js';
 import { AgentHostOperationSignIn } from './agentHostOperationSignIn.js';
@@ -1709,7 +1709,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	readonly isActiveSessionObs: IObservable<boolean>;
 	/** How many presentations outside a window, such as Changes editors, observe the changes of any of this session's chats. */
 	private readonly _externalChangesObservers = observableValue(this, 0);
-	/** The changesets of the session's repositories on their own, by working-directory scope id: created when first asked for. */
+	/** The changesets of the session's repositories on their own, by changeset kind and working-directory scope id: created when first asked for. */
 	private readonly _repositoryChangesets = new Map<string, ISessionChangeset>();
 
 	constructor(
@@ -2044,24 +2044,31 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	}
 
 	getRepositoryChangeset(repositoryRoot: URI, changesetId: string): ISessionChangeset | undefined {
-		// A repository's own scope has its own Branch changeset only (its Git state, base branch and pull request)
-		const hostRoot = changesetId === BRANCH_CHANGES_CHANGESET_ID ? this._getRepositoryScopeRoot(repositoryRoot) : undefined;
-		if (hostRoot === undefined) {
+		// A repository's own scope has its own Branch changeset (its Git state, base branch and pull request) and its own
+		// Uncommitted changeset (whose Commit commits that repository's changes only)
+		const kind = changesetId === BRANCH_CHANGES_CHANGESET_ID ? ChangesetKind.Branch : changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID ? ChangesetKind.Uncommitted : undefined;
+		const hostRoot = kind !== undefined ? this._getRepositoryScopeRoot(repositoryRoot) : undefined;
+		if (kind === undefined || hostRoot === undefined) {
 			return undefined;
 		}
 		const scopeId = getWorkingDirectoryScopeId([hostRoot]);
-		let changeset = this._repositoryChangesets.get(scopeId);
+		const key = `${kind}:${scopeId}`;
+		let changeset = this._repositoryChangesets.get(key);
 		if (!changeset) {
 			const owner = buildFolderChangesetOwnerUri(this.backendUri.toString(), scopeId);
 			// As the chats' changes: while a window shows the session, or a presentation outside one observes its changes
 			const subscribed = derived(this, reader => this.isActiveSessionObs.read(reader) || this._externalChangesObservers.read(reader) > 0);
 			const options: IAgentHostAdapterOptions = { ...this._options, onDidInvokeChangesetOperation: (operationId, metadata) => this._options.onDidInvokeChangesetOperation?.(operationId, metadata, true) };
-			changeset = createChangesets(this.backendUri, options, subscribed, [{
+			changeset = createChangesets(this.backendUri, options, subscribed, [kind === ChangesetKind.Branch ? {
 				changeKind: ChangesetKind.Branch,
 				label: localize('repositoryBranchChanges', "Branch Changes"),
 				uriTemplate: buildBranchChangesetUri(owner),
+			} : {
+				changeKind: ChangesetKind.Uncommitted,
+				label: localize('repositoryUncommittedChanges', "Uncommitted Changes"),
+				uriTemplate: buildUncommittedChangesetUri(owner),
 			}])[0];
-			this._repositoryChangesets.set(scopeId, changeset);
+			this._repositoryChangesets.set(key, changeset);
 		}
 		return changeset;
 	}
