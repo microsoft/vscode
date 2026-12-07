@@ -21,6 +21,7 @@ import { ContextViewService } from '../../../../../platform/contextview/browser/
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { IChangesEditorScope, IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../../../contrib/sessions/common/changesViewService.js';
 import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IChangesRepository } from '../../../../contrib/sessions/common/changesRepositories.js';
 import { ChangesRepositoryPickerActionItem } from '../../../../contrib/sessionChanges/browser/changesRepositoryPicker.js';
@@ -56,6 +57,7 @@ function renderPicker({ container, disposableStore, theme }: ComponentFixtureCon
 				reg.defineInstance(IActionWidgetService, new class extends mock<IActionWidgetService>() { }());
 			}
 			reg.defineInstance(IUriIdentityService, new class extends mock<IUriIdentityService>() { override readonly extUri = extUriBiasedIgnorePathCase; }());
+			reg.defineInstance(ILabelService, new class extends mock<ILabelService>() { override getUriLabel(uri: URI) { return uri.path; } }());
 			reg.defineInstance(IChangesEditorScope, new class extends mock<IChangesEditorScope>() { override readonly scope = undefined; }());
 			// The fixture's repositories are each a folder's own, whose failures the host reports by the folder
 			reg.defineInstance(IChangesViewService, new class extends mock<IChangesViewService>() {
@@ -126,13 +128,13 @@ function renderPicker({ container, disposableStore, theme }: ComponentFixtureCon
 export default defineThemedFixtureGroup({ path: 'sessions/changes/repositoryPicker/' }, {
 	AllRepositories: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['A compact picker shows a repositories icon, the label "All Repositories" and a chevron.'],
+		expectedVisualDescriptions: ['A compact picker shows a repository icon, the label "All Repositories" and a chevron.'],
 		render: ctx => renderPicker(ctx, undefined),
 	}),
 	Open: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The picker is open below its trigger: "All Repositories" checked, then "vscode" with its branch, then "vscode-docs" with an error icon and its failure message.'],
-		render: ctx => renderPicker(ctx, undefined, { open: true }),
+		expectedVisualDescriptions: ['The picker is open below its trigger: "All Repositories" disabled with a repository icon, as Uncommitted Changes are shown one repository at a time, a separator, then "vscode" selected with its path on a second line, then "vscode-docs" with an error icon and its failure message and path on a second line.'],
+		render: ctx => renderPicker(ctx, REPOSITORIES[0], { open: true }),
 	}),
 	OneRepository: defineComponentFixture({
 		labels: { kind: 'screenshot' },
