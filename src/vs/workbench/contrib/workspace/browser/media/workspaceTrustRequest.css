@@ -1,0 +1,63 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.dialog-message-body.workspace-trust-request p {
+	margin: 0;
+}
+
+.dialog-message-body.workspace-trust-request > .workspace-trust-environment {
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.dialog-message-body.workspace-trust-request > .workspace-trust-environment,
+.dialog-message-body.workspace-trust-request > .workspace-trust-resources li {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size40);
+}
+
+.dialog-message-body.workspace-trust-request > .workspace-trust-environment > span,
+.dialog-message-body.workspace-trust-request > .workspace-trust-resources li > span {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.dialog-message-body.workspace-trust-request > .workspace-trust-environment .codicon {
+	color: var(--vscode-icon-foreground);
+}
+
+.dialog-message-body.workspace-trust-request > .workspace-trust-scope,
+.dialog-message-body.workspace-trust-request > .workspace-trust-saved {
+	margin-top: var(--vscode-spacing-size160);
+}
+
+/* The wrapper owns the rounded boundary; the inset list scrolls with the workbench scrollbar */
+.dialog-message-body.workspace-trust-request > .workspace-trust-resources {
+	margin-top: var(--vscode-spacing-size40);
+	padding: var(--vscode-spacing-size40);
+	border: var(--vscode-strokeThickness, 1px) solid var(--vscode-widget-border, var(--vscode-editorWidget-border));
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-editor-background);
+}
+
+.dialog-message-body.workspace-trust-request > .workspace-trust-resources ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	max-height: 160px;
+	overflow: hidden;
+}
+
+.dialog-message-body.workspace-trust-request > .workspace-trust-resources li {
+	padding: 2px var(--vscode-spacing-size40);
+}
+
+.dialog-message-body.workspace-trust-request > .workspace-trust-saved {
+	color: var(--vscode-descriptionForeground);
+}
+
+.dialog-message-body.workspace-trust-request > .workspace-trust-learn-more {
+	margin-top: var(--vscode-spacing-size40);
+}

@@ -7,12 +7,15 @@ import { Dialog } from '../../../../../base/browser/ui/dialog/dialog.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
+import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IDialogService, IPrompt } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../platform/workspace/common/workspaceTrust.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { defaultButtonStyles, defaultCheckboxStyles, defaultDialogStyles, defaultInputBoxStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { TestContextService, TestWorkspaceTrustManagementService } from '../../../../test/common/workbenchTestServices.js';
@@ -26,11 +29,25 @@ export default defineThemedFixtureGroup({ path: 'workspace/resourcesTrustDialog/
 	OneFolder: defineComponentFixture({
 		render: ctx => renderResourcesTrustDialog(ctx, { uri: URI.file('/work/alpha'), message: 'An agent session will be able to read files, run commands, and make changes in this folder.' }),
 	}),
+	RemoteOneFolder: defineComponentFixture({
+		render: ctx => renderResourcesTrustDialog(ctx, { uri: remoteFolder('/home/dev/project'), message: 'Message.', remoteHostLabel: 'Dev Box' }),
+	}),
+	// A long environment name and more folders than fit, so the list scrolls
+	RemoteManyFolders: defineComponentFixture({
+		render: ctx => {
+			const uris = Array.from({ length: 12 }, (_, index) => remoteFolder(`/home/dev/workspaces/contoso-platform/services/service-${index + 1}`));
+			return renderResourcesTrustDialog(ctx, { uri: uris[0], uris, message: 'Message.', remoteHostLabel: 'contoso-engineering-westus3-gpu-devbox-0042 (Ubuntu 24.04)' });
+		},
+	}),
 	// The folders are trusted already and the saved workspace file they are in is all that is left
 	WorkspaceFileOnly: defineComponentFixture({
 		render: ctx => renderResourcesTrustDialog(ctx, { uri: URI.file('/work/ab.code-workspace'), uris: [], workspaceFile: URI.file('/work/ab.code-workspace'), message: 'An agent session will be able to read files, run commands, and make changes in this folder.' }),
 	}),
 });
+
+function remoteFolder(path: string): URI {
+	return URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'devbox', path });
+}
 
 async function renderResourcesTrustDialog(ctx: ComponentFixtureContext, options: ResourceTrustRequestOptions): Promise<void> {
 	ctx.container.style.width = '720px';
@@ -41,7 +58,12 @@ async function renderResourcesTrustDialog(ctx: ComponentFixtureContext, options:
 
 	const instantiationService = createEditorServices(ctx.disposableStore, {
 		colorTheme: ctx.theme,
-		additionalServices: reg => reg.define(IMarkdownRendererService, MarkdownRendererService),
+		additionalServices: reg => {
+			reg.define(IMarkdownRendererService, MarkdownRendererService);
+			// The remote trust dialog opens in the fixture rather than the page
+			reg.defineInstance(ILayoutService, new class extends mock<ILayoutService>() { override readonly activeContainer = ctx.container; });
+			reg.defineInstance(IHostService, new class extends mock<IHostService>() { override async setWindowDimmed() { } });
+		},
 	});
 	const markdownRenderer = instantiationService.get(IMarkdownRendererService);
 	// The dialog of the prompt the trust request handler asks, with its details rendered as the workbench renders them
@@ -66,6 +88,7 @@ async function renderResourcesTrustDialog(ctx: ComponentFixtureContext, options:
 		override readonly onDidInitiateOpenFilesTrustRequest = Event.None;
 		override readonly onDidInitiateResourcesTrustRequest = resourcesTrustRequest.event;
 		override readonly onDidInitiateWorkspaceTrustRequest = Event.None;
+		override async completeResourcesTrustRequest() { }
 	};
 	ctx.disposableStore.add(new WorkspaceTrustRequestHandler(
 		dialogService,
@@ -76,6 +99,7 @@ async function renderResourcesTrustDialog(ctx: ComponentFixtureContext, options:
 		trustRequestService,
 		new class extends mock<IWorkbenchEnvironmentService>() { override readonly isSessionsWindow = true; },
 		new class extends mock<IProductService>() { override readonly nameLong = 'Code - OSS'; },
+		instantiationService,
 	));
 
 	resourcesTrustRequest.fire(options);
