@@ -31,6 +31,7 @@ import { getAppearanceIconKind } from '../../../../common/appearanceCustomizatio
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
 import { fromNow } from '../../../../../base/common/date.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import Severity from '../../../../../base/common/severity.js';
 import { OS } from '../../../../../base/common/platform.js';
 import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
@@ -116,6 +117,7 @@ import { IPinnedCanvas, PinnedCanvasState } from '../pinnedCanvases.js';
 import { SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
 import { ISessionGridPane } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
+import { ViewNotification, ViewNotificationActionKind } from '../../../../browser/parts/views/viewNotification.js';
 
 export const SESSION_SHORTCUT_SECTION_TEMPLATE_ID = 'session-shortcut-section';
 export const SESSION_SHORTCUT_ROW_HEIGHT = 28;
@@ -435,7 +437,7 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 			return this.withInsetRowSpacing(this._layoutOptions.sectionRowHeight ?? SessionsTreeDelegate.SHOW_MORE_HEIGHT);
 		}
 		if (isSessionPlaceholder(element)) {
-			return SessionsTreeDelegate.PLACEHOLDER_HEIGHT;
+			return element.notification ? 80 : SessionsTreeDelegate.PLACEHOLDER_HEIGHT;
 		}
 
 		const session = element;
@@ -530,7 +532,7 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 			return SessionShowMoreRenderer.TEMPLATE_ID;
 		}
 		if (isSessionPlaceholder(element)) {
-			return SessionPlaceholderRenderer.TEMPLATE_ID;
+			return element.notification ? SessionNotificationRenderer.TEMPLATE_ID : SessionPlaceholderRenderer.TEMPLATE_ID;
 		}
 		return SessionItemRenderer.TEMPLATE_ID;
 	}
@@ -3223,7 +3225,6 @@ export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, F
 interface ISessionPlaceholderTemplate {
 	readonly container: HTMLElement;
 	readonly label: HTMLElement;
-	readonly actions: ActionBar;
 	readonly hover: MutableDisposable<IDisposable>;
 }
 
@@ -3235,15 +3236,12 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		private readonly hoverService: IHoverService,
 		/** How many groups deep the custom group whose rows include a placeholder row is nested; the row steps in by that many levels. */
 		private readonly getGroupDepth: (element: ISessionPlaceholder) => number = () => 0,
-		/** Runs a placeholder's dismiss command. */
-		private readonly runCommand: (id: string) => void = () => { },
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionPlaceholderTemplate {
 		container.classList.add('session-placeholder');
 		const label = DOM.append(container, $('span.session-placeholder-label'));
-		const actions = new ActionBar(DOM.append(container, $('.session-placeholder-actions')), { hoverDelegate: getDefaultHoverDelegate('element') });
-		return { container, label, actions, hover: new MutableDisposable() };
+		return { container, label, hover: new MutableDisposable() };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionPlaceholderTemplate): void {
@@ -3253,25 +3251,90 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		}
 		setSessionGroupDepth(template.container, this.getGroupDepth(element));
 		template.label.textContent = element.label;
-		template.container.classList.toggle('actionable', element.command !== undefined);
 		template.hover.value = element.hover
 			? this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), template.label, element.hover)
 			: undefined;
-		template.actions.clear();
-		const dismiss = element.dismissCommand;
-		if (dismiss) {
-			template.actions.push(toAction({
-				id: dismiss.id,
-				label: dismiss.label,
-				class: ThemeIcon.asClassName(Codicon.close),
-				run: () => this.runCommand(dismiss.id),
-			}), { icon: true, label: false });
-		}
 	}
 
 	disposeTemplate(template: ISessionPlaceholderTemplate): void {
 		template.hover.dispose();
-		template.actions.dispose();
+	}
+}
+
+interface ISessionNotificationTemplate {
+	readonly container: HTMLElement;
+	readonly notification: MutableDisposable<ViewNotification>;
+}
+
+interface ISessionNotificationFocus {
+	readonly sectionId: string;
+	readonly id: string | undefined;
+	readonly action: ViewNotificationActionKind;
+}
+
+export class SessionNotificationRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionNotificationTemplate> {
+	static readonly TEMPLATE_ID = 'session-notification';
+	readonly templateId = SessionNotificationRenderer.TEMPLATE_ID;
+	readonly rowClassName = 'session-notification-row';
+	private readonly rendered = new Map<ISessionNotificationTemplate, ISessionPlaceholder>();
+
+	constructor(
+		private readonly instantiationService: IInstantiationService,
+		private readonly runCommand: (id: string) => Promise<void>,
+		private readonly restoreFocus: () => void,
+	) { }
+
+	renderTemplate(container: HTMLElement): ISessionNotificationTemplate {
+		container.classList.add('session-notification');
+		return { container: DOM.append(container, $('.session-notification-content')), notification: new MutableDisposable() };
+	}
+
+	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionNotificationTemplate): void {
+		const element = node.element;
+		if (!isSessionPlaceholder(element) || !element.notification || template.notification.value) {
+			return;
+		}
+		this.rendered.set(template, element);
+		const { action, dismiss } = element.notification;
+		template.notification.value = this.instantiationService.createInstance(ViewNotification, template.container, {
+			message: element.label,
+			severity: Severity.Info,
+			action: { label: action.label, run: () => this.runCommand(action.id) },
+			dismiss: { label: dismiss.label, run: () => this.runCommand(dismiss.id) },
+		});
+	}
+
+	disposeElement(_node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionNotificationTemplate): void {
+		const hadFocus = template.container.contains(DOM.getWindow(template.container).document.activeElement);
+		this.rendered.delete(template);
+		template.notification.clear();
+		if (hadFocus) {
+			this.restoreFocus();
+		}
+	}
+
+	disposeTemplate(template: ISessionNotificationTemplate): void {
+		this.rendered.delete(template);
+		template.notification.dispose();
+	}
+
+	getFocusedAction(): ISessionNotificationFocus | undefined {
+		for (const [template, element] of this.rendered) {
+			const action = template.notification.value?.getFocusedAction();
+			if (action) {
+				return { sectionId: element.sectionId, id: element.id, action };
+			}
+		}
+		return undefined;
+	}
+
+	focusAction(focus: ISessionNotificationFocus): void {
+		for (const [template, element] of this.rendered) {
+			if (element.sectionId === focus.sectionId && element.id === focus.id) {
+				template.notification.value?.focusAction(focus.action);
+				return;
+			}
+		}
 	}
 }
 

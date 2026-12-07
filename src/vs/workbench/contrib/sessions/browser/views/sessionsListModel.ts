@@ -86,10 +86,11 @@ function getInboxPrioritiesHint(sectionId: string): ISessionPlaceholder {
 		placeholder: true,
 		sectionId,
 		id: 'inboxPrioritiesHint',
-		label: localize('inboxPrioritiesHint', "Tell Inbox what matters to you"),
-		hover: localize('inboxPrioritiesHintHover', "Write your priorities in ~/.copilot/inbox.md, and Inbox lists the sessions that match them first."),
-		command: EDIT_INBOX_PRIORITIES_COMMAND_ID,
-		dismissCommand: { id: HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID, label: localize('hideInboxPrioritiesHint', "Hide") },
+		label: localize('inboxPrioritiesNotification', "Tell Inbox what matters to you. Write your priorities in ~/.copilot/inbox.md, and Inbox lists the sessions that match them first."),
+		notification: {
+			action: { id: EDIT_INBOX_PRIORITIES_COMMAND_ID, label: localize('editInboxPrioritiesHint', "Edit Priorities") },
+			dismiss: { id: HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID, label: localize('hideInboxPrioritiesHint', "Hide Inbox Priorities Hint") },
+		},
 	};
 }
 

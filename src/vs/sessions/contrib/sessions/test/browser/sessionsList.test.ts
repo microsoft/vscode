@@ -90,7 +90,7 @@ import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionSupportsMultiple
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
-import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ICustomViewService, type ICustomViewDescriptor } from '../../../../../workbench/contrib/sessions/browser/customView.js';
@@ -136,6 +136,7 @@ import { buildTestSession } from '../../../../../workbench/contrib/sessions/test
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
 import { getInboxWorkspaceFilter, getSessionEnvironments } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { getSessionInboxSection, SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
+import { EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID, ISessionInboxDecisionsService } from '../../../../../workbench/contrib/sessions/common/sessionInboxDecisions.js';
 import { ISessionAttentionService, IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
 import { ITestSessionWithChat, ITestShownChat, stubSessionHosts, testGridPanes, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { IAICustomizationWorkspaceService } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
@@ -8713,6 +8714,192 @@ suite('Sessions - SessionsList', () => {
 			workspace.set(undefined, undefined);
 			await retry(async () => assert.deepStrictEqual(rows(), []), 10, 30);
 			assert.deepStrictEqual({ before, scopePreserved: list.filters.hasInboxScope }, { before: [], scopePreserved: true });
+		});
+
+		for (const separateNavigation of [false, true]) {
+			test(`Inbox priorities notification reflows and preserves keyboard actions (separate navigation: ${separateNavigation})`, async () => {
+				const hasPriorities = observableValue<boolean | undefined>('hasPriorities', false);
+				const dismissed = observableValue('dismissed', false);
+				const session = createTestSession('ready').session;
+				const harness = createListHarness(disposables, [session], instantiationService => {
+					const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, true);
+					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, true);
+					instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
+						override readonly decisions = constObservable(new Map());
+						override readonly hasPriorities = hasPriorities;
+						override readonly prioritiesHintDismissed = dismissed;
+					});
+				});
+				harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
+				const container = harness.createContainer(400, 600);
+				container.classList.add('monaco-workbench', 'vs-dark');
+				for (const [name, value] of Object.entries({
+					'--vscode-spacing-size40': '4px',
+					'--vscode-spacing-size80': '8px',
+					'--vscode-codiconFontSize': '16px',
+				})) {
+					container.style.setProperty(name, value);
+				}
+				const navigationContainer = separateNavigation ? append(container, $('div')) : undefined;
+				const primaryContainer = separateNavigation ? append(container, $('div')) : container;
+				const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, primaryContainer, {
+					grouping: () => SessionsGrouping.Inbox,
+					sorting: () => SessionsSorting.Updated,
+					navigationContainer,
+					showNavigationShortcuts: () => separateNavigation,
+					onSessionOpen: () => { },
+				}));
+				const layouts: Array<{ fits: boolean; messageFits: boolean; actionFits: boolean; noOverlap: boolean; height: number }> = [];
+				for (const width of [180, 400, 180]) {
+					container.style.width = `${width}px`;
+					list.layout(600, width);
+					await retry(async () => assert.strictEqual(mainWindow.getComputedStyle(primaryContainer.querySelector<HTMLElement>('.view-notification')!).display, 'grid'), 10, 100);
+					const row = primaryContainer.querySelector<HTMLElement>('.session-notification-row')!;
+					const notification = row.querySelector<HTMLElement>('.view-notification')!;
+					const message = row.querySelector<HTMLElement>('.message-text')!;
+					const action = row.querySelector<HTMLElement>('.message-action-button')!;
+					const nextRow = list.getItemRow({ session: session.resource })!;
+					layouts.push({
+						fits: notification.scrollWidth <= notification.clientWidth,
+						messageFits: message.scrollWidth <= message.clientWidth,
+						actionFits: action.scrollWidth <= action.clientWidth,
+						noOverlap: notification.getBoundingClientRect().bottom <= row.getBoundingClientRect().bottom + 1
+							&& row.getBoundingClientRect().bottom <= nextRow.getBoundingClientRect().top + 1,
+						height: row.getBoundingClientRect().height,
+					});
+				}
+				let action = primaryContainer.querySelector<HTMLElement>('.message-action-button')!;
+				const accessibility = {
+					message: primaryContainer.querySelector('.session-notification-row')?.getAttribute('aria-label'),
+					action: action.getAttribute('aria-label'),
+					dismiss: primaryContainer.querySelector('.dismiss-action')?.getAttribute('aria-label'),
+				};
+				const tree = primaryContainer.querySelector<HTMLElement>('.monaco-list')!;
+				assert.strictEqual(list.setSelectedItems([{ session: session.resource }]), true);
+				list.setFocusedItem({ section: SessionInboxSection.ReadyForYou });
+				await list.focusNextItem(false);
+				tree.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+				const selectionAfterRowActivation = list.getSelectedItems();
+				tree.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+				const tabFocusedAction = mainWindow.document.activeElement === action;
+				list.update();
+				action = primaryContainer.querySelector<HTMLElement>('.message-action-button')!;
+				const focusSurvivedRefresh = mainWindow.document.activeElement === action;
+				action.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+				clickRow(action);
+				clickRow(primaryContainer.querySelector<HTMLElement>('.session-notification-row')!);
+				let dismiss = primaryContainer.querySelector<HTMLElement>('.dismiss-action')!;
+				dismiss.focus();
+				list.update();
+				dismiss = primaryContainer.querySelector<HTMLElement>('.dismiss-action')!;
+				const dismissFocusSurvivedRefresh = mainWindow.document.activeElement === dismiss;
+				dismiss.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true, cancelable: true }));
+				dismissed.set(true, undefined);
+				await retry(async () => assert.strictEqual(primaryContainer.querySelector('.view-notification'), null), 10, 100);
+				const focusRestored = mainWindow.document.activeElement === tree;
+				dismissed.set(false, undefined);
+				await retry(async () => assert.ok(primaryContainer.querySelector('.view-notification')), 10, 100);
+				const outside = append(container, $('button'));
+				outside.focus();
+				hasPriorities.set(true, undefined);
+				await retry(async () => assert.strictEqual(primaryContainer.querySelector('.view-notification'), null), 10, 100);
+
+				assert.deepStrictEqual({
+					layoutsFit: layouts.every(layout => layout.fits && layout.messageFits && layout.actionFits && layout.noOverlap),
+					narrowIsTaller: layouts[0].height > layouts[1].height,
+					narrowRestored: layouts[2].height === layouts[0].height,
+					accessibility,
+					selectionAfterRowActivation,
+					tabFocusedAction,
+					focusSurvivedRefresh,
+					dismissFocusSurvivedRefresh,
+					commands: harness.commandService.calls.map(call => call.commandId),
+					focusRestored,
+					externalFocusPreserved: mainWindow.document.activeElement === outside,
+				}, {
+					layoutsFit: true,
+					narrowIsTaller: true,
+					narrowRestored: true,
+					accessibility: {
+						message: 'Tell Inbox what matters to you. Write your priorities in ~/.copilot/inbox.md, and Inbox lists the sessions that match them first.',
+						action: 'Edit Priorities',
+						dismiss: 'Hide Inbox Priorities Hint',
+					},
+					selectionAfterRowActivation: [{ session: session.resource }],
+					tabFocusedAction: true,
+					focusSurvivedRefresh: true,
+					dismissFocusSurvivedRefresh: true,
+					commands: [EDIT_INBOX_PRIORITIES_COMMAND_ID, EDIT_INBOX_PRIORITIES_COMMAND_ID, EDIT_INBOX_PRIORITIES_COMMAND_ID, EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID],
+					focusRestored: true,
+					externalFocusPreserved: true,
+				});
+			});
+		}
+
+		test('Inbox priorities notification respects visibility, search, and collapse', async () => {
+			const hasPriorities = observableValue<boolean | undefined>('hasPriorities', false);
+			const dismissed = observableValue('dismissed', false);
+			const session = createTestSession('ready').session;
+			const harness = createListHarness(disposables, [session], instantiationService => {
+				const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+				configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, true);
+				configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, true);
+				instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
+					override readonly decisions = constObservable(new Map());
+					override readonly hasPriorities = hasPriorities;
+					override readonly prioritiesHintDismissed = dismissed;
+				});
+			});
+			harness.instantiationService.stub(ISessionsListModelService, disposables.add(harness.instantiationService.createInstance(SessionsListModelService)));
+			const container = harness.createContainer(400, 600);
+			const findWidgetContainer = append(container, $('div'));
+			let grouping = SessionsGrouping.Inbox;
+			const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+				grouping: () => grouping, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { }, findWidgetContainer,
+			}));
+			list.layout(600, 400);
+			const visible = () => !!container.querySelector('.view-notification');
+			assert.strictEqual(visible(), true);
+			const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+			const setEnabled = async (setting: string, value: boolean) => {
+				await configuration.setUserConfiguration(setting, value);
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+					affectsConfiguration: key => key === setting,
+				}));
+			};
+			await setEnabled(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, false);
+			await retry(async () => assert.strictEqual(visible(), false), 10, 100);
+			await setEnabled(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, true);
+			await retry(async () => assert.strictEqual(visible(), true), 10, 100);
+			await setEnabled(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, false);
+			await retry(async () => assert.strictEqual(visible(), false), 10, 100);
+			await setEnabled(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, true);
+			await retry(async () => assert.strictEqual(visible(), true), 10, 100);
+			hasPriorities.set(undefined, undefined);
+			await retry(async () => assert.strictEqual(visible(), false), 10, 100);
+			hasPriorities.set(false, undefined);
+			await retry(async () => assert.strictEqual(visible(), true), 10, 100);
+			list.setItemCollapsed({ section: SessionInboxSection.ReadyForYou }, true);
+			assert.strictEqual(visible(), false);
+			list.setItemCollapsed({ section: SessionInboxSection.ReadyForYou }, false);
+			assert.strictEqual(visible(), true);
+			list.openFind('ready');
+			try {
+				await retry(async () => assert.strictEqual(visible(), false), 10, 100);
+			} finally {
+				list.closeFind();
+				await timeout(350);
+			}
+			await retry(async () => assert.strictEqual(visible(), true), 10, 100);
+			grouping = SessionsGrouping.Workspace;
+			list.update();
+			assert.strictEqual(visible(), false);
+			grouping = SessionsGrouping.Inbox;
+			list.update();
+			assert.strictEqual(visible(), true);
+			dismissed.set(true, undefined);
+			await retry(async () => assert.strictEqual(visible(), false), 10, 100);
 		});
 
 		for (const compact of [false, true]) {
