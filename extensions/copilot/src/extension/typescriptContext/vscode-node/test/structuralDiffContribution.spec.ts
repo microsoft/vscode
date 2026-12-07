@@ -96,16 +96,14 @@ suite('TypeScript structural diff contribution', () => {
 	afterEach(() => store.clear());
 	afterAll(() => store.dispose());
 
-	test('registers TypeScript and TSX providers for working files and Git snapshots and disposes their resources', () => {
+	test('registers TypeScript and TSX providers for documents of any scheme and disposes their resources', () => {
 		const contribution = store.add(new StructuralDiffContribution(new TestLogService()));
 		const selectors = mocks.register.mock.calls.map(([selector]) => selector);
 		contribution.dispose();
 		assert.deepStrictEqual({ selectors, events: mocks.events }, {
 			selectors: [[
-				{ language: 'typescript', scheme: 'file' },
-				{ language: 'typescriptreact', scheme: 'file' },
-				{ language: 'typescript', scheme: 'git' },
-				{ language: 'typescriptreact', scheme: 'git' },
+				{ language: 'typescript' },
+				{ language: 'typescriptreact' },
 			]],
 			events: ['create TS7', 'register', 'dispose TS7', 'unregister'],
 		});

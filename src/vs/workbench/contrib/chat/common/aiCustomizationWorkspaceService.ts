@@ -164,6 +164,9 @@ export interface IAICustomizationWorkspaceService {
 	 */
 	setActiveSessionResource?(resource: URI | undefined): void;
 
+	/** Returns false after explaining why management has no bound target. An explicit resource must resolve to its own session. */
+	ensureCustomizationTarget?(resource?: URI): boolean;
+
 	/**
 	 * Returns the current active project root, if any.
 	 */

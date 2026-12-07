@@ -64,14 +64,13 @@ export const enum CopilotCliConfigKey {
 	ExecutionSubagentModelDefaultControlled = 'executionSubagentModelDefaultControlled',
 	/** Enable the SDK cross-session store and Chronicle commands. */
 	LocalIndexEnabled = 'localIndexEnabled',
+	SessionSyncEnabled = 'sessionSyncEnabled',
+	SessionSyncExcludeRepositories = 'sessionSyncExcludeRepositories',
 	/** Apply Opus 4.8-tuned system-prompt overrides on Opus 4.8 models. Off by default. */
 	Opus48Prompt = 'opus48Prompt',
 	/** Opt Copilot SDK sessions into the runtime's adaptive Anthropic prompt cache. Off by default. */
 	AdaptivePromptCache = 'adaptivePromptCache',
-	/**
-	 * Offer the runtime's client-side `run_program` tool for programmatic tool calling (Code Mode). Off by default.
-	 * The key keeps its original name because older agent hosts read it.
-	 */
+	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
 	ProgrammaticToolCalling = 'programmaticToolCalling',
 	/** Run the runtime's purpose-built secret detection model in `/security-review`. Off by default. */
 	SecurityReviewSecretDetection = 'securityReviewSecretDetection',
@@ -160,7 +159,7 @@ export const AgentHostOpus48PromptEnabledSettingId = 'chat.agentHost.opus48Promp
 
 export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptivePromptCache.enabled';
 
-export const CopilotCodeModeEnabledSettingId = 'chat.copilot.codeMode.enabled';
+export const CopilotProgrammaticToolCallingEnabledSettingId = 'chat.copilot.programmaticToolCalling.enabled';
 
 export const CopilotSecurityReviewSecretDetectionEnabledSettingId = 'chat.copilot.securityReview.secretDetection.enabled';
 
@@ -384,6 +383,19 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.localIndexEnabled.description', "Whether Copilot SDK sessions use the local cross-session store for Chronicle indexing and retrieval."),
 		default: true,
 	}),
+	[CopilotCliConfigKey.SessionSyncEnabled]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.sessionSync.title', "Session Sync"),
+		description: localize('agentHost.config.sessionSync.description', "Sync eligible Copilot conversations to GitHub for read-only access."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.SessionSyncExcludeRepositories]: schemaProperty<string[]>({
+		type: 'array',
+		items: { type: 'string', title: localize('agentHost.config.sessionSyncExclusions.item', "Repository Pattern") },
+		title: localize('agentHost.config.sessionSyncExclusions.title', "Session Sync Repository Exclusions"),
+		description: localize('agentHost.config.sessionSyncExclusions.description', "Repositories excluded from Copilot session sync."),
+		default: [],
+	}),
 	[CopilotCliConfigKey.Opus48Prompt]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.opus48Prompt.title', "Opus 4.8 Agent Prompt"),
@@ -398,8 +410,8 @@ export const copilotCliConfigSchema = createSchema({
 	}),
 	[CopilotCliConfigKey.ProgrammaticToolCalling]: schemaProperty<boolean>({
 		type: 'boolean',
-		title: localize('agentHost.config.codeMode.title', "Code Mode"),
-		description: localize('agentHost.config.codeMode.description', "When enabled, Copilot SDK sessions can write a small sandboxed JavaScript program that chains tool calls and returns a reduced result, using a run_program tool, and the system prompt explains when to use it. Tool calls inside a program keep their normal permissions. Replaces model-hosted programmatic tool calling."),
+		title: localize('agentHost.config.programmaticToolCalling.title', "Programmatic Tool Calling"),
+		description: localize('agentHost.config.programmaticToolCalling.description', "When enabled, Copilot SDK sessions offer a run_program tool that runs a sandboxed JavaScript program to call other tools and return a reduced result, and the system prompt explains when to use it. Tool calls inside a program keep their normal permissions. Replaces model-hosted programmatic tool calling."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.SecurityReviewSecretDetection]: schemaProperty<boolean>({

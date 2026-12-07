@@ -111,6 +111,8 @@ export interface ITabbedModelPickerContext {
 	readonly onCreateModelRouter?: () => void;
 	/** Opens the model router that a file defines, where routers are changed. When set, a router's details link there rather than to its file. */
 	readonly onEditModelRouter?: (file: URI) => void;
+	/** Whether {@link onEditModelRouter} opens the router that `file` defines. When absent, it opens every router. One it does not open links to its file. */
+	readonly canEditModelRouter?: (file: URI) => boolean;
 	readonly onDidToggleOtherModels: (collapsed: boolean) => void;
 	/** Reports that the user opened search or typed a search query. */
 	readonly onDidSearch: () => void;
@@ -1412,7 +1414,7 @@ export class TabbedModelPicker extends Disposable {
 		const hasDetails = (!isHydraFusionModel(model) || !!ownTierLabel) && !fusionWithoutConfiguration;
 		// A router's warning, or else its description, is shown on the row as well as in its details: as a
 		// second line in its tab, and in the tooltip of a search result, which stays on one line.
-		const fileDescription = model.metadata.detailsResource ? model.metadata.tooltip : undefined;
+		const fileDescription = isModelRouter(model) ? model.metadata.tooltip : undefined;
 		const fileLine = getModelRouterWarning(model) ?? fileDescription;
 		const descriptionLine = providerLabel ? undefined : fileLine;
 		return {
@@ -1521,16 +1523,16 @@ export class TabbedModelPicker extends Disposable {
 		const hydraFusionTiers = this._hydraFusionTiers(context);
 		const ownTiers = hydraFusionTiers.includes(model) ? hydraFusionTiers : [];
 		const routerFile = model.metadata.detailsResource ? URI.revive(model.metadata.detailsResource) : undefined;
-		const editModelRouter = context.onEditModelRouter;
+		const editModelRouter = routerFile && context.canEditModelRouter?.(routerFile) === false ? undefined : context.onEditModelRouter;
 		const cardOptions: IModelCardOptions = {
 			model,
 			// A model router's details also list its routes, say whether it switches between them, and link to where it is changed.
-			renderAdditionalSections: routerFile
+			renderAdditionalSections: isModelRouter(model)
 				? card => this.instantiationService.createInstance(ModelRouterDetails, card, {
 					routes: model.metadata.modelRouterRoutes ?? [],
 					switching: model.metadata.modelRouterSwitching,
 					definitionFile: routerFile,
-					editRouter: editModelRouter && (() => editModelRouter(routerFile)),
+					editRouter: editModelRouter && routerFile && (() => editModelRouter(routerFile)),
 					onWillOpenDefinitionFile: () => this.hide(),
 				})
 				: undefined,

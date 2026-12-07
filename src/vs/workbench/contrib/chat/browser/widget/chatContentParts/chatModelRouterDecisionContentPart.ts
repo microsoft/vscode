@@ -33,6 +33,7 @@ export class ChatModelRouterDecisionContentPart extends Disposable implements IC
 			parentSessionResource: context.element.sessionResource.toString(),
 			title: autoModeRoutingTitle(content),
 			keepChatTitle: true,
+			revealRequestId: content.decisionRequestId,
 			icon: modelRouterIcon,
 		});
 	}
@@ -40,6 +41,7 @@ export class ChatModelRouterDecisionContentPart extends Disposable implements IC
 	hasSameContent(other: IChatRendererContent): boolean {
 		return other.kind === 'autoModeResolution'
 			&& other.decisionChat === this.content.decisionChat
+			&& other.decisionRequestId === this.content.decisionRequestId
 			&& autoModeRoutingTitle(other) === autoModeRoutingTitle(this.content);
 	}
 }

@@ -190,6 +190,7 @@ suite('TabbedModelPicker', () => {
 		localModels?: IModelPickerLocalModels;
 		onCreateModelRouter?: () => void;
 		onEditModelRouter?: (file: URI) => void;
+		canEditModelRouter?: (file: URI) => boolean;
 	} = {}) {
 		const container = dom.append(document.body, dom.$('.monaco-workbench.monaco-reduce-motion'));
 		container.style.cssText = '--vscode-spacing-size60: 6px; --vscode-spacing-size160: 16px; --vscode-spacing-size200: 20px; --vscode-spacing-size280: 28px;';
@@ -317,6 +318,7 @@ suite('TabbedModelPicker', () => {
 			onManageModels: () => { },
 			onCreateModelRouter: options.onCreateModelRouter,
 			onEditModelRouter: options.onEditModelRouter,
+			canEditModelRouter: options.canEditModelRouter,
 			onDidToggleOtherModels: () => { },
 			onDidSearch: () => { },
 			onConfigurationChanged: (...change) => configurationChanges.push(change),
@@ -1612,17 +1614,31 @@ suite('TabbedModelPicker', () => {
 		});
 	});
 
-	test('a model router\'s Details open the router where routers are changed, when the chat offers that', () => {
+	test('a model router\'s Details open the router where routers are changed, when the chat offers that, and its file when it is not changed there', () => {
 		const resource = URI.file('/routers/daily.model-router.yaml');
-		const router: ILanguageModelChatMetadataAndIdentifier = {
-			identifier: 'copilot/model-router:daily',
-			metadata: { ...model('Daily Driver', false).metadata, id: 'model-router:daily', detailsResource: resource, modelRouterRoutes: [{ model: 'First' }] },
-		};
+		// A router that is not changed there, as one a remote agent host reads from its own folders.
+		const elsewhere = URI.file('/elsewhere/review.model-router.yaml');
+		const routerOf = (name: string, id: string, file: URI): ILanguageModelChatMetadataAndIdentifier => ({
+			identifier: `copilot/model-router:${id}`,
+			metadata: { ...model(name, false).metadata, id: `model-router:${id}`, detailsResource: file, modelRouterRoutes: [{ model: 'First' }] },
+		});
+		const router = routerOf('Daily Driver', 'daily', resource);
 		const edited: string[] = [];
-		const { popup, picker, openedEditors } = createPicker({ models: [...models, router], selectedModelId: router.identifier, onEditModelRouter: file => edited.push(file.toString()) });
-		openDetails(popup, 'Daily Driver');
-		element(popup, '.chat-model-card-definition-file a').click();
-		assert.deepStrictEqual({ edited, opened: openedEditors, visible: picker.isVisible }, { edited: [resource.toString()], opened: [], visible: false });
+		const open = (name: string) => {
+			const { popup, picker, openedEditors } = createPicker({
+				models: [...models, router, routerOf('Review', 'review', elsewhere)], selectedModelId: router.identifier,
+				onEditModelRouter: file => edited.push(file.toString()), canEditModelRouter: file => file.path === resource.path,
+			});
+			openDetails(popup, name);
+			const link = element(popup, '.chat-model-card-definition-file a');
+			link.click();
+			return { link: link.textContent, opened: openedEditors, visible: picker.isVisible };
+		};
+		assert.deepStrictEqual({ changedThere: open('Daily Driver'), elsewhere: open('Review'), edited }, {
+			changedThere: { link: 'Edit Router', opened: [], visible: false },
+			elsewhere: { link: 'review.model-router.yaml', opened: [{ resource: elsewhere }], visible: false },
+			edited: [resource.toString()],
+		});
 	});
 
 	test('required models without a source still explain the restriction', () => {

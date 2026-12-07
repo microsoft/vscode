@@ -12,6 +12,7 @@ import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { isObject } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ModelSourceStatus, type ModelSource, type ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { MODEL_ROUTER_MODEL_SOURCE_FORMAT } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { AuthenticateTargetKind, type McpServerAuthenticateTarget } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { AuthRequiredReason } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -2387,18 +2388,25 @@ suite('modelRequiresAgentAuthentication', () => {
 		});
 	});
 
-	test('bypasses it for a registered model source\'s model, but not for a model of the agent\'s own source', () => {
+	test('bypasses it for a registered model source\'s model, but not for a registered model router or a model of the agent\'s own source', () => {
 		const sources: ModelSource[] = [
 			{ id: 'registered', provider: 'copilotcli', displayName: 'Mine', registration: { format: 'example.test/source@1', definition: {} }, state: { kind: ModelSourceStatus.Ready } },
+			// A model router routes to the agent's own models, with a decision the agent's account makes.
+			{ id: 'router', provider: 'copilotcli', displayName: 'Daily', registration: { format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: {} }, state: { kind: ModelSourceStatus.Ready } },
 			// The agent's own sources have no registration.
 			{ id: 'built-in', provider: 'copilotcli', displayName: 'Copilot', state: { kind: ModelSourceStatus.Ready } },
 		];
-		const withSources = { ...agent, provider: 'copilotcli', models: [{ id: 'mine', modelSourceId: 'registered' }, { id: 'own', modelSourceId: 'built-in' }] } as AgentInfo;
+		const withSources = { ...agent, provider: 'copilotcli', models: [{ id: 'mine', modelSourceId: 'registered' }, { id: 'routed', modelSourceId: 'router' }, { id: 'own', modelSourceId: 'built-in' }] } as AgentInfo;
+		// A host whose only registered source is a router, and whose sign-in is optional.
+		const onlyRouter = { ...withSources, models: [{ id: 'routed', modelSourceId: 'router' }, { id: 'own', modelSourceId: 'built-in' }], protectedResources: [{ ...requiredResource, required: false }] } as AgentInfo;
 
 		assert.deepStrictEqual({
 			registered: modelRequiresAgentAuthentication(withSources, { id: 'mine' }, sources),
+			router: modelRequiresAgentAuthentication(withSources, { id: 'routed' }, sources),
 			builtIn: modelRequiresAgentAuthentication(withSources, { id: 'own' }, sources),
-		}, { registered: false, builtIn: true });
+			// Listing a router does not make a host's optional sign-in required.
+			onlyRouterNoSelection: modelRequiresAgentAuthentication(onlyRouter, undefined, sources),
+		}, { registered: false, router: true, builtIn: true, onlyRouterNoSelection: false });
 	});
 });
 
@@ -2497,7 +2505,7 @@ suite('authenticateProtectedResources', () => {
 
 	for (const requirement of [
 		{ resource: 'https://graph.microsoft.com', scopes_supported: ['User.Read'] },
-		{ resource: 'https://df.loki.delve.office.com/api/v1/llmapi', scopes_supported: ['42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default'] },
+		{ resource: 'https://loki.delve.office.com/api/v1/llmapi', scopes_supported: ['42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default'] },
 		{ resource: 'https://resource.example/api', scopes_supported: [] },
 	]) {
 		test(`acquires advertised scopes for an enumerated default account without host metadata: ${requirement.resource}`, async () => {
@@ -3602,9 +3610,8 @@ suite('resolveAuthenticationInteractively', () => {
 			logPrefix: '[Test]', isCurrent: () => true,
 			authenticate: async request => { forwarded.push(request.resource); },
 		};
-		await interactive.request(protectedResource, options);
-		await interactive.request(protectedResource, options);
-		assert.deepStrictEqual({ prompts: commands.calls.length, forwarded }, { prompts: 2, forwarded: [] });
+		const outcomes = [await interactive.request(protectedResource, options), await interactive.request(protectedResource, options)];
+		assert.deepStrictEqual({ prompts: commands.calls.length, forwarded, outcomes }, { prompts: 2, forwarded: [], outcomes: ['dismissed', 'dismissed'] });
 	});
 
 	test('explicit recovery cannot forward credentials after its connection becomes stale', async () => {

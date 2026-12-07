@@ -143,6 +143,7 @@ import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExec
 import { setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { TestExperimentTriggerTelemetryService } from '../../../telemetry/test/common/experimentTriggerTestUtils.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
+import { CopilotConnectorToolName } from '../../common/copilotConnectorToolNames.js';
 import { withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
 import { AgentHostSandboxConfigKey, AgentHostSandboxKey } from '../../common/sandboxConfigSchema.js';
@@ -159,7 +160,7 @@ import { readSessionArtifacts } from '../../common/sessionArtifacts.js';
 import { AgentServerToolHost } from '../../node/shared/agentServerToolHost.js';
 import { artifactServerToolDefinitions, createArtifactServerToolGroup } from '../../node/shared/artifactServerTools.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
-import { ICopilotApiService, type ICopilotApiServiceRequestOptions, type ICopilotUtilityChatCompletionRequest, type IRestrictedTelemetryContext } from '../../node/shared/copilotApiService.js';
+import { ICopilotApiService, type ICopilotApiServiceRequestOptions, type IRestrictedTelemetryContext } from '../../node/shared/copilotApiService.js';
 import { IAgentHostGitHubEndpointService } from '../../node/agentHostGitHubEndpointService.js';
 import type { IAgentHostRestrictedTelemetry, IAgentHostRestrictedTelemetryContext, IAgentHostInternalTelemetryContext, TelemetryMeasurements, TelemetryProps } from '../../node/agentHostRestrictedTelemetry.js';
 import { createTestGitHubEndpointService } from './testGitHubEndpointService.js';
@@ -1159,7 +1160,6 @@ class TestCopilotApiService implements ICopilotApiService {
 	async countTokens(): Promise<Anthropic.MessageTokensCount> { throw new Error('not used'); }
 	async models(): Promise<CCAModel[]> { return []; }
 	async responses(): Promise<Response> { throw new Error('not used'); }
-	async utilityChatCompletion(_githubToken: string, _request: ICopilotUtilityChatCompletionRequest): Promise<string> { throw new Error('not used'); }
 	async resolveRestrictedTelemetryContext() {
 		if (this.restrictedTelemetryContextError) {
 			throw this.restrictedTelemetryContextError;
@@ -1504,6 +1504,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	editServices?: { readonly attribution: IAgentEditAttributionService; readonly survival: IEditSurvivalReporterFactory };
 	/** Configure the mock session before {@link CopilotAgentSession.initializeSession} runs. */
 	configureMockSession?: (session: MockCopilotSession) => void;
+	startSessionSync?: () => void;
 	getUserMcpServerNames?: () => Promise<ReadonlySet<string>>;
 	getUserMcpServers?: () => Promise<Awaited<ReturnType<CopilotClient['rpc']['mcp']['config']['list']>>['servers']>;
 	disabledRootMcpServers?: readonly string[];
@@ -1664,7 +1665,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	const launchPlanBase = {
 		client: {
 			rpc: {
-				managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: sandboxCertificateRpc, getHostSupport: options?.getSandboxHostSupport ?? (async () => ({ supported: true, capabilities: [] })) },
+				managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: sandboxCertificateRpc, getHostSupport: options?.getSandboxHostSupport ?? (async () => ({ supported: true, capabilities: [] })), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } },
 				...(options?.mcpInstallations ? { mcp: { installations: options.mcpInstallations } as unknown as CopilotClient['rpc']['mcp'] } : {}),
 			},
 			createSession: async () => mockSession as unknown as CopilotSession,
@@ -2010,6 +2011,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	const session = disposables.add(instantiationService.createInstance(
 		CopilotAgentSession,
 		{
+			startSessionSync: options?.startSessionSync,
 			owner: options?.owner ?? fixedChatOwnerRef(sessionUri),
 			resource: options?.resource,
 			chatChannelUri,
@@ -11641,13 +11643,16 @@ suite('CopilotAgentSession', () => {
 		test('canonical built-in /fleet starts via rpc.fleet.start, keeps the turn open, and completes once on idle', async () => {
 			const database = new TestSessionDatabase();
 			await database.setMetadata(COPILOT_DEFERRED_SDK_EXECUTION_METADATA_KEY, JSON.stringify({ sdkSessionId: 'test-session-1', startTime: 1, modifiedTime: 1 }));
-			const { session, mockSession, signals } = await createAgentSession(disposables, { sessionDatabase: database });
+			const starts: string[] = [];
+			const { session, mockSession, signals } = await createAgentSession(disposables, { sessionDatabase: database, startSessionSync: () => { starts.push('sync'); } });
 			mockSession.commandListResult = { commands: [fleetCommand()] };
+			mockSession.onFleetStart = () => { starts.push('fleet'); };
 
 			await session.send('/fleet the full analysis', undefined, 'turn-fleet', 'interactive');
 
 			assert.deepStrictEqual({
 				marker: await database.getMetadata(COPILOT_DEFERRED_SDK_EXECUTION_METADATA_KEY),
+				starts,
 				fleetStartCalls: mockSession.fleetStartCalls,
 				commandInvokeCalls: mockSession.commandInvokeCalls,
 				sendRequests: mockSession.sendRequests,
@@ -11656,6 +11661,7 @@ suite('CopilotAgentSession', () => {
 				diagnostics: session.getTurnDiagnosticSnapshot('turn-fleet'),
 			}, {
 				marker: undefined,
+				starts: ['sync', 'fleet'],
 				fleetStartCalls: [{ prompt: 'the full analysis' }],
 				commandInvokeCalls: [],
 				sendRequests: [],
@@ -14675,7 +14681,7 @@ suite('CopilotAgentSession', () => {
 
 	suite('permission handling', () => {
 
-		test('attributes manual approval, rejection and host-policy responses without changing their results', async () => {
+		test('attributes manual approval, rejection and host-policy responses, and does not say the user made a host-policy rejection', async () => {
 			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
 			const results = [];
 			for (const source of ['human_response', 'host_policy', undefined] as const) {
@@ -14693,7 +14699,7 @@ suite('CopilotAgentSession', () => {
 				{ kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'human_response', surface: 'sdk', outcome: 'prompted_user', responseCapability: 'interactive' } },
 				{ kind: 'attributed', result: { kind: 'reject', feedback: 'The user denied permission.' }, decisionContext: { source: 'human_response', surface: 'sdk', outcome: 'prompted_user', responseCapability: 'interactive' } },
 				{ kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'host_policy', surface: 'sdk', outcome: 'auto_approved' } },
-				{ kind: 'attributed', result: { kind: 'reject', feedback: 'The user denied permission.' }, decisionContext: { source: 'host_policy', surface: 'sdk', outcome: 'autopilot_denied' } },
+				{ kind: 'attributed', result: { kind: 'reject', feedback: 'This request was denied automatically. The user did not answer a permission prompt for it.' }, decisionContext: { source: 'host_policy', surface: 'sdk', outcome: 'autopilot_denied' } },
 				{ kind: 'approve-once' },
 				{ kind: 'reject', feedback: 'The user denied permission.' },
 			]);
@@ -33280,6 +33286,18 @@ Use the attached image as context.
 			});
 		});
 
+		test('connector tools stay deferred and skip runtime permission, so the client card reports the outcome', async () => {
+			const names = [CopilotConnectorToolName.List, CopilotConnectorToolName.Suggest];
+			const { runtime } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: names.map(name => ({ name })) },
+			});
+
+			assert.deepStrictEqual(
+				runtime.createClientSdkTools(true).map(({ name, defer, skipPermission }) => ({ name, defer, skipPermission })),
+				names.map(name => ({ name, defer: 'auto', skipPermission: true })),
+			);
+		});
+
 		test('remote session tools defer behind tool search with eager fallback', async () => {
 			const names = ['list_agent_hosts', 'create_remote_session', 'send_remote_message', 'get_remote_session'];
 			const { runtime } = await createAgentSession(disposables, {
@@ -33685,7 +33703,7 @@ Use the attached image as context.
 			return created;
 		}
 
-		async function createMcpRoutingSession(connected = false, routingEnabled = true, serverEnabled = true, telemetryService?: ITelemetryService, serverName = 'docs') {
+		async function createMcpRoutingSession(connected = false, routingEnabled?: boolean, serverEnabled = true, telemetryService?: ITelemetryService, serverName = 'docs') {
 			const configuration = {
 				type: McpServerType.REMOTE,
 				url: 'https://docs.example.com/mcp',
@@ -33722,7 +33740,7 @@ Use the attached image as context.
 					}),
 				}),
 				rootValues: {
-					...(routingEnabled ? { [AgentHostMcpToolRoutingEnabledConfigKey]: true } : {}),
+					...(routingEnabled === undefined ? {} : { [AgentHostMcpToolRoutingEnabledConfigKey]: routingEnabled }),
 				},
 				configureMockSession: mock => {
 					mock.mcpListResult = { servers: [{ name: serverName, status: connected ? serverEnabled ? 'connected' : 'disabled' : 'stopped' }] };
@@ -33810,7 +33828,7 @@ Use the attached image as context.
 			});
 		});
 
-		test('cached MCP tools add a routing proxy that performs live discovery without executing cached tools', async () => {
+		test('cached MCP tools add a routing proxy by default that performs live discovery without executing cached tools', async () => {
 			const { session, runtime, mockSession, signals, storageService, configuration } = await createMcpRoutingSession();
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);
@@ -35202,7 +35220,7 @@ Use the attached image as context.
 			});
 		});
 
-		test('cached MCP routing proxy is disabled by default', async () => {
+		test('cached MCP routing proxy is disabled when routing is off', async () => {
 			const { runtime, storageService, configuration } = await createMcpRoutingSession(false, false);
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);

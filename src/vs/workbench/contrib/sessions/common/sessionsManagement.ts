@@ -353,7 +353,7 @@ export interface ISessionsManagementService {
 	 * than only being hidden from the list. Returns `resource` unchanged when
 	 * no provider claims it.
 	 */
-	resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason): Promise<URI>;
+	resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason | 'automationHistory'): Promise<URI>;
 
 	/**
 	 * Get the session and chat that own the given chat resource URI, also of a session outside a provider's listing scope.

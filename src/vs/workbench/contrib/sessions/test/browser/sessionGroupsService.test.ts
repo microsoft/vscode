@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spy } from 'sinon';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -563,6 +564,35 @@ suite('SessionGroupsService', () => {
 			child: { ...child, name: 'Renamed', icon: 'beaker', color: 'charts.green' },
 			membership: child.id,
 		});
+	});
+
+	test('appearance patches persist once, keep omitted fields and preserve unrecognized stored values on load', () => {
+		const group = service.createGroup('Release');
+		const section = 'repository:project';
+		const writes = spy(storageService, 'store');
+		const events: boolean[] = [];
+		disposables.add(service.onDidChange(e => events.push(e.groupsChanged)));
+		try {
+			service.setGroupAppearance(group.id, { icon: '🚀', color: '#Ab12ef' });
+			service.setSectionAppearance(section, { icon: 'future-icon', color: 'future-tint' });
+			service.setGroupAppearance(group.id, { color: '#AB12EF' });
+			service.setSectionAppearance(section, {});
+			const reloaded = disposables.add(instantiationService.createInstance(SessionGroupsService));
+			const loaded = [reloaded.getGroup(group.id), reloaded.getSectionAppearance(section)];
+			disposables.add(reloaded.onDidChange(e => events.push(e.groupsChanged)));
+			reloaded.setGroupAppearance(group.id, { icon: undefined });
+			reloaded.setSectionAppearance(section, { color: undefined });
+			const reset = [reloaded.getGroup(group.id), reloaded.getSectionAppearance(section)];
+			reloaded.setSectionAppearance(section, { icon: undefined, color: undefined });
+			const stateWrites = writes.getCalls().filter(call => call.args[0] === 'sessionsListControl.localGroups').length;
+			assert.deepStrictEqual({ loaded, reset, section: reloaded.getSectionAppearance(section), writes: stateWrites, events }, {
+				loaded: [{ ...group, icon: '🚀', color: '#ab12ef' }, { icon: 'future-icon', color: 'future-tint' }],
+				reset: [{ ...group, icon: undefined, color: '#ab12ef' }, { icon: 'future-icon', color: undefined }],
+				section: undefined, writes: 5, events: [true, false, true, false, false],
+			});
+		} finally {
+			writes.restore();
+		}
 	});
 
 	test('icon and color reset independently and unchanged appearance does not emit', () => {

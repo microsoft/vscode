@@ -5,16 +5,20 @@
 
 import { IIconSelectBoxOptions, IconSelectBox } from '../../../../base/browser/ui/icons/iconSelectBox.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
-import { Button } from '../../../../base/browser/ui/button/button.js';
+import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
+import { toAction } from '../../../../base/common/actions.js';
+import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
+import { codiconSearchTerms } from '../../../../base/common/codiconsMetadata.js';
+import { getCodiconFontCharacters } from '../../../../base/common/codiconsUtil.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import * as dom from '../../../../base/browser/dom.js';
 import { localize } from '../../../../nls.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
-import { getButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { listHoverBackground, quickInputForeground } from '../../../../platform/theme/common/colorRegistry.js';
+import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.js';
 import './iconSelectBox.css';
 
 export const WorkbenchIconSelectBoxFocusContextKey = new RawContextKey<boolean>('iconSelectBoxFocus', false);
@@ -22,7 +26,7 @@ export const WorkbenchIconSelectBoxInputFocusContextKey = new RawContextKey<bool
 export const WorkbenchIconSelectBoxInputEmptyContextKey = new RawContextKey<boolean>('iconSelectBoxInputEmpty', true);
 
 interface IWorkbenchIconSelectBoxOptions extends IIconSelectBoxOptions {
-	readonly showResetButton?: boolean;
+	readonly showResetAction?: boolean;
 }
 
 export class WorkbenchIconSelectBox extends IconSelectBox {
@@ -34,7 +38,7 @@ export class WorkbenchIconSelectBox extends IconSelectBox {
 	private readonly contextKeyService: IContextKeyService;
 	private readonly inputFocusContextKey: IContextKey<boolean>;
 	private readonly inputEmptyContextKey: IContextKey<boolean>;
-	private readonly resetButton: Button | undefined;
+	private readonly resetActionBar: ActionBar | undefined;
 	private readonly onDidResetEmitter = this._register(new Emitter<void>());
 	readonly onDidReset = this.onDidResetEmitter.event;
 	private readonly onDidCancelEmitter = this._register(new Emitter<void>());
@@ -44,20 +48,42 @@ export class WorkbenchIconSelectBox extends IconSelectBox {
 		options: IWorkbenchIconSelectBoxOptions,
 		@IContextKeyService contextKeyService: IContextKeyService
 	) {
-		super(options);
-		if (options.showResetButton) {
-			const footer = dom.append(this.domNode, dom.$('.icon-select-reset'));
-			dom.append(footer, dom.$('hr', { 'aria-hidden': 'true' }));
-			this.resetButton = this._register(new Button(footer, getButtonStyles({
-				buttonBackground: undefined,
-				buttonHoverBackground: listHoverBackground,
-				buttonForeground: quickInputForeground,
-				buttonBorder: undefined,
-			})));
-			this.resetButton.label = localize('resetIcon', "Reset to default");
-			this._register(this.resetButton.onDidClick(() => this.onDidResetEmitter.fire()));
-			this._register(this.resetButton.onDidEscape(() => this.onDidCancelEmitter.fire()));
-			this._register(dom.addDisposableListener(footer, dom.EventType.KEY_DOWN, event => {
+		super({
+			...options,
+			getIconSearchTerms: options.getIconSearchTerms ?? (icon => {
+				const characters = getCodiconFontCharacters();
+				let id = icon.id;
+				let codepoint = characters[id];
+				if (codepoint === undefined) {
+					const visited = new Set<string>();
+					while (!visited.has(id)) {
+						visited.add(id);
+						const defaults = getIconRegistry().getIcon(id)?.defaults;
+						if (!ThemeIcon.isThemeIcon(defaults)) {
+							break;
+						}
+						id = defaults.id;
+						codepoint = characters[id];
+						if (codepoint !== undefined) {
+							break;
+						}
+					}
+				}
+				return codepoint === undefined ? undefined : codiconSearchTerms[`\\${codepoint.toString(16)}`];
+			}),
+		});
+		if (options.showResetAction && this.inputContainer) {
+			this.inputContainer.classList.add('has-actions');
+			const actionsContainer = dom.append(this.inputContainer, dom.$('.icon-select-actions'));
+			const actionBar = this.resetActionBar = this._register(new ActionBar(actionsContainer));
+			actionBar.push(toAction({
+				id: 'iconSelectBox.reset',
+				label: localize('resetIcon', "Reset to Default"),
+				class: ThemeIcon.asClassName(Codicon.discard),
+				run: () => this.onDidResetEmitter.fire(),
+			}), { icon: true, label: false });
+			this._register(actionBar.onDidCancel(() => this.onDidCancelEmitter.fire()));
+			this._register(dom.addDisposableListener(actionsContainer, dom.EventType.KEY_DOWN, event => {
 				const key = new StandardKeyboardEvent(event);
 				if ([KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.Home, KeyCode.End].some(keyCode => key.equals(keyCode))) {
 					event.stopPropagation();
@@ -99,7 +125,8 @@ export class WorkbenchIconSelectBox extends IconSelectBox {
 
 	override layout(dimension: dom.Dimension): void {
 		super.layout(dimension);
-		if (this.resetButton) {
+		if (this.resetActionBar) {
+			// The picker sizes to its content, so that the grid keeps its bottom margin
 			this.domNode.style.height = 'auto';
 		}
 	}

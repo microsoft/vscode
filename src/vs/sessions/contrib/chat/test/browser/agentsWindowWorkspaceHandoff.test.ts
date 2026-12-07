@@ -41,6 +41,8 @@ import { IRemoteWorkspaceFolder, IRemoteWorkspaceHandoffService, RemoteWorkspace
 import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 
 suite('Agents Window workspace handoff', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -161,6 +163,7 @@ suite('Agents Window workspace handoff', () => {
 		instantiationService.stub(ISessionsSetUpService, upcastPartial<ISessionsSetUpService>({ whenWelcomeDone: () => welcome }));
 		instantiationService.stub(INewSessionComposerService, composerService);
 		instantiationService.stub(IStorageService, storage);
+		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		disposables.add(composerService.registerComposer({
 			sessionResource: composerSessionResource,
 			get canApplyWorkspaceDefault() { return defaultAllowed; },
@@ -797,7 +800,7 @@ suite('Agents Window workspace handoff', () => {
 		});
 	}
 
-	test('selects the editor window\'s multi-root workspace where workspaces are enabled', async () => {
+	test('selects the editor window\'s multi-root workspace where workspaces are enabled, and its folders where they are not', async () => {
 		const file = URI.file('/work/app.code-workspace');
 		const folders = [URI.file('/work/client'), URI.file('/work/server')];
 		const workspace = { uri: file, name: 'App', folders, owned: false };
@@ -846,7 +849,13 @@ suite('Agents Window workspace handoff', () => {
 				// this computer: as last read, not marked missing
 				harness.openWorkspaceResult = async () => workspace;
 			}, { file, folders: [folders[1], URI.file('/work/docs')] }),
-			await run('workspaces disabled', harness => harness.workspacesEnabled.set(false, undefined), { file, folders }),
+			await run('workspaces disabled selects the folders of a known workspace file', harness => {
+				harness.workspacesEnabled.set(false, undefined);
+				harness.knownWorkspaces.push(workspace);
+				harness.openWorkspaceResult = async () => workspace;
+			}, { file, folders }),
+			await run('workspaces disabled selects the folders of an untitled workspace', harness => harness.workspacesEnabled.set(false, undefined), { folders }),
+			await run('workspaces disabled, workspace file of one folder', harness => harness.workspacesEnabled.set(false, undefined), { file, folders: [folders[1]] }),
 			await run('draft keeps its folder', harness => harness.knownWorkspaces.push(workspace), { file, folders }, { inputText: 'Continue here', attachments: [] }),
 		];
 		assert.deepStrictEqual(results, [
@@ -859,7 +868,9 @@ suite('Agents Window workspace handoff', () => {
 			{ name: 'workspace known by its earlier file is read under its current one', state: 'applied', opened: ['/work/app-renamed.code-workspace'], folder: '/work/client', workspaceConfig: { ...appConfig, uri: '/work/app-renamed.code-workspace' }, folders: undefined },
 			{ name: 'file whose folders cannot be read now selects the folders', state: 'applied', opened: ['/work/app.code-workspace'], folder: '/work/client', workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
 			{ name: 'known workspace whose folders cannot be confirmed now, and which the file no longer has, selects the editor window\'s folders', state: 'applied', opened: ['/work/app.code-workspace'], folder: '/work/server', workspaceConfig: undefined, folders: ['/work/server', '/work/docs'] },
-			{ name: 'workspaces disabled', state: 'applied', opened: [], folder: '/private/from-editor', workspaceConfig: undefined, folders: undefined },
+			{ name: 'workspaces disabled selects the folders of a known workspace file', state: 'applied', opened: [], folder: '/work/client', workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
+			{ name: 'workspaces disabled selects the folders of an untitled workspace', state: 'applied', opened: [], folder: '/work/client', workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
+			{ name: 'workspaces disabled, workspace file of one folder', state: 'applied', opened: [], folder: '/private/from-editor', workspaceConfig: undefined, folders: undefined },
 			{ name: 'draft keeps its folder', state: 'applied', opened: [], folder: '/private/from-editor', workspaceConfig: undefined, folders: undefined },
 		]);
 	});

@@ -205,6 +205,9 @@ import './contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import './contrib/chat/electron-browser/chat.contribution.js';
 import './contrib/chat/electron-browser/tunnelHost.contribution.js';
 
+// Sessions
+import './contrib/sessions/electron-browser/shareThisComputer.contribution.js';
+
 // Encryption
 import './contrib/encryption/electron-browser/encryption.contribution.js';
 
