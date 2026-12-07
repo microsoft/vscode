@@ -24,6 +24,10 @@ await editorService.openEditor(input, { pinned: true }, MODAL_GROUP);
 
 Clicking an image attachment pill in chat (when `chat.imageCarousel.enabled` is true) executes the `workbench.action.chat.openImageInCarousel` command, which collects request attachment images together with response-derived images for the current chat session and opens them in the carousel. MIME types are resolved via `getMediaMime()` from `src/vs/base/common/mime.ts`.
 
+### On phones
+
+The phone bundle (`src/vs/sessions/agents.web.mobile.main.ts`) does not load this editor. It registers its own handler for the same command, a full-screen swipe viewer in `src/vs/sessions/contrib/mobile/browser/mobileImageViewer.ts`. The command ID and argument parsing live in `browser/imageCarouselCommand.ts`, and the settings live in `common/imageCarouselConfiguration.ts`, so both handlers share them. Keep the command's arguments in that shared module when changing them.
+
 ## Key design decisions
 
 ### Editor & lifecycle
