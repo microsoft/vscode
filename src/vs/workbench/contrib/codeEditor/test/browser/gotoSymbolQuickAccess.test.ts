@@ -17,7 +17,7 @@ import { IOutlineModelService } from '../../../../../editor/contrib/documentSymb
 import { IGotoSymbolQuickAccessProviderOptions, IGotoSymbolQuickPickItem } from '../../../../../editor/contrib/quickAccess/browser/gotoSymbolQuickAccess.js';
 import { IQuickAccessTextEditorContext } from '../../../../../editor/contrib/quickAccess/browser/editorNavigationQuickAccess.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IKeyMods, IQuickPick, IQuickPickDidAcceptEvent } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IKeyMods, IQuickPick, IQuickPickDidAcceptEvent, IQuickPickSeparator } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IVisibleEditorPane } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
@@ -152,10 +152,15 @@ suite('GotoSymbolQuickAccessProvider', () => {
 		);
 		const picker = new class extends mock<IQuickPick<IGotoSymbolQuickPickItem, { useSeparators: true }>>() {
 			override value = '@';
+			override activeItems: readonly IGotoSymbolQuickPickItem[] = [];
 			override selectedItems: readonly IGotoSymbolQuickPickItem[] = [];
 			override readonly onDidAccept = accepted.event;
 			override readonly onDidChangeValue = Event.None;
 			override readonly onDidChangeActive = Event.None;
+			private _items: readonly (IGotoSymbolQuickPickItem | IQuickPickSeparator)[] = [];
+			// Like the quick pick, new items activate the first one
+			override get items() { return this._items; }
+			override set items(items) { this._items = items; this.activeItems = items.slice(0, 1) as IGotoSymbolQuickPickItem[]; }
 			override hide() { }
 		};
 		const disposable = provider.pickWithoutTextEditor(picker);
@@ -163,18 +168,24 @@ suite('GotoSymbolQuickAccessProvider', () => {
 		await created.p;
 		const ariaLabels = [picker.ariaLabel];
 		// The editor loads its symbols
-		elements = [{ label: 'Introduction' }];
+		elements = [{ label: 'Introduction' }, { label: 'Methods' }];
 		changed.fire({});
 		ariaLabels.push(picker.ariaLabel);
 		// Something that the picker doesn't show changes
 		const items = picker.items;
-		elements = [{ label: 'Introduction' }];
+		elements = [{ label: 'Introduction' }, { label: 'Methods' }];
 		changed.fire({});
-		picker.selectedItems = [picker.items[0] as IGotoSymbolQuickPickItem];
+		const kept = picker.items === items;
+		// The label of another symbol changes while the second one is active
+		picker.activeItems = [picker.items[1] as IGotoSymbolQuickPickItem];
+		elements = [{ label: '$(check) Introduction' }, { label: 'Methods' }];
+		changed.fire({});
+		picker.selectedItems = picker.activeItems;
 		accepted.fire({ inBackground: false });
-		assert.deepStrictEqual({ ariaLabels, kept: picker.items === items, revealedLatest: revealed[0] === elements[0] }, {
+		assert.deepStrictEqual({ ariaLabels, kept, active: picker.activeItems.map(item => item.label), revealedLatest: revealed[0] === elements[1] }, {
 			ariaLabels: ['No matching entries', undefined],
 			kept: true,
+			active: ['Methods'],
 			revealedLatest: true,
 		});
 		disposable.dispose();

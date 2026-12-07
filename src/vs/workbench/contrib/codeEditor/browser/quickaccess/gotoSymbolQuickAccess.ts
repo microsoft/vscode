@@ -355,8 +355,14 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 			const changed = newEntries.length !== entries.length || newEntries.some((entry, index) => entry.label !== entries[index].label || entry.description !== entries[index].description);
 			entries = newEntries;
 			if (changed) {
+				const [active] = picker.activeItems;
 				items = toItems();
 				updatePickerItems();
+				// Keep the active item in its place, e.g. when the execution icon of a notebook cell changes
+				const same = active && items[active.index];
+				if (same && picker.items.includes(same)) {
+					picker.activeItems = [same];
+				}
 			}
 		};
 	}
