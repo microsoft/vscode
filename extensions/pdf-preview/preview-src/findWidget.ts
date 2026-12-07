@@ -24,6 +24,11 @@ export class FindWidget {
 	private _state: 'loading' | 'ready' | 'blocked' = 'loading';
 	/** Find Next or Find Previous while the document loads: whether to go to the previous match. */
 	private _pendingFindAgain: boolean | undefined;
+	/**
+	 * Whether the live region announces the number of matches. pdf.js keeps counting them after
+	 * Find closes, which would otherwise interrupt reading.
+	 */
+	private _announces = false;
 
 	/**
 	 * @param _status The live region that announces the number of matches, also while the widget
@@ -82,6 +87,15 @@ export class FindWidget {
 		_element.querySelector('#findPrevious')!.addEventListener('click', () => this.findAgain(true));
 		_element.querySelector('#findNext')!.addEventListener('click', () => this.findAgain(false));
 		_element.querySelector('#findClose')!.addEventListener('click', () => this.hide());
+		for (const button of _element.querySelectorAll('button')) {
+			button.addEventListener('keydown', event => {
+				if ((event.key === 'Enter' || event.key === ' ') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+					// The key clicks the button, and the webview would also send it to the workbench, which
+					// could run a keybinding
+					event.stopPropagation();
+				}
+			});
+		}
 
 		// The count grows while the find controller searches the pages
 		_eventBus.on('updatefindmatchescount', ({ matchesCount }: { matchesCount: MatchesCount }) => {
@@ -137,6 +151,7 @@ export class FindWidget {
 			return;
 		}
 		const wasVisible = this._element.classList.contains('visible');
+		this._announces = true;
 		this._element.inert = false;
 		this._element.classList.add('visible');
 		this._input.focus();
@@ -152,6 +167,9 @@ export class FindWidget {
 	 */
 	public hide(): void {
 		this._pendingFindAgain = undefined;
+		this._announces = false;
+		// A later Find Next announces its match even when the number of matches is the same
+		this._status.textContent = '';
 		if (this.hasFocus) {
 			this._container.focus();
 		}
@@ -168,6 +186,8 @@ export class FindWidget {
 		if (this._state === 'blocked') {
 			return;
 		}
+		// Find Next and Find Previous announce their match also while the widget is closed
+		this._announces = true;
 		if (!this._input.value) {
 			this.show();
 		} else if (this._state === 'loading') {
@@ -187,9 +207,12 @@ export class FindWidget {
 
 	private _showCount({ current, total }: MatchesCount, notFound: boolean): void {
 		const noResults = !!this._input.value && !total && notFound;
-		this._count.textContent = this._status.textContent = !this._input.value ? '' : total
+		this._count.textContent = !this._input.value ? '' : total
 			? this._element.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
 			: noResults ? this._element.dataset.noResults! : '';
+		if (this._announces) {
+			this._status.textContent = this._count.textContent;
+		}
 		this._element.classList.toggle('no-results', noResults);
 	}
 }
