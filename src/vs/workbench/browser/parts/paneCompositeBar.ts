@@ -33,6 +33,8 @@ import { IPaneCompositePart } from './paneCompositePart.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { IViewsService } from '../../services/views/common/viewsService.js';
 import { RunOnceScheduler } from '../../../base/common/async.js';
+import { Event } from '../../../base/common/event.js';
+import { IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
 
 interface IPlaceholderViewContainer {
 	readonly id: string;
@@ -71,6 +73,10 @@ interface ICachedViewContainer {
 
 export interface IPaneCompositeBarOptions {
 	readonly partContainerClass: string;
+	/**
+	 * The key that stores the pinned view containers of the bar for the profile, or for the workspace while the window has its own
+	 * (see {@link setWindowPinnedViewContainers}). Bars of the same part share it.
+	 */
 	readonly pinnedViewContainersKey: string;
 	readonly placeholderViewContainersKey: string;
 	readonly viewContainersWorkspaceStateKey: string;
@@ -86,6 +92,49 @@ export interface IPaneCompositeBarOptions {
 	readonly fillExtraContextMenuActions: (actions: IAction[], e?: MouseEvent | GestureEvent) => void;
 	readonly transformContextMenuActionsForComposite?: (actions: IAction[], compositeId: string) => IAction[];
 	readonly colors: (theme: IColorTheme) => ICompositeBarColors;
+}
+
+/**
+ * Returns the stored pinned view containers of the bars that store them under a key: those of the window while it has its own,
+ * which it keeps for its workspace, and else those of the profile, which the windows of the profile share.
+ */
+function getStoredPinnedViewContainersValue(storageService: IStorageService, key: string): string {
+	return storageService.get(key, StorageScope.WORKSPACE) ?? storageService.get(key, StorageScope.PROFILE, '[]');
+}
+
+/**
+ * Returns the view containers of the bars that store their pinned view containers under a key, in their order, with whether they are pinned.
+ */
+export function getPinnedViewContainers(storageService: IStorageService, key: string): IPinnedViewContainerState[] {
+	const pinnedViewContainers: IPinnedViewContainer[] = JSON.parse(getStoredPinnedViewContainersValue(storageService, key));
+	return pinnedViewContainers.map(({ id, pinned, order }) => order === undefined ? { id, pinned } : { id, pinned, order });
+}
+
+/**
+ * Returns an event that fires when the pinned view containers of the bars that store them under a key change: those of the window or
+ * those of the profile, in this or in another window.
+ */
+export function onDidChangePinnedViewContainers(storageService: IStorageService, key: string, disposables: DisposableStore): Event<void> {
+	return Event.any(
+		Event.signal(storageService.onDidChangeValue(StorageScope.PROFILE, key, disposables)),
+		Event.signal(storageService.onDidChangeValue(StorageScope.WORKSPACE, key, disposables)),
+	);
+}
+
+/**
+ * Gives the window its own pinned view containers for the bars that store theirs under a key, or with `undefined`, makes them share
+ * those of the profile again. The bars follow, as they follow each change of the stored value.
+ */
+export function setWindowPinnedViewContainers(storageService: IStorageService, key: string, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+	if (!pinnedViewContainers) {
+		storageService.remove(key, StorageScope.WORKSPACE);
+		return;
+	}
+
+	// Keeps what the stored value knows about the visibility of the view containers, as the bars do when they store it
+	const stored: IPinnedViewContainer[] = JSON.parse(getStoredPinnedViewContainersValue(storageService, key));
+	const value: IPinnedViewContainer[] = pinnedViewContainers.map(({ id, pinned, order }) => ({ id, pinned, visible: Boolean(stored.find(viewContainer => viewContainer.id === id)?.visible), order }));
+	storageService.store(key, JSON.stringify(value), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 }
 
 export class PaneCompositeBar extends Disposable {
@@ -247,9 +296,10 @@ export class PaneCompositeBar extends Disposable {
 		this._register(this.paneCompositePart.onDidPaneCompositeOpen(e => this.onDidChangeViewContainerVisibility(e.getId(), true)));
 		this._register(this.paneCompositePart.onDidPaneCompositeClose(e => this.onDidChangeViewContainerVisibility(e.getId(), false)));
 
-		// Pinned view containers changed by another window. Also followed before extensions are
-		// registered, so that the bar never saves the pinned view containers it read before
+		// Pinned view containers changed by another window, or the window got or gave up its own. Also followed before extensions
+		// are registered, so that the bar never saves the pinned view containers it read before
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, this.options.pinnedViewContainersKey, this._store)(() => this.updateCompositeBarItemsFromStorage(false)));
+		this._register(this.storageService.onDidChangeValue(StorageScope.WORKSPACE, this.options.pinnedViewContainersKey, this._store)(() => this.onDidChangeWindowPinnedViewContainers()));
 
 		// Extension registration
 		this.extensionService.whenInstalledExtensionsRegistered().then(() => {
@@ -262,6 +312,17 @@ export class PaneCompositeBar extends Disposable {
 				this.saveCachedViewContainers();
 			}));
 		});
+	}
+
+	private onDidChangeWindowPinnedViewContainers(): void {
+		this.updateCompositeBarItemsFromStorage(false);
+
+		// The bar stores the registered view containers that it shows and the pinned view containers that the window got do not have, so
+		// that what is stored is what the bar shows. Also when it showed them before, as the window gets the pinned view containers of the
+		// profile that another window stored without them. It does not for those of the profile, which such a window can store
+		if (this.hasExtensionsRegistered && this.storageService.get(this.options.pinnedViewContainersKey, StorageScope.WORKSPACE) !== undefined) {
+			this.saveCachedViewContainers();
+		}
 	}
 
 	private onDidChangeViewContainers(added: readonly { container: ViewContainer; location: ViewContainerLocation }[], removed: readonly { container: ViewContainer; location: ViewContainerLocation }[]) {
@@ -738,11 +799,16 @@ export class PaneCompositeBar extends Disposable {
 	}
 
 	private getStoredPinnedViewContainersValue(): string {
-		return this.storageService.get(this.options.pinnedViewContainersKey, StorageScope.PROFILE, '[]');
+		return getStoredPinnedViewContainersValue(this.storageService, this.options.pinnedViewContainersKey);
 	}
 
 	private setStoredPinnedViewContainersValue(value: string): void {
-		this.storageService.store(this.options.pinnedViewContainersKey, value, StorageScope.PROFILE, StorageTarget.USER);
+		if (this.storageService.get(this.options.pinnedViewContainersKey, StorageScope.WORKSPACE) !== undefined) {
+			// The window has its own pinned view containers, which it does not share with the other windows of the profile
+			this.storageService.store(this.options.pinnedViewContainersKey, value, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		} else {
+			this.storageService.store(this.options.pinnedViewContainersKey, value, StorageScope.PROFILE, StorageTarget.USER);
+		}
 	}
 
 	private getPlaceholderViewContainers(): IPlaceholderViewContainer[] {

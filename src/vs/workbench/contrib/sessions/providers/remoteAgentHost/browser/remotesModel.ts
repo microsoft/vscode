@@ -158,6 +158,8 @@ export interface ICustomizationRemote {
 	readonly devContainerFolder?: { readonly workspaceUri: URI };
 	/** Whether this remote's server can be updated from here, either to connect again or, while connected, because a newer version is available. */
 	readonly canUpdateServer?: boolean;
+	/** Set for a Dev Tunnel shared by a remote VS Code window without the tunnel service: its agents always run in that window, so its run behavior can't be configured. */
+	readonly editorBound?: boolean;
 }
 
 export function canConnectToRemote(remote: ICustomizationRemote): boolean {
@@ -382,6 +384,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		}));
 		this._register(remoteAgentHostService.onDidChangeConnections(() => this.update()));
 		this._register(remoteAgentHostService.onDidChangeDisplayName(() => this.update()));
+		this._register(locationPreferenceService.onDidChangeEditorBound(() => this.update()));
 		this._register(storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, this._store)(() => this.update()));
 		this._register(configurationService.onDidChangeConfiguration(() => this.update()));
 		this._register(remoteTunnelService.onDidChangeTunnelStatus(status => {
@@ -859,7 +862,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		if (this._store.isDisposed || !this.getDevContainerHosts().some(host => host.id === hostId)) {
 			throw unavailable();
 		}
-		await this.devContainerService.createEnvironment(hostId);
+		await this.devContainerService.createEnvironment(hostId, { origin: 'remoteEnvironments' });
 	}
 
 	/** This computer first, then the connected hosts that can run Dev Containers now. */
@@ -1606,6 +1609,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 				...(target.kind === 'tunnel' ? {
 					canDelete: this.tunnelService.canDeleteTunnels && !!this.remoteTunnelStatus
 						&& !isTunnelHosted(this.remoteTunnelStatus.type === 'connected' ? this.remoteTunnelStatus.info : undefined, target.tunnel),
+					...(this.locationPreferenceService.isEditorBound(provider?.remoteLocationPreferenceKey ?? this.getLocationPreferenceKey(target)) ? { editorBound: true } : {}),
 				} : {}),
 				...(target.kind === 'ssh' ? {
 					canDelete: this.registered.has(id) && target.entry.connection.type === RemoteAgentHostEntryType.SSH && !this.isSSHHostConfigured(target.entry.connection),

@@ -31,6 +31,7 @@ export class TestSessionWorkspacesService implements ISessionWorkspacesService {
 	async resolveWorkspaceFile(_workspaceFile: URI): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
 	async createWorkspace(): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
 	async updateWorkspace(): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
+	async restoreWorkspaceFile(): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
 	async removeWorkspace(): Promise<void> { }
 	async openWorkspace(_workspaceFile: URI): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
 	touchWorkspace(): void { }

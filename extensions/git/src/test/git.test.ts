@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import 'mocha';
-import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments } from '../git';
+import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments, Repository } from '../git';
+import { RefType } from '../api/git.constants';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -702,6 +703,79 @@ suite('git', () => {
 		test('leaves the path unset for commits without changes to the file', () => {
 			const output = commits[0] + shortStats[0] + commits[1] + '0\t0\tnew.txt\x00' + shortStats[1];
 			assert.deepStrictEqual(parseGitFileLog(output).map(commit => commit.filePath), [undefined, 'new.txt']);
+		});
+	});
+
+	suite('SHA-256 object IDs', () => {
+		// Output of git in a SHA-256 repository with two commits, an annotated tag and a stash
+		const head = '97c133cfdfb53abc791d4c5c2186bce8b51c7b9f1b63acc2d6c1a1544589175d';
+		const root = '979d257866c87f0356f20aa79fdc44f9c1867f22dafdc59c406b039d2f4e0aa9';
+		const tagObject = '77c541ac584bfdabd8fe4fdd62df1ba822b8dfee903c33aa307fa7bce52019e1';
+		const stash = 'c8fdc398daf18798c276b85b19cacacf2b776fb6fe506076ddd9d15a3d0d824a';
+		const stashIndex = '71a02ddd04b06f248f71e0b0de22c698aba5977de67c5e55ce222056ed450ffc';
+
+		const commit = (hash: string, date: number, parents: string, refNames: string, message: string) =>
+			`${hash}\nJohn Doe\njohn@doe.com\n${date}\n${date}\n${parents}\n${refNames}\n${message}\n\x00`;
+		const headCommit = commit(head, 1767312000, root, 'HEAD -> main, tag: v1', 'Change file');
+		const rootCommit = commit(root, 1767225600, '', '', 'Add file');
+
+		let git: Git;
+		let logger: LogOutputChannel;
+
+		suiteSetup(() => {
+			logger = window.createOutputChannel('git SHA-256 object IDs test', { log: true });
+			git = new Git({ gitPath: 'git', userAgent: 'git-sha256-object-ids-test', version: '2.54.0' });
+		});
+
+		suiteTeardown(() => {
+			logger?.dispose();
+		});
+
+		function repositoryWithOutput(stdout: string): Repository {
+			const repository = new Repository(git, '', undefined, { path: '', isBare: false }, logger);
+			repository.exec = async () => ({ stdout, stderr: '', exitCode: 0 });
+			return repository;
+		}
+
+		test('parses commits', () => {
+			assert.deepStrictEqual(parseGitCommits(headCommit + rootCommit).map(c => ({ hash: c.hash, parents: c.parents })), [
+				{ hash: head, parents: [root] },
+				{ hash: root, parents: [] }
+			]);
+		});
+
+		test('parses the file log', () => {
+			const output = headCommit + '\n1\t0\tf.txt\x00' + rootCommit + '\n1\t0\tf.txt\x00';
+			assert.deepStrictEqual(parseGitFileLog(output).map(c => ({ hash: c.hash, filePath: c.filePath })), [
+				{ hash: head, filePath: 'f.txt' },
+				{ hash: root, filePath: 'f.txt' }
+			]);
+		});
+
+		test('parses refs', async () => {
+			const repository = repositoryWithOutput(`refs/heads/main\0${head}\0\nrefs/stash\0${stash}\0\nrefs/tags/v1\0${tagObject}\0${head}\n`);
+			assert.deepStrictEqual((await repository.getRefs({})).map(ref => ({ name: ref.name, commit: ref.commit, type: ref.type })), [
+				{ name: 'main', commit: head, type: RefType.Head },
+				{ name: 'v1', commit: head, type: RefType.Tag }
+			]);
+		});
+
+		test('parses stashes', async () => {
+			const repository = repositoryWithOutput(`${stash}\n${head} ${stashIndex}\nstash@{0}\nWIP on main: 97c133c Change file\n1767312000\n1767312000\x00`);
+			assert.deepStrictEqual((await repository.getStashes()).map(s => ({ hash: s.hash, parents: s.parents })), [
+				{ hash: stash, parents: [head, stashIndex] }
+			]);
+		});
+
+		test('parses blame information', async () => {
+			const repository = repositoryWithOutput([
+				`${head} 2 2 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767312000', 'summary Change file', `previous ${root} f.txt`, 'filename f.txt',
+				`${root} 1 1 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767225600', 'summary Add file', 'filename f.txt'
+			].join('\n'));
+			assert.deepStrictEqual((await repository.blame2('f.txt'))?.map(b => ({ hash: b.hash, ranges: b.ranges })), [
+				{ hash: head, ranges: [{ startLineNumber: 2, endLineNumber: 2 }] },
+				{ hash: root, ranges: [{ startLineNumber: 1, endLineNumber: 1 }] }
+			]);
 		});
 	});
 

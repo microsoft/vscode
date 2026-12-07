@@ -69,6 +69,7 @@ For UI or color changes, use the [four-theme validation baseline](../design-syst
 - Resolve defaults, opacity, and user overrides before measuring contrast. For example, an opaque icon color may meet contrast requirements while its translucent inactive variant does not.
 - Normal-size text and placeholders need at least 4.5:1 contrast; visual information needed to identify controls and focus needs at least 3:1 against adjacent colors. Apply the relevant accessibility criteria rather than extending these thresholds to decorative or disabled content. Unselected but operable controls are not disabled.
 - Check nested labels and descriptions in combined states; an explicit child foreground can defeat a correctly paired selection background.
+- Test active, inactive, selected and hovered states separately from focused/unfocused groups. Choose combinations that distinguish fallback paths and verify colors restore when switching back.
 - Choose tokens by semantic role, not their current hue. A chart accent is not automatically a warning-button background, and pairing it with a default button foreground does not establish contrast. Reuse an appropriate control palette or register a themeable foreground/background pair when the component has its own semantics.
 
 ### Composited Surfaces
@@ -76,6 +77,8 @@ For UI or color changes, use the [four-theme validation baseline](../design-syst
 A theme variable is not necessarily opaque. For a floating panel that must conceal underlying content, inspect the resolved alpha and all material layers rather than assuming a panel token or `var()` fallback guarantees occlusion. Use the owning theme/color helpers to derive an opaque semantic background where needed, preserve the intended glass treatment elsewhere, and verify switching content and floating/docked modes on the same instance.
 
 Keep material paint separate from interactive descendants. Border-box and padding-box alignment, clipping, and duplicated translucent strokes are covered by [rounded-surface geometry](../ux-css-layout/SKILL.md#rounded-surface-geometry).
+
+Composite translucent backgrounds in paint order: session surface → tab strip → tab → action. Skipping the strip can leave an opaque patch behind an action.
 
 ## 4. Widget Styles Pattern
 
@@ -107,6 +110,7 @@ Before changing a color fallback, distinguish the registered default, an explici
 
 - Preserve the owning component's precedence contract. Adding a theme default can bypass an existing fallback to a user-customizable legacy token; test no customization, legacy-only customization, and both legacy and new tokens using the loaded theme.
 - Do not infer explicit theme intent from a resolved color alone: resolution may include registry defaults or transient overlays. A fix for an active-tab theme color must not automatically change inactive, hover, or transparent-action compositing.
+- Keep test theme implementations consistent with the resolver's API usage, including explicit-definition checks such as `defines()`. Cover theme-only values, user overrides, both key families and explicit transparency.
 - Keep independent semantic roles independently customizable. For example, hiding editor diagnostic squiggles with transparent user colors must not hide Debug Console messages; preserve explicit console overrides and theme-defined diagnostic defaults.
 - Trace every paint path. A scoped CSS variable does not update a theme-service lookup, an inline concrete color, a terminal canvas, or a detached Test Results terminal. Use the owning shared resolver where appropriate and subscribe affected consumers to the real runtime invalidation.
 - For a new border color, check border presence, style, width, and layout reservation as well as color. A correctly resolved color cannot paint a border whose owner sets `none` or zero width. Include themes where the old border token is absent.
