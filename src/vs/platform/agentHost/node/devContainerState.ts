@@ -251,18 +251,30 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		`case "$owner" in 0:*) ;; *) need_cap ${linkCapabilities.CAP_DAC_OVERRIDE} CAP_DAC_OVERRIDE ;; esac`,
 		'if [ -n "$missing" ]; then progress skipped:missingCapabilities; echo "Not persisting user state: the container lacks$missing" >&2; exit 0; fi',
 		'progress step:rootfs',
-		// Whether the last mounted of the mounts holding the physical path is read-only, either the mount or its whole file
-		// system, e.g., after errors made the kernel remount it read-only. The super block's options are the last field.
+		// Whether the mount holding the physical path is read-only, either the mount or its whole file system, e.g., after
+		// errors made the kernel remount it read-only. The super block's options are the last field. Walks down from the root
+		// mount like path lookup: of a mount's child mounts holding the path, the one closest to the root is crossed first and
+		// hides the others, which were mounted before it. Mounts on the same folder stack as children of each other.
 		// Mountinfo escapes whitespace and backslashes, which such paths do not normally contain, so these count as writable.
 		'read_only() {',
 		'  test -r /proc/self/mountinfo || return 1',
 		'  case "$1" in *[[:space:]\\\\]*) return 1 ;; esac',
-		'  ro_length=-1',
+		'  ro_ids=" "',
+		'  while read -r mount_id rest; do ro_ids="$ro_ids$mount_id "; done < /proc/self/mountinfo',
+		'  ro_mount=',
 		'  ro_options=',
-		'  while read -r mount_id parent_id device root mount_point mount_options rest; do',
-		'    case "$1" in "$mount_point"|"${mount_point%/}"/*) ;; *) continue ;; esac',
-		'    if [ ${#mount_point} -ge $ro_length ]; then ro_length=${#mount_point}; ro_options="$mount_options,${rest##* }"; fi',
-		'  done < /proc/self/mountinfo',
+		'  while :; do',
+		'    ro_next=',
+		'    while read -r mount_id parent_id device root mount_point mount_options rest; do',
+		'      if [ -n "$ro_mount" ]; then [ "$parent_id" = "$ro_mount" ] && [ "$mount_id" != "$ro_mount" ] || continue',
+		'      else case "$ro_ids" in *" $parent_id "*) [ "$parent_id" = "$mount_id" ] || continue ;; esac; fi',
+		'      case "$1" in "$mount_point"|"${mount_point%/}"/*) ;; *) continue ;; esac',
+		'      if [ -z "$ro_next" ] || [ ${#mount_point} -le $ro_length ]; then ro_next=$mount_id; ro_length=${#mount_point}; ro_next_options="$mount_options,${rest##* }"; fi',
+		'    done < /proc/self/mountinfo',
+		'    [ -n "$ro_next" ] || break',
+		'    ro_mount=$ro_next',
+		'    ro_options=$ro_next_options',
+		'  done',
 		'  case ",$ro_options," in *,ro,*) return 0 ;; *) return 1 ;; esac',
 		'}',
 		// The state link is in the root folder.
