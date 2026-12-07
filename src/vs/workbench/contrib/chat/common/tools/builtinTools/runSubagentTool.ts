@@ -21,9 +21,9 @@ import { isByokModel } from '../../chatSelectedModel.js';
 import { IChatProgress, IChatService } from '../../chatService/chatService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind } from '../../constants.js';
 import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelsService } from '../../languageModels.js';
-import type { ChatModel, IChatRequestModeInstructions } from '../../model/chatModel.js';
+import { type ChatModel, type IChatRequestModeInstructions, toChatAgentHistoryEntry } from '../../model/chatModel.js';
 import { getChatSessionType } from '../../model/chatUri.js';
-import { IChatAgentRequest, IChatAgentResult, IChatAgentService, UserSelectedTools } from '../../participants/chatAgents.js';
+import { IChatAgentHistoryEntry, IChatAgentRequest, IChatAgentResult, IChatAgentService, UserSelectedTools } from '../../participants/chatAgents.js';
 import { ComputeAutomaticInstructions } from '../../promptSyntax/computeAutomaticInstructions.js';
 import { ChatRequestHooks, mergeHooks } from '../../promptSyntax/hookSchema.js';
 import { HookType } from '../../promptSyntax/hookTypes.js';
@@ -51,6 +51,7 @@ const BaseModelDescription = `Launch a new agent to handle complex, multi-step t
 - Agents do not run async or in the background, you will wait for the agent\'s result.
 - When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result.
 - Each agent invocation is stateless. You will not be able to send additional messages to the agent, nor will the agent be able to communicate with you outside of its final report. Therefore, your prompt should contain a highly detailed task description for the agent to perform autonomously and you should specify exactly what information the agent should return back to you in its final and only message to you.
+- Agents start without conversation history by default. Set includeHistory only when the user explicitly asks to share the calling conversation's history. This sends chat history and attachments to the subagent's selected model and increases context usage; it does not copy the caller's system prompt or in-flight tool state.
 - The agent's outputs should generally be trusted
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.), since it is not aware of the user\'s intent
 - If the user asks for a certain agent, you MUST provide that EXACT agent name (case-sensitive) to invoke that specific agent.`;
@@ -60,6 +61,7 @@ export interface IRunSubagentToolInputParams {
 	description: string;
 	agentName?: string;
 	model?: string;
+	includeHistory?: boolean;
 }
 
 export const RUN_SUBAGENT_MAX_NESTING_DEPTH = 5;
@@ -71,6 +73,8 @@ interface IResolvedSubagentModel {
 
 /** A subagent started by this tool that has not finished yet. A copy of it is made when it runs this tool without `agentName`. */
 interface IRunningSubagent {
+	readonly history: IChatAgentHistoryEntry[];
+	readonly entry: IChatAgentHistoryEntry;
 	readonly modeInstructions: IChatRequestModeInstructions | undefined;
 	readonly model: IResolvedSubagentModel;
 	readonly tools: UserSelectedTools;
@@ -129,6 +133,11 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 			type: 'string',
 			description: 'Optional model for the subagent. Format: "Model Name (Vendor)", vendor is usually "copilot". Only use to enforce a specific model.',
 		};
+		properties.includeHistory = {
+			type: 'boolean',
+			description: 'Include the calling conversation history and current request when explicitly requested by the user. Defaults to false.',
+			default: false,
+		};
 
 		const inputSchema: IJSONSchema & { properties: IJSONSchemaMap } = {
 			type: 'object',
@@ -182,6 +191,14 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 			let subagent: ICustomAgent | undefined;
 			let resolvedModelName: string | undefined;
 			const callingSubagent = this.getRunningSubagent(invocation.context.requestId);
+			if (args.includeHistory === true && invocation.subAgentInvocationId && !callingSubagent) {
+				throw new Error('Cannot share history because the calling subagent is no longer running.');
+			}
+			const history = args.includeHistory === true
+				? callingSubagent
+					? [...callingSubagent.history, { ...callingSubagent.entry, response: [...callingSubagent.entry.response] }]
+					: model.getRequests().map(toChatAgentHistoryEntry)
+				: [];
 			const currentModeInstructions = callingSubagent ? callingSubagent.modeInstructions : request.modeInfo?.modeInstructions;
 
 			const subAgentName = this.normalizeRequestedAgentName(args.agentName);
@@ -246,6 +263,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 
 			// Track whether we should collect markdown (after the last tool invocation)
 			const markdownParts: string[] = [];
+			const response: IChatAgentHistoryEntry['response'][number][] = [];
 
 			// Generate a stable subAgentInvocationId for routing edits to this subagent's content part.
 			// Use chatStreamToolCallId when available because that is what ChatToolInvocation.toolCallId
@@ -273,6 +291,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 					} else if (part.kind === 'hook') {
 						model.acceptResponseProgress(request, { ...part, subAgentInvocationId });
 					} else if (part.kind === 'markdownContent') {
+						response.push(part);
 						// Collect markdown content for the tool result
 						markdownParts.push(part.content.value);
 					}
@@ -370,6 +389,8 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 			// Invoke the agent, tracking nesting depth for recursion detection
 			this._sessionDepth.set(sessionKey, currentDepth + 1);
 			this._runningSubagents.set(agentRequest.requestId, {
+				history,
+				entry: { request: agentRequest, response, result: {} },
 				modeInstructions,
 				model: { modeModelId, resolvedModelName },
 				tools: modeTools,
@@ -381,7 +402,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 					defaultAgent.id,
 					agentRequest,
 					progressCallback,
-					[],
+					history,
 					token
 				);
 			} finally {

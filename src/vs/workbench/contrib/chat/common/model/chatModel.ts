@@ -47,8 +47,8 @@ import { ToolDataSource, IToolData, isToolResultInputOutputDetails } from '../to
 import { IChatEditingService, IChatEditingSession, ModifiedFileEntryState } from '../editing/chatEditingService.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier } from '../languageModels.js';
 import { IIntendedModelSelection, ModelSelectionReason } from '../modelSelection.js';
-import { IChatAgentCommand, IChatAgentData, IChatAgentResult, IChatAgentService, UserSelectedTools, reviveSerializedAgent } from '../participants/chatAgents.js';
-import { ChatRequestTextPart, IChatPromptText, IParsedChatRequest, reviveParsedChatRequest } from '../requestParser/chatParserTypes.js';
+import { IChatAgentCommand, IChatAgentData, IChatAgentHistoryEntry, IChatAgentResult, IChatAgentService, UserSelectedTools, reviveSerializedAgent } from '../participants/chatAgents.js';
+import { ChatRequestTextPart, getPromptText, IChatPromptText, IParsedChatRequest, reviveParsedChatRequest } from '../requestParser/chatParserTypes.js';
 import { chatSessionResourceToId, LocalChatSessionUri } from './chatUri.js';
 import { ObjectMutationLog } from './objectMutationLog.js';
 import type { ICanvasContext } from '../../../canvases/common/canvas.js';
@@ -298,6 +298,26 @@ function isChatProgressHistoryResponseContent(content: IChatProgressResponseCont
 
 export function toChatHistoryContent(content: ReadonlyArray<IChatProgressResponseContent>): IChatProgressHistoryResponseContent[] {
 	return content.filter(isChatProgressHistoryResponseContent);
+}
+
+export function toChatAgentHistoryEntry(request: IChatRequestModel): IChatAgentHistoryEntry {
+	const promptTextResult = getPromptText(request.message);
+	return {
+		request: {
+			sessionResource: request.session.sessionResource,
+			requestId: request.id,
+			agentId: request.response?.agent?.id ?? '',
+			message: promptTextResult.message,
+			command: request.response?.slashCommand?.name,
+			variables: updateRanges(request.variableData, promptTextResult),
+			location: ChatAgentLocation.Chat,
+			editedFileEvents: request.editedFileEvents,
+			modeInstructions: request.modeInfo?.modeInstructions,
+			isSystemInitiated: request.isSystemInitiated,
+		},
+		response: toChatHistoryContent(request.response?.response.value ?? []),
+		result: request.response?.result ?? {},
+	};
 }
 
 export type IChatProgressRenderableResponseContent = Exclude<IChatProgressResponseContent, IChatContentInlineReference | IChatAgentMarkdownContentWithVulnerability | IChatResponseCodeblockUriPart | IChatVoiceProgressPart>;
