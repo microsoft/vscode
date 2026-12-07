@@ -9,6 +9,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: component-fixtures-publish-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+  cancel-in-progress: true
+
 # This workflow runs from the default branch. Downloaded pull request artifacts are
 # untrusted data and must never be executed or used to select the target pull request.
 jobs:
@@ -77,8 +81,33 @@ jobs:
         env:
           SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
 
-      - name: Post PR comment
+      - name: Check for a newer fixture run
+        id: latest
         if: steps.publication.outcome == 'success'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const source = context.payload.workflow_run;
+            const prNumber = source.pull_requests[0].number;
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: source.workflow_id,
+              event: 'pull_request',
+              branch: source.head_branch,
+              per_page: 100,
+            });
+            const latest = data.workflow_runs.find(run =>
+              (run.pull_requests || []).some(pullRequest => pullRequest.number === prNumber)
+            );
+            const current = latest?.id === source.id && latest.run_attempt === source.run_attempt;
+            core.setOutput('current', current);
+            if (!current) {
+              core.info(`Skipping superseded run ${source.id} attempt ${source.run_attempt}; latest is ${latest?.id ?? 'unknown'} attempt ${latest?.run_attempt ?? 'unknown'}.`);
+            }
+
+      - name: Post PR comment
+        if: steps.latest.outputs.current == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           COMMENT_BODY_PATH: publication/comment-body.md
