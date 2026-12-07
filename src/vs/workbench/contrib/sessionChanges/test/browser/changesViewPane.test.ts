@@ -4,11 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { ICompressedTreeElement } from '../../../../../base/browser/ui/tree/compressedObjectTreeModel.js';
+import { constObservable } from '../../../../../base/common/observable.js';
+import { basename } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ModifiedFileEntryState } from '../../../chat/common/editing/chatEditingService.js';
+import { IChangesRepository } from '../../../sessions/common/changesRepositories.js';
+import { ChangesViewMode } from '../../../sessions/common/changes.js';
 import { ChangesViewPane } from '../../browser/changesView.js';
-import { IChangesFileItem } from '../../browser/changesViewRenderer.js';
+import { ChangesTreeElement, IChangesFileItem, isChangesFileItem, isChangesRootItem } from '../../browser/changesViewRenderer.js';
+import { ISessionChangesByKind } from '../../browser/sessionChangesTestFiles.js';
 
 suite('ChangesViewPane', () => {
 
@@ -27,6 +33,29 @@ suite('ChangesViewPane', () => {
 			shared: ['index.ts, app/src', 'index.ts, lib/src'],
 			oneFolder: 'index.ts',
 			grouped: 'index.ts',
+		});
+	});
+
+	test('lists the files of one picked repository without its root row, but a tree, and a repository that failed, keep it', () => {
+		const api: IChangesRepository = { root: URI.file('/work/api'), folder: URI.file('/work/api'), folders: [URI.file('/work/api')], name: 'api', description: undefined, kind: undefined, gitRepository: undefined };
+		const web: IChangesRepository = { ...api, root: URI.file('/work/web'), folder: URI.file('/work/web'), folders: [URI.file('/work/web')], name: 'web' };
+		const rowsOf = (viewMode: ChangesViewMode, failed = false) => {
+			const view = Object.create(ChangesViewPane.prototype) as { getRepositoryChildren(changes: ISessionChangesByKind<IChangesFileItem>, viewMode: ChangesViewMode, reader: undefined): ICompressedTreeElement<ChangesTreeElement>[] | undefined };
+			Object.assign(view, {
+				scope: { changes: { repositoriesObs: constObservable([api, web]), repositoryObs: constObservable(api), changesetObs: constObservable(undefined) } },
+				changesViewService: { findRepositoryFailure: () => failed ? { workingDirectory: api.root, message: 'Not loaded' } : undefined },
+			});
+			const file: IChangesFileItem = { type: 'file', uri: URI.file('/work/api/src/a.ts'), state: ModifiedFileEntryState.Modified, isDeletion: false, changeType: 'modified', linesAdded: 1, linesRemoved: 0 };
+			const describe = (element: ICompressedTreeElement<ChangesTreeElement>): string[] => [
+				isChangesFileItem(element.element) ? `file ${basename(element.element.uri)}` : isChangesRootItem(element.element) ? `root ${element.element.name}` : `folder ${element.element.name}`,
+				...[...element.children ?? []].flatMap(child => describe(child).map(row => `  ${row}`)),
+			];
+			return (view.getRepositoryChildren({ files: [file], testFiles: [] }, viewMode, undefined) ?? []).flatMap(describe);
+		};
+		assert.deepStrictEqual({ list: rowsOf(ChangesViewMode.List), tree: rowsOf(ChangesViewMode.Tree), failedList: rowsOf(ChangesViewMode.List, true) }, {
+			list: ['file a.ts'],
+			tree: ['root api', '  folder src', '    file a.ts'],
+			failedList: ['root api', '  file a.ts'],
 		});
 	});
 

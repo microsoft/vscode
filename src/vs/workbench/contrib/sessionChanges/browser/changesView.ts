@@ -1673,7 +1673,12 @@ export class ChangesViewPane extends ViewPane {
 		if (repository) {
 			// The changes are of that repository already; one that failed shows why, also without changes
 			const failure = this.changesViewService.findRepositoryFailure(repository, failures);
-			return items.length || failure ? this.buildRepositoryChildren([{ repository, items, failure }], testFileUris, viewMode) : [];
+			if (!items.length && !failure) {
+				return [];
+			}
+			const children = this.buildRepositoryChildren([{ repository, items, failure }], testFileUris, viewMode);
+			// A list of one repository's files needs no row for its root, which only a tree or a failure needs
+			return viewMode === ChangesViewMode.List && !failure ? Array.from(children[0]?.children ?? []) : children;
 		}
 		return this.buildRepositoryChildren(this.changesViewService.groupByRepository(items, item => item.uri, repositories, failures), testFileUris, viewMode);
 	}
