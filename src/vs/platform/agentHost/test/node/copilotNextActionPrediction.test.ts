@@ -315,28 +315,60 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(hub.snapshots(), []);
 	});
 
-	test('the hub lists released chats as served, with nothing on offer, until they resume or it is turned off', async () => {
+	test('the hub lists released chats as served, still offering their last reply, until they resume or it is turned off', async () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
 		const { bridge, changed } = createBridge(new FakeSession());
 		bridge.start();
 		const registration = hub.register(bridge);
-		changed.fire({ epoch: 2, revision: 3, suggestions: [suggestion('r')] });
+		changed.fire({ epoch: 2, revision: 3, suggestions: [suggestion('r'), suggestion('s', { kind: 'steer' })] });
 		const published: IAgentNextActionPredictionChange[] = [];
 		store.add(hub.onDidChange(c => published.push(c)));
 		registration.dispose();
-		// The same (epoch, revision), published again, so that the windows take it and drop what was on offer.
-		const released = { chat: CHAT.toString(), epoch: 2, revision: 3, suggestions: [], served: true };
+		// The same (epoch, revision), published again, so that the windows take it: only a reply outlives the session.
+		const released = { chat: CHAT.toString(), epoch: 2, revision: 3, suggestions: [{ id: 'r', kind: 'reply', text: 'text r' }], served: true };
 		assert.deepStrictEqual(published.map(({ seq: _seq, ...p }) => p), [released]);
 		assert.ok(published[0].seq! > bridge.snapshot().seq!);
 		assert.deepStrictEqual(hub.snapshots().map(({ seq: _seq, ...p }) => p), [released]);
 		assert.strictEqual((await hub.get(CHAT))?.served, true);
 
-		// Turning Next Action Prediction off stops serving it, once.
+		// Turning Next Action Prediction off stops serving it, once, with nothing on offer.
 		hub.stopServingReleased();
 		hub.stopServingReleased();
-		assert.deepStrictEqual(published.slice(1).map(c => ({ chat: c.chat, served: c.served })), [{ chat: CHAT.toString(), served: false }]);
+		assert.deepStrictEqual(published.slice(1).map(c => ({ chat: c.chat, served: c.served, suggestions: c.suggestions })), [{ chat: CHAT.toString(), served: false, suggestions: [] }]);
 		assert.deepStrictEqual(hub.snapshots(), []);
+	});
+
+	test('a resumed session offers the released reply, with its take and what the user did with it meanwhile, until the chat moves on or the runtime offers its own', () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const resume = () => {
+			const session = new FakeSession();
+			const resumed = createBridge(session);
+			const registration = store.add(hub.register(resumed.bridge));
+			resumed.bridge.start();
+			return { session, registration, ...resumed, ids: () => resumed.bridge.snapshot().suggestions.map(s => s.id) };
+		};
+		const first = createBridge(new FakeSession());
+		first.bridge.start();
+		const registration = hub.register(first.bridge);
+		first.changed.fire({ epoch: 2, revision: 3, suggestions: [suggestion('r')] });
+		hub.report(CHAT, { suggestionId: 'r', action: 'accepted' });
+		registration.dispose();
+		hub.report(CHAT, { suggestionId: 'r', action: 'shown' });
+
+		const second = resume();
+		second.changed.fire({ epoch: 5, revision: 0, suggestions: [] });
+		assert.deepStrictEqual([second.ids(), second.session.reports, second.bridge.beforeSend({ id: 'r' })], [['r'], [{ suggestionId: 'r', action: 'shown' }], undefined]);
+		second.bridge.messageRecorded('m1');
+		assert.deepStrictEqual([second.ids(), second.published.at(-1)?.suggestions], [[], []]);
+
+		second.changed.fire({ epoch: 5, revision: 1, suggestions: [suggestion('r2')] });
+		second.registration.dispose();
+		const third = resume();
+		third.changed.fire({ epoch: 9, revision: 0, suggestions: [suggestion('own')] });
+		third.changed.fire({ epoch: 9, revision: 1, suggestions: [] });
+		assert.deepStrictEqual(third.published.map(c => c.suggestions.map(s => s.id)), [['r2'], ['own'], []]);
 	});
 
 	test('the windows learn that a released chat is no longer served after its session was evicted', async () => {

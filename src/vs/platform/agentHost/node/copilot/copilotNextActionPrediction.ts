@@ -184,6 +184,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	/** The latest `user.message` ids: a send's event can come before its id. */
 	private readonly _recorded: string[] = [];
 	private _taken: { readonly id: string; readonly steer: boolean } | undefined;
+	/** What a released runtime session of the chat last offered: shown until this one offers its own or the chat moves on. */
+	private _kept: readonly IAgentHostNextActionSuggestion[] = [];
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
 	private readonly _ahpToRuntime = new Map<string, string>();
 
@@ -222,6 +224,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 		this._shareClientData = enabled;
 		if (!enabled) {
+			this._kept = [];
 			for (const { clientId, box } of this._inputs.values()) {
 				this._sendInput(clientId, box, '', false);
 			}
@@ -239,6 +242,21 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			this._snapshot.accept(launched);
 		}
 		this._publish();
+	}
+
+	/** Takes on what the chat's released runtime session showed, as of its last publish, and what the user took there. */
+	adopt(released: IAgentNextActionPredictionChange, previous: CopilotNextActionPredictionBridge): void {
+		this._snapshot.epoch = released.epoch;
+		this._snapshot.revision = released.revision;
+		this._kept = released.suggestions;
+		this._taken = previous._taken;
+	}
+
+	private _moveOn(): void {
+		if (this._kept.length) {
+			this._kept = [];
+			this._publish();
+		}
 	}
 
 	async updateOptions(nextActionPrediction: NextActionPredictionOptions): Promise<boolean> {
@@ -262,6 +280,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	private _publish(): void {
+		if (this._snapshot.suggestions.length) {
+			this._kept = [];
+		}
 		this._seq = ++publishSeq;
 		this._onDidChange.fire(this.snapshot());
 	}
@@ -272,7 +293,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			chat: this.chat.toString(),
 			epoch: Math.max(0, this._snapshot.epoch),
 			revision: Math.max(0, this._snapshot.revision),
-			suggestions: this._snapshot.suggestions.map(s => this._projectSuggestion(s)),
+			suggestions: this._kept.length ? [...this._kept] : this._snapshot.suggestions.map(s => this._projectSuggestion(s)),
 			served: this.served,
 			seq: this._seq,
 			...(notifier ? { notifier } : {}),
@@ -360,6 +381,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	messageRecorded(messageId: string | undefined): void {
+		this._moveOn();
 		const suggestionId = messageId !== undefined ? this._sentFrom.get(messageId) : undefined;
 		if (suggestionId !== undefined && messageId !== undefined) {
 			this._sentFrom.delete(messageId);
@@ -371,6 +393,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	answerRecorded(runtimeRequestId: string): void {
+		this._moveOn();
 		const suggestionId = this._answeredWith.get(runtimeRequestId);
 		if (suggestionId !== undefined) {
 			this._answeredWith.delete(runtimeRequestId);
@@ -494,6 +517,8 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	private readonly _presenceByClient = new Map<string, readonly IAgentHostNextActionPredictionPresence[]>();
 	private readonly _focusedAt = new Map<string, number>();
 	private readonly _released = new ResourceMap<IAgentNextActionPredictionChange>();
+	/** A released chat's last runtime session, and what the user did with its suggestion until the chat resumes. */
+	private readonly _carried = new ResourceMap<{ readonly previous: CopilotNextActionPredictionBridge; readonly reports: IAgentHostNextActionPredictionReport[] }>();
 	private readonly _inputs = new ResourceMap<Map<string, AgentHostNextActionPredictionInput>>();
 	private _readSessions: (() => Promise<readonly IAgentHostNextActionReportedSession[]>) | undefined;
 
@@ -507,7 +532,13 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		if (this._readSessions) {
 			bridge.reportSessions(this._readSessions);
 		}
+		const released = this._released.get(chat);
+		const carried = this._carried.get(chat);
 		this._released.delete(chat);
+		this._carried.delete(chat);
+		if (released && carried && bridge.served) {
+			bridge.adopt(released, carried.previous);
+		}
 		if (!bridge.served) {
 			this._inputs.delete(chat);
 		}
@@ -526,16 +557,20 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		for (const [clientId, input] of this._inputs.get(chat) ?? []) {
 			bridge.updateInput(clientId, input);
 		}
+		for (const report of bridge.served ? carried?.reports ?? [] : []) {
+			bridge.report(report);
+		}
 		return toDisposable(() => {
 			listener.dispose();
 			if (this._bridges.get(chat) === bridge) {
 				this._bridges.delete(chat);
-				// Nothing is on offer while no runtime session runs the chat: its last (epoch, revision), published again
-				// empty. It still counts as served until it resumes.
-				const { epoch, revision, served } = bridge.snapshot();
-				const released: IAgentNextActionPredictionChange = { chat: chat.toString(), epoch, revision, suggestions: [], served, seq: ++publishSeq };
+				// The last reply stays on offer while no runtime session runs the chat, until a resumed one offers its own or
+				// the chat moves on. It still counts as served until it resumes.
+				const { epoch, revision, served, suggestions } = bridge.snapshot();
+				const released: IAgentNextActionPredictionChange = { chat: chat.toString(), epoch, revision, suggestions: suggestions.filter(s => s.kind === 'reply' && !s.answers), served, seq: ++publishSeq };
 				if (served) {
 					this._released.set(chat, released);
+					this._carried.set(chat, { previous: bridge, reports: [] });
 				}
 				this._onDidChange.fire(released);
 			}
@@ -549,14 +584,16 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	stopServingReleased(): void {
 		for (const [chat, released] of [...this._released]) {
 			this._released.delete(chat);
+			this._carried.delete(chat);
 			this._inputs.delete(chat);
-			this._onDidChange.fire({ ...released, served: false, seq: ++publishSeq });
+			this._onDidChange.fire({ ...released, suggestions: [], served: false, seq: ++publishSeq });
 		}
 	}
 
 	forgetChat(chat: URI): void {
 		this._bridges.delete(chat);
 		this._released.delete(chat);
+		this._carried.delete(chat);
 		this._inputs.delete(chat);
 	}
 
@@ -565,7 +602,12 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	}
 
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void {
-		this._bridges.get(chat)?.report(report);
+		const bridge = this._bridges.get(chat);
+		if (bridge) {
+			bridge.report(report);
+		} else {
+			this._carried.get(chat)?.reports.push(report);
+		}
 	}
 
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void {
