@@ -13,17 +13,25 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { normalizeHexColor } from '../../../common/appearanceCustomization/appearanceValue.js';
 import { ISession, isSessionArchiveConfirmed } from '../../../services/sessions/common/session.js';
 import { IMigratedSessionsListState, onDidChangeMachineSessionsListStateExternally, readMachineSessionsListState, storeMachineSessionsListState } from '../../../services/sessions/common/sessionsListStorage.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { ISessionSectionOrderService, ISessionSectionPositions, resolveSectionOrder, restoreSectionOrderPositions, spliceSectionOrder } from '../../../services/sessions/browser/sessionSectionOrderService.js';
 
-/** Local icon and theme-color overrides for custom groups and grouping sections. */
+/** Local appearance overrides for custom groups and grouping sections. */
 export interface ISessionGroupAppearance {
-	/** Theme icon id chosen by the user. */
+	/** Registered icon id or literal emoji. */
 	readonly icon?: string;
-	/** Color applied to the group icon and name: a theme color id, or a custom `#rrggbb` that the Workspace editor picks. */
+	/** Color applied to the group icon and name: a theme color id or a custom `#rrggbb`. With an emoji icon it tints only the name. */
 	readonly color?: string;
+}
+
+function normalizeAppearancePatch(patch: ISessionGroupAppearance): ISessionGroupAppearance {
+	return {
+		...(Object.hasOwn(patch, 'icon') ? { icon: patch.icon } : {}),
+		...(Object.hasOwn(patch, 'color') ? { color: patch.color === undefined ? undefined : normalizeHexColor(patch.color) ?? patch.color } : {}),
+	};
 }
 
 /** A user-created sessions group; membership is tracked separately by {@link ISessionGroupsService}. */
@@ -213,6 +221,9 @@ export interface ISessionGroupsService {
 	/** Rename an existing group. No-op if the group does not exist. */
 	renameGroup(groupId: string, name: string): void;
 
+	/** Apply icon and color together. Omitted fields stay unchanged; explicit `undefined` clears a field. */
+	setGroupAppearance(groupId: string, patch: ISessionGroupAppearance): void;
+
 	/** Set a group's icon, or restore the default with `undefined`. */
 	setGroupIcon(groupId: string, icon: string | undefined): void;
 
@@ -221,6 +232,9 @@ export interface ISessionGroupsService {
 
 	/** Appearance of a workspace, repository, or environment section, keyed by its stable section id. */
 	getSectionAppearance(sectionId: string): ISessionGroupAppearance | undefined;
+
+	/** Apply an appearance patch with the same semantics as {@link setGroupAppearance}. */
+	setSectionAppearance(sectionId: string, patch: ISessionGroupAppearance): void;
 
 	/** Set a grouping section's icon, or restore its default with `undefined`. */
 	setSectionIcon(sectionId: string, icon: string | undefined): void;
@@ -783,21 +797,23 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 	}
 
 	setGroupIcon(groupId: string, icon: string | undefined): void {
-		const group = this._groups.get(groupId);
-		if (!group || group.icon === icon) {
-			return;
-		}
-		this._groups.set(groupId, { ...group, icon });
-		this.save();
-		this._onDidChange.fire({ groupsChanged: true, membershipChanged: new Set() });
+		this.setGroupAppearance(groupId, { icon });
 	}
 
 	setGroupColor(groupId: string, color: string | undefined): void {
+		this.setGroupAppearance(groupId, { color });
+	}
+
+	setGroupAppearance(groupId: string, patch: ISessionGroupAppearance): void {
 		const group = this._groups.get(groupId);
-		if (!group || group.color === color) {
+		if (!group) {
 			return;
 		}
-		this._groups.set(groupId, { ...group, color });
+		const updated = { ...group, ...normalizeAppearancePatch(patch) };
+		if (group.icon === updated.icon && group.color === updated.color) {
+			return;
+		}
+		this._groups.set(groupId, updated);
 		this.save();
 		this._onDidChange.fire({ groupsChanged: true, membershipChanged: new Set() });
 	}
@@ -807,15 +823,16 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 	}
 
 	setSectionIcon(sectionId: string, icon: string | undefined): void {
-		this.setSectionAppearance(sectionId, { ...this._sectionAppearance.get(sectionId), icon });
+		this.setSectionAppearance(sectionId, { icon });
 	}
 
 	setSectionColor(sectionId: string, color: string | undefined): void {
-		this.setSectionAppearance(sectionId, { ...this._sectionAppearance.get(sectionId), color });
+		this.setSectionAppearance(sectionId, { color });
 	}
 
-	private setSectionAppearance(sectionId: string, appearance: ISessionGroupAppearance): void {
+	setSectionAppearance(sectionId: string, patch: ISessionGroupAppearance): void {
 		const previous = this._sectionAppearance.get(sectionId);
+		const appearance = { ...previous, ...normalizeAppearancePatch(patch) };
 		if (previous?.icon === appearance.icon && previous?.color === appearance.color) {
 			return;
 		}

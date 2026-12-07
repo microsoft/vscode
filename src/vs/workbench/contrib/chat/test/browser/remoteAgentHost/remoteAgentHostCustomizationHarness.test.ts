@@ -202,6 +202,7 @@ function createTestCustomAgentsService(connection: MockAgentConnection, rootCust
 			return [];
 		},
 		getClientPluginUri: () => undefined,
+		getHostCustomizationUri: () => undefined,
 		getMcpServers(_sessionResource: URI) {
 			return [];
 		},

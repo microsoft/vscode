@@ -11,7 +11,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
-import { IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
+import { IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { IActionWidgetDropdownAction } from '../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -20,7 +20,6 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ISession, SessionRepositoryKind } from '../../../../services/sessions/common/session.js';
 import { IChangesRepository } from '../../../sessions/common/changesRepositories.js';
@@ -85,17 +84,25 @@ suite('ChangesRepositoryPicker', () => {
 	function createPicker(repositories: readonly IChangesRepository[]) {
 		const selected = observableValue<IChangesRepository | undefined>('test.selected', undefined);
 		let shown: readonly IActionListItem<IActionWidgetDropdownAction>[] = [];
+		let delegate: IActionListDelegate<IActionWidgetDropdownAction> | undefined;
+		const events: { readonly name: string; readonly data: unknown }[] = [];
 
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const contextKeyService = disposables.add(new MockContextKeyService());
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IKeybindingService, new class extends mock<IKeybindingService>() { override lookupKeybinding() { return undefined; } }());
-		instantiationService.stub(ITelemetryService, NullTelemetryService);
-		instantiationService.stub(IChangesViewService, new class extends mock<IChangesViewService>() { override findRepositoryFailure() { return undefined; } }());
+		instantiationService.stub(ITelemetryService, new class extends mock<ITelemetryService>() { override publicLog2(name: string, data?: unknown) { events.push({ name, data }); } }());
+		instantiationService.stub(IChangesViewService, new class extends mock<IChangesViewService>() {
+			override findRepositoryFailure() { return undefined; }
+			override setRepository(root: URI | undefined) { selected.set(repositories.find(repository => repository.root === root), undefined); }
+		}());
 		instantiationService.stub(IUriIdentityService, new class extends mock<IUriIdentityService>() { override readonly extUri = new ExtUri(() => false); }());
 		const capture = <T>(items: readonly IActionListItem<T>[]) => { shown = items as readonly IActionListItem<unknown>[] as readonly IActionListItem<IActionWidgetDropdownAction>[]; };
 		instantiationService.stub(IActionWidgetService, new class extends mock<IActionWidgetService>() {
-			override show<T>(_user: string, _supportsPreview: boolean, items: readonly IActionListItem<T>[]) { capture(items); }
+			override show<T>(_user: string, _supportsPreview: boolean, items: readonly IActionListItem<T>[], listDelegate: IActionListDelegate<T>) {
+				capture(items);
+				delegate = listDelegate as IActionListDelegate<unknown> as IActionListDelegate<IActionWidgetDropdownAction>;
+			}
 			override updateItems<T>(items: readonly IActionListItem<T>[]) { capture(items); }
 			override hide() { }
 		}());
@@ -112,7 +119,14 @@ suite('ChangesRepositoryPicker', () => {
 			item.show();
 			return shown;
 		};
-		return { selected, show };
+		/** Opens the picker and picks the row labeled `label`, as a click on it does. */
+		const pick = (label: string) => {
+			const row = show().find(candidate => candidate.label === label)?.item;
+			assert.ok(row && delegate);
+			delegate.onSelect(row);
+			delegate.onHide();
+		};
+		return { selected, show, pick, events };
 	}
 
 	test('checks only the picked repository of those whose roots differ only in case on a file system that compares paths by case', () => {
@@ -129,5 +143,16 @@ suite('ChangesRepositoryPicker', () => {
 	test('does not offer a folder in no Git repository', () => {
 		const { show } = createPicker([repository('/work/api'), repository('/work/notes', false), repository('/work/web')]);
 		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['All Repositories', 'api', 'web']);
+	});
+
+	test('reports picking a repository, and picking the same one again, without the repositories\' roots or names', () => {
+		const { pick, events } = createPicker([repository('/work/api'), repository('/work/web')]);
+		pick('web');
+		pick('web');
+		const closed = (selectionChanged: boolean) => ({
+			name: 'actionWidgetDropdownClosed',
+			data: { id: 'ChangesRepositoryPicker', name: 'ChangesRepositoryPicker', selectionChanged, optionIdBefore: undefined, optionIdAfter: undefined, optionLabelBefore: undefined, optionLabelAfter: undefined },
+		});
+		assert.deepStrictEqual(events, [closed(true), closed(false)]);
 	});
 });

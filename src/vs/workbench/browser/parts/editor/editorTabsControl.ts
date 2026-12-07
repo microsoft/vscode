@@ -6,13 +6,13 @@
 import './media/editortabscontrol.css';
 import { localize } from '../../../../nls.js';
 import { DataTransfers } from '../../../../base/browser/dnd.js';
-import { $, Dimension, getWindow, isMouseEvent, setVisibility } from '../../../../base/browser/dom.js';
+import { $, Dimension, getWindow, isKeyboardEvent, isMouseEvent, setVisibility } from '../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { ActionsOrientation, IActionViewItem, prepareActions } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { IAction, ActionRunner } from '../../../../base/common/actions.js';
 import { ResolvedKeybinding } from '../../../../base/common/keybindings.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
-import { createActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
+import { createActionViewItem, getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
 import { IContextKeyService, IContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -50,6 +50,7 @@ import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { IManagedHoverTooltipMarkdownString } from '../../../../base/browser/ui/hover/hover.js';
 import { applyDragImage } from '../../../../base/browser/ui/dnd/dnd.js';
 import { EditorAddTabControl } from './editorAddTabControl.js';
+import { getEditorTabContextMenuAdapter } from './editorTabContextMenu.js';
 import { EditorTransferTarget, getGroupTransferVeto, IEditorTransferVeto, transferToNewWindow } from './editorTransferVeto.js';
 
 export class EditorCommandsContextActionRunner extends ActionRunner {
@@ -624,15 +625,28 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 			anchor = new StandardMouseEvent(getWindow(node), e);
 		}
 
+		// Let the editor's type adapt the menu for the clicked editor
+		const menuActionOptions = { shouldForwardArgs: true, arg: this.resourceContext.get() };
+		const adapterCtor = getEditorTabContextMenuAdapter(editor.typeId);
+		const adapted = adapterCtor && this.instantiationService.createInstance(adapterCtor).adapt({
+			editor,
+			actions: getFlatContextMenuActions(this.menuService.getMenuActions(MenuId.EditorTitleContext, this.contextMenuContextKeyService, menuActionOptions)),
+			tab: node,
+			anchor,
+			fromKeyboard: isKeyboardEvent(e) || (isMouseEvent(e) && e.button !== 2 && e.detail === 0),
+		});
+
 		// Show it
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => anchor,
-			menuId: MenuId.EditorTitleContext,
-			menuActionOptions: { shouldForwardArgs: true, arg: this.resourceContext.get() },
+			...(adapted ? { getActions: () => [...adapted.actions] } : { menuId: MenuId.EditorTitleContext, menuActionOptions }),
 			contextKeyService: this.contextMenuContextKeyService,
 			getActionsContext: () => ({ groupId: this.groupView.id, editorIndex: this.groupView.getIndexOfEditor(editor) }),
 			getKeyBinding: action => this.keybindingService.lookupKeybinding(action.id, this.contextMenuContextKeyService),
-			onHide: () => this.groupsView.activeGroup.focus() // restore focus to active group
+			onHide: () => {
+				adapted?.dispose();
+				this.groupsView.activeGroup.focus(); // restore focus to active group
+			}
 		});
 	}
 
