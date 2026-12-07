@@ -11,7 +11,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
-import { IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
+import { ActionListItemKind, IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { IActionWidgetDropdownAction } from '../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -145,17 +145,13 @@ suite('ChangesRepositoryPicker', () => {
 		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['All Repositories', 'api', 'web']);
 	});
 
-	test('offers all repositories at once, but not for Branch Changes, which are shown one repository at a time', () => {
+	test('offers all repositories at once, apart from the repositories, but not for Branch Changes, which are shown one repository at a time', () => {
 		const repositories = [repository('/work/api'), repository('/work/web')];
 		const rowsOf = (changesetId?: string) => createPicker(repositories, changesetId ? upcastPartial<ISessionChangeset>({ id: changesetId, label: 'Branch Changes', folderFailures: undefined }) : undefined)
-			.show().filter(row => row.item).map(row => ({ label: row.label, disabled: !!row.disabled, description: row.description }));
-		assert.deepStrictEqual({ session: rowsOf(), branch: rowsOf(BRANCH_CHANGES_CHANGESET_ID)[0] }, {
-			session: [
-				{ label: 'All Repositories', disabled: false, description: undefined },
-				{ label: 'api', disabled: false, description: undefined },
-				{ label: 'web', disabled: false, description: undefined },
-			],
-			branch: { label: 'All Repositories', disabled: true, description: 'Not for Branch Changes' },
+			.show().map(row => row.item ? `${row.label}${row.disabled ? ' (disabled)' : ''}${row.description ? `, ${row.description}` : ''}` : row.kind);
+		assert.deepStrictEqual({ session: rowsOf(), branch: rowsOf(BRANCH_CHANGES_CHANGESET_ID) }, {
+			session: ['All Repositories', ActionListItemKind.Separator, 'api', 'web'],
+			branch: ['All Repositories (disabled)', ActionListItemKind.Separator, 'api', 'web'],
 		});
 	});
 

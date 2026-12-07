@@ -118,11 +118,11 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 					id: `${REPOSITORY_PICKER_ACTION_ID}.all`,
 					label: localize('changesRepositoryPicker.all', "All Repositories"),
 					tooltip: '',
-					description: ofOneRepository && changeset ? localize({ key: 'changesRepositoryPicker.allUnavailable', comment: ['{0} is the label of the shown changeset, for example Branch or Uncommitted.'] }, "Not for {0}", changeset.label) : undefined,
 					icon: Codicon.repoClone,
 					checked: !selected,
 					enabled: !ofOneRepository,
-					category: { label: '', order: 0, showHeader: false },
+					// Its own category, which a separator divides from the repositories'
+					category: { label: 'all', order: 0, showHeader: false },
 					run: async () => select(undefined),
 				};
 				// A folder in no Git repository is grouped on its own but can't be picked
@@ -138,7 +138,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 						ariaDescription: failure ? localize('changesRepositoryPicker.failure', "Its changes could not be loaded: {0}", failure.message) : undefined,
 						checked: !!selected && uriIdentityService.extUri.isEqual(selected.root, repository.root),
 						enabled: true,
-						category: { label: '', order: 1, showHeader: false },
+						category: { label: 'repositories', order: 1, showHeader: false },
 						run: async () => select(repository),
 					};
 				})];
