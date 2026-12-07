@@ -56,7 +56,7 @@ import { WindowCanvasInput } from '../../../../workbench/contrib/sessions/browse
 import { ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getSessionPresentationWorkspace, getSessionWorkspaceKind, getUntitledSessionTitle, IChat, isSideChatOf, ISession, SessionStatus, SessionWorkspaceKind } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionsPartService } from '../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ISessionsListModelService } from '../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
-import { $, addDisposableGenericMouseDownListener, addDisposableListener, append, EventHelper, EventLike, EventType, getActiveWindow, getWindow, isMouseEvent, ModifierKeyEmitter, reset } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, EventHelper, EventLike, EventType, getActiveWindow, getWindow, isHTMLElement, isMouseEvent, ModifierKeyEmitter, reset } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { BaseActionViewItem, IActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -2544,15 +2544,19 @@ for (const item of sessionGridActions) {
 
 /** The operation whose last chord key alone repeats it, like tmux's `bind -r`, for a second after its keys ran it. */
 const SessionGridKeyRepeatContext = new RawContextKey<'focus' | 'move' | 'dock' | undefined>('sessionsGridKeyRepeat', undefined);
-/** Passed as this very object only by the default keys of Focus, Move and Dock Session, so the Command Palette, menus and user keybindings never start a repeat. */
+/** Passed as this very object only by the default keybindings of Focus, Move and Dock Session and of their repeats, so the Command Palette, menus and user keybindings never start a repeat. */
 const sessionGridKeyArgs = Object.freeze({});
 const sessionGridKeyRepeat = new MutableDisposable();
 
-/** Opens, or restarts, the second in which `operation` repeats; any key but a repeat key or a modifier, or a click, ends it. */
+/** Opens, or restarts, the second in which `operation` repeats; any key but a repeat key or a modifier, a click, or focus leaving the window, such as into a webview, ends it. */
 function repeatSessionGridKey(contextKeyService: IContextKeyService, operation: 'focus' | 'move' | 'dock', modifiers: number): void {
+	const targetWindow = getActiveWindow();
+	// Not while a webview has focus: its iframe takes its keys before it forwards them to the window.
+	if (isHTMLElement(targetWindow.document.activeElement) && targetWindow.document.activeElement.tagName === 'IFRAME') {
+		return;
+	}
 	const repeat = SessionGridKeyRepeatContext.bindTo(contextKeyService);
 	const end = () => sessionGridKeyRepeat.clear();
-	const targetWindow = getActiveWindow();
 	sessionGridKeyRepeat.value = combinedDisposable(
 		toDisposable(() => repeat.reset()),
 		disposableTimeout(end, 1000),
@@ -2562,7 +2566,8 @@ function repeatSessionGridKey(contextKeyService: IContextKeyService, operation: 
 				end();
 			}
 		}, true),
-		addDisposableGenericMouseDownListener(targetWindow, end, true),
+		addDisposableListener(targetWindow, EventType.POINTER_DOWN, end, true),
+		addDisposableListener(targetWindow, EventType.BLUR, end),
 	);
 	repeat.set(operation);
 }
@@ -2572,6 +2577,18 @@ for (const item of sessionGridActions) {
 		// Move: the chords of Move Editor Group, which take precedence while a session pane has focus. Dock adds Shift.
 		const modifiers = operation === 'focus' ? KeyMod.CtrlCmd : operation === 'dock' ? KeyMod.Shift : 0;
 		const when = operation === 'focus' ? SessionsFocusContext : ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen);
+		if (operation !== 'resize') {
+			// The repeat key: under a command of its own, so that menus and labels only show the chord; above the keys of the
+			// chat input and of a tree's sticky rows; and not in a question carousel, whose lists take the arrows too.
+			KeybindingsRegistry.registerCommandAndKeybindingRule({
+				id: `${item[operation]}.repeat`,
+				primary: modifiers | item.key,
+				weight: KeybindingWeight.SessionsContrib + 1,
+				when: ContextKeyExpr.and(sessionGridWhen, SessionGridKeyRepeatContext.isEqualTo(operation), when, ChatContextKeys.inChatQuestionCarousel.negate()),
+				args: sessionGridKeyArgs,
+				handler: (accessor, ...args) => accessor.get(ICommandService).executeCommand(item[operation], ...args),
+			});
+		}
 		registerAction2(class extends Action2 {
 			constructor() {
 				super({
@@ -2586,19 +2603,12 @@ for (const item of sessionGridActions) {
 						order: operation === 'dock' ? 4 + item.direction : item.direction,
 						when: MultipleSessionsVisibleContext,
 					},
-					keybinding: operation === 'resize' ? undefined : [{
+					keybinding: operation === 'resize' ? undefined : {
 						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, modifiers | item.key),
-						// Above the repeat key, so menus and labels show the chord.
-						weight: KeybindingWeight.SessionsContrib + 2,
+						weight: KeybindingWeight.SessionsContrib,
 						when,
 						args: sessionGridKeyArgs,
-					}, {
-						// Above the keys of the chat input and of a tree's sticky rows.
-						primary: modifiers | item.key,
-						weight: KeybindingWeight.SessionsContrib + 1,
-						when: ContextKeyExpr.and(SessionGridKeyRepeatContext.isEqualTo(operation), when),
-						args: sessionGridKeyArgs,
-					}],
+					},
 				});
 			}
 			run(accessor: ServicesAccessor, ...args: unknown[]): void {
