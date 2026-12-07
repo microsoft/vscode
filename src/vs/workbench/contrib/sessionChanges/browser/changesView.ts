@@ -1694,7 +1694,6 @@ export class ChangesViewPane extends ViewPane {
 					type: 'root',
 					uri: group.repository.root,
 					name: group.repository.description ?? group.repository.name,
-					description: group.repository.gitRepository?.branchName,
 					...(group.failure ? { failure: group.failure } : {}),
 				}
 				: { type: 'root', uri: ChangesViewPane.OUTSIDE_REPOSITORIES_ROOT, name: localize('changesOutsideRepositories', "Other Changes") };
@@ -1915,7 +1914,7 @@ export class ChangesViewPane extends ViewPane {
 							? getChangesSectionAriaLabel(element)
 							: isChangesRootItem(element) && element.failure
 								? localize('changesRepositoryFailedAria', "{0}, its changes could not be loaded: {1}", element.name, element.failure.message)
-								: isChangesRootItem(element) && element.description ? `${element.name}, ${element.description}` : element.name,
+								: element.name,
 					getWidgetAriaLabel: () => localize('changesViewTree', "Changes Tree")
 				},
 				dnd: {
