@@ -138,6 +138,7 @@ suite('ChatInputPart', () => {
 			const container = dom.append(actionBar, dom.$('.action-item'));
 			item.render(container);
 			const primary = container.querySelector<HTMLElement>('.action-container .action-label')!;
+			const primaryContainer = primary.closest<HTMLElement>('.action-container')!;
 			const primaryStyle = mainWindow.getComputedStyle(primary);
 			const primaryIcon = { fontSize: primaryStyle.fontSize, fontWeight: primaryStyle.fontWeight };
 			const background = mainWindow.getComputedStyle(container).backgroundColor;
@@ -149,6 +150,7 @@ suite('ChatInputPart', () => {
 			const dropdownContainer = dropdown.closest<HTMLElement>('.dropdown-action-container')!;
 			const separator = mainWindow.getComputedStyle(dropdownContainer).borderLeftWidth;
 			const primaryBounds = primary.getBoundingClientRect();
+			const primaryContainerBounds = primaryContainer.getBoundingClientRect();
 			const dropdownBounds = dropdownContainer.getBoundingClientRect();
 			const labelBounds = dropdown.getBoundingClientRect();
 			const primaryEdge = mainWindow.document.elementFromPoint(primaryBounds.right - 1, primaryBounds.top + primaryBounds.height / 2);
@@ -158,6 +160,10 @@ suite('ChatInputPart', () => {
 				dropdownSize: [dropdownBounds.width, dropdownBounds.height],
 				labelFillsDropdown: labelBounds.left === dropdownBounds.left + parseFloat(separator) && labelBounds.right === dropdownBounds.right && labelBounds.top === dropdownBounds.top && labelBounds.bottom === dropdownBounds.bottom,
 				...(hasText ? { edgeTargets: [!!primaryEdge && primary.contains(primaryEdge), !!dropdownEdge && dropdown.contains(dropdownEdge)] } : {}),
+			};
+			const primaryGeometry = {
+				labelFillsButton: primaryBounds.left === primaryContainerBounds.left && primaryBounds.right === primaryContainerBounds.right && primaryBounds.top === primaryContainerBounds.top && primaryBounds.bottom === primaryContainerBounds.bottom,
+				centered: primaryStyle.display === 'flex' && primaryStyle.justifyContent === 'center' && primaryStyle.alignItems === 'center' && primaryStyle.padding === '0px',
 			};
 			const dropdownFocused = mainWindow.document.activeElement === dropdown;
 			dropdown.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', keyCode: 37, bubbles: true }));
@@ -175,6 +181,7 @@ suite('ChatInputPart', () => {
 				background,
 				...(busy || !hasText ? {} : { foreground, dropdownForeground: mainWindow.getComputedStyle(dropdown).color }),
 				...(busy ? {} : { separator, dropdownGeometry }),
+				...(busy ? {} : { primaryGeometry }),
 				circularSend: !!container.querySelector('.chat-submit-button'),
 				nestedButtons: container.querySelectorAll('[role="button"] [role="button"]').length,
 				dropdownFocused, primaryFocused, labels, calls, callsBeforeSelection, sendLaterIcon, primaryIcon,
@@ -186,7 +193,7 @@ suite('ChatInputPart', () => {
 				sharedControl: true, circularSend: false, nestedButtons: 0,
 				background: !busy && hasText ? 'rgb(0, 122, 204)' : 'rgba(0, 0, 0, 0)',
 				...(busy || !hasText ? {} : { foreground: 'rgb(255, 255, 255)', dropdownForeground: 'rgb(255, 255, 255)' }),
-				...(busy ? {} : { separator: hasText ? '1px' : '0px', dropdownGeometry: { primarySize: [22, 22], dropdownSize: [22, 22], labelFillsDropdown: true, ...(hasText ? { edgeTargets: [true, true] } : {}) } }),
+				...(busy ? {} : { separator: hasText ? '1px' : '0px', dropdownGeometry: { primarySize: [22, 22], dropdownSize: [22, 22], labelFillsDropdown: true, ...(hasText ? { edgeTargets: [true, true] } : {}) }, primaryGeometry: { labelFillsButton: true, centered: true } }),
 				dropdownFocused: true, primaryFocused: true,
 				labels: busy ? ['Stop and Send', 'Add to Queue', 'Steer with Message', 'Send Later...'] : !hasText ? [] : extra ? ['Other', 'Send Later...'] : ['Send Later...'],
 				sendLaterIcon: hasText ? { id: Codicon.clock.id, hidden: false } : undefined,
