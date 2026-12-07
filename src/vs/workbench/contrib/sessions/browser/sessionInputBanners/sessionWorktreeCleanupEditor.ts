@@ -887,11 +887,15 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			return { key, label };
 		});
 		if (this.hasWorkspaceFilter !== (workspaces.size > 1)) {
-			const hadFocus = this.controls?.contains(dom.getActiveElement());
+			const activeElement = dom.getActiveElement();
+			const hadFocus = this.controls?.contains(activeElement);
+			const focusedAction = dom.isHTMLElement(activeElement) ? this.controlsToolbar?.getItemAction(activeElement) : undefined;
 			this.hasWorkspaceFilter = workspaces.size > 1;
-			this.controlsToolbar?.setActions([this.ageFilterAction, ...(this.hasWorkspaceFilter ? [this.workspaceFilterAction] : []), this.machineFilterAction, this.sortAction, this.refreshAction]);
+			const actions = [this.ageFilterAction, ...(this.hasWorkspaceFilter ? [this.workspaceFilterAction] : []), this.machineFilterAction, this.sortAction, this.refreshAction];
+			this.controlsToolbar?.setActions(actions);
 			if (hadFocus) {
-				this.controlsToolbar?.focus();
+				const focusedIndex = actions.findIndex(action => action === focusedAction && action.enabled);
+				this.controlsToolbar?.focus(focusedIndex >= 0 ? focusedIndex : actions.findIndex(action => action.enabled));
 			}
 		}
 		this.updateFilterLabels();
@@ -1342,11 +1346,14 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		}
 		const activeElement = dom.getActiveElement();
 		const focusedAction = dom.isHTMLElement(activeElement) ? toolbar.getItemAction(activeElement) : undefined;
-		if (focusedAction?.enabled) {
+		// eslint-disable-next-line eslint-js/no-restricted-syntax -- ToolBar does not expose its current tab stop.
+		const tabStop = this.controls?.querySelector<HTMLElement>('[tabindex="0"]');
+		const tabStopAction = focusedAction ?? (tabStop ? toolbar.getItemAction(tabStop) : undefined);
+		if (tabStopAction?.enabled) {
 			for (let index = 0; index < toolbar.getItemsLength(); index++) {
 				const item = toolbar.getItemViewItem(index);
 				if (item instanceof BaseActionViewItem) {
-					item.setFocusable(item.action === focusedAction);
+					item.setFocusable(item.action === tabStopAction);
 				}
 			}
 			return;

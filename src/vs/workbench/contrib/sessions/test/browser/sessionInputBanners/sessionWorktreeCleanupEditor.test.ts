@@ -1372,6 +1372,64 @@ suite('SessionWorktreeCleanupEditor', () => {
 		}
 	});
 
+	test('preserves toolbar action focus when the workspace filter is added or removed', async () => {
+		const first = createWorktree('first', '/repos/app');
+		const second = createWorktree('second', '/repos/other');
+		const results = [];
+		for (const { initial, updated, focused, expected } of [
+			{ initial: [first], updated: [first, second], focused: 'machine', expected: 'machine' },
+			{ initial: [first, second], updated: [first], focused: 'machine', expected: 'machine' },
+			{ initial: [first, second], updated: [first], focused: 'workspace', expected: 'machine' },
+		]) {
+			let worktrees = initial;
+			const { editor, container } = createEditor({ getWorktrees: async () => worktrees });
+			await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+			await timeout(0);
+			focusElement(container.querySelector<HTMLElement>(`.session-worktree-cleanup-${focused}`)!);
+			worktrees = updated;
+			editor.showAllWorktrees();
+			await timeout(0);
+			const action = container.querySelector<HTMLElement>(`.session-worktree-cleanup-${expected}`)!;
+			const preserved = dom.getActiveElement() === action;
+			action.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+			results.push({ preserved, navigatedToSort: dom.getActiveElement() === container.querySelector('.session-worktree-cleanup-sort') });
+		}
+		assert.deepStrictEqual(results, [
+			{ preserved: true, navigatedToSort: true },
+			{ preserved: true, navigatedToSort: true },
+			{ preserved: true, navigatedToSort: true },
+		]);
+	});
+
+	test('preserves the enabled toolbar tab stop during cleanup and supports arrow navigation after re-entry', async () => {
+		const scheduling = new DeferredPromise<void>();
+		const { editor, container } = createEditor({
+			getWorktrees: async () => [createWorktree('first', '/repos/app')],
+			cleanupWorktrees: async () => { await scheduling.p; return false; },
+		});
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		const machine = container.querySelector<HTMLElement>('.session-worktree-cleanup-machine')!;
+		const cleanup = container.querySelector<HTMLElement>('.session-worktree-cleanup-action')!;
+		selectAllWorktrees(container);
+		focusElement(machine);
+		focusElement(cleanup);
+		await timeout(0);
+		try {
+			cleanup.click();
+			const tabStop = container.querySelector<HTMLElement>('.session-worktree-cleanup-controls [tabindex="0"]')!;
+			focusElement(tabStop);
+			tabStop.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+			assert.deepStrictEqual({
+				preservedMachineTabStop: tabStop === machine,
+				navigatedToSort: dom.getActiveElement() === container.querySelector('.session-worktree-cleanup-sort'),
+			}, { preservedMachineTabStop: true, navigatedToSort: true });
+		} finally {
+			await scheduling.complete();
+			await timeout(0);
+		}
+	});
+
 	test('updates individual sizes without waiting for all scans or resetting selections', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const finished = new DeferredPromise<readonly ISessionWorktree[]>();
 		let publish: ((worktrees: readonly ISessionWorktree[]) => void) | undefined;
