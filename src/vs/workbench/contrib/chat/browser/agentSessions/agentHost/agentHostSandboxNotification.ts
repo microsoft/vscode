@@ -710,9 +710,10 @@ export class AgentHostSandboxNotification extends Disposable {
 	 * Repair is offered, when enabled, for any agent host that serves the sandbox requirement
 	 * methods, in a window that can show the terminal Repair runs in. The host's runtime decides
 	 * what is missing on its own machine, so this does not check the operating system.
+	 * The setting is hidden, so its registered default never applies: unset means enabled.
 	 */
 	private _isRepairAvailable(): boolean {
-		if (!this._repairCommands || this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) !== true) {
+		if (!this._repairCommands || this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) === false) {
 			return false;
 		}
 		const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;

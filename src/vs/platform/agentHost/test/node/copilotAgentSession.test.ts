@@ -1665,7 +1665,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	const launchPlanBase = {
 		client: {
 			rpc: {
-				managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: sandboxCertificateRpc, getHostSupport: options?.getSandboxHostSupport ?? (async () => ({ supported: true, capabilities: [] })) },
+				managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: sandboxCertificateRpc, getHostSupport: options?.getSandboxHostSupport ?? (async () => ({ supported: true, capabilities: [] })), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } },
 				...(options?.mcpInstallations ? { mcp: { installations: options.mcpInstallations } as unknown as CopilotClient['rpc']['mcp'] } : {}),
 			},
 			createSession: async () => mockSession as unknown as CopilotSession,
