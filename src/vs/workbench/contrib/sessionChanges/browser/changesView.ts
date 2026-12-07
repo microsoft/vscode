@@ -1273,7 +1273,7 @@ export class ChangesViewPane extends ViewPane {
 			// Files header visibility (original layout only; absent in desktop redesign).
 			if (this.filesHeaderNode) {
 				const hasGitRepository = this.scope.changes.hasGitRepositoryObs.read(reader);
-				dom.setVisibility(!isUntitled && (hasGitRepository || hasEntries), this.filesHeaderNode);
+				dom.setVisibility(this.isFilesHeaderVisible({ isUntitled, hasGitRepository, hasEntries, showsRepository: !!picked }), this.filesHeaderNode);
 			}
 			if (this.fileHeaderToolbarContainer) {
 				dom.setVisibility(hasEntries, this.fileHeaderToolbarContainer);
@@ -2036,6 +2036,14 @@ export class ChangesViewPane extends ViewPane {
 	 */
 	protected isActionsContainerVisible(isUntitled: boolean): boolean {
 		return !isUntitled;
+	}
+
+	/**
+	 * Whether the files header shows, with the Repository picker in it: for a session with a Git repository or changes, and
+	 * while one of several repositories is shown, also one without changes, so that the user can switch to another.
+	 */
+	protected isFilesHeaderVisible({ isUntitled, hasGitRepository, hasEntries, showsRepository }: { readonly isUntitled: boolean; readonly hasGitRepository: boolean; readonly hasEntries: boolean; readonly showsRepository: boolean }): boolean {
+		return !isUntitled && (hasGitRepository || hasEntries || showsRepository);
 	}
 
 	/**

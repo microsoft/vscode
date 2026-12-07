@@ -29,4 +29,15 @@ suite('ChangesViewPane', () => {
 			grouped: 'index.ts',
 		});
 	});
+
+	test('shows the files header, with its Repository picker, while one of several repositories without changes is shown', () => {
+		const view = Object.create(ChangesViewPane.prototype) as { isFilesHeaderVisible(state: { isUntitled: boolean; hasGitRepository: boolean; hasEntries: boolean; showsRepository: boolean }): boolean };
+		// A session on a folder in no Git repository, with repositories in it
+		const ofFolderWithRepositories = (state: { isUntitled?: boolean; hasEntries?: boolean; showsRepository?: boolean }) => view.isFilesHeaderVisible({ isUntitled: false, hasGitRepository: false, hasEntries: false, showsRepository: false, ...state });
+		assert.deepStrictEqual({
+			emptyRepositoryShown: ofFolderWithRepositories({ showsRepository: true }),
+			noRepositoryNorChanges: ofFolderWithRepositories({}),
+			untitled: ofFolderWithRepositories({ isUntitled: true, showsRepository: true }),
+		}, { emptyRepositoryShown: true, noRepositoryNorChanges: false, untitled: false });
+	});
 });
