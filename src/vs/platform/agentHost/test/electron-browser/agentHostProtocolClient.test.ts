@@ -2031,6 +2031,28 @@ suite('AgentHostProtocolClient', () => {
 		});
 	}
 
+	test('sends an assignment context that changed while telemetry was off once telemetry is back on', async () => {
+		const assignmentService = disposables.add(new TestAssignmentService(['exp-a:1']));
+		const transport = disposables.add(new TestProtocolTransport());
+		const configurationService = new TestConfigurationService();
+		const { client } = createClientForIdentity('test.example:1234', transport, createPermissionService(), undefined, new NullLogService(), configurationService, undefined, undefined, new TestClientIdentityTelemetryService(), undefined, undefined, assignmentService);
+		await flushMicrotasks();
+		await connectClient(client, transport, { [AgentHostClientAssignmentContextMetaKey]: true });
+
+		await configurationService.setUserConfiguration(TELEMETRY_SETTING_ID, TelemetryConfiguration.OFF);
+		fireConfigurationChange(configurationService, TELEMETRY_SETTING_ID);
+		assignmentService.refetch(['exp-a:2']);
+		await flushMicrotasks();
+		const whileOff = getSentAssignmentContexts(transport);
+		await configurationService.setUserConfiguration(TELEMETRY_SETTING_ID, TelemetryConfiguration.ON);
+		fireConfigurationChange(configurationService, TELEMETRY_SETTING_ID);
+
+		assert.deepStrictEqual({ whileOff, afterOn: getSentAssignmentContexts(transport) }, {
+			whileOff: [{ initialize: 'exp-a:1' }],
+			afterOn: [{ initialize: 'exp-a:1' }, { assignmentContext: 'exp-a:2' }],
+		});
+	});
+
 	async function flushMicrotasks(): Promise<void> {
 		// `await Promise.resolve()` only advances one microtask; loop to drain chained handlers.
 		for (let i = 0; i < 10; i++) {
@@ -6738,7 +6760,7 @@ suite('AgentHostProtocolClient', () => {
 		 * client plus a `transports` array recording each transport handed
 		 * out, so tests can drive handshake/reconnect interactions.
 		 */
-		function createFactoryClient(permissionService = createPermissionService(), clientInfo?: Implementation, telemetryService: ITelemetryService = NullTelemetryService, reconnectPolicy?: IRemoteAgentHostReconnectPolicy, loadEstimator?: { hasHighLoad(): boolean }, prepareReconnect?: () => Promise<void>, authentication?: Pick<IAgentHostProtocolClientOptions, 'prepareAuthentication' | 'resolveInitialAuthentication' | 'resolveAdvertisedAuthentication' | 'sealAuthenticationToken'>, power?: { onDidSuspend: Event<void>; onDidResume: Event<void> }, connectionKind?: AgentHostClientConnectionKind): { client: AgentHostProtocolClient; transports: TestClientProtocolTransport[]; configurationService: TestConfigurationService } {
+		function createFactoryClient(permissionService = createPermissionService(), clientInfo?: Implementation, telemetryService: ITelemetryService = NullTelemetryService, reconnectPolicy?: IRemoteAgentHostReconnectPolicy, loadEstimator?: { hasHighLoad(): boolean }, prepareReconnect?: () => Promise<void>, authentication?: Pick<IAgentHostProtocolClientOptions, 'prepareAuthentication' | 'resolveInitialAuthentication' | 'resolveAdvertisedAuthentication' | 'sealAuthenticationToken'>, power?: { onDidSuspend: Event<void>; onDidResume: Event<void> }, connectionKind?: AgentHostClientConnectionKind, assignmentService: IAssignmentService = nullAssignmentService): { client: AgentHostProtocolClient; transports: TestClientProtocolTransport[]; configurationService: TestConfigurationService } {
 			const transports: TestClientProtocolTransport[] = [];
 			const factory = () => {
 				const t = disposables.add(new TestClientProtocolTransport(connectionKind));
@@ -6750,7 +6772,7 @@ suite('AgentHostProtocolClient', () => {
 			const configurationService = new TestConfigurationService();
 			const client = disposables.add(new AgentHostProtocolClient(
 				'test.example:1234', factory, clientInfo !== undefined || reconnectPolicy !== undefined || loadEstimator !== undefined || prepareReconnect !== undefined || authentication !== undefined || power !== undefined ? { clientInfo, reconnectPolicy, loadEstimator, prepareReconnect, ...authentication, ...power } : undefined, new NullLogService(), permissionService, configurationService, telemetryService, workspaceTrustEnablementService, workspaceTrust.management, workspaceTrust.request,
-				nullAssignmentService,
+				assignmentService,
 			));
 			return { client, transports, configurationService };
 		}
@@ -9934,6 +9956,36 @@ suite('AgentHostProtocolClient', () => {
 			await flushMicrotasks();
 
 			assert.strictEqual(client.connectionState, AgentHostClientState.Connected);
+		});
+
+		test('sends an assignment context that changes during a reconnect ahead of actions queued during it', async () => {
+			const assignmentService = disposables.add(new TestAssignmentService(['exp-a:1']));
+			const { client, transports } = createFactoryClient(createPermissionService(), undefined, new TestClientIdentityTelemetryService(), immediateReconnectPolicy, undefined, undefined, undefined, undefined, undefined, assignmentService);
+			await flushMicrotasks();
+			await completeHandshake(transports[0], client.connect(), { [AgentHostClientAssignmentContextMetaKey]: true });
+
+			transports[0].fireClose();
+			await waitForReconnecting(client);
+			client.dispatch(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { queuedDuringReconnect: true } });
+			const replacement = await waitForTransport(transports, 1);
+			replacement.connectDeferred.complete();
+			const reconnect = await waitForRequest(replacement, 'reconnect');
+			assignmentService.refetch(['exp-a:2']);
+			await flushMicrotasks();
+			replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+			await waitForConnectedWithin(client);
+
+			const notificationIndex = replacement.sentMessages.findIndex(message => hasKey(message, { method: true }) && message.method === ClientAssignmentContextChangedNotification);
+			const queuedActionIndex = replacement.sentMessages.indexOf(findRootConfigNotification(replacement.sentMessages, 'queuedDuringReconnect'));
+			assert.deepStrictEqual({
+				reconnectMeta: (reconnect.params as { _meta?: Record<string, unknown> })._meta?.[AgentHostClientAssignmentContextMetaKey],
+				notification: (replacement.sentMessages[notificationIndex] as JsonRpcNotification | undefined)?.params,
+				sentBeforeQueuedAction: notificationIndex !== -1 && notificationIndex < queuedActionIndex,
+			}, {
+				reconnectMeta: 'exp-a:1',
+				notification: { assignmentContext: 'exp-a:2' },
+				sentBeforeQueuedAction: true,
+			});
 		});
 
 		test('falls back to initialize with client info when the server forgot the client', async function () {

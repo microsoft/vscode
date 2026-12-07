@@ -732,6 +732,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._register(this.onDidChangeConnectionState(() => this._maybeReinitializeForChatProviders()));
 
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
+			const affectsTelemetryLevel = e.affectsConfiguration(TELEMETRY_SETTING_ID) || e.affectsConfiguration(TELEMETRY_OLD_SETTING_ID) || e.affectsConfiguration(TELEMETRY_CRASH_REPORTER_SETTING_ID);
+			if (affectsTelemetryLevel) {
+				// An assignment context that changed while telemetry was below `all` has not been sent.
+				this._syncAssignmentContext();
+			}
 			if (this._state.kind !== AgentHostClientState.Connected || this._isWebPubSubRelay()) {
 				return;
 			}
@@ -763,7 +768,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (e.affectsConfiguration(GLOBAL_AUTO_APPROVE_SETTING_ID)) {
 				this._updateAutoApprovePolicyRestriction();
 			}
-			if (e.affectsConfiguration(TELEMETRY_SETTING_ID) || e.affectsConfiguration(TELEMETRY_OLD_SETTING_ID) || e.affectsConfiguration(TELEMETRY_CRASH_REPORTER_SETTING_ID)) {
+			if (affectsTelemetryLevel) {
 				this._updateTelemetryLevel();
 			}
 			if (e.affectsConfiguration(TERMINAL_AUTO_APPROVE_ENABLED_SETTING_ID)) {
@@ -1810,6 +1815,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 * telemetry-level rule as the client identity in the handshake meta.
 	 */
 	private _syncAssignmentContext(): void {
+		// Until a handshake completes, the next handshake's meta or its catch-up carries the context.
+		if (this._state.kind !== AgentHostClientState.Connected && !this._canSendHandshakeConfig) {
+			return;
+		}
 		const assignmentContext = this._effectiveTelemetryLevel() >= TelemetryLevel.USAGE ? this._assignmentContext : undefined;
 		if (assignmentContext === undefined || assignmentContext === this._hostAssignmentContext || !servesAgentHostClientAssignmentContext(this._initializeResult.get())) {
 			return;
