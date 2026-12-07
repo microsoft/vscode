@@ -7,9 +7,10 @@ installed by the distro.
 
 Bracket-pair guides and view zones require a renderer exposing
 `setBracketGuides` and `setVerticalLayout`; these APIs are not in the initial
-npm `0.0.1` release. Pin `0.0.6` in the distro: it has them and every other API
+npm `0.0.1` release. Pin `0.0.7` in the distro: it has them and every other API
 this integration uses, such as the lines of their own height and the tokens in
-their own font that 0.0.5 added.
+their own font that 0.0.5 added, and the surface drawn at the size the canvas is
+given and `highlightWrappedLines` that 0.0.7 added.
 
 ## Distro setup
 
@@ -17,7 +18,7 @@ In `microsoft/vscode-distro` (checked out as `.build/distro` during product
 builds), add the pinned runtime dependency to `npm/package.json`:
 
 ```json
-"@vscode/editor-view": "0.0.6"
+"@vscode/editor-view": "0.0.7"
 ```
 
 Then refresh that folder's `pnpm-lock.yaml` by running `pnpm install` in `npm/`.
@@ -68,8 +69,8 @@ removing it. To use a published release:
 
 ```sh
 mkdir -p node_modules/@vscode/editor-view
-npm pack @vscode/editor-view@0.0.6 --pack-destination /tmp
-tar -xzf /tmp/vscode-editor-view-0.0.6.tgz -C node_modules/@vscode/editor-view --strip-components=1
+npm pack @vscode/editor-view@0.0.7 --pack-destination /tmp
+tar -xzf /tmp/vscode-editor-view-0.0.7.tgz -C node_modules/@vscode/editor-view --strip-components=1
 ```
 
 To use a local renderer build, run `npm run build` in the package, then link it:
@@ -110,6 +111,21 @@ pixels between frames and redraw only the horizontal bands whose content
 changed: typing redraws a line or two, scrolling what scrolls into view, and
 the minimap paints only the lines that changed. Turning it off redraws every
 frame in full, which tells whether a wrong picture comes from it.
+
+## Canvas size
+
+The canvas's backing store is the device pixels the browser shows it in, as
+`ResizeObserver`'s `device-pixel-content-box` reports them, so each of its
+pixels lands on one of the display's. At a fractional scale those can be a
+pixel more or less than the canvas's CSS size times the scale, depending on
+where the editor sits, and a canvas of that size would be stretched to fit:
+text would blur, and subpixel (ClearType) text's color stripes would no longer
+fall on the display's. The observer reports after layout and before paint, so
+a frame drawn at the rounded size is drawn again at the observed one before it
+shows. It reports only changes of that box, and zoomed out (a ratio below 1) a
+CSS resize can keep the box while the new size rounds to another, so the box is
+also read when the canvas's CSS size changes. Where the browser can't observe
+device pixels, the size is rounded.
 
 ## Scrolling by compositor
 

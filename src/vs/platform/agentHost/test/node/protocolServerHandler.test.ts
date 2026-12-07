@@ -58,7 +58,7 @@ import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
-import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
+import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../../common/meta/agentHostSavedChatMeta.js';
@@ -73,6 +73,7 @@ import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted
 import { rootReducer } from '../../common/state/sessionReducers.js';
 import { AgentHostMultipleChatProvidersMetaKey } from '../../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { getAgentHostClientProtocolVersions } from '../../common/agentHostProtocolCompatibility.js';
+import { AgentDecisionsUnavailableError, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 import { isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
 import { supportsAgentHostManagedWorktrees, supportsForceWorktreeCleanup } from '../../common/meta/agentHostWorktreeCleanupMeta.js';
@@ -86,6 +87,7 @@ import { ProtocolServerHandler, type IProtocolServerConfig, type IProtocolServer
 import { NullAgentHostClientForwardingService, type IAgentHostClientForwardingService, type IAgentHostForwardingClient } from '../../node/agentHostClientForwarding.js';
 import { ClientForwardingCloseNotification, ClientForwardingDataNotification, OpenClientForwardingExtensionMethod } from '../../common/clientForwardingProtocol.js';
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
+import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { MissionControlEnvironment } from '../../node/missionControl/missionControlEnvironment.js';
 import { MissionControlAuthentication, MissionControlSealing, sealMissionControlCredential } from '../../node/missionControl/missionControlAuthentication.js';
@@ -125,6 +127,9 @@ import { EmptyOwnershipDatabase, createTestChatOwnershipService } from './chatOw
 import { createTestAgentService, getTestAgentServiceComposition, ProxyEnvironmentIsolatedAgentHostProxyResolver } from './agentServiceTestUtils.js';
 import { createNoopGitService, createSessionDataService } from '../common/sessionTestHelpers.js';
 import { FileSystemResources } from '../../node/resourceProviders/fileSystemResources.js';
+import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, UninstallPluginExtensionMethod, type IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
+import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AddMcpServerConfigurationMethod, ApplyCustomizationInstallationMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, SearchCustomizationMarketplaceMethod, type IAgentHostCatalogManagementService } from '../../common/agentHostCatalogManagement.js';
 
 // ---- Mock helpers -----------------------------------------------------------
 
@@ -288,6 +293,9 @@ class MockAgentService extends Disposable implements IAgentService {
 	readonly stopBackgroundWorkCalls: { chat: string; id: string }[] = [];
 	readonly detachSessionsFromWorkspaceCalls: string[][] = [];
 	readonly answerShellAuthenticationCalls: { chat: string; requestId: string; answer: string | undefined }[] = [];
+	readonly askDecisionsCalls: IAgentDecisionsRequest[] = [];
+	askDecisionsError: unknown;
+	askDecisionsHangs = false;
 	installSandboxCertificate: ((chat: string, scopeId: string) => Promise<void>) | undefined;
 	rotateSandboxCertificate: ((chat: string, scopeId: string) => Promise<void>) | undefined;
 	removeSandboxCertificate: ((chat: string, scopeId: string) => Promise<void>) | undefined;
@@ -483,6 +491,16 @@ class MockAgentService extends Disposable implements IAgentService {
 	async answerShellAuthentication(chat: URI, requestId: string, answer: string | undefined): Promise<boolean> {
 		this.answerShellAuthenticationCalls.push({ chat: chat.toString(), requestId, answer });
 		return true;
+	}
+	async askDecisions(request: IAgentDecisionsRequest, _credentials: unknown, token: CancellationToken): Promise<IAgentDecisionsResult> {
+		this.askDecisionsCalls.push(request);
+		if (this.askDecisionsHangs) {
+			return raceCancellationError(new Promise<IAgentDecisionsResult>(() => { }), token);
+		}
+		if (this.askDecisionsError) {
+			throw this.askDecisionsError;
+		}
+		return { model: 'decisions-model', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
 	}
 	async importSession(session: URI): Promise<URI> {
 		this.importedSessions.push(session.toString());
@@ -843,6 +861,7 @@ suite('ProtocolServerHandler', () => {
 				'vscode.agentHost': true,
 				'vscode.ahpSessionUris': true,
 				'vscode.ahpChatUris': true,
+				'vscode.askDecisions': true,
 				'vscode.detachedWorktrees': true,
 				'vscode.createChatWorkspace': true,
 				'vscode.sideChatWithoutContext': true,
@@ -1192,6 +1211,46 @@ suite('ProtocolServerHandler', () => {
 				params: { workspace: 'file:///workspace/project' },
 			},
 			trusted: true,
+		});
+	});
+
+	test('lists the recent folders of a client only when it advertises them and is no relay client, keeping only absolute file folders', async () => {
+		const withoutCapability = connectClient('client-without');
+		const withCapability = connectClient('client-with', undefined, undefined, { [AgentHostClientRecentFoldersCapabilityMetaKey]: true });
+		const relayed = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'client-relay', false));
+		server.simulateConnection(relayed);
+		relayed.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'client-relay', _meta: { [AgentHostClientRecentFoldersCapabilityMetaKey]: true } }));
+		while (!findResponse(withoutCapability.sent, 1) || !findResponse(withCapability.sent, 1) || !findResponse(relayed.sent, 1)) {
+			await Promise.resolve();
+		}
+
+		const withoutFolders = await clientConnections.listRecentFolders('client-without');
+		const relayedFolders = await clientConnections.listRecentFolders('client-relay');
+		const listing = clientConnections.listRecentFolders('client-with');
+		const reverseRequest = findRequest(withCapability.sent, ListClientRecentFoldersExtensionMethod);
+		if (!reverseRequest) {
+			assert.fail('Expected a reverse recent folders request.');
+		}
+		withCapability.simulateMessage({
+			jsonrpc: '2.0',
+			id: reverseRequest.id,
+			result: { folders: ['file:///work/vscode', 'https://github.com/microsoft/vscode', 'vscode-remote://ssh-remote+test/work/other', 'work/relative', 'file:///work/query?x=1', 'file:///work/fragment#x'] },
+		});
+
+		assert.deepStrictEqual({
+			withoutFolders,
+			askedWithoutCapability: findRequest(withoutCapability.sent, ListClientRecentFoldersExtensionMethod),
+			relayedFolders,
+			askedRelayed: findRequest(relayed.sent, ListClientRecentFoldersExtensionMethod),
+			folders: (await listing).map(folder => folder.toString()),
+			unknownClient: await clientConnections.listRecentFolders('client-unknown'),
+		}, {
+			withoutFolders: [],
+			askedWithoutCapability: undefined,
+			relayedFolders: [],
+			askedRelayed: undefined,
+			folders: ['file:///work/vscode'],
+			unknownClient: [],
 		});
 	});
 
@@ -2627,6 +2686,247 @@ suite('ProtocolServerHandler', () => {
 		});
 	});
 
+	function enableCatalogManagement() {
+		const calls: unknown[][] = [];
+		const installations = [{ kind: 'skill' as const, installationId: 'receipt', mediaType: 'text/markdown', name: 'skill', state: 'installed' as const, targetUri: URI.file('/skills/SKILL.md') }];
+		const preparation = { kind: 'review' as const, hostGeneration: 'generation', ownershipToken: 'owner-token', review: { operationId: 'operation', kind: 'skill' as const, action: 'install' as const, displayName: 'skill', source: 'catalog', target: '/skills', fileCount: 1, totalBytes: 10 } };
+		const management: IAgentHostCatalogManagementService = {
+			searchCustomizationMarketplace: async (...args) => { calls.push(['search', ...args]); return { kind: 'page', items: [] }; },
+			listCustomizationInstallations: async (...args) => { calls.push(['list', ...args]); return installations; },
+			prepareCustomizationInstallation: async (...args) => { calls.push(['prepare', ...args]); return preparation; },
+			applyCustomizationInstallation: async (...args) => { calls.push(['apply', ...args]); return { kind: 'receipt', installationId: 'receipt' }; },
+			recoverCustomizationInstallations: async (...args) => { calls.push(['recover', ...args]); return installations; },
+			addMcpServerConfiguration: async (...args) => { calls.push(['mcp', ...args]); },
+		};
+		Object.assign(agentService, management);
+		return { calls, preparation };
+	}
+
+	test('routes catalog transactions and native MCP configuration over AHP and validates before dispatch', async () => {
+		const { calls, preparation } = enableCatalogManagement();
+		const transport = connectClient('catalog-management');
+		const initialized = findResponse(transport.sent, 1);
+		assert.ok(initialized && hasKey(initialized, { result: true }));
+		const scope = { provider: 'copilotcli', session: 'ahp-session:/opaque' };
+		const search = { query: '', limit: 30 };
+		const handle = { hostGeneration: 'generation', ownershipToken: 'owner-token', operationId: 'operation' };
+		const config = { type: 'http' as const, url: 'https://example.com/mcp', headers: { Authorization: 'test-secret' } };
+		const operations = [
+			[SearchCustomizationMarketplaceMethod, { ...scope, request: search }],
+			[ListCustomizationInstallationsMethod, scope],
+			[PrepareCustomizationInstallationMethod, { ...scope, request: { installationId: 'receipt' } }],
+			[ApplyCustomizationInstallationMethod, { provider: scope.provider, request: handle }],
+			[RecoverCustomizationInstallationsMethod, scope],
+			[AddMcpServerConfigurationMethod, { provider: scope.provider, name: 'docs', config }],
+		] as const;
+		const results: unknown[] = [];
+		for (const [index, [method, params]] of operations.entries()) {
+			const response = waitForResponse(transport, index + 20);
+			transport.simulateMessage(request(index + 20, method, params));
+			const message = await response;
+			results.push(hasKey(message, { result: true }) ? message.result : message);
+		}
+		const malformed = [
+			[SearchCustomizationMarketplaceMethod, { ...scope, request: { query: '', limit: 0 } }],
+			[PrepareCustomizationInstallationMethod, { ...scope, request: { installationId: '' } }],
+			[ApplyCustomizationInstallationMethod, { provider: scope.provider, request: { ...handle, ownershipToken: '' } }],
+			[ApplyCustomizationInstallationMethod, { provider: scope.provider, request: { ...handle, answers: { choiceId: 'http', inputs: [], secrets: [{ placeholder: 'secret', value: 1 }] } } }],
+			[AddMcpServerConfigurationMethod, { provider: scope.provider, name: 'docs', config: { type: 'http', url: 1 } }],
+		] as const;
+		for (const [index, [method, params]] of malformed.entries()) {
+			const response = waitForResponse(transport, index + 40);
+			transport.simulateMessage(request(index + 40, method, params));
+			const message = await response;
+			assert.ok(hasKey(message, { error: true }) && message.error?.code === JsonRpcErrorCodes.InvalidParams);
+		}
+		const s = scope.session;
+		const wireInstallations = [{ kind: 'skill', installationId: 'receipt', mediaType: 'text/markdown', name: 'skill', state: 'installed', targetUri: 'file:///skills/SKILL.md' }];
+		assert.deepStrictEqual({ supported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult), calls: calls.map(args => args.map(arg => URI.isUri(arg) ? arg.toString() : arg)), results }, {
+			supported: true,
+			calls: [['search', 'copilotcli', s, search], ['list', 'copilotcli', s], ['prepare', 'copilotcli', s, { installationId: 'receipt' }], ['apply', 'copilotcli', handle], ['recover', 'copilotcli', s], ['mcp', 'copilotcli', 'docs', config]],
+			results: [{ kind: 'page', items: [] }, wireInstallations, preparation, { kind: 'receipt', installationId: 'receipt' }, wireInstallations, null],
+		});
+	});
+
+	function enablePluginManagement() {
+		const calls: unknown[][] = [];
+		const marketplace = { name: 'test', source: 'owner/repo', isDefault: false, managed: false, available: true };
+		const management: IAgentHostCustomizationManagementService = {
+			installPlugin: async (...args) => { calls.push(['install', ...args]); },
+			listPluginInstallations: async (...args) => { calls.push(['inventory', ...args]); return [{ name: 'sample', marketplace: 'test', resource: URI.file('/plugins/sample'), enabled: true }]; },
+			uninstallPlugin: async (...args) => { calls.push(['uninstall', ...args]); },
+			setPluginEnabled: async (...args) => { calls.push(['enable', ...args]); },
+			listPluginMarketplaces: async (...args) => { calls.push(['list', ...args]); return [marketplace]; },
+			addPluginMarketplace: async (...args) => { calls.push(['add', ...args]); return marketplace; },
+			browsePluginMarketplace: async (...args) => { calls.push(['browse', ...args]); return [{ name: 'sample' }]; },
+			removePluginMarketplace: async (...args) => { calls.push(['remove', ...args]); return { removed: true }; },
+			refreshPluginMarketplaces: async (...args) => { calls.push(['refresh', ...args]); return [{ name: 'test', success: true }]; },
+		};
+		Object.assign(agentService, management);
+		return { calls, marketplace };
+	}
+
+	test('advertises and routes all nine plugin management extension requests', async () => {
+		const { calls, marketplace } = enablePluginManagement();
+		const transport = connectClient('plugin-management');
+		const initialized = findResponse(transport.sent, 1);
+		assert.ok(initialized && hasKey(initialized, { result: true }));
+		const session = 'ahp-session:/opaque';
+		const chat = 'vendor-chat://host/thread';
+		const scope = { provider: 'copilotcli', session, chat };
+		const operations = [
+			[InstallPluginExtensionMethod, { ...scope, source: 'sample@test' }],
+			[ListPluginInstallationsExtensionMethod, scope],
+			[UninstallPluginExtensionMethod, { ...scope, name: 'sample', marketplace: 'test' }],
+			[SetPluginEnabledExtensionMethod, { ...scope, plugin: 'sample@test', enabled: false, scope: 'global' }],
+			[SetPluginEnabledExtensionMethod, { ...scope, plugin: 'sample@test', enabled: null, scope: 'repository' }],
+			[ListPluginMarketplacesExtensionMethod, scope],
+			[AddPluginMarketplaceExtensionMethod, { ...scope, source: 'owner/repo' }],
+			[BrowsePluginMarketplaceExtensionMethod, { ...scope, name: 'test' }],
+			[RemovePluginMarketplaceExtensionMethod, { ...scope, name: 'test', force: true }],
+			[RefreshPluginMarketplacesExtensionMethod, { ...scope, name: 'test' }],
+		] as const;
+		const results: unknown[] = [];
+		for (const [index, [method, params]] of operations.entries()) {
+			const response = waitForResponse(transport, index + 20);
+			transport.simulateMessage(request(index + 20, method, params));
+			const message = await response;
+			results.push(hasKey(message, { result: true }) ? message.result : message);
+		}
+		const s = session;
+		const c = chat;
+		assert.deepStrictEqual({
+			supported: supportsAgentHostPluginManagement(initialized.result as InitializeResult),
+			calls: calls.map(args => args.map(arg => URI.isUri(arg) ? arg.toString() : arg)),
+			results,
+		}, {
+			supported: true,
+			calls: [
+				['install', 'copilotcli', { source: 'sample@test' }, s, c],
+				['inventory', 'copilotcli', s, c],
+				['uninstall', 'copilotcli', { name: 'sample', marketplace: 'test' }, s, c],
+				['enable', 'copilotcli', 'sample@test', false, 'global', s, c],
+				['enable', 'copilotcli', 'sample@test', null, 'repository', s, c],
+				['list', 'copilotcli', s, c],
+				['add', 'copilotcli', s, 'owner/repo', c],
+				['browse', 'copilotcli', s, 'test', c],
+				['remove', 'copilotcli', s, 'test', true, c],
+				['refresh', 'copilotcli', s, 'test', c],
+			],
+			results: [null, [{ name: 'sample', marketplace: 'test', resource: 'file:///plugins/sample', enabled: true }],
+				null, null, null, [marketplace], marketplace, [{ name: 'sample' }], { removed: true }, [{ name: 'test', success: true }]],
+		});
+	});
+
+	test('rejects invalid plugin management parameters before runtime side effects', async () => {
+		const { calls } = enablePluginManagement();
+		const transport = connectClient('invalid-plugin-management');
+		const operations = [
+			[InstallPluginExtensionMethod, { provider: '', source: 'test' }],
+			[InstallPluginExtensionMethod, { provider: 'copilotcli', source: '' }],
+			[ListPluginInstallationsExtensionMethod, { provider: 'copilotcli', chat: 'vendor-chat:/peer' }],
+			[UninstallPluginExtensionMethod, { provider: 'copilotcli', name: 'test', marketplace: false }],
+			[SetPluginEnabledExtensionMethod, { provider: 'copilotcli', plugin: 'test', enabled: 'true', scope: 'global' }],
+			[SetPluginEnabledExtensionMethod, { provider: 'copilotcli', plugin: 'test', enabled: null, scope: 'global' }],
+			[SetPluginEnabledExtensionMethod, { provider: 'copilotcli', plugin: 'test', enabled: true, scope: 'repository' }],
+			[AddPluginMarketplaceExtensionMethod, { provider: 'copilotcli', source: 'repo', session: 'not a URI' }],
+			[RemovePluginMarketplaceExtensionMethod, { provider: 'copilotcli', name: 'test' }],
+			[RefreshPluginMarketplacesExtensionMethod, { provider: 'copilotcli', session: '' }],
+		] as const;
+		const codes: unknown[] = [];
+		for (const [index, [method, params]] of operations.entries()) {
+			const response = waitForResponse(transport, index + 20);
+			transport.simulateMessage(request(index + 20, method, params));
+			const message = await response;
+			codes.push(hasKey(message, { error: true }) ? message.error?.code : message);
+		}
+		assert.deepStrictEqual({ codes, calls }, { codes: operations.map(() => JsonRpcErrorCodes.InvalidParams), calls: [] });
+	});
+
+	test('local ingress enables customization management without enabling general host administration', async () => {
+		const { calls } = enablePluginManagement();
+		const catalog = enableCatalogManagement();
+		const localServer = disposables.add(new MockProtocolServer());
+		disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, localServer,
+			{ allowExtensionMethods: false, allowCustomizationManagement: true },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.MessagePort));
+		localServer.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'local-management' }));
+		const initialized = findResponse(transport.sent, 1);
+		assert.ok(initialized && hasKey(initialized, { result: true }));
+		const installed = waitForResponse(transport, 20);
+		transport.simulateMessage(request(20, InstallPluginExtensionMethod, { provider: 'copilotcli', source: 'sample@test' }));
+		const shutdown = waitForResponse(transport, 21);
+		transport.simulateMessage(request(21, 'shutdown'));
+		const extensions = waitForResponse(transport, 22);
+		transport.simulateMessage(request(22, SetAgentExtensionEnabledExtensionMethod, { extensionId: 'sample', enabled: false }));
+		const unsupported = await Promise.all([shutdown, extensions]);
+		const catalogResponse = waitForResponse(transport, 23);
+		transport.simulateMessage(request(23, ListCustomizationInstallationsMethod, { provider: 'copilotcli', session: 'ahp-session:/local' }));
+		await catalogResponse;
+		assert.deepStrictEqual({
+			supported: supportsAgentHostPluginManagement(initialized.result as InitializeResult),
+			installed: await installed,
+			calls,
+			errors: unsupported.map(message => hasKey(message, { error: true }) ? message.error?.code : message),
+			extensionCalls: agentService.setAgentExtensionEnabledCalls,
+			catalogSupported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult),
+			catalogCalls: catalog.calls.map(args => args.map(arg => URI.isUri(arg) ? arg.toString() : arg)),
+		}, {
+			supported: true, installed: { jsonrpc: '2.0', id: 20, result: null },
+			calls: [['install', 'copilotcli', { source: 'sample@test' }, undefined, undefined]],
+			errors: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound],
+			extensionCalls: [],
+			catalogSupported: true,
+			catalogCalls: [['list', 'copilotcli', 'ahp-session:/local']],
+		});
+	});
+
+	for (const mode of ['relay', 'passive', 'scoped', 'disabled', 'customizations-disabled', 'unavailable', 'local-relay', 'local-passive'] as const) {
+		test(`does not advertise or execute plugin management for ${mode} connections`, async () => {
+			const { calls } = enablePluginManagement();
+			const catalog = enableCatalogManagement();
+			if (mode === 'unavailable') {
+				Object.assign(agentService, { installPlugin: undefined });
+				Object.assign(agentService, { prepareCustomizationInstallation: undefined });
+			}
+			const localServer = disposables.add(new MockProtocolServer());
+			disposables.add(new ProtocolServerHandler(
+				agentService, stateManager, localServer,
+				{ allowExtensionMethods: mode !== 'disabled' && !mode.startsWith('local-'), ...(mode.startsWith('local-') ? { allowCustomizationManagement: true } : {}), ...(mode === 'customizations-disabled' ? { allowCustomizationManagement: false } : {}), ...(mode === 'scoped' ? { scopedRelayCredentials: true } : {}) },
+				disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+				managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+			));
+			const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, mode === 'relay' || mode === 'local-relay' ? 'restricted' : undefined, mode === 'passive' || mode === 'local-passive'));
+			localServer.simulateConnection(transport);
+			transport.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'restricted' }));
+			const initialized = findResponse(transport.sent, 1);
+			assert.ok(initialized && hasKey(initialized, { result: true }));
+			const responses: unknown[] = [];
+			for (const [index, method] of [InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, UninstallPluginExtensionMethod, SetPluginEnabledExtensionMethod, ListPluginMarketplacesExtensionMethod, AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, RemovePluginMarketplaceExtensionMethod, RefreshPluginMarketplacesExtensionMethod].entries()) {
+				const response = waitForResponse(transport, index + 20);
+				transport.simulateMessage(request(index + 20, method, { provider: 'copilotcli', source: 'test' }));
+				const message = await response;
+				responses.push(hasKey(message, { error: true }) ? message.error?.code : message);
+			}
+			assert.deepStrictEqual({ capability: supportsAgentHostPluginManagement(initialized.result as InitializeResult), calls, responses }, {
+				capability: false, calls: [],
+				responses: Array(9).fill(mode === 'disabled' || mode === 'customizations-disabled' || mode === 'unavailable' ? JsonRpcErrorCodes.MethodNotFound : JsonRpcErrorCodes.InvalidRequest),
+			});
+			for (const [index, method] of [SearchCustomizationMarketplaceMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, ApplyCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, AddMcpServerConfigurationMethod].entries()) {
+				const response = waitForResponse(transport, index + 40);
+				transport.simulateMessage(request(index + 40, method, { provider: 'copilotcli', session: 'ahp-session:/scope' }));
+				const message = await response;
+				assert.ok(hasKey(message, { error: true }));
+			}
+			assert.deepStrictEqual({ supported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult), calls: catalog.calls }, { supported: false, calls: [] });
+		});
+	}
+
 	test('advertises and routes Copilot extension inventory', async () => {
 		agentService.agentExtensionInventory = {
 			mode: 'load_and_augment',
@@ -3371,6 +3671,61 @@ suite('ProtocolServerHandler', () => {
 		}
 		assert.deepStrictEqual(agentService.answerShellAuthenticationCalls, []);
 	});
+
+	test('answers decisions for direct clients only, without extra request properties, and keeps the failure kind', async () => {
+		// The local renderer's data plane may not use host-control methods, but decisions are not host control.
+		const localServer = disposables.add(new MockProtocolServer());
+		disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, localServer, { allowExtensionMethods: false },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const advertised = (relay: boolean, target = server) => {
+			const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.Unknown, relay ? 'relay-decisions' : undefined));
+			target.simulateConnection(transport);
+			transport.simulateMessage(request(1, 'initialize', { protocolVersions: getAgentHostClientProtocolVersions(true), clientId: relay ? 'relay-decisions' : 'direct-decisions-init' }));
+			const resp = findResponse(transport.sent, 1);
+			return supportsAgentHostDecisions(resp && hasKey(resp, { result: true }) ? resp.result as IAgentHostExtensionInitializeResult : undefined);
+		};
+		const transport = connectClient('client-decisions');
+		const send = async (id: number, params: unknown) => {
+			const response = waitForResponse(transport, id);
+			transport.simulateMessage(request(id, AskDecisionsExtensionMethod, params));
+			const result = await response;
+			return hasKey(result as JsonRpcResponse, { error: true })
+				? { code: (result as { error: { code: number } }).error.code, data: (result as { error: { data?: unknown } }).error.data }
+				: (result as { result: unknown }).result;
+		};
+		const question = { kind: 'boolean', name: 'needsYou', instructions: 'Needs the user?' };
+		const answered = await send(20, { context: { kind: 'text', text: 'Done.' }, questions: [question], purpose: 'test', gitHubToken: 'smuggled' });
+		const invalid = await send(21, { context: { kind: 'text', text: 'Done.' }, questions: [{ kind: 'boolean', name: 'needsYou' }] });
+		agentService.askDecisionsError = new AgentDecisionsUnavailableError({ kind: 'rateLimited', retryAfterMs: 1000 });
+		const failed = await send(22, { context: { kind: 'text', text: 'Done.' }, questions: [question] });
+
+		assert.deepStrictEqual({ direct: advertised(false), localRenderer: advertised(false, localServer), relayed: advertised(true), answered, invalid, failed, calls: agentService.askDecisionsCalls }, {
+			direct: true,
+			localRenderer: true,
+			relayed: false,
+			answered: { model: 'decisions-model', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] },
+			invalid: { code: JsonRpcErrorCodes.InvalidParams, data: undefined },
+			failed: { code: JSON_RPC_INTERNAL_ERROR, data: { kind: 'rateLimited', retryAfterMs: 1000 } },
+			calls: [
+				{ context: { kind: 'text', text: 'Done.' }, questions: [question], purpose: 'test' },
+				{ context: { kind: 'text', text: 'Done.' }, questions: [question] },
+			],
+		});
+	});
+
+	test('fails a decisions request that the runtime never answers with a timeout', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const transport = connectClient('client-decisions-timeout');
+		agentService.askDecisionsHangs = true;
+		const response = waitForResponse(transport, 30);
+		transport.simulateMessage(request(30, AskDecisionsExtensionMethod, { context: { kind: 'text', text: 'Done.' }, questions: [{ kind: 'boolean', name: 'needsYou', instructions: 'Needs the user?' }], timeoutMs: 1_000 }));
+		const result = await response as { error: { code: number; data?: unknown } };
+
+		assert.deepStrictEqual({ code: result.error.code, data: result.error.data }, { code: JSON_RPC_INTERNAL_ERROR, data: { kind: 'timeout' } });
+	}));
 
 	test('creates a detached worktree through the extension request', async () => {
 		const transport = connectClient('client-prepare-worktree');
@@ -11534,6 +11889,55 @@ suite('ProtocolServerHandler', () => {
 			clientTransportCount: 2,
 			hostConnectedClientCount: 1,
 		});
+	});
+
+	test('counts other devices connected through relay lanes and Dev Tunnels until they disconnect', () => {
+		const localDisposables = disposables.add(new DisposableStore());
+		const tracker = localDisposables.add(new AgentHostClientConnectionService());
+		const counts: number[] = [];
+		localDisposables.add(tracker.onDidChangeRemoteDeviceCount(count => counts.push(count)));
+		const [local, relay] = [0, 1].map(() => {
+			const listener = localDisposables.add(new MockProtocolServer());
+			const handler = localDisposables.add(new ProtocolServerHandler(
+				agentService,
+				stateManager,
+				listener,
+				{ hostLaunchKind: AgentHostLaunchKind.VSCodeMainProcess },
+				localDisposables.add(new AgentHostFileSystemProvider()),
+				logService,
+				telemetryService,
+				managedSettingsService,
+				tracker,
+				localDisposables.add(new MockDevContainerService()),
+				NullAgentHostOTelService,
+				new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+			));
+			const connect = (clientId: string, transport: MockProtocolTransport, meta?: Record<string, unknown>) => {
+				listener.simulateConnection(transport);
+				transport.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId, _meta: meta }));
+				return transport;
+			};
+			return { handler, connect };
+		});
+		const tunnel = (machineId?: string) => ({ 'vscode.clientConnectionKind': AgentHostClientConnectionKind.DevTunnel, ...(machineId ? { 'vscode.clientMachineId': machineId } : {}) });
+
+		local.connect('this-window', new MockProtocolTransport(AgentHostTransportKind.MessagePort));
+		local.connect('ssh-window', new MockProtocolTransport(AgentHostTransportKind.WebSocket), { 'vscode.clientConnectionKind': AgentHostClientConnectionKind.SSH });
+		local.connect('laptop-editor', new MockProtocolTransport(AgentHostTransportKind.WebSocket), tunnel('laptop'));
+		local.connect('laptop-agents', new MockProtocolTransport(AgentHostTransportKind.WebSocket), tunnel('laptop'));
+		const browser = local.connect('browser', new MockProtocolTransport(AgentHostTransportKind.WebSocket), tunnel());
+		const phone = relay.connect('phone', new MockProtocolTransport(AgentHostTransportKind.WebSocket, undefined, undefined, AgentHostClientConnectionKind.MissionControl));
+		const connected = tracker.getRemoteDeviceCount();
+		phone.simulateClose();
+		browser.simulateClose();
+		// One client connected over a Dev Tunnel and SSH counts while the tunnel is open.
+		const dualTunnel = local.connect('dual', new MockProtocolTransport(AgentHostTransportKind.WebSocket), tunnel());
+		local.connect('dual', new MockProtocolTransport(AgentHostTransportKind.WebSocket), { 'vscode.clientConnectionKind': AgentHostClientConnectionKind.SSH });
+		const withSsh = tracker.getRemoteDeviceCount();
+		dualTunnel.simulateClose();
+		local.handler.dispose();
+
+		assert.deepStrictEqual({ connected, withSsh, counts }, { connected: 3, withSsh: 2, counts: [1, 2, 3, 2, 1, 2, 1, 0] });
 	});
 
 	test('expires disconnected client reconnect history', () => {

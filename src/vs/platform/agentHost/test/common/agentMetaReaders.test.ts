@@ -23,6 +23,20 @@ import { createAgentModelSourceMeta, readAgentModelSourceId } from '../../common
 import { URI } from '../../../../base/common/uri.js';
 import { hasClientPluginMcpDefaultCwd, hasClientPluginMcpDefaultCwds, readClientPluginMcpDefaultCwd, toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { readAgentToolOrigin, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
+import {
+	DebugPausedLocationNoteDisplayKind,
+	DebugSessionAttachmentDisplayKind,
+	DebugSessionConsoleAttachmentDisplayKind,
+	DebugVariableAttachmentDisplayKind,
+	getDebugSessionAttachmentMetadata,
+	getDebugVariableAttachmentMetadata,
+	isDebugPausedLocationNoteAttachment,
+	isDebugSessionAttachment,
+	isDebugSessionConsoleAttachment,
+	isDebugVariableAttachment,
+	toDebugSessionAttachmentMeta,
+	toDebugVariableAttachmentMeta,
+} from '../../common/meta/debugAttachments.js';
 
 /** Wraps a `_meta` bag in a minimal {@link ToolCallState} so the reader sees the right source type. */
 function toolCall(meta: Record<string, unknown> | undefined): ToolCallState {
@@ -432,6 +446,28 @@ suite('Agent host _meta readers', () => {
 				invalidModel: undefined,
 			});
 		});
+
+		test('round trips a model router decision under its namespaced key and drops malformed values', () => {
+			const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', routeName: 'quick' } as const;
+			const read = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).modelRouterDecision;
+			const written = toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: decision });
+			assert.deepStrictEqual({
+				keys: Object.keys(written),
+				roundTrip: read(written),
+				// Another host's metadata can have a key of the same plain name.
+				unnamespaced: read({ modelRouterDecision: decision }),
+				unknownReason: read({ 'vscode.chat.modelRouterDecision': { ...decision, reason: 'guessed' } }),
+				noRoute: read({ 'vscode.chat.modelRouterDecision': { ...decision, route: '' } }),
+				notAnObject: read({ 'vscode.chat.modelRouterDecision': 'quick' }),
+			}, {
+				keys: ['kind', 'vscode.chat.modelRouterDecision'],
+				roundTrip: decision,
+				unnamespaced: undefined,
+				unknownReason: undefined,
+				noRoute: undefined,
+				notAnObject: undefined,
+			});
+		});
 	});
 
 	suite('readEphemeralSessionMeta', () => {
@@ -805,6 +841,65 @@ suite('Agent host _meta readers', () => {
 			assert.strictEqual(readClientPluginMcpDefaultCwd(plugin({ mcpDefaultCwds: { server: 'relative/path' } }), 'server', URI.file('/workspace')), undefined);
 			assert.strictEqual(hasClientPluginMcpDefaultCwd(plugin({ mcpDefaultCwds: { server: 42 } }), 'server'), false);
 			assert.strictEqual(hasClientPluginMcpDefaultCwd(plugin({ mcpDefaultCwds: { server: 'relative/path' } }), 'server'), false);
+		});
+	});
+
+	suite('debug attachment metadata', () => {
+		test('round-trips debug session metadata and rejects malformed or absent values', () => {
+			const meta = { debugSessionId: 'sess-1', sessionType: 'node', sessionState: 'stopped', requestType: 'launch', hasConsoleOutput: true };
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'Launch Program',
+				displayKind: DebugSessionAttachmentDisplayKind,
+				modelRepresentation: 'Debug session "Launch Program"',
+				_meta: toDebugSessionAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isSession: isDebugSessionAttachment(validAttachment),
+				isConsole: isDebugSessionConsoleAttachment({ displayKind: DebugSessionConsoleAttachmentDisplayKind }),
+				isNote: isDebugPausedLocationNoteAttachment({ displayKind: DebugPausedLocationNoteDisplayKind }),
+				readValid: getDebugSessionAttachmentMetadata(validAttachment),
+				readInvalid: [
+					undefined,
+					null,
+					'bad',
+					{ debugSessionId: 's', sessionType: 'node' },
+					{ debugSessionId: 's', sessionType: 'node', sessionState: 'running', requestType: 42 },
+					{ debugSessionId: 's', sessionType: 'node', sessionState: 'running', hasConsoleOutput: 'yes' },
+				].map(value => getDebugSessionAttachmentMetadata(attachment({ 'vscode.agentHost.debugSession': value }))),
+			}, {
+				isSession: true,
+				isConsole: true,
+				isNote: true,
+				readValid: meta,
+				readInvalid: [undefined, undefined, undefined, undefined, undefined, undefined],
+			});
+		});
+
+		test('round-trips debug variable metadata and rejects malformed or absent values', () => {
+			const meta = { expression: 'user.id', value: '42', type: 'number' };
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'user.id',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "user.id" of type number with value: 42',
+				_meta: toDebugVariableAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isVariable: isDebugVariableAttachment(validAttachment),
+				readValid: getDebugVariableAttachmentMetadata(validAttachment),
+				readInvalid: [
+					undefined,
+					null,
+					{ expression: 'x' },
+					{ expression: 'x', value: '1', type: 123 },
+					{ expression: 'x', value: '1', id: 123 },
+				].map(value => getDebugVariableAttachmentMetadata(attachment({ 'vscode.agentHost.debugVariable': value }))),
+			}, {
+				isVariable: true,
+				readValid: meta,
+				readInvalid: [undefined, undefined, undefined, undefined, undefined],
+			});
 		});
 	});
 });

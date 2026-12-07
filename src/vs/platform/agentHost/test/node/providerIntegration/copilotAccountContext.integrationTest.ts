@@ -229,6 +229,8 @@ suite('Copilot account context native SDK', () => {
 				policyCompletions: 4,
 				globalAuthentication: false, sourceUnchanged: true, catalogFetched: true, authenticatedRequests: true,
 			});
+			// The runtime checks an Auto tier against the account's models, so the tier follows the sign-in. This account's models include no Auto.
+			await assert.rejects(launcher.launch({ ...plan, sessionId: 'account-auto', kind: 'create', model: { id: 'auto', config: { tier: 'balance' } } }, testRuntime), /Auto is unavailable for this account/);
 			// A restarted runtime signs back in under a new registration, which names the Microsoft 365 account differently, and has no sign-in for the conversation it reopens.
 			await accounts.releaseSession();
 			assert.deepStrictEqual(await client.stop(), []);

@@ -25,8 +25,16 @@
 }
 
 .monaco-workbench .menu-activity-bar.session-activity-bar:not(.floating) {
+	--menu-activity-bar-hover-foreground: var(--vscode-icon-foreground);
+	--menu-activity-bar-hover-background: var(--vscode-toolbar-hoverBackground);
+	--menu-activity-bar-hover-outline: var(--vscode-toolbar-hoverOutline);
 	background-color: var(--vscode-agentsActivityBar-background, transparent);
 	border-color: var(--vscode-agentsActivityBar-border, transparent);
+}
+
+.monaco-workbench .menu-activity-bar.session-activity-bar.custom-hover-colors:not(.floating) {
+	--menu-activity-bar-hover-foreground: var(--vscode-modernActivityBarItem-hoverForeground);
+	--menu-activity-bar-hover-background: var(--vscode-modernActivityBarItem-hoverBackground);
 }
 
 .monaco-workbench .menu-activity-bar.session-activity-bar.size-compact:not(.floating) {
