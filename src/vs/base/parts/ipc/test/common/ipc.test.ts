@@ -249,6 +249,76 @@ suite('Base IPC', function () {
 		assert.strictEqual(b3, b4);
 	});
 
+	suite('ignored messages', function () {
+
+		/**
+		 * A message whose body cannot be decoded (an object whose JSON is
+		 * invalid), so decoding it throws.
+		 */
+		function createMessageWithUndecodableBody(header: unknown): VSBuffer {
+			const writer = new BufferWriter();
+			serialize(writer, header);
+			writer.write(VSBuffer.wrap(Uint8Array.of(5 /* DataType.Object */, 1 /* length */, '{'.charCodeAt(0))));
+			const message = writer.buffer;
+			writer.dispose();
+			return message;
+		}
+
+		function createProtocol() {
+			const errors: unknown[] = [];
+			const onMessage = store.add(new Emitter<VSBuffer>({ onListenerError: error => errors.push(error) }));
+			const protocol: IMessagePassingProtocol = { onMessage: onMessage.event, send: () => { } };
+			return { errors, protocol, receive: (message: VSBuffer) => onMessage.fire(message) };
+		}
+
+		test('channel server does not decode the body of responses', function () {
+			const { errors, protocol, receive } = createProtocol();
+			store.add(new ChannelServer(protocol, 'ctx'));
+
+			receive(createMessageWithUndecodableBody([201 /* ResponseType.PromiseSuccess */, 1]));
+			receive(createMessageWithUndecodableBody([204 /* ResponseType.EventFire */, 2]));
+
+			assert.deepStrictEqual(errors, []);
+		});
+
+		test('channel client does not decode the body of requests', function () {
+			const { errors, protocol, receive } = createProtocol();
+			store.add(new ChannelClient(protocol));
+
+			receive(createMessageWithUndecodableBody([100 /* RequestType.Promise */, 1, 'channel', 'command']));
+			receive(createMessageWithUndecodableBody([102 /* RequestType.EventListen */, 2, 'channel', 'event']));
+
+			assert.deepStrictEqual(errors, []);
+		});
+
+		test('the handled side still decodes the body', function () {
+			const { errors, protocol, receive } = createProtocol();
+			store.add(new ChannelClient(protocol));
+
+			receive(createMessageWithUndecodableBody([201 /* ResponseType.PromiseSuccess */, 1]));
+
+			assert.strictEqual(errors.length, 1);
+			assert.ok(errors[0] instanceof SyntaxError);
+		});
+
+		test('channel server receives event subscription arguments', async function () {
+			const subscriptionArguments: { recursive: boolean }[] = [];
+			const server = store.add(new TestIPCServer());
+			server.registerChannel('subscriptions', {
+				call: () => Promise.reject(new Error('not implemented')),
+				listen: (_ctx, _event, arg: { recursive: boolean }) => {
+					subscriptionArguments.push(arg);
+					return Event.None;
+				}
+			});
+			const client = store.add(server.createConnection('client1'));
+			store.add(client.getChannel('subscriptions').listen('onDidChange', { recursive: true })(() => { }));
+			await timeout(0);
+
+			assert.deepStrictEqual(subscriptionArguments, [{ recursive: true }]);
+		});
+	});
+
 	suite('one to one', function () {
 		let server: IPCServer;
 		let client: IPCClient;
