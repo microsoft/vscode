@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore, SessionListItem, isSessionGroupItem, isSessionSection } from './sessionsListCommon.js';
+import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore } from './sessionsListCommon.js';
 import { IReader } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -22,9 +22,6 @@ import { InboxNotificationPriority } from '../../common/sessionAttentionService.
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
 import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
-import { ISessionGroupsService } from '../sessionGroupsService.js';
-import { IColorTheme } from '../../../../../platform/theme/common/themeService.js';
-import { getSessionWorkspaceCssColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 
 export const NEW_SESSION_SECTION_ID = 'newSession';
 export const AUTOMATIONS_SECTION_ID = 'automations';
@@ -76,19 +73,6 @@ export const ENVIRONMENT_SECTION_PREFIX = 'environment:';
 /** Whether a section lists one workspace, repository, or environment and can be reordered among custom groups. */
 export function isSessionGroupingSection(sectionId: string): boolean {
 	return sectionId.startsWith('workspace:') || sectionId.startsWith(REPOSITORY_SECTION_PREFIX) || sectionId.startsWith(ENVIRONMENT_SECTION_PREFIX);
-}
-
-/** A header's stored color for its child guides, leaving unreadable custom colors to the theme. */
-export function getSessionListHeaderGuideColor(element: SessionListItem, groupsService: ISessionGroupsService, theme: IColorTheme): string | undefined {
-	let color: string | undefined;
-	if (isSessionGroupItem(element) && element.comparison === undefined) {
-		color = element.group.color;
-	} else if (isSessionSection(element)) {
-		color = element.workspace
-			? element.workspace.color
-			: element.id.startsWith('workspace:') || element.id.startsWith(ENVIRONMENT_SECTION_PREFIX) ? groupsService.getSectionAppearance(element.id)?.color : undefined;
-	}
-	return getSessionWorkspaceCssColor(color, theme, undefined, 'none');
 }
 
 /** The {@link SessionSectionTypeContext} value of a section: its grouping kind, or its id for the fixed sections. */
