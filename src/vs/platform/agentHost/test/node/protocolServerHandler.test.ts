@@ -53,7 +53,7 @@ import { FileService } from '../../../files/common/fileService.js';
 import { createFileSystemProviderError, FileSystemProviderErrorCode, FileType, IFileService } from '../../../files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { IProductService } from '../../../product/common/productService.js';
-import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
+import { NullTelemetryService, TelemetryTrustedValue } from '../../../telemetry/common/telemetryUtils.js';
 import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
@@ -88,6 +88,7 @@ import { ProtocolServerHandler, type IProtocolServerConfig, type IProtocolServer
 import { NullAgentHostClientForwardingService, type IAgentHostClientForwardingService, type IAgentHostForwardingClient } from '../../node/agentHostClientForwarding.js';
 import { ClientForwardingCloseNotification, ClientForwardingDataNotification, OpenClientForwardingExtensionMethod } from '../../common/clientForwardingProtocol.js';
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
+import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification } from '../../common/meta/agentHostClientAssignmentContextMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { MissionControlEnvironment } from '../../node/missionControl/missionControlEnvironment.js';
@@ -869,6 +870,7 @@ suite('ProtocolServerHandler', () => {
 				'vscode.createSessionImport': true,
 				'vscode.worktreeDiskUsage': true,
 				'vscode.autonomousAutomations': true,
+				'vscode.clientAssignmentContext': true,
 				'vscode.debugLogsCancellation': true,
 				'vscode.getAgentHostSessionStateFile.chat': true,
 				'vscode.removeSessionArtifact': true,
@@ -9420,6 +9422,28 @@ suite('ProtocolServerHandler', () => {
 		}
 	}
 
+	test('relay actions queued behind a working-directory check keep the assignment context they arrived with', async () => {
+		stateManager.createSession({ ...makeSessionSummary(), workingDirectories: [] });
+		const relay = disposables.add(new MockProtocolServer());
+		const scopedHandler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{ relayResourceRoots: () => [process.cwd()] },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'assignment-relay', false));
+		transport.relayAuthenticated = true;
+		relay.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { clientId: 'assignment-relay', protocolVersions: [PROTOCOL_VERSION], _meta: { [AgentHostClientAssignmentContextMetaKey]: 'exp:a' } }));
+		transport.simulateMessage(notification('dispatchAction', { channel: sessionUri, clientSeq: 1, action: { type: ActionType.SessionWorkingDirectorySet, directory: URI.file(process.cwd()).toString() } }));
+		transport.simulateMessage(notification('dispatchAction', { channel: sessionUri, clientSeq: 2, action: { type: ActionType.SessionTitleChanged, title: 'Queued' } }));
+		transport.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'exp:a2' }));
+		transport.simulateMessage(notification('dispatchAction', { channel: sessionUri, clientSeq: 3, action: { type: ActionType.SessionTitleChanged, title: 'After update' } }));
+		await scopedHandler.whenIdle();
+
+		assert.deepStrictEqual(agentService.handledClientContexts.map(context => context?.assignmentContext), ['exp:a', 'exp:a', 'exp:a2']);
+	});
+
 	test('relay dispatch queues are independent per client and release after dispatch completes', async () => {
 		stateManager.createSession(makeSessionSummary());
 		const relay = disposables.add(new MockProtocolServer());
@@ -11806,6 +11830,52 @@ suite('ProtocolServerHandler', () => {
 			machineId: 'machine-b',
 			devDeviceId: 'device-b',
 		}]);
+	});
+
+	test('attributes events to the assignment context of their initiating client on a shared host', async () => {
+		agentHostTelemetryService.setExperimentProperty('abexp.assignmentcontext', 'host:1');
+		const clientA = connectClient('client-a', undefined, agentsWindowAgentHostClientInfo, { [AgentHostClientAssignmentContextMetaKey]: 'exp:a' });
+		const clientB = connectClient('client-b', undefined, editorWindowAgentHostClientInfo, { [AgentHostClientAssignmentContextMetaKey]: 'exp:b' });
+		const createSession = async (transport: MockProtocolTransport, id: number) => {
+			const created = waitForResponse(transport, id);
+			transport.simulateMessage(request(id, 'createSession', { channel: `ahp-session:/session-${id}`, provider: 'copilot' }));
+			await created;
+		};
+		// Client A's update arrives while its first session is still being created.
+		agentService.createSessionBarrier = new DeferredPromise<void>();
+		const firstCreated = waitForResponse(clientA, 2);
+		clientA.simulateMessage(request(2, 'createSession', { channel: 'ahp-session:/session-2', provider: 'copilot' }));
+		clientA.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'exp:a2' }));
+		agentService.createSessionBarrier.complete();
+		agentService.createSessionBarrier = undefined;
+		await firstCreated;
+		await createSession(clientB, 3);
+		clientB.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'not a context' }));
+		await createSession(clientA, 4);
+		await createSession(clientB, 5);
+		agentHostTelemetryService.publicLog2('hostEvent');
+
+		const events = telemetryService.events.filter(event => ['agentHost.clientConnection', 'agentHost.sessionCreated', 'hostEvent'].includes(event.eventName));
+		assert.deepStrictEqual({
+			accepted: (findResponse(clientA.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostClientAssignmentContextMetaKey],
+			events: events.map(event => {
+				const data = event.data as Record<string, unknown>;
+				return [event.eventName, data.clientId ?? data.initiatorClientType, (data['abexp.assignmentcontext'] as TelemetryTrustedValue<string>).value];
+			}),
+			eventsWithSymbols: events.filter(event => Object.getOwnPropertySymbols(event.data ?? {}).length > 0).length,
+		}, {
+			accepted: true,
+			events: [
+				['agentHost.clientConnection', 'client-a', 'exp:a'],
+				['agentHost.clientConnection', 'client-b', 'exp:b'],
+				['agentHost.sessionCreated', 'agents_window', 'exp:a'],
+				['agentHost.sessionCreated', 'editor_window', 'exp:b'],
+				['agentHost.sessionCreated', 'agents_window', 'exp:a2'],
+				['agentHost.sessionCreated', 'editor_window', 'exp:b'],
+				['hostEvent', undefined, 'host:1'],
+			],
+			eventsWithSymbols: 0,
+		});
 	});
 
 	test('reports client topology and attributes actions to the initiating connection', () => {

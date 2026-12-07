@@ -46,6 +46,7 @@ import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationE
 import { AgentHostClientProxyCapabilityMetaKey, servesAgentHostClientProxy } from '../common/meta/agentHostClientProxyMeta.js';
 import { AgentHostClientForwardingCapabilityMetaKey } from '../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../common/meta/agentHostClientRecentFoldersMeta.js';
+import { ClientAssignmentContextChangedNotification, servesAgentHostClientAssignmentContext, type IClientAssignmentContextChangedParams } from '../common/meta/agentHostClientAssignmentContextMeta.js';
 import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, ClientGitCredentialExtensionMethod, clientGitCredentialParamsValidator, ClientGpgKeysExtensionMethod, DescribeClientForwardingExtensionMethod, OpenClientForwardingExtensionMethod, openClientForwardingParamsValidator, type IAgentHostClientForwardingProvider, type IClientForwardingConnection } from '../common/clientForwardingProtocol.js';
 import { AgentHostMultipleChatProvidersMetaKey } from '../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { localize } from '../../../nls.js';
@@ -101,6 +102,7 @@ import { ILoadEstimator } from '../../../base/parts/ipc/common/ipc.net.js';
 import { ProtocolLivenessMonitor } from '../common/protocolLivenessMonitor.js';
 import { ITelemetryService, TelemetryLevel, TELEMETRY_CRASH_REPORTER_SETTING_ID, TELEMETRY_OLD_SETTING_ID, TELEMETRY_SETTING_ID } from '../../telemetry/common/telemetry.js';
 import { getTelemetryLevel } from '../../telemetry/common/telemetryUtils.js';
+import { IAssignmentService } from '../../assignment/common/assignment.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostWorkspaceTrustConfigKey, GLOBAL_AUTO_APPROVE_SETTING_ID, TERMINAL_AUTO_APPROVE_ENABLED_SETTING_ID, DISABLE_REPO_INFO_TELEMETRY_SETTING_ID, telemetryLevelToAgentHostConfigValue } from '../common/agentHostSchema.js';
 import { addAgentHostConfigurationSyncValue, formatAgentHostConfigurationSyncValueForLog, getAgentHostConfigurationSyncEntries, getAgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch, resolveAgentHostConfigurationSyncValue } from '../common/agentHostConfigurationSync.js';
 import { AgentMergeSettingId } from '../common/agentMerge.js';
@@ -204,6 +206,7 @@ interface IRemoteAgentHostExtensionNotificationMap {
 	'setClientManagedSettingsPermissions': { params: { permissions: IAgentHostManagedSettingsPermissions } };
 	[ClientForwardingDataNotification]: { params: { connection: number; data: string } };
 	[ClientForwardingCloseNotification]: { params: { connection: number } };
+	[ClientAssignmentContextChangedNotification]: { params: IClientAssignmentContextChangedParams };
 }
 
 interface IPendingRequest {
@@ -434,6 +437,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _initializeResult = observableValue<IAgentHostExtensionInitializeResult | undefined>('agentHostInitializeResult', undefined);
 	private readonly _gitHubEnvironment = observableValueOpts<IAgentHostGitHubEnvironmentStatus | undefined>({ owner: this, debugName: 'agentHostGitHubEnvironment', equalsFn: structuralEquals }, undefined);
 	private _authenticationHandshake: Pick<InitializeResult, '_meta'> | undefined;
+	/** This window's experiment assignment context, or `undefined` until it is known. */
+	private _assignmentContext: string | undefined;
+	/** The assignment context the host last received from this client, through a handshake or a notification. */
+	private _hostAssignmentContext: string | undefined;
+	private _assignmentContextRequest = 0;
 	readonly sandboxCertificateInstallationSupported = derived(this, reader => supportsSandboxCertificateInstallation(this._initializeResult.read(reader)));
 	readonly sandboxCertificateRotationSupported = derived(this, reader => supportsSandboxCertificateRotation(this._initializeResult.read(reader)));
 	readonly sandboxCertificateRemovalSupported = derived(this, reader => supportsSandboxCertificateRemoval(this._initializeResult.read(reader)));
@@ -658,6 +666,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		@IWorkspaceTrustEnablementService private readonly _workspaceTrustEnablementService: IWorkspaceTrustEnablementService,
 		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IWorkspaceTrustRequestService private readonly _workspaceTrustRequestService: IWorkspaceTrustRequestService,
+		@IAssignmentService private readonly _assignmentService: IAssignmentService,
 	) {
 		super();
 		this._resourceIdentity = identity;
@@ -724,6 +733,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._register(this.onDidChangeConnectionState(() => this._maybeReinitializeForChatProviders()));
 
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
+			const affectsTelemetryLevel = e.affectsConfiguration(TELEMETRY_SETTING_ID) || e.affectsConfiguration(TELEMETRY_OLD_SETTING_ID) || e.affectsConfiguration(TELEMETRY_CRASH_REPORTER_SETTING_ID);
+			if (affectsTelemetryLevel) {
+				// An assignment context that changed while telemetry was below `all` has not been sent.
+				this._syncAssignmentContext();
+			}
 			if (this._state.kind !== AgentHostClientState.Connected || this._isWebPubSubRelay()) {
 				return;
 			}
@@ -755,7 +769,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (e.affectsConfiguration(GLOBAL_AUTO_APPROVE_SETTING_ID)) {
 				this._updateAutoApprovePolicyRestriction();
 			}
-			if (e.affectsConfiguration(TELEMETRY_SETTING_ID) || e.affectsConfiguration(TELEMETRY_OLD_SETTING_ID) || e.affectsConfiguration(TELEMETRY_CRASH_REPORTER_SETTING_ID)) {
+			if (affectsTelemetryLevel) {
 				this._updateTelemetryLevel();
 			}
 			if (e.affectsConfiguration(TERMINAL_AUTO_APPROVE_ENABLED_SETTING_ID)) {
@@ -789,6 +803,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			// Passive transports are already connected when constructed.
 			this._resetLivenessTimers();
 		}
+
+		this._register(this._assignmentService.onDidRefetchAssignments(() => void this._refreshAssignmentContext()));
+		void this._refreshAssignmentContext();
 	}
 
 	/**
@@ -1758,9 +1775,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._authenticationRestorePending = false;
 	}
 
+	/** Builds the handshake meta, so it also records the assignment context the handshake gives the host. */
 	private _clientMeta(): Record<string, unknown> {
 		const telemetryLevel = this._effectiveTelemetryLevel();
 		const sendIdentity = telemetryLevel >= TelemetryLevel.USAGE;
+		this._hostAssignmentContext = sendIdentity ? this._assignmentContext : undefined;
 		return {
 			...(this._clientCertificates?.isEnabled() ? { [AgentHostClientCertificatesCapabilityMetaKey]: true } : {}),
 			...(this._clientProxy?.isEnabled() ? { [AgentHostClientProxyCapabilityMetaKey]: true } : {}),
@@ -1771,8 +1790,43 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				telemetryLevel,
 				sendIdentity ? this._telemetryService.machineId : undefined,
 				sendIdentity ? this._telemetryService.devDeviceId : undefined,
+				this._hostAssignmentContext,
 			), [AgentHostSessionUrisCapabilityMetaKey]: true, [AgentHostChatUrisCapabilityMetaKey]: true, [AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 		};
+	}
+
+	private async _refreshAssignmentContext(): Promise<void> {
+		const request = ++this._assignmentContextRequest;
+		let experiments: string[] | undefined;
+		try {
+			experiments = await this._assignmentService.getCurrentExperiments();
+		} catch (error) {
+			this._logService.debug('[AgentHostProtocolClient] Failed to read the assignment context', error);
+			return;
+		}
+		if (request !== this._assignmentContextRequest || this._store.isDisposed || experiments === undefined) {
+			return;
+		}
+		this._assignmentContext = experiments.join(';');
+		this._syncAssignmentContext();
+	}
+
+	/**
+	 * Tells a host that accepts it this client's current assignment context, under the same
+	 * telemetry-level rule as the client identity in the handshake meta.
+	 */
+	private _syncAssignmentContext(): void {
+		// Until a handshake completes, the next handshake's meta or its catch-up carries the context.
+		if (this._state.kind !== AgentHostClientState.Connected && !this._canSendHandshakeConfig) {
+			return;
+		}
+		const assignmentContext = this._effectiveTelemetryLevel() >= TelemetryLevel.USAGE ? this._assignmentContext : undefined;
+		if (assignmentContext === undefined || assignmentContext === this._hostAssignmentContext || !servesAgentHostClientAssignmentContext(this._initializeResult.get())) {
+			return;
+		}
+		this._hostAssignmentContext = assignmentContext;
+		// Right after a handshake, this goes ahead of queued traffic, so queued turns are attributed too.
+		this._sendExtensionNotification(ClientAssignmentContextChangedNotification, { assignmentContext }, this._canSendHandshakeConfig);
 	}
 
 	private _applyInitializeResult(result: IAgentHostExtensionInitializeResult, forwardClientConfig = true): Promise<void> | undefined {
@@ -1815,6 +1869,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 * settings contributed by an extension rather than by core.
 	 */
 	private _forwardClientConfig(includeManagedSettings = true): Promise<void> | undefined {
+		// The assignment context may have changed after the handshake meta was built.
+		this._syncAssignmentContext();
 		if (this._isWebPubSubRelay()) {
 			return undefined;
 		}
