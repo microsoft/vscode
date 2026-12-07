@@ -16,8 +16,9 @@ import { runWithFakedTimers } from '../../../../../base/test/common/virtualSched
 import { SymbolKind } from '../../../../../editor/common/languages.js';
 import { ITextResourceConfigurationService } from '../../../../../editor/common/services/textResourceConfiguration.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
-import { IEditorPane, ITextDiffEditorPane } from '../../../../common/editor.js';
-import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { ITextDiffEditorPane } from '../../../../common/editor.js';
+import { EditorInput } from '../../../../common/editor/editorInput.js';
+import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { IOutlineService, OutlineChangeEvent, OutlineTarget } from '../../../../services/outline/browser/outline.js';
@@ -102,20 +103,18 @@ suite('CustomEditorOutlineModel', () => {
 		model.dispose();
 	});
 
-	test('pins the editor before a reveal in place that asks to, also when it cannot reveal to the side', async () => {
+	test('prepares the editor before each reveal in place, also when it cannot reveal to the side', async () => {
 		const outline = store.add(new TestOutline());
-		// How many symbols were revealed when the editor was pinned
-		const pins: number[] = [];
-		const model = new CustomEditorOutlineModel(outline, undefined, OutlineTarget.OutlinePane, async () => false, () => pins.push(outline.revealed.length), configuration({}));
+		// With how many symbols were revealed when the editor was prepared
+		const prepared: { options: IEditorOptions; revealed: number }[] = [];
+		const model = new CustomEditorOutlineModel(outline, undefined, OutlineTarget.OutlinePane, async () => false, options => prepared.push({ options, revealed: outline.revealed.length }), configuration({}));
 		await model.reveal(model.entries[0], { preserveFocus: true }, false, false);
-		await model.reveal(model.entries[1], { pinned: true }, false, false);
-		await model.reveal(model.entries[0], { pinned: true, preserveFocus: true }, true, false);
-		assert.deepStrictEqual({ pins, revealed: outline.revealed }, {
-			pins: [1, 2],
+		await model.reveal(model.entries[1], { pinned: true }, true, false);
+		assert.deepStrictEqual({ prepared, revealed: outline.revealed }, {
+			prepared: [{ options: { preserveFocus: true }, revealed: 0 }, { options: { pinned: true }, revealed: 1 }],
 			revealed: [
 				{ name: 'Introduction', preserveFocus: true },
 				{ name: 'Methods', preserveFocus: false },
-				{ name: 'Introduction', preserveFocus: true },
 			],
 		});
 		model.dispose();
@@ -180,11 +179,18 @@ suite('CustomEditorOutlineCreator', () => {
 		}
 	}
 
+	interface ITestPanes {
+		/** The editor whose symbols open to the side. */
+		readonly pane: ITextDiffEditorPane;
+		/** Another editor of the document, to the side. */
+		readonly sidePane: ITextDiffEditorPane;
+	}
+
 	/**
-	 * Returns the outline of a custom editor whose symbols open to the side in another editor of the
-	 * document, which `open` returns, with the outline of that editor.
+	 * Returns the outlines of two editors of a document, where symbols opened to the side of the first
+	 * open in the editor that `open` returns.
 	 */
-	async function createOutlines(open: (sidePane: ITextDiffEditorPane) => Promise<ITextDiffEditorPane | undefined>) {
+	async function createOutlines(open: (panes: ITestPanes) => Promise<ITextDiffEditorPane | undefined>) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(ICustomEditorService, new class extends mock<ICustomEditorService>() {
 			override getCustomEditorCapabilities() {
@@ -204,8 +210,18 @@ suite('CustomEditorOutlineCreator', () => {
 		const outline = store.add(new TestOutline());
 		const sideOutline = store.add(new TestOutline());
 		sideOutline.symbols = [];
+		const pinned: (EditorInput | undefined)[] = [];
 		const sidePane = new class extends mock<ITextDiffEditorPane>() {
 			override readonly input = createInput(sideOutline);
+		};
+		const panes: ITestPanes = {
+			pane: new class extends mock<ITextDiffEditorPane>() {
+				override readonly input = createInput(outline);
+				override readonly group = new class extends mock<IEditorGroup>() {
+					override pinEditor(editor?: EditorInput) { pinned.push(editor); }
+				};
+			},
+			sidePane,
 		};
 		const creator = store.add(new CustomEditorOutlineCreator(
 			new class extends mock<IOutlineService>() {
@@ -213,7 +229,7 @@ suite('CustomEditorOutlineCreator', () => {
 			},
 			new class extends mock<IEditorService>() {
 				override readonly activeEditorPane = sidePane;
-				override openEditor() { return open(sidePane); }
+				override openEditor() { return open(panes); }
 			},
 			new class extends mock<IEditorGroupsService>() {
 				override readonly supportsSplitting = true;
@@ -223,55 +239,79 @@ suite('CustomEditorOutlineCreator', () => {
 			},
 			instantiationService,
 		));
-		const pane = new class extends mock<IEditorPane>() {
-			override readonly input = createInput(outline);
-		};
-		const model = await creator.createOutline(pane, OutlineTarget.OutlinePane, CancellationToken.None);
-		assert.ok(model instanceof CustomEditorOutlineModel);
-		return { model, outline, sidePane, sideOutline };
+		const model = await creator.createOutline(panes.pane, OutlineTarget.OutlinePane, CancellationToken.None);
+		const sideModel = await creator.createOutline(panes.sidePane, OutlineTarget.OutlinePane, CancellationToken.None);
+		assert.ok(model instanceof CustomEditorOutlineModel && sideModel instanceof CustomEditorOutlineModel);
+		return { model, outline, sideModel, sideOutline, sidePane, pinned, dispose: () => { model.dispose(); sideModel.dispose(); } };
 	}
 
-	test('reveals in the editor to the side only the symbol that was opened there last, once the editor has it', async () => {
-		const { model, outline, sideOutline } = await createOutlines(async sidePane => sidePane);
+	test('reveals in the editor to the side only the symbol that the user chose there last, to the side or in place', async () => {
+		const { model, outline, sideModel, sideOutline, dispose } = await createOutlines(async ({ sidePane }) => sidePane);
+		// While the editor to the side finds the symbols, the user opens two of them there
 		const revealing = [model.reveal(model.entries[1].children[0], {}, true, false), model.reveal(model.entries[0], {}, true, false)];
-		// Both wait for the editor to the side, which finds the symbols over time
 		await timeout(0);
 		sideOutline.symbols = [introduction];
 		sideOutline.changed.fire();
+		await Promise.all(revealing);
+		// The user opens another there, and then chooses one in that editor itself
+		const revealingBackground = model.reveal(model.entries[1].children[0], {}, true, false);
+		await timeout(0);
+		await sideModel.reveal(sideModel.entries[0], { preserveFocus: true }, false, false);
 		sideOutline.symbols = [introduction, methods];
 		sideOutline.changed.fire();
-		await Promise.all(revealing);
+		await revealingBackground;
 		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed }, {
 			revealed: [],
-			revealedAside: [{ name: 'Introduction', preserveFocus: false }],
+			revealedAside: [{ name: 'Introduction', preserveFocus: false }, { name: 'Introduction', preserveFocus: true }],
 		});
-		model.dispose();
+		dispose();
+	});
+
+	test('reveals a symbol in place, and pins the editor, only when opening to the side shows the editor itself', async () => {
+		let open = async (_panes: ITestPanes): Promise<ITextDiffEditorPane | undefined> => undefined;
+		const { model, outline, sideOutline, pinned, dispose } = await createOutlines(panes => open(panes));
+		// Another editor opens in the group meanwhile, which opens none to the side
+		await model.reveal(model.entries[0], { pinned: true }, true, false);
+		open = async ({ pane }) => pane;
+		await model.reveal(model.entries[1], { pinned: true }, true, false);
+		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed, pinned: pinned.length }, {
+			revealed: [{ name: 'Methods', preserveFocus: false }],
+			revealedAside: [],
+			pinned: 1,
+		});
+		dispose();
 	});
 
 	test('stops opening a symbol to the side at a deadline, also while the editor opens or the extension reveals the symbol', () => runWithFakedTimers({}, async () => {
-		const opened = new DeferredPromise<ITextDiffEditorPane | undefined>();
-		let open = (_sidePane: ITextDiffEditorPane) => opened.p;
-		const { model, outline, sidePane, sideOutline } = await createOutlines(pane => open(pane));
+		let open = async (_panes: ITestPanes): Promise<ITextDiffEditorPane | undefined> => undefined;
+		const { model, outline, sideOutline, sidePane, dispose } = await createOutlines(panes => open(panes));
 		sideOutline.symbols = [introduction, methods];
-		// The extension reveals a symbol only once the reveal is cancelled
-		sideOutline.waitForReveal = token => new Promise(resolve => {
-			const listener = token.onCancellationRequested(() => {
-				listener.dispose();
-				resolve(undefined);
-			});
-		});
-		// The editor to the side opens after the deadline
-		const late = model.reveal(model.entries[0], {}, true, false);
-		await timeout(31_000);
-		opened.complete(sidePane);
-		await late;
+		// Whether a reveal settles before a while after the deadline
+		const settles = (promise: Promise<void>) => Promise.race([promise.then(() => true), timeout(60_000).then(() => false)]);
+		// The editor to the side doesn't open before the deadline
+		const opening = new DeferredPromise<ITextDiffEditorPane | undefined>();
+		open = () => opening.p;
+		const settledWhileOpening = await settles(model.reveal(model.entries[0], {}, true, false));
 		// The editor to the side opens at once, but the extension doesn't reveal the symbol before the deadline
-		open = async pane => pane;
-		await model.reveal(model.entries[0], {}, true, false);
-		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed }, {
+		const revealing = new DeferredPromise<void>();
+		const tokens: CancellationToken[] = [];
+		sideOutline.waitForReveal = token => {
+			tokens.push(token);
+			return revealing.p;
+		};
+		open = async panes => panes.sidePane;
+		const settledWhileRevealing = await settles(model.reveal(model.entries[0], {}, true, false));
+		// What finishes after the deadline changes nothing
+		opening.complete(sidePane);
+		revealing.complete();
+		await timeout(0);
+		assert.deepStrictEqual({ settledWhileOpening, settledWhileRevealing, cancelled: tokens.map(token => token.isCancellationRequested), revealed: outline.revealed, revealedAside: sideOutline.revealed }, {
+			settledWhileOpening: true,
+			settledWhileRevealing: true,
+			cancelled: [true],
 			revealed: [],
 			revealedAside: [{ name: 'Introduction', preserveFocus: false }],
 		});
-		model.dispose();
+		dispose();
 	}));
 });

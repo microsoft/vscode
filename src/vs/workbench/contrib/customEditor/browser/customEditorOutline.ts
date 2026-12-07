@@ -197,8 +197,8 @@ export class CustomEditorOutlineModel implements IOutline<CustomEditorOutlineEnt
 		target: OutlineTarget,
 		/** Reveals an entry in another editor of the document to the side, and returns `false` where there can't be one. */
 		private readonly _revealAside: ((entry: CustomEditorOutlineEntry, options: IEditorOptions) => Promise<boolean>) | undefined,
-		/** Pins the editor of the outline, e.g. when the user double-clicks a symbol in the Outline view. */
-		private readonly _pin: (() => void) | undefined,
+		/** Prepares the editor of the outline to reveal an entry in place, e.g. pins it when `options` ask to. */
+		private readonly _willRevealInPlace: ((options: IEditorOptions) => void) | undefined,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 	) {
 		this._update();
@@ -325,9 +325,7 @@ export class CustomEditorOutlineModel implements IOutline<CustomEditorOutlineEnt
 		if (sideBySide && await this._revealAside?.(entry, options)) {
 			return;
 		}
-		if (options.pinned) {
-			this._pin?.();
-		}
+		this._willRevealInPlace?.(options);
 		await this._outline.revealSymbol(entry.symbol, !!options.preserveFocus, CancellationToken.None);
 	}
 
@@ -355,9 +353,12 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 	/** How long opening a symbol to the side waits for the other editor to open and have the symbol. */
 	private static readonly _revealAsideTimeout = 30_000;
 
-	private _revealAsideRequests = 0;
-	/** The latest request to reveal a symbol in each editor opened to the side, which cancels older ones. */
-	private readonly _revealsAside = new WeakMap<CustomEditorInput, { readonly request: number; readonly cts: CancellationTokenSource }>();
+	private _revealRequests = 0;
+	/**
+	 * The latest request to reveal a symbol in each editor, to the side or in place, which cancels an
+	 * older one that waits to reveal its symbol there.
+	 */
+	private readonly _latestReveals = new WeakMap<CustomEditorInput, { readonly request: number; readonly cts: CancellationTokenSource | undefined }>();
 
 	constructor(
 		@IOutlineService outlineService: IOutlineService,
@@ -382,12 +383,28 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 		}
 		// The editor in the group, which is a comparison when the custom editor is a side of one
 		const { group, input: editor } = pane;
-		const pin = () => {
-			if (editor) {
+		const willRevealInPlace = (options: IEditorOptions) => {
+			// The symbol that the user chose in the editor replaces any that waits to be revealed there
+			this._claimReveal(input, ++this._revealRequests, undefined);
+			if (options.pinned && editor) {
 				group.pinEditor(editor);
 			}
 		};
-		return this._instantiationService.createInstance(CustomEditorOutlineModel, outline, input.resource, target, (entry, options) => this._revealAside(input, entry, options), pin);
+		return this._instantiationService.createInstance(CustomEditorOutlineModel, outline, input.resource, target, (entry, options) => this._revealAside(input, entry, options), willRevealInPlace);
+	}
+
+	/**
+	 * Makes `request` the latest request to reveal a symbol in `input`, which cancels an older one that
+	 * waits to reveal its symbol there, and returns `false` when a newer one came first.
+	 */
+	private _claimReveal(input: CustomEditorInput, request: number, cts: CancellationTokenSource | undefined): boolean {
+		const latest = this._latestReveals.get(input);
+		if (latest && latest.request > request) {
+			return false;
+		}
+		latest?.cts?.cancel();
+		this._latestReveals.set(input, { request, cts });
+		return true;
 	}
 
 	/**
@@ -404,35 +421,34 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 
 	/**
 	 * Opens another editor of the document of `input` to the side, like text editors do, and reveals
-	 * `entry` in it once its outline has the same symbol. Returns `false` where there can't be another
-	 * editor, e.g. when the provider doesn't allow one or the window has a single editor group.
+	 * `entry` in it once its outline has the same symbol. Returns `false` to reveal it in place instead
+	 * where there can't be another editor: when the provider doesn't allow one, the window has a single
+	 * editor group, or opening to the side shows `input` itself.
 	 */
 	private async _revealAside(input: CustomEditorInput, entry: CustomEditorOutlineEntry, options: IEditorOptions): Promise<boolean> {
 		if (!this._editorGroupsService.supportsSplitting || input.hasCapability(EditorInputCapabilities.Singleton)) {
 			return false;
 		}
-		const request = ++this._revealAsideRequests;
+		const request = ++this._revealRequests;
 		const store = new DisposableStore();
 		const cts = store.add(new CancellationTokenSource());
 		// The editor may take long to open, and its document may never have the symbol, e.g. when it
 		// doesn't load
 		disposableTimeout(() => cts.cancel(), CustomEditorOutlineCreator._revealAsideTimeout, store);
 		try {
-			const pane = await this._editorService.openEditor({ resource: input.resource, options: { ...options, override: input.viewType } }, SIDE_GROUP);
-			if (cts.token.isCancellationRequested) {
-				return true; // Too late to reveal the symbol
-			}
-			const sideInput = pane && getCustomEditorInput(pane);
-			if (!sideInput || sideInput === input) {
-				return false;
-			}
-			// Only the symbol that the user opened last in the editor is revealed there
-			const latest = this._revealsAside.get(sideInput);
-			if (latest && latest.request > request) {
+			const pane = await raceCancellation(this._editorService.openEditor({ resource: input.resource, options: { ...options, override: input.viewType } }, SIDE_GROUP), cts.token);
+			// Too late, or another editor opened in the group instead, which leaves none to reveal the symbol in
+			if (!pane || cts.token.isCancellationRequested) {
 				return true;
 			}
-			latest?.cts.cancel();
-			this._revealsAside.set(sideInput, { request, cts });
+			const sideInput = getCustomEditorInput(pane);
+			if (sideInput === input) {
+				return false;
+			}
+			// Only the symbol that the user chose last for the editor is revealed there
+			if (!sideInput || !this._claimReveal(sideInput, request, cts)) {
+				return true;
+			}
 			store.add(sideInput.onWillDispose(() => cts.cancel()));
 			// Once the editor is resolved, it has its outline, or a promise of it while the extension
 			// resolves it, unless the extension provides none. The editor shows why it can't be resolved
@@ -447,7 +463,7 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 			if (target && !cts.token.isCancellationRequested) {
 				// Without taking the focus back if the user moved on while the document loaded
 				const movedOn = !(this._editorService.activeEditorPane === pane && this._layoutService.hasFocus(Parts.EDITOR_PART));
-				await sideOutline.revealSymbol(target.symbol, !!options.preserveFocus || movedOn, cts.token);
+				await raceCancellation(sideOutline.revealSymbol(target.symbol, !!options.preserveFocus || movedOn, cts.token), cts.token);
 			}
 			return true;
 		} finally {
