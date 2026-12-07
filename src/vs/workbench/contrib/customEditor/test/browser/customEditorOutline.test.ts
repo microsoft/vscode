@@ -7,7 +7,7 @@ import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { SymbolKind } from '../../../../../editor/common/languages.js';
-import { OutlineChangeEvent, OutlineTarget } from '../../../../services/outline/browser/outline.js';
+import { OutlineChangeEvent } from '../../../../services/outline/browser/outline.js';
 import { CustomEditorOutlineModel } from '../../browser/customEditorOutline.js';
 import { CustomEditorOutline } from '../../common/customEditorOutline.js';
 
@@ -18,7 +18,7 @@ suite('CustomEditorOutline', () => {
 		const revealed: { version: number; id: number }[] = [];
 		const outline = store.add(new CustomEditorOutline(async (version, id) => { revealed.push({ version, id }); }));
 		let focused = 0;
-		const model = new CustomEditorOutlineModel(outline, URI.file('/test.pdf'), OutlineTarget.QuickPick, () => focused++);
+		const model = new CustomEditorOutlineModel(outline, URI.file('/test.pdf'), false, () => focused++);
 		const events: OutlineChangeEvent[] = [];
 		store.add(model.onDidChange(event => events.push(event)));
 

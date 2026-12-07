@@ -328,7 +328,7 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 						if (modelType === CustomEditorModelType.Text && capabilities.supportsNavigation && !cancellation.isCancellationRequested && !webviewInput.isDisposed()) {
 							await this.resolveCustomTextEditorNavigation(webviewInput, handle, viewType, actualResource, resolvedModelRef.object, cancellation, disposables);
 						}
-						if (modelType === CustomEditorModelType.Custom && capabilities.supportsOutline) {
+						if (modelType === CustomEditorModelType.Custom && capabilities.supportsOutline && !cancellation.isCancellationRequested && !webviewInput.isDisposed()) {
 							void this.resolveCustomEditorOutline(webviewInput, handle, viewType, actualResource, cancellation, disposables);
 						}
 					}

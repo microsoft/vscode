@@ -247,7 +247,14 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				}
 			}));
 
-			this.installNavigablePicks(picker, disposables, this.outlineToNavigableEntries(outline));
+			// The symbols can change while the picker is open, e.g. when the editor finishes loading
+			const picks = disposables.add(new DisposableStore());
+			const installPicks = () => {
+				picks.clear();
+				this.installNavigablePicks(picker, picks, this.outlineToNavigableEntries(outline));
+			};
+			installPicks();
+			disposables.add(outline.onDidChange(e => !e.affectOnlyActiveElement && installPicks()));
 
 		}).catch(err => {
 			onUnexpectedError(err);

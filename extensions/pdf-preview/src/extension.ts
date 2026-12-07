@@ -17,7 +17,7 @@ interface SectionSymbol extends vscode.CustomEditorOutlineSymbol {
 
 type WebviewMessage =
 	| { readonly type: 'ready' }
-	| { readonly type: 'loaded'; readonly pageCount: number; readonly pageLabels: readonly string[] | null; readonly outline: readonly PdfSection[] }
+	| { readonly type: 'loaded'; readonly load: number; readonly pageCount: number; readonly pageLabels: readonly string[] | null; readonly outline: readonly PdfSection[] }
 	| { readonly type: 'view'; readonly page: number; readonly section: number; readonly scale: number }
 	| { readonly type: 'find'; readonly current: number; readonly total: number }
 	| { readonly type: 'password'; readonly incorrect: boolean; readonly load: number }
@@ -29,7 +29,7 @@ type ExtensionMessage =
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
-	| { readonly type: 'goToSection'; readonly index: number }
+	| { readonly type: 'goToSection'; readonly index: number; readonly load: number }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
 
@@ -190,11 +190,12 @@ class PdfPreview implements vscode.CustomEditorOutline {
 	public scale = 1;
 	public findResult: { readonly current: number; readonly total: number } | undefined;
 
-	private readonly _disposables: vscode.Disposable[] = [];
 	private readonly _onDidChangeOutline = new vscode.EventEmitter<void>();
 	public readonly onDidChange = this._onDidChangeOutline.event;
-	/** The symbols of the sections, in the order of the outline. */
+	private readonly _disposables: vscode.Disposable[] = [this._onDidChangeOutline];
+	/** The symbols of the sections, in the order of the outline, and the load of the document in the webview that they come from. */
 	private _sections: readonly vscode.CustomEditorOutlineSymbol[] = [];
+	private _sectionsLoad = 0;
 	private _reloadTimer: ReturnType<typeof setTimeout> | undefined;
 	private _passwordPrompt: vscode.CancellationTokenSource | undefined;
 	private _loads = 0;
@@ -240,7 +241,7 @@ class PdfPreview implements vscode.CustomEditorOutline {
 	}
 
 	public revealSymbol(symbol: vscode.CustomEditorOutlineSymbol): void {
-		this.post({ type: 'goToSection', index: this._sections.indexOf(symbol) });
+		this.post({ type: 'goToSection', index: this._sections.indexOf(symbol), load: this._sectionsLoad });
 	}
 
 	private async _onMessage(message: WebviewMessage): Promise<void> {
@@ -251,7 +252,7 @@ class PdfPreview implements vscode.CustomEditorOutline {
 				void this._load();
 				break;
 			case 'loaded': {
-				({ pageCount: this.pageCount, pageLabels: this.pageLabels } = message);
+				({ pageCount: this.pageCount, pageLabels: this.pageLabels, load: this._sectionsLoad } = message);
 				// A section contains the sections that follow it with a deeper level
 				const symbols: SectionSymbol[] = [];
 				const parents: SectionSymbol[] = [];
@@ -335,7 +336,6 @@ class PdfPreview implements vscode.CustomEditorOutline {
 		clearTimeout(this._reloadTimer);
 		this._passwordPrompt?.cancel();
 		vscode.Disposable.from(...this._disposables).dispose();
-		this._onDidChangeOutline.dispose();
 		this._onDidChange();
 	}
 }

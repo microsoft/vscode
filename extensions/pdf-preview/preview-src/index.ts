@@ -14,7 +14,7 @@ type ExtensionMessage =
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
-	| { readonly type: 'goToSection'; readonly index: number }
+	| { readonly type: 'goToSection'; readonly index: number; readonly load: number }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
 
@@ -93,6 +93,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 			// pdf.js, restore the position again when some pages have another size
 			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && restore());
 		}, { once: true });
+		sections = [];
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
@@ -100,7 +101,7 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		const [pageLabels, documentSections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
 		viewer.setPageLabels(pageLabels);
 		sections = documentSections;
-		vscode.postMessage({ type: 'loaded', pageCount: pdfDocument.numPages, pageLabels, outline: sections.map(({ title, level, target }) => ({ title, level, page: target?.page })) });
+		vscode.postMessage({ type: 'loaded', load: id, pageCount: pdfDocument.numPages, pageLabels, outline: sections.map(({ title, level, target }) => ({ title, level, page: target?.page })) });
 		// Send the section of the view again, for the new outline
 		view = '';
 		viewer.update();
@@ -140,8 +141,9 @@ async function resolveDestination(pdfDocument: PDFDocumentProxy, destination: De
 /** Returns how far below the top of its page `PDFViewer.scrollPageIntoView` goes to `destination`, in pixels. */
 function getTopInPage(viewport: PageViewport, [, mode, ...args]: unknown[]): number {
 	const name = (mode as { name?: string } | null)?.name;
-	const top = name === 'XYZ' ? args[1] : name === 'FitH' || name === 'FitBH' ? args[0] : undefined;
-	return typeof top === 'number' ? Math.max(0, viewport.convertToViewportPoint(0, top)[1]) : 0;
+	// Like pdf.js, the top of the page without a top, or for FitH and FitBH, with a negative one
+	const [left, top] = name === 'XYZ' ? args : name === 'FitH' || name === 'FitBH' ? [0, typeof args[0] === 'number' && args[0] >= 0 ? args[0] : undefined] : [];
+	return typeof top === 'number' ? Math.max(0, viewport.convertToViewportPoint(typeof left === 'number' ? left : 0, top)[1]) : 0;
 }
 
 /**
@@ -151,8 +153,11 @@ function getTopInPage(viewport: PageViewport, [, mode, ...args]: unknown[]): num
 function getCurrentSection(): number {
 	// Not when the whole document fits in the view
 	const atEnd = container.scrollTop > 0 && container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
+	// The top of the view, or at the start of the document, of the first page, below its margin
+	const firstPage: HTMLDivElement | undefined = viewer.getPageView(0)?.div;
+	const viewTop = Math.max(container.getBoundingClientRect().top, firstPage?.isConnected ? firstPage.getBoundingClientRect().top + firstPage.clientTop : -Infinity);
 	// With room for the rounding of the position that pdf.js scrolls to
-	const limit = container.getBoundingClientRect().top + (atEnd ? container.clientHeight : 2);
+	const limit = viewTop + (atEnd ? container.clientHeight : 2);
 	let current = -1;
 	let currentTop = -Infinity;
 	for (const [index, { target }] of sections.entries()) {
@@ -212,9 +217,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			viewer.currentPageLabel = data.page;
 			break;
 		case 'goToSection': {
-			// Not `PDFLinkService.goToDestination`, which focuses the page once it is drawn, and that can scroll away from the section
-			const target = sections[data.index]?.target;
+			// An index of the outline of another load would lead to another section
+			const target = data.load === latestLoad ? sections[data.index]?.target : undefined;
 			if (target) {
+				// Not `PDFLinkService.goToDestination`, which focuses the page once it is drawn, and that can scroll away from the section
 				viewer.scrollPageIntoView({ pageNumber: target.page, destArray: target.destination });
 			}
 			break;

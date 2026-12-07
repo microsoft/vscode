@@ -35,15 +35,10 @@ export class CustomEditorOutline extends Disposable {
 	/** Takes new symbols, which come with a new version, and the id of the active symbol. */
 	update(version: number, symbols: readonly ICustomEditorOutlineSymbol[] | undefined, activeSymbol: number): void {
 		if (symbols) {
-			const all: ICustomEditorOutlineSymbol[] = [];
-			const add = (symbol: ICustomEditorOutlineSymbol) => {
-				all.push(symbol);
-				symbol.children?.forEach(add);
-			};
-			symbols.forEach(add);
+			const flatten = (level: readonly ICustomEditorOutlineSymbol[]): ICustomEditorOutlineSymbol[] => level.flatMap(symbol => [symbol, ...flatten(symbol.children ?? [])]);
 			this._version = version;
 			this.symbols = symbols;
-			this.allSymbols = all;
+			this.allSymbols = flatten(symbols);
 		}
 		this.activeSymbol = this.allSymbols.find(symbol => symbol.id === activeSymbol);
 		this._onDidChange.fire(symbols ? {} : { affectOnlyActiveElement: true });

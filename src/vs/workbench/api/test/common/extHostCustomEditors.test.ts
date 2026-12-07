@@ -207,7 +207,7 @@ suite('ExtHostCustomEditors outline', () => {
 	const resource = URI.file('/test/document');
 
 	test('sends the symbols with ids in document order, and reveals only ids of the latest version', async () => {
-		const changes: unknown[] = [];
+		const changes: { version: number; symbols: ICustomEditorOutlineSymbol[] | undefined; activeSymbol: number }[] = [];
 		const revealed: string[] = [];
 		const panelDisposed = store.add(new Emitter<void>());
 		const outlineChanged = store.add(new Emitter<void>());
@@ -229,7 +229,7 @@ suite('ExtHostCustomEditors outline', () => {
 		}), new class extends mock<ExtHostDocuments>() { }, undefined, new class extends mock<ExtHostWebviews>() { }, new class extends mock<ExtHostWebviewPanels>() {
 			override getWebviewPanel() { return panel; }
 		});
-		store.add(editors.registerCustomEditorProvider({ ...nullExtensionDescription, enabledApiProposals: ['customEditorOutline'] }, viewType, {
+		const registration = store.add(editors.registerCustomEditorProvider({ ...nullExtensionDescription, enabledApiProposals: ['customEditorOutline'] }, viewType, {
 			openCustomDocument: uri => ({ uri, dispose: () => { } }),
 			resolveCustomEditor: () => { },
 			resolveCustomEditorOutline: () => outline,
@@ -244,7 +244,9 @@ suite('ExtHostCustomEditors outline', () => {
 		outlineChanged.fire();
 		await editors.$revealCustomEditorOutlineSymbol('panel', 1, 0);
 		await editors.$revealCustomEditorOutlineSymbol('panel', 2, 1);
-		panelDisposed.fire();
+		// Unregistering the provider stops the outline, like disposing the panel
+		registration.dispose();
+		outline.activeSymbol = methods;
 		outlineChanged.fire();
 		await editors.$disposeCustomDocument(resource, viewType);
 

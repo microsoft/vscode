@@ -34,14 +34,6 @@ interface CustomTextEditorNavigationEntry {
 	controller?: vscode.CustomTextEditorNavigation;
 }
 
-interface CustomEditorOutlineEntry {
-	readonly outline: vscode.CustomEditorOutline;
-	/** The version of the symbols that the main thread has. */
-	version: number;
-	/** The symbols by their ids, which are their positions in document order. */
-	all: vscode.CustomEditorOutlineSymbol[];
-}
-
 
 class CustomDocumentStoreEntry {
 
@@ -184,7 +176,8 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 
 	private readonly _documents = new CustomDocumentStore();
 	private readonly _navigation = new Map<extHostProtocol.WebviewHandle, CustomTextEditorNavigationEntry>();
-	private readonly _outlines = new Map<extHostProtocol.WebviewHandle, CustomEditorOutlineEntry>();
+	/** The outlines by their panels: how to reveal a symbol by its version and id, and their subscriptions. */
+	private readonly _outlines = new Map<extHostProtocol.WebviewHandle, { readonly viewType: string; readonly reveal: (version: number, id: number) => Thenable<void> | void; readonly disposables: DisposableStore }>();
 
 	constructor(
 		mainContext: extHostProtocol.IMainContext,
@@ -244,6 +237,11 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 			for (const [handle, entry] of this._navigation) {
 				if (entry.viewType === viewType) {
 					this.$disposeCustomTextEditorNavigation(handle);
+				}
+			}
+			for (const outline of this._outlines.values()) {
+				if (outline.viewType === viewType) {
+					outline.disposables.dispose();
 				}
 			}
 		}));
@@ -424,51 +422,48 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		}
 		const { document } = this.getCustomDocumentEntry(viewType, URI.revive(resource));
 		const outline = await provider.provider.resolveCustomEditorOutline?.(document, panel, token);
-		// Unless the panel was disposed meanwhile
-		if (!outline || this._extHostWebviewPanels.getWebviewPanel(handle) !== panel) {
+		// Unless the panel or the provider was disposed meanwhile
+		if (!outline || this._extHostWebviewPanels.getWebviewPanel(handle) !== panel || this._editorProviders.get(viewType) !== provider) {
 			return false;
 		}
-		const entry: CustomEditorOutlineEntry = { outline, version: 0, all: [] };
+		// The version of the symbols that the main thread has, and the symbols by their ids, which are their positions in document order
+		let version = 0;
+		let symbols: vscode.CustomEditorOutlineSymbol[] = [];
 		let source: readonly vscode.CustomEditorOutlineSymbol[] | undefined;
-		let sentActive = -1;
+		let active = -1;
 		const update = () => {
-			let symbols: ICustomEditorOutlineSymbol[] | undefined;
+			let converted: ICustomEditorOutlineSymbol[] | undefined;
 			if (outline.symbols !== source) {
 				source = outline.symbols;
-				entry.version++;
-				entry.all = [];
+				version++;
+				symbols = [];
 				const convert = (symbol: vscode.CustomEditorOutlineSymbol): ICustomEditorOutlineSymbol => ({
-					id: entry.all.push(symbol) - 1,
+					id: symbols.push(symbol) - 1,
 					name: symbol.name,
 					detail: symbol.detail,
 					kind: typeConverters.SymbolKind.from(symbol.kind),
 					children: symbol.children?.map(convert),
 				});
-				symbols = outline.symbols.map(convert);
+				converted = outline.symbols.map(convert);
 			}
-			const active = outline.activeSymbol ? entry.all.indexOf(outline.activeSymbol) : -1;
-			if (symbols || active !== sentActive) {
-				sentActive = active;
-				this._proxy.$onDidChangeCustomEditorOutline(handle, entry.version, symbols, active);
+			const newActive = outline.activeSymbol ? symbols.indexOf(outline.activeSymbol) : -1;
+			if (converted || newActive !== active) {
+				active = newActive;
+				this._proxy.$onDidChangeCustomEditorOutline(handle, version, converted, active);
 			}
 		};
 		const disposables = new DisposableStore();
 		disposables.add(outline.onDidChange(update));
-		disposables.add(panel.onDidDispose(() => {
-			disposables.dispose();
-			this._outlines.delete(handle);
-		}));
-		this._outlines.set(handle, entry);
+		disposables.add(panel.onDidDispose(() => disposables.dispose()));
+		disposables.add(toDisposable(() => this._outlines.delete(handle)));
+		// The ids of another version may be of other symbols
+		this._outlines.set(handle, { viewType, disposables, reveal: (symbolsVersion, id) => symbolsVersion === version && symbols[id] ? outline.revealSymbol(symbols[id]) : undefined });
 		update();
 		return true;
 	}
 
 	async $revealCustomEditorOutlineSymbol(handle: extHostProtocol.WebviewHandle, version: number, id: number): Promise<void> {
-		const entry = this._outlines.get(handle);
-		// The ids of another version may be of other symbols
-		if (entry?.version === version && entry.all[id]) {
-			await entry.outline.revealSymbol(entry.all[id]);
-		}
+		await this._outlines.get(handle)?.reveal(version, id);
 	}
 
 	async $resolveCustomEditorInlineDiff(
