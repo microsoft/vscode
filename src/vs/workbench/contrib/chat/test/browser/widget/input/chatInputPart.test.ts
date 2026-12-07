@@ -152,6 +152,7 @@ suite('ChatInputPart', () => {
 				dropdown.click();
 				dropdown.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true }));
 			}
+			const callsBeforeSelection = calls.length;
 			selectLast?.();
 			await timeout(0);
 			assert.deepStrictEqual({
@@ -160,20 +161,21 @@ suite('ChatInputPart', () => {
 				...(busy || !hasText ? {} : { foreground, dropdownForeground: mainWindow.getComputedStyle(dropdown).color }),
 				circularSend: !!container.querySelector('.chat-submit-button'),
 				nestedButtons: container.querySelectorAll('[role="button"] [role="button"]').length,
-				dropdownFocused, primaryFocused, labels, calls, sendLaterIcon, primaryIcon,
+				dropdownFocused, primaryFocused, labels, calls, callsBeforeSelection, sendLaterIcon, primaryIcon,
 				primaryOpacity: primaryStyle.opacity,
 				dropdownOpacity: mainWindow.getComputedStyle(dropdown).opacity,
 				dropdownPointerEvents: mainWindow.getComputedStyle(dropdown).pointerEvents,
 				dropdownDisabled: dropdown.getAttribute('aria-disabled') === 'true',
 			}, {
 				sharedControl: true, circularSend: false, nestedButtons: 0,
-				background: 'rgba(0, 0, 0, 0)',
+				background: !busy && hasText ? 'rgb(0, 98, 163)' : 'rgba(0, 0, 0, 0)',
 				...(busy || !hasText ? {} : { foreground: 'rgb(128, 128, 128)', dropdownForeground: 'rgb(128, 128, 128)' }),
 				dropdownFocused: true, primaryFocused: true,
-				labels: busy ? ['Stop and Send', 'Add to Queue', 'Steer with Message', 'Send Later...'] : extra ? ['Other', 'Send Later...'] : [],
-				sendLaterIcon: busy || extra ? { id: Codicon.clock.id, hidden: false } : undefined,
+				labels: busy ? ['Stop and Send', 'Add to Queue', 'Steer with Message', 'Send Later...'] : !hasText ? [] : extra ? ['Other', 'Send Later...'] : ['Send Later...'],
+				sendLaterIcon: hasText ? { id: Codicon.clock.id, hidden: false } : undefined,
 				primaryIcon: { fontSize: busy ? '16px' : '12px', fontWeight: '400' },
 				calls: hasText ? [{ id: busy ? ChatQueueMessageAction.ID : 'test.send', args: busy ? [] : [context] }, { id: 'test.sendLater', args: [context] }] : [],
+				callsBeforeSelection: hasText ? 1 : 0,
 				primaryOpacity: hasText ? '1' : '0.4',
 				dropdownOpacity: hasText ? '1' : '0.4',
 				dropdownPointerEvents: hasText ? 'auto' : 'none',
@@ -412,7 +414,7 @@ suite('ChatInputPart', () => {
 		primary.focus();
 		const focused = appearance();
 		assert.deepStrictEqual({ resting, hovered, focused }, {
-			resting: { background: 'rgba(0, 0, 0, 0)', primaryIcon: 'rgb(128, 128, 128)', dropdownIcon: 'rgb(128, 128, 128)' },
+			resting: { background: 'rgb(0, 98, 163)', primaryIcon: 'rgb(128, 128, 128)', dropdownIcon: 'rgb(128, 128, 128)' },
 			hovered: { background: 'rgb(0, 98, 163)', primaryIcon: 'rgb(128, 128, 128)', dropdownIcon: 'rgb(128, 128, 128)' },
 			focused: { background: 'rgb(0, 98, 163)', primaryIcon: 'rgb(128, 128, 128)', dropdownIcon: 'rgb(128, 128, 128)' },
 		});
