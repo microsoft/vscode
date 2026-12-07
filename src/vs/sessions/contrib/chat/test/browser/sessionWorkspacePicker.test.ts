@@ -1397,6 +1397,25 @@ suite('WorkspacePicker - session folders', () => {
 		});
 	});
 
+	test('a send that ends after its composer is gone still leaves the added folders out of the next session, also after a restart', async () => {
+		const storage = store.add(new TestStorageService());
+		const { picker } = setupPicker({ storage });
+		await picker.dispatchFolder(app, 'local-agent-host');
+		picker.addSessionFolders([lib, docs]);
+		// As the session the send started replaced the composer, and with it the picker, before the send ended
+		picker.dispose();
+		const composer = {
+			_store: { isDisposed: true },
+			_sendingSessionFolders: true,
+			_workspacePicker: picker,
+			_newChatInput: {
+				get attachments(): IChatRequestVariableEntry[] { throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`); },
+			},
+		};
+		(Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void).call(composer, true);
+		assert.deepStrictEqual(setupPicker({ storage }).state(), { folders: undefined, added: [] });
+	});
+
 	test('a restart drops a restored added folder that is gone, but keeps one that cannot be read for now', async () => {
 		const storage = store.add(new TestStorageService());
 		const { picker } = setupPicker({ storage });
