@@ -2118,13 +2118,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.listContainer.classList.toggle('separate-groups-and-workspaces', separateGroupsAndWorkspaces);
 		const tabs = this.hasInboxTabs();
 		const tabsHadFocus = DOM.isAncestorOfActiveElement(this.inboxTabsContainer);
+		const tabsVisibilityChanged = this.inboxTabsContainer.hidden === tabs;
 		this.inboxTabsContainer.hidden = !tabs;
 		this.listContainer.classList.toggle('inbox-tabs-layout', tabs);
-		this.inboxTabs.setActiveItem(sessionInboxSections.indexOf(this.inboxSection.get()));
 		if (!tabs && tabsHadFocus) {
 			this.tree.domFocus();
 		}
-		if (this.listDimension) {
+		if (tabsVisibilityChanged && this.listDimension) {
 			this.layout(this.listDimension.height, this.listDimension.width);
 		}
 		this.tree.getHTMLElement().setAttribute('aria-label', tabs ? getSessionInboxSectionLabel(this.inboxSection.get()) : inbox ? localize('inboxHeader', "Inbox") : localize('sessionsList', "Sessions"));
@@ -2670,6 +2670,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					const section = sessionInboxSections.find(id => id === this.getInboxSection(session));
 					if (section !== undefined && section !== this.inboxSection.get()) {
 						this.inboxSection.set(section, undefined);
+						this.inboxTabs.setActiveItem(sessionInboxSections.indexOf(section));
 						this.update();
 					}
 				}
