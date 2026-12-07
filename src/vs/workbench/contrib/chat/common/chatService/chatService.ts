@@ -431,6 +431,8 @@ export interface IChatCommandButton {
 	command: Command;
 	kind: 'command';
 	additionalCommands?: Command[]; // rendered as secondary buttons
+	/** Draws the command's own button as a secondary one too, where no action leads. */
+	secondary?: boolean;
 }
 
 export interface IChatMoveMessage {
@@ -687,6 +689,8 @@ export interface IChatAutoModeResolutionPart {
 	fusion?: boolean;
 	/** The chat that holds a host-side model router's decisions, when the host published one. The resolved row opens it. */
 	decisionChat?: string;
+	/** The request of {@link decisionChat} that holds this turn's decision. */
+	decisionRequestId?: string;
 }
 
 /**

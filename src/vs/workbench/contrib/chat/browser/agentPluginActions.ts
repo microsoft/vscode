@@ -139,16 +139,16 @@ export async function removePluginWithMarketplaceOwnership(
 
 export class OpenPluginFolderAction extends Action {
 	constructor(
-		plugin: IAgentPlugin,
+		pluginUri: URI,
 		@ICommandService commandService: ICommandService,
 		@IOpenerService openerService: IOpenerService,
 	) {
 		super('agentPlugin.openFolder', localize('openPluginFolder', "Open Plugin Folder"), undefined, true,
 			async () => {
 				try {
-					await commandService.executeCommand('revealFileInOS', plugin.uri);
+					await commandService.executeCommand('revealFileInOS', pluginUri);
 				} catch {
-					await openerService.open(dirname(plugin.uri));
+					await openerService.open(dirname(pluginUri));
 				}
 			});
 	}
@@ -248,7 +248,7 @@ export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, insta
 		}
 
 		groups.push([
-			instantiationService.createInstance(OpenPluginFolderAction, plugin),
+			instantiationService.createInstance(OpenPluginFolderAction, plugin.uri),
 			instantiationService.createInstance(OpenPluginReadmeAction, joinPath(plugin.uri, 'README.md')),
 		]);
 		const uninstallAction = createUninstallPluginAction(plugin, removePlugin);

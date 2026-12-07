@@ -77,7 +77,6 @@ export const AGENTS_WINDOW_REGISTRATIONS: readonly string[] = [
 	'command agentSession.markUnread',
 	'command sessionsViewPane.markAllNestedRead',
 	'command sessionsViewPane.openToTheSide',
-	'command sessionsView.manageAutomations',
 	'command sessionsView.markAllAutomationRunsRead',
 	'command sessions.sendInBackground',
 	'command sessions.sendLater',

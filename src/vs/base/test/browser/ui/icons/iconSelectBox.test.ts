@@ -48,7 +48,7 @@ suite('IconSelectBox', () => {
 	function setup(options?: { iconGap?: number; getIconSearchTerms?: (icon: typeof icons[number]) => readonly string[] | undefined }) {
 		const host = append(mainWindow.document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
-		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, showIconInfo: true, ...options }));
+		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, ...options }));
 		append(host, box.domNode);
 		box.layout(new Dimension(150, 260));
 		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
@@ -104,7 +104,6 @@ suite('IconSelectBox', () => {
 			inputActive: input.getAttribute('aria-activedescendant'),
 			gridActive: grid.getAttribute('aria-activedescendant'),
 			selected: first.ariaSelected,
-			label: box.domNode.querySelector('.icon-select-id-label')?.textContent,
 		};
 		box.focusNextRow();
 		box.focusNext();
@@ -124,7 +123,6 @@ suite('IconSelectBox', () => {
 				inputActive: first.id,
 				gridActive: first.id,
 				selected: 'true',
-				label: 'Icon name: add',
 			},
 			role: 'option',
 			label: icons[1].id,
@@ -153,7 +151,6 @@ suite('IconSelectBox', () => {
 			focus: box.getFocus(),
 			inputActive: input.getAttribute('aria-activedescendant'),
 			gridActive: grid.getAttribute('aria-activedescendant'),
-			label: box.domNode.querySelector('.icon-select-id-label')?.textContent,
 		}, {
 			entered: { focus: [0], grid: true },
 			positions: [3, 4, 7, 7, 4, 1],
@@ -161,7 +158,6 @@ suite('IconSelectBox', () => {
 			focus: [1],
 			inputActive: `${box.domId}_icons_1`,
 			gridActive: `${box.domId}_icons_1`,
-			label: 'Icon name: lightbulb',
 		});
 	});
 
@@ -193,10 +189,9 @@ suite('IconSelectBox', () => {
 			message: grid.querySelector('.icon-no-results')?.textContent,
 		};
 		search('rocket');
-		assert.deepStrictEqual({ empty, recovered: box.getFocusedIcon()?.id, label: box.domNode.querySelector('.icon-select-id-label')?.textContent }, {
+		assert.deepStrictEqual({ empty, recovered: box.getFocusedIcon()?.id }, {
 			empty: { options: 0, focus: [], icon: undefined, inputActive: null, gridActive: null, message: 'No results' },
 			recovered: 'rocket',
-			label: 'Icon name: rocket',
 		});
 	});
 
@@ -240,40 +235,23 @@ suite('IconSelectBox', () => {
 		assert.deepStrictEqual({ prevented, leaked, focus: box.getFocus() }, { prevented: modifiers.flatMap(() => [false, false, false, false]), leaked: [], focus: [0] });
 	});
 
-	test('focusing the grid preserves the initial selected option and its non-interactive caption', () => {
+	test('focusing the grid preserves the initial selected option', () => {
 		const { box, grid } = setup();
 		grid.focus();
-		const caption = box.domNode.querySelector<HTMLElement>('.icon-select-id-label')!;
 		const initial = {
 			gridFocused: mainWindow.document.activeElement === grid,
 			focus: box.getFocus(),
 			active: grid.getAttribute('aria-activedescendant'),
-			caption: caption.textContent,
-			captionTabIndex: caption.tabIndex,
-			interactiveCaption: caption.querySelector('button, a, input, [tabindex]'),
 		};
 		grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true, cancelable: true }));
-		assert.deepStrictEqual({ initial, focus: box.getFocus(), caption: caption.textContent }, {
+		assert.deepStrictEqual({ initial, focus: box.getFocus() }, {
 			initial: {
 				gridFocused: true,
 				focus: [0],
 				active: `${box.domId}_icons_0`,
-				caption: 'Icon name: add',
-				captionTabIndex: -1,
-				interactiveCaption: null,
 			},
 			focus: [1],
-			caption: 'Icon name: lightbulb',
 		});
-	});
-
-	test('the caption highlights only the matching icon name', () => {
-		const { box, search } = setup();
-		search('rock');
-		assert.deepStrictEqual({
-			caption: box.domNode.querySelector('.icon-select-id-label')?.textContent,
-			highlights: [...box.domNode.querySelectorAll('.icon-select-id-label .highlight')].map(element => element.textContent),
-		}, { caption: 'Icon name: rocket', highlights: ['rock'] });
 	});
 
 	test('text options lead the filtered icons, count in the option positions and select through their own event', () => {
@@ -282,7 +260,6 @@ suite('IconSelectBox', () => {
 		const box = disposables.add(new IconSelectBox({
 			icons,
 			inputBoxStyles: unthemedInboxStyles,
-			showIconInfo: true,
 			getTextItems: (filter, current) => {
 				const text = filter === 'ke' ? '★' : !filter ? current : undefined;
 				return text ? [{ text, label: `Text: ${text}` }] : [];
@@ -297,7 +274,7 @@ suite('IconSelectBox', () => {
 		const options = () => [...box.domNode.querySelectorAll<HTMLElement>('[role="option"]')].map(option => `${option.ariaLabel} ${option.getAttribute('aria-posinset')}/${option.getAttribute('aria-setsize')}${option.getAttribute('aria-current') ? ' current' : ''}`);
 		input.value = 'ke';
 		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
-		const filtered = { options: options(), glyph: box.domNode.querySelector('.focused .icon-select-text')?.textContent, caption: box.domNode.querySelector('.icon-select-id-label')?.textContent };
+		const filtered = { options: options(), glyph: box.domNode.querySelector('.focused .icon-select-text')?.textContent };
 		box.domNode.querySelector<HTMLElement>('.focused')!.click();
 		box.setFocus(1);
 		box.domNode.querySelector<HTMLElement>('[role="listbox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
@@ -305,21 +282,19 @@ suite('IconSelectBox', () => {
 		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
 		box.setCurrent('♥');
 		assert.deepStrictEqual({ filtered, selected, current: options().slice(0, 2) }, {
-			filtered: { options: ['Text: ★ 1/4', 'repo-forked 2/4', 'beaker 3/4', 'rocket 4/4'], glyph: '★', caption: 'Text: ★' },
+			filtered: { options: ['Text: ★ 1/4', 'repo-forked 2/4', 'beaker 3/4', 'rocket 4/4'], glyph: '★' },
 			selected: ['★', 'repo-forked'],
 			current: ['Text: ♥ 1/9 current', 'add 2/9'],
 		});
 	});
 
-	test('additional search terms filter without highlighting the icon name', () => {
+	test('additional search terms filter icons', () => {
 		const { box, input, grid, search } = setup({ getIconSearchTerms: icon => icon.id === 'rocket' ? ['space flight'] : undefined });
 		search('SPACE flight');
 		assert.deepStrictEqual({
 			options: [...grid.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.ariaLabel),
 			active: input.getAttribute('aria-activedescendant'),
-			label: box.domNode.querySelector('.icon-select-id-label')?.textContent,
-			highlights: box.domNode.querySelectorAll('.icon-select-id-label .highlight').length,
-		}, { options: ['rocket'], active: `${box.domId}_icons_0`, label: 'Icon name: rocket', highlights: 0 });
+		}, { options: ['rocket'], active: `${box.domId}_icons_0` });
 		search('not present');
 		assert.strictEqual(grid.querySelectorAll('[role="option"]').length, 0);
 		search('');

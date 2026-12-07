@@ -81,7 +81,7 @@ import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentC
 import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
 import { UserModelRouterSource } from '../../common/modelRouterFiles.js';
 import { resolveModelRouterGuidance } from '../../common/modelRouterGuidance.js';
-import { AgentDecisionsUnavailableError, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
+import { AgentDecisionsUnavailableError, ClientDecisionsConfigKeys, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
 import { DecisionsGate } from '../../common/decisionsGate.js';
 import { DecisionsModelRouterPicker } from './copilotModelRouterPicker.js';
 import { ModelRouterDecisionModelConfigKey, ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
@@ -2351,6 +2351,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._getPolicyHelper(),
 			this._isBrowserUseEnabled(),
 			this._isModelRouterEnabled(),
+			this._areClientDecisionsEnabled(),
 		);
 	}
 
@@ -4815,6 +4816,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	private _isModelRouterEnabled(): boolean {
 		return this._configurationService.getRootValue(platformRootSchema, ModelRouterEnabledConfigKey) === true;
+	}
+
+	private _areClientDecisionsEnabled(): boolean {
+		return ClientDecisionsConfigKeys.some(key => this._configurationService.getRootValue(platformRootSchema, key) === true);
 	}
 
 	/** Reads the user's routers while the setting is on, and republishes the model list as they change. */
@@ -11832,6 +11837,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const scopedEntry = credentials && this._scopedModelCatalogs.get(credentials);
 		const catalog = () => scopedEntry?.catalog;
 		const availableModels = () => credentials ? catalog()?.models ?? [] : this._models.get();
+		const modelCatalogIsAuthoritative = () => {
+			if (credentials) {
+				const scopedCatalog = catalog();
+				return scopedCatalog !== undefined && !scopedCatalog.fallbackAuto;
+			}
+			return this._capiModels.length > 0 && !this._capiModels.some(model => this._fallbackAutoModels.has(model));
+		};
 		const launchModel = launchPlan.kind === 'create' ? launchPlan.model : launchPlan.fallback.model;
 		const aliasedModel = this._resolveModelSourceAlias(launchModel);
 		if (aliasedModel !== launchModel) {
@@ -11852,6 +11864,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		launchPlan = {
 			...launchPlan,
 			availableModels,
+			modelCatalogIsAuthoritative,
 			modelPolicyModels: () => credentials ? availableModels() : this._capiModels.map(model => this._asPresented(model)),
 			autoTierSupport: () => credentials ? getScopedAutoModeTierSupport(this._getScopedModelCatalog(credentials)) : getAdvertisedAutoModeTierSupport(),
 			managedSettingsResolver: this._managedSettingsResolver,

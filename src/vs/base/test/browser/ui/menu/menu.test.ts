@@ -59,11 +59,12 @@ suite('Menu', () => {
 		menu.trigger(0);
 		await clock.tickAsync(100);
 		const inputElement = input!;
-		const prevented = [['ArrowLeft', 37], ['Home', 36], ['p', 80], ['Tab', 9]].map(([key, keyCode]) => {
+		const prevented = [['ArrowLeft', 37], ['Home', 36], ['p', 80], [' ', 32], ['Tab', 9]].map(([key, keyCode]) => {
 			const event = new KeyboardEvent(EventType.KEY_DOWN, { key: String(key), keyCode: Number(keyCode), bubbles: true, cancelable: true });
 			inputElement.dispatchEvent(event);
 			return event.defaultPrevented;
 		});
+		key(inputElement, EventType.KEY_UP, ' ', 32);
 		inputElement.dispatchEvent(new MouseEvent(EventType.MOUSE_MOVE, { bubbles: true, movementX: 2 }));
 		inputElement.dispatchEvent(new MouseEvent(EventType.MOUSE_UP, { bubbles: true }));
 		await clock.tickAsync(1);
@@ -73,7 +74,7 @@ suite('Menu', () => {
 		inputElement.dispatchEvent(new KeyboardEvent(EventType.KEY_DOWN, { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
 		await clock.tickAsync(1);
 		assert.deepStrictEqual({ prevented, retainedFocus, blurred, runs, label, contentDisposed, returned: document.activeElement === row, expanded: row.getAttribute('aria-expanded'), remaining: host.querySelector('.monaco-menu-content') }, {
-			prevented: [false, false, false, false], retainedFocus: true, blurred: false, runs: [], label: 'Customize...', contentDisposed: 1, returned: true, expanded: 'false', remaining: null,
+			prevented: [false, false, false, false, false], retainedFocus: true, blurred: false, runs: [], label: 'Customize...', contentDisposed: 1, returned: true, expanded: 'false', remaining: null,
 		});
 		await action.run();
 		assert.deepStrictEqual({ nativeLabel: action.label, runs }, { nativeLabel: 'Customize...', runs: ['fallback'] });
@@ -231,6 +232,20 @@ suite('Menu', () => {
 		assert.deepStrictEqual({ opened, afterChoice, retainOutsideField, escaped, movedUp, reopened: open(), runs }, {
 			opened: { open: 'color', focus: true, retain: true }, afterChoice: { open: 'color', focusInside: true }, retainOutsideField: false,
 			escaped: { open: false, returned: true }, movedUp: true, reopened: 'icon', runs: [],
+		});
+	});
+
+	test('Space follows the platform menu convention for content items', () => {
+		const host = append(document.body, $('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		const { menu, runs, state, rows, open } = createContentMenu(host);
+		menu.focus(0);
+		key(rows[0], EventType.KEY_DOWN, ' ', 32);
+		key(rows[0], EventType.KEY_UP, ' ', 32);
+		assert.deepStrictEqual({ open: open(), focused: document.activeElement === (isWindows ? rows[0] : state.input), runs }, {
+			open: isWindows ? undefined : 'icon',
+			focused: true,
+			runs: [],
 		});
 	});
 

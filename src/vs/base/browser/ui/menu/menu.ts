@@ -1055,7 +1055,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 
 		this._register(addDisposableListener(this.element, EventType.KEY_UP, e => {
 			const event = new StandardKeyboardEvent(e);
-			if (event.equals(KeyCode.RightArrow) || event.equals(KeyCode.Enter)) {
+			if (this.isOpenKey(event)) {
 				EventHelper.stop(e, true);
 
 				this.createSubmenu(true);
@@ -1066,7 +1066,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 			const event = new StandardKeyboardEvent(e);
 
 			if (getActiveElement() === this.item) {
-				if (event.equals(KeyCode.RightArrow) || event.equals(KeyCode.Enter)) {
+				if (this.isOpenKey(event)) {
 					EventHelper.stop(e, true);
 				}
 			}
@@ -1104,6 +1104,11 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 				}
 			}
 		}));
+	}
+
+	private isOpenKey(event: StandardKeyboardEvent): boolean {
+		return event.equals(KeyCode.RightArrow) || event.equals(KeyCode.Enter)
+			|| (!!this.contentAction && (isMacintosh || isLinux) && event.equals(KeyCode.Space));
 	}
 
 	protected override updateEnabled(): void {

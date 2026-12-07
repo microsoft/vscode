@@ -113,7 +113,7 @@
     "reauth-feed": "artifacts-npm-credprovider --force"
   },
   "dependencies": {
-    "@devcontainers/cli": "0.88.0",
+    "@devcontainers/cli": "0.91.0",
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",
@@ -165,7 +165,7 @@
     "libsodium-wrappers": "^0.8.4",
     "minimist": "^1.2.8",
     "native-is-elevated": "0.9.0",
-    "native-keymap": "^3.4.0",
+    "native-keymap": "^3.5.0",
     "node-pty": "^1.2.0-beta.19",
     "open": "^10.1.2",
     "playwright-core": "1.61.0-alpha-2026-06-04",
@@ -175,7 +175,7 @@
     "undici": "^7.28.0",
     "vscode-oniguruma": "1.7.0",
     "vscode-regexpp": "^3.1.0",
-    "vscode-textmate": "^9.4.0",
+    "vscode-textmate": "^9.4.1",
     "ws": "^8.19.0",
     "yauzl": "^3.3.1",
     "yazl": "^2.4.3",

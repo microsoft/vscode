@@ -285,7 +285,7 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri));
 	titleLabel.textContent = input.getName();
 	if (interaction === 'newReady') {
-		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .monaco-button')?.click();
+		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')?.click();
 		await new Promise(resolve => setTimeout(resolve, 0));
 		await widget.flush();
 	} else if (interaction === 'clearName') {
