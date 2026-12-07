@@ -314,6 +314,8 @@ export interface ISessionsListModelInput {
 	readonly inboxDecisions?: ReadonlyMap<string, ISessionInboxDecision>;
 	/** Whether Inbox starts with a row that invites the user to write their priorities. */
 	readonly inboxPrioritiesHint?: boolean;
+	/** When set in Inbox mode, renders only this category's children, without its heading. */
+	readonly inboxSection?: typeof sessionInboxSections[number];
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
 	readonly highPrioritySessionIds?: ReadonlySet<string>;
@@ -1243,13 +1245,16 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 
 	if (inbox) {
 		for (const id of sessionInboxSections) {
+			if (input.inboxSection !== undefined && input.inboxSection !== id) {
+				continue;
+			}
 			const sourceSection = sections.find(section => section.id === id);
 			const section = sourceSection && hasFindPattern && matchesSearch
 				? { ...sourceSection, sessions: sourceSection.sessions.filter(session => matchesSearch(session, searchContext)) }
 				: sourceSection;
-			if (section && (section.sessions.length > 0 || id === SessionInboxSection.ReadyForYou)) {
+			if (section && (section.sessions.length > 0 || id === SessionInboxSection.ReadyForYou || input.inboxSection === id)) {
 				let rendered = renderWorkspaceSection(section);
-				if (id === SessionInboxSection.ReadyForYou && section.sessions.length === 0) {
+				if ((id === SessionInboxSection.ReadyForYou || input.inboxSection === id) && section.sessions.length === 0 && (input.inboxSection === undefined || ![...rendered.children ?? []].length)) {
 					rendered = {
 						...rendered,
 						collapsed: false,
@@ -1257,7 +1262,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 							element: {
 								placeholder: true as const,
 								sectionId: id,
-								label: appliesScopeBarPick && hasInboxScope ? localize('inboxScopeEmpty', "No Inbox activity matches this scope.") : localize('inboxEmpty', "Your inbox is clear"),
+								label: id !== SessionInboxSection.ReadyForYou ? localize('inboxCategoryEmpty', "No sessions in this category") : appliesScopeBarPick && hasInboxScope ? localize('inboxScopeEmpty', "No Inbox activity matches this scope.") : localize('inboxEmpty', "Your inbox is clear"),
 							},
 						}],
 					};
@@ -1265,7 +1270,11 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				if (id === SessionInboxSection.ReadyForYou && input.inboxPrioritiesHint && !hasFindPattern) {
 					rendered = { ...rendered, children: [{ element: getInboxPrioritiesHint(id) }, ...(rendered.children ?? [])] };
 				}
-				children.push(rendered);
+				if (input.inboxSection !== undefined) {
+					children.push(...rendered.children ?? []);
+				} else {
+					children.push(rendered);
+				}
 			}
 		}
 	} else if (grouping === SessionsGrouping.Date) {
