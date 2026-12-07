@@ -1937,9 +1937,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
-	test('recomputes protection for a selected non-default base branch when configuration changes', async () => {
+	test('keeps session workspaces when the git.branchProtection setting changes', async () => {
 		const configService = new TestConfigurationService();
-		await configService.setUserConfiguration('git.branchProtection', []);
 		agentHost.addSession(createSession('branch-protection', {
 			summary: 'Branch Protection',
 			project: { uri: URI.file('/repo'), displayName: 'repo' },
@@ -1960,19 +1959,15 @@ suite('LocalAgentHostSessionsProvider', () => {
 			chats: [],
 			_meta: withSessionGitState(undefined, { branchName: 'agents/session', baseBranchName: 'release' }),
 		});
-		const repository = session.workspace.get()?.folders[0]?.gitRepository;
-		const before = repository?.baseBranchProtected;
+		const workspace = session.workspace.get();
+		const changed: string[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changed.push(...event.changed.map(candidate => candidate.sessionId))));
 
+		// A folder that brings or takes the setting, such as one the Agents window mounts, must not rebuild every session
 		await configService.setUserConfiguration('git.branchProtection', ['release']);
 		fireConfigChange(configService, 'git.branchProtection');
 
-		assert.deepStrictEqual({
-			before,
-			after: session.workspace.get()?.folders[0]?.gitRepository?.baseBranchProtected,
-		}, {
-			before: false,
-			after: true,
-		});
+		assert.deepStrictEqual({ sameWorkspace: session.workspace.get() === workspace, changed }, { sameWorkspace: true, changed: [] });
 	});
 
 	test('always advertises agent-host Claude', () => {

@@ -7,6 +7,7 @@ import assert from 'assert';
 import type { CopilotSession } from '@microsoft/copilot-sdk';
 import sinon from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -14,6 +15,9 @@ import { constObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { FileService } from '../../../files/common/fileService.js';
+import { FileChangeType, FileChangesEvent, type IFileService } from '../../../files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { IAgentHostGitService, type IGitRemote } from '../../common/agentHostGitService.js';
@@ -96,7 +100,7 @@ suite('MissionControlSessionPublisher', () => {
 		};
 	}
 
-	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session'] as const) {
+	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume', 'desktop resume without workspace metadata'] as const) {
 		test(`coordinates the SDK export and the existing environment mirror: ${scenario}`, async () => {
 			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
 			const resource = URI.parse(`ahp-session:/${sdkId}`);
@@ -104,10 +108,28 @@ suite('MissionControlSessionPublisher', () => {
 			{
 				const metadata = new Map<string, string>();
 				const settings: Record<string, unknown> = {
-					[CopilotCliConfigKey.SessionSyncEnabled]: true,
+					[CopilotCliConfigKey.SessionSyncEnabled]: scenario !== 'workspace opt-in',
+					[CopilotCliConfigKey.SessionSyncPolicy]: scenario === 'workspace opt-in denied by policy' ? 'disabled' : 'unmanaged',
 					[CopilotCliConfigKey.SessionSyncExcludeRepositories]: scenario === 'excluded repository' ? ['test-org/*'] : [],
 				};
 				const settingsChanged = store.add(new Emitter<void>());
+				const fileChanges = store.add(new Emitter<FileChangesEvent>());
+				const files = store.add(new FileService(store.add(new NullLogService())));
+				store.add(files.registerProvider('file', store.add(new InMemoryFileSystemProvider())));
+				const workspace = scenario.startsWith('workspace ') ? scenario === 'workspace opt-in'
+					? { kind: 'workspace' as const, uri: URI.file('/workspace/test.code-workspace') }
+					: { kind: 'folder' as const, uri: directory }
+					: undefined;
+				const settingsFile = workspace?.kind === 'workspace' ? workspace.uri : URI.file('/workspace/checkout/.vscode/settings.json');
+				if (workspace && scenario !== 'workspace unreadable') {
+					const contents = {
+						'chat.sessionSync.enabled': scenario !== 'workspace opt-out',
+						'chat.sessionSync.excludeRepositories': scenario === 'workspace exclusion before registration' ? ['test-org/*'] : [],
+					};
+					await files.writeFile(settingsFile, VSBuffer.fromString(JSON.stringify(workspace.kind === 'workspace' ? { settings: contents } : contents)));
+				} else if (scenario === 'workspace unreadable') {
+					await files.writeFile(settingsFile, VSBuffer.fromString('{ "chat.sessionSync.enabled": false,'));
+				}
 				const sync = new CopilotSessionSync(
 					new class extends mock<IAgentConfigurationService>() {
 						override onDidRootConfigChange = settingsChanged.event;
@@ -136,7 +158,21 @@ suite('MissionControlSessionPublisher', () => {
 						override async getFetchRemoteUrls() { return ['https://github.com/test-org/repository']; }
 					}(),
 					store.add(new NullLogService()),
+					new class extends mock<IFileService>() {
+						override readFile(...args: Parameters<IFileService['readFile']>) { return files.readFile(...args); }
+						override createWatcher() { return { onDidChange: fileChanges.event, dispose() { } }; }
+					}(),
+					scenario === 'desktop resume without workspace metadata',
 				);
+				if (scenario === 'workspace opt-out' || scenario === 'workspace unreadable') {
+					const otherSession = URI.parse('ahp-session:/e0946483-b638-4255-b53b-5032962d16fb');
+					assert.deepStrictEqual([await sync.reserve(resource, workspace), await sync.reserve(otherSession)], [false, true]);
+					return;
+				}
+				if (scenario === 'workspace opt-in denied by policy') {
+					assert.strictEqual(await sync.reserve(resource, workspace), false);
+					return;
+				}
 				const requests: { mode?: string }[] = [];
 				const exportStopped = new DeferredPromise<void>();
 				const workspaceRead = new DeferredPromise<void>();
@@ -185,7 +221,12 @@ suite('MissionControlSessionPublisher', () => {
 						};
 					}();
 				}();
-				assert.ok(await sync.reserve(resource));
+				if (scenario === 'desktop resume without workspace metadata') {
+					metadata.set(`copilot.historySync.${sdkId}`, 'verified');
+					claim = sdkId;
+				} else {
+					assert.ok(await sync.reserve(resource, workspace));
+				}
 				if (scenario === 'fork from reserved session') {
 					const fork = 'ahp-session:/e0946483-b638-4255-b53b-5032962d16fb';
 					// The fixture reads the same metadata for the fork as a copied database would.
@@ -250,10 +291,27 @@ suite('MissionControlSessionPublisher', () => {
 					settingsChanged.fire();
 					await exportStopped.p;
 				}
+				if (scenario === 'workspace exclusion after registration') {
+					await files.writeFile(settingsFile, VSBuffer.fromString('{ "chat.sessionSync.excludeRepositories": ["test-org/*"] }'));
+					fileChanges.fire(new FileChangesEvent([{ type: FileChangeType.UPDATED, resource: settingsFile }], false));
+					await exportStopped.p;
+				}
+				if (scenario === 'workspace policy disabled after registration') {
+					settings[CopilotCliConfigKey.SessionSyncPolicy] = 'disabled';
+					settingsChanged.fire();
+					await exportStopped.p;
+				}
+				if (scenario === 'workspace opt-out on resume') {
+					lifetime.dispose();
+					await files.writeFile(settingsFile, VSBuffer.fromString('{ "chat.sessionSync.enabled": false }'));
+					sync.start(resource, { sessionId: sdkId, rpc }, store.add(new DisposableStore()), () => true, Event.None, true);
+					await clock.tickAsync(0);
+				}
 				clock.runAll();
+				await clock.tickAsync(0);
 				assert.deepStrictEqual({ requests, disabled: disable.callCount, mirrored: f.frames().map(frame => frame.session_id) }, {
-					requests: scenario === 'excluded repository' ? [] : Array.from({ length: scenario === 'restart after lost enable response' ? 2 : 1 }, () => ({ mode: 'export' })),
-					disabled: ['claim mismatch', 'sync disabled after registration', 'sync disabled during confirmation'].includes(scenario) ? 1 : 0,
+					requests: ['excluded repository', 'workspace exclusion before registration', 'desktop resume without workspace metadata'].includes(scenario) ? [] : Array.from({ length: scenario === 'restart after lost enable response' ? 2 : 1 }, () => ({ mode: 'export' })),
+					disabled: ['claim mismatch', 'sync disabled after registration', 'sync disabled during confirmation', 'workspace exclusion after registration', 'workspace policy disabled after registration'].includes(scenario) ? 1 : 0,
 					mirrored: scenario === 'claim mismatch' ? [] : [key],
 				});
 			}

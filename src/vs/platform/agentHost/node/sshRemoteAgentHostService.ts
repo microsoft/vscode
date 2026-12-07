@@ -81,7 +81,7 @@ import {
 import { ensureRemoteAgentHostCliInstalled, type IRemoteAgentHostCliInstallResult } from './remoteAgentHostCliInstaller.js';
 import { parseSSHConfigHostEntries, parseSSHConfigIncludePaths, parseSSHGOutput } from '../common/sshConfigParsing.js';
 import { removeAnsiEscapeCodes } from '../../../base/common/strings.js';
-import { expandSSHProxyCommand, SSHProxyCommand } from './sshProxyCommand.js';
+import { expandSSHProxyCommand, quoteSSHProxyCommandProgram, SSHProxyCommand } from './sshProxyCommand.js';
 import { resolveSSHKnownHostsFiles, SSHKnownHostsResolutionError } from './sshConfigPaths.js';
 import { createSSHProxyJump, rememberSSHProxyJump, SSHProxyJump } from './sshProxyJump.js';
 
@@ -1761,6 +1761,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			);
 		};
 
+		const proxyCommand = resolved?.proxyCommand && await quoteSSHProxyCommandProgram(resolved.proxyCommand);
 		const client = await this._createSSHClient();
 		let jumpProxy: SSHProxyJump | undefined;
 		try {
@@ -1779,7 +1780,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			this._jumpProxies.set(client, jumpProxy);
 			connectConfig.sock = jumpProxy.stream;
 		}
-		const viaProxy = !!jumpProxy || !!resolved?.proxyCommand;
+		const viaProxy = !!jumpProxy || !!proxyCommand;
 		return new Promise<SSHClient>((resolve, reject) => {
 			let settled = false;
 			let connected = false;
@@ -1907,8 +1908,8 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 
 			armDeadline(HANDSHAKE_TIMEOUT_MS);
 			try {
-				if (resolved?.proxyCommand) {
-					const proxy = new SSHProxyCommand(expandSSHProxyCommand(resolved.proxyCommand, config.host, originalHost, port, config.username), this._logService);
+				if (proxyCommand) {
+					const proxy = new SSHProxyCommand(expandSSHProxyCommand(proxyCommand, config.host, originalHost, port, config.username), this._logService);
 					this._proxies.set(client, proxy);
 					proxy.stream.on('error', error => {
 						this._logService.error(`${LOG_PREFIX} SSH ProxyCommand failed`, error);
