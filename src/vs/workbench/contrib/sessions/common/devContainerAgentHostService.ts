@@ -147,7 +147,8 @@ export interface IDevContainerAgentHostConnectionOptions extends IDevContainerEn
 	readonly requireRunning?: boolean;
 	/**
 	 * Whether the connection is made without user action, e.g., to a running folder container that discovery found, to an
-	 * environment whose host connected, or to rebuild a connection. Only telemetry reports it.
+	 * environment whose host connected, to rebuild a connection, or to restore one after stopping its container failed.
+	 * Only telemetry reports it.
 	 */
 	readonly automatic?: boolean;
 }

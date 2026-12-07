@@ -345,7 +345,8 @@ export class DevContainerEnvironments extends Disposable {
 		store.add(this._sessionsProvidersService.registerProvider(provider));
 		const state: IEnvironmentState = { stored, uri, address, provider, store, operations: new Sequencer(), sourceConnection, pending: undefined, staged: false, deleting: false, defaultDirectory: undefined, engine: stored.engine };
 		store.add(provider.onDidChangeSessions(event => {
-			if (event.added.length) {
+			// A session that was added and removed within one notification is only reported as removed.
+			if (event.added.length || event.removed.length) {
 				this._rememberSessions([state]);
 			}
 		}));

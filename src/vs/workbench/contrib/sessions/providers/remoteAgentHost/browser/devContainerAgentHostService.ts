@@ -838,7 +838,8 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 				}
 				return stopped;
 			} catch (error) {
-				await this._connectActive(active);
+				// Restores the connection without the user asking for it, also after the idle timeout stopped the container.
+				await this._connectActive(active, undefined, false, true);
 				throw error;
 			}
 		});
@@ -883,7 +884,8 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 				this._onDidChangeAvailability.fire();
 				return removed;
 			} catch (error) {
-				await this._connectActive(active);
+				// Restores the connection without the user asking for it.
+				await this._connectActive(active, undefined, false, true);
 				throw error;
 			}
 		});

@@ -619,6 +619,7 @@ suite('Dev Container Agent Host Service', () => {
 			stored: [
 				{ id: 'legacy', sourceAddress: LocalDevContainerEnvironmentHost, name: 'Legacy', engine: 'docker' },
 				{ id: 'aged', sourceAddress: LocalDevContainerEnvironmentHost, name: 'Aged', created: Date.now() - 3.5 * day },
+				{ id: 'coalesced', sourceAddress: LocalDevContainerEnvironmentHost, name: 'Coalesced' },
 			],
 			beforeConnect: async () => {
 				const failure = connect.failure;
@@ -635,6 +636,8 @@ suite('Dev Container Agent Host Service', () => {
 		provider('Legacy').sessionPublished = true;
 		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === DevContainerEnvironmentsEnabledSettingId }));
 		provider('Legacy').removeSession();
+		// A session that was added and removed within one notification is only reported as removed.
+		provider('Coalesced').sessionsChangedEmitter.fire({ added: [], removed: [provider('Coalesced').testSession], changed: [] });
 		const created = await service.createEnvironment('ssh:build', { origin: 'agentTool', engine: 'wslc', promptForEngine: false });
 		// It counts as having had sessions after its last one was removed.
 		service.provider!.publishSession();
@@ -647,6 +650,7 @@ suite('Dev Container Agent Host Service', () => {
 		await service.deleteEnvironment(created.address);
 		await service.deleteEnvironment(named('Legacy'));
 		await service.deleteEnvironment(named('Aged'));
+		await service.deleteEnvironment(named('Coalesced'));
 		const create = { action: 'create', ageDays: undefined, hadSessions: undefined };
 		const deleted = { action: 'delete', outcome: 'deleted', origin: undefined };
 		assert.deepStrictEqual(telemetry.events.filter(event => event.eventName === 'vscodeAgents.devContainer/environmentLifecycle').map(event => event.data), [
@@ -657,6 +661,7 @@ suite('Dev Container Agent Host Service', () => {
 			// Environments created before their creation time was stored have no age.
 			{ ...deleted, hostKind: 'local', engine: 'docker', ageDays: undefined, hadSessions: true },
 			{ ...deleted, hostKind: 'local', engine: undefined, ageDays: 3, hadSessions: false },
+			{ ...deleted, hostKind: 'local', engine: undefined, ageDays: undefined, hadSessions: true },
 		]);
 	});
 
@@ -1893,7 +1898,7 @@ suite('Dev Container Agent Host Service', () => {
 			const service = store.add(new TestDevContainerAgentHostService(instantiationService, remoteService, providersService, store.add(new InMemoryStorageService()), configurationService, { trusted, requestTrust: async uri => trusted(uri) }));
 			const connections: { readonly workspaceUri: string; readonly requireRunning: boolean | undefined }[] = [];
 			const automatic: boolean[] = [];
-			const local: { containers: { folder: URI; running: boolean }[]; failListing: boolean; beforeConnect?: () => Promise<void> } = { containers, failListing: false };
+			const local: { containers: { folder: URI; running: boolean }[]; failListing: boolean; failStop?: boolean; beforeConnect?: () => Promise<void> } = { containers, failListing: false };
 			store.add(service.registerConnector({
 				isAvailable: async () => true,
 				showLog: async () => { },
@@ -1909,7 +1914,12 @@ suite('Dev Container Agent Host Service', () => {
 					await local.beforeConnect?.();
 					return { address, name: 'Project Dev Container', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/project' }), transportFactory: () => undefined as never, engine: 'docker' };
 				},
-				stopContainer: async () => true,
+				stopContainer: async () => {
+					if (local.failStop) {
+						throw new Error('Docker did not answer.');
+					}
+					return true;
+				},
 			}));
 			if (hostConnection) {
 				remoteService.setHostConnection('ssh:build', hostConnection);
@@ -2118,14 +2128,17 @@ suite('Dev Container Agent Host Service', () => {
 		});
 
 		test('tells the connector which folder connections are made without user action', async () => {
-			const { service, automatic, refresh, remoteService } = setupFolders([{ folder: project, running: true }]);
+			const { service, local, automatic, provider, refresh, remoteService } = setupFolders([{ folder: project, running: true }]);
 			await refresh();
 			await service.disconnect(project);
 			await (await service.connect(project, CancellationToken.None)).release();
 			// The connection factory rebuilds the connection, e.g., after its relay closed.
 			remoteService.reconnect(devContainerAddress(project), false);
 			await remoteService.waitForConnection(devContainerAddress(project));
-			assert.deepStrictEqual(automatic, [true, false, true]);
+			// Stopping the container, e.g., after the idle timeout, fails and restores the connection.
+			local.failStop = true;
+			await assert.rejects(provider(project)!.config.devContainerLifecycle!.stop(), /Docker did not answer/);
+			assert.deepStrictEqual(automatic, [true, false, true, true]);
 		});
 
 		test('reports the first listing of this computer once per window, and of each host connection', async () => {
