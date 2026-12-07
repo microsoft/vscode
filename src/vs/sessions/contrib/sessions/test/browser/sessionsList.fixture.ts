@@ -423,9 +423,16 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_FocusedWorkspace: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		header: { navigationShortcuts: true },
+		settings: {
+			[SESSIONS_LIST_INDENT_ITEMS_SETTING]: true,
+			'workbench.tree.renderIndentGuides': 'always',
+		},
 		// The fixtures compare paths without case, as the row ids do
 		interaction: { focused: { workspace: new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Agents')) } },
-	}, { additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
+	}, {
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['The focused, expanded Agents workspace has a green guide beside its sessions. Other workspace and group guides remain neutral, and the workspace retains its keyboard focus outline.'],
+	}),
 
 	SessionsList_Inbox: defineSessionsListFixture({
 		header: { navigationShortcuts: true },

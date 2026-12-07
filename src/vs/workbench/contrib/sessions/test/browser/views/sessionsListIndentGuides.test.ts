@@ -105,6 +105,71 @@ suite('Sessions list indent guide colors', () => {
 		]);
 	});
 
+	test('keeps guide color and activation with workspace owners at flattened presentation depths', async () => {
+		const workspaces = section('workspaces');
+		const first = section('workspace:first', 'terminal.ansiBlue');
+		const second = section('workspace:second', 'terminal.ansiGreen');
+		const firstSession = upcastPartial<ISession>({ sessionId: 'first' });
+		const secondSession = upcastPartial<ISession>({ sessionId: 'second' });
+		const container = dom.append(document.body, dom.$('.sessions-list-control.indent-items'));
+		store.add(toDisposable(() => container.remove()));
+		container.style.setProperty('--vscode-spacing-size160', '16px');
+		container.style.setProperty('--vscode-spacing-size20', '2px');
+		container.style.setProperty('--vscode-terminal-ansiBlue', '#0000ff');
+		container.style.setProperty('--vscode-terminal-ansiGreen', '#00ff00');
+		// Separate Groups and Workspaces keeps the workspace headers at presentation depth 0, below a tree-only parent.
+		const guides = new SessionsListIndentGuides<SessionListItem>(
+			item => ({ depth: 0, indent: item === firstSession || item === secondSession ? SessionRowIndent.Item : SessionRowIndent.Header }),
+			() => tree,
+			item => getSessionListHeaderGuideColor(item, groupsService, darkTheme),
+		);
+		const renderer: ITreeRenderer<SessionListItem, void, HTMLElement> = {
+			templateId: 'row',
+			renderTemplate: container => container,
+			renderElement: (node, _index, contents) => { contents.textContent = node.element === firstSession ? 'First session' : 'Header'; },
+			disposeTemplate: () => { },
+		};
+		const tree: ObjectTree<SessionListItem> = store.add(new ObjectTree('flattened guide colors', container, {
+			getHeight: () => 24, getTemplateId: () => 'row',
+		}, [guides.wrapRenderer(renderer)], { renderIndentGuides: RenderIndentGuides.Always, indent: 16 }));
+		tree.style({ ...defaultListStyles, treeInactiveIndentGuidesStroke: '#888888', treeIndentGuidesStroke: '#aaaaaa' });
+		tree.layout(200, 300);
+		tree.setChildren(null, [{ element: workspaces, children: [
+			{ element: first, children: [{ element: firstSession }] },
+			{ element: second, children: [{ element: secondSession }] },
+		] }]);
+		const readPaint = () => {
+			guides.refresh();
+			return [firstSession, secondSession].map(session => {
+				const row = Array.from(container.querySelectorAll<HTMLElement>('.monaco-list-row')).find(row => guides.getElement(row) === session)!;
+				const indent = row.querySelector<HTMLElement>('.monaco-tl-indent')!.getBoundingClientRect();
+				return Array.from(row.querySelectorAll<HTMLElement>('.indent-guide'))
+					.filter(guide => guide.getBoundingClientRect().width > 0 && guide.getBoundingClientRect().left < indent.right)
+					.map(guide => dom.getWindow(guide).getComputedStyle(guide).borderColor);
+			});
+		};
+		const results = [];
+		for (const setActive of [(item: SessionListItem) => tree.setFocus([item]), (item: SessionListItem) => tree.setSelection([item])]) {
+			tree.setFocus([]);
+			tree.setSelection([]);
+			for (const item of [workspaces, first, second, firstSession]) {
+				setActive(item);
+				await timeout(0);
+				results.push(readPaint());
+			}
+		}
+		tree.updateOptions({ renderIndentGuides: RenderIndentGuides.None });
+		tree.updateOptions({ renderIndentGuides: RenderIndentGuides.Always });
+		const recreated = readPaint();
+		const expected = [
+			[['rgb(136, 136, 136)'], ['rgb(136, 136, 136)']],
+			[['rgb(0, 0, 255)'], ['rgb(136, 136, 136)']],
+			[['rgb(136, 136, 136)'], ['rgb(0, 255, 0)']],
+			[['rgb(0, 0, 255)'], ['rgb(136, 136, 136)']],
+		];
+		assert.deepStrictEqual({ results, recreated }, { results: [...expected, ...expected], recreated: expected[3] });
+	});
+
 	test('refreshes mixed ancestors and tints only active header guides, not nested session guides', async () => {
 		const outer = group('terminal.ansiMagenta');
 		const workspace = section('workspace:known', 'terminal.ansiBlue');
