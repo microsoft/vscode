@@ -3,14 +3,31 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IObservable } from '../../../../base/common/observable.js';
 import type { ResolveSessionConfigResult } from '../../../../platform/agentHost/common/state/protocol/commands.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
 
 export const USE_WORKTREE_SETTING = 'sessions.useWorktree';
 
 export const SESSIONS_DRAFTS_ENABLED_SETTING = 'sessions.drafts.enabled';
 export const SESSIONS_SEND_LATER_ENABLED_SETTING = 'sessions.sendLater.enabled';
+export const SESSIONS_WORKSPACES_ENABLED_SETTING = 'sessions.workspaces.enabled';
+
+/**
+ * Whether the Agents window offers workspaces, following {@link SESSIONS_WORKSPACES_ENABLED_SETTING} in every quality.
+ * Like the setting's registered default, they are on by default except in Stable, where an experiment can turn them on.
+ * Read workspaces' enablement only through this.
+ */
+export function observableSessionWorkspacesEnabled(configurationService: IConfigurationService, productService: IProductService): IObservable<boolean> {
+	return observableConfigValue(SESSIONS_WORKSPACES_ENABLED_SETTING, productService.quality !== 'stable', configurationService);
+}
 
 export const SESSIONS_CHAT_TABS_SETTING = 'sessions.showChatTabs';
+
+/** How the session panes of the Agents window are sized when a pane opens, moves or closes. */
+export const SESSIONS_SPLIT_SIZING_SETTING = 'sessions.splitSizing';
 
 export const SESSIONS_DETAILS_POSITION_SETTING = 'sessions.experimental.detailsPosition';
 export const SESSIONS_FLOATING_DETAILS_SETTING = 'sessions.experimental.floatingDetails';
@@ -39,7 +56,31 @@ export const SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING = 'sessions.list.grou
 
 export const SESSIONS_LIST_INBOX_ENABLED_SETTING = 'sessions.list.inboxEnabled';
 
+/** Whether Inbox Mode shows the workspace and environment filters above the Sessions list, whose pick then narrows Inbox. */
+export const SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING = 'sessions.list.inboxWorkspacesFilter.enabled';
+
 export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAutoAdvance';
+
+export const SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING = 'sessions.list.inboxHighPriority.enabled';
+
+/** Whether a decision model marks finished sessions whose last message likely needs the user, and raises them in Inbox. */
+export const SESSIONS_LIST_NEEDS_YOU_SETTING = 'sessions.list.needsYou.enabled';
+
+/** Whether a decision model raises finished Inbox sessions that match a priority in `~/.copilot/inbox.md`. */
+export const SESSIONS_LIST_INBOX_PRIORITIES_SETTING = 'sessions.list.inboxPriorities.enabled';
+
+/** Whether Inbox invites the user to write their priorities while `~/.copilot/inbox.md` lists none. */
+export const SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING = 'sessions.list.inboxPrioritiesHint.enabled';
+
+/** How attention priority combines with recency when Inbox rows are sorted by update time. */
+export const SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING = 'sessions.list.inboxPriorityOrder';
+
+export const enum InboxPriorityOrder {
+	/** Under Sort by Updated, a higher priority counts as a fixed amount of extra recency, so old notifications cannot outrank recent activity. */
+	HeadStart = 'headStart',
+	/** A higher priority always sorts first, whatever its age. */
+	Strict = 'strict',
+}
 
 /** When automation sessions automatically also appear in the Sessions list. */
 export const SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING = 'sessions.list.showAutomationSessions';

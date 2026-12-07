@@ -36,6 +36,10 @@ steps:
         $version = "0.14.0"
         $url = "https://github.com/mozilla/sccache/releases/download/v$version/sccache-v$version-x86_64-pc-windows-msvc.zip"
         Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\sccache.zip" -MaximumRetryCount 5 -RetryIntervalSec 10 -TimeoutSec 300
+        $expectedSha256 = "74a3ffd4207e8e0e62af7747bd03b42deab0f6dabc7ef0a8cdd950f83f1037c8"
+        if ((Get-FileHash -Path "$env:TEMP\sccache.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedSha256) {
+          throw "SHA-256 mismatch for $url"
+        }
         Expand-Archive -Path "$env:TEMP\sccache.zip" -DestinationPath "$env:TEMP\sccache" -Force
         $sccacheDir = Get-ChildItem -Path "$env:TEMP\sccache" -Directory | Select-Object -First 1
         Copy-Item "$($sccacheDir.FullName)\sccache.exe" -Destination "$env:USERPROFILE\.cargo\bin\sccache.exe"
@@ -50,17 +54,25 @@ steps:
         OS=$(uname -s)
         if [ "$OS" = "Darwin" ]; then
           TARGET="aarch64-apple-darwin"
+          EXPECTED_SHA256="a781e8018260ab128e7690d8497736fa231b6ca895d57131d5b5b966ca987594"
         elif [ "$OS" = "Linux" ]; then
           if [ "$ARCH" = "aarch64" ]; then
             TARGET="aarch64-unknown-linux-musl"
+            EXPECTED_SHA256="62a6c942c47c93333bc0174704800cef7edfa0416d08e1356c1d3e39f0b462f2"
           else
             TARGET="x86_64-unknown-linux-musl"
+            EXPECTED_SHA256="8424b38cda4ecce616a1557d81328f3d7c96503a171eab79942fad618b42af44"
           fi
         fi
         FILENAME="sccache-v${SCCACHE_VERSION}-${TARGET}"
         URL="https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${FILENAME}.tar.gz"
         echo "Downloading sccache from $URL"
         curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 "$URL" -o /tmp/sccache.tar.gz
+        if [ "$OS" = "Darwin" ]; then
+          echo "$EXPECTED_SHA256  /tmp/sccache.tar.gz" | shasum -a 256 -c -
+        else
+          echo "$EXPECTED_SHA256  /tmp/sccache.tar.gz" | sha256sum -c -
+        fi
         tar -xzf /tmp/sccache.tar.gz -C /tmp
         sudo cp "/tmp/${FILENAME}/sccache" /usr/local/bin/sccache
         sudo chmod +x /usr/local/bin/sccache
@@ -73,7 +85,7 @@ steps:
     # step timeout would cancel the step without retrying it, so the script
     # fails itself after 10 min (the step takes ~1 min) and resets sccache,
     # which lets the step's retry run.
-    - script: node ../build/azure-pipelines/common/runWithTimeout.ts 600 --on-timeout "sccache --stop-server" -- cargo clippy --config http.multiplexing=false --config net.retry=5 --target ${{ parameters.VSCODE_CLI_TARGET }} --bin=code
+    - script: node ../build/azure-pipelines/common/runWithTimeout.ts 600 --on-timeout "sccache --stop-server" -- cargo clippy --config http.multiplexing=false --config net.retry=5 --locked --target ${{ parameters.VSCODE_CLI_TARGET }} --bin=code
       displayName: Lint ${{ parameters.VSCODE_CLI_TARGET }}
       retryCountOnTaskFailure: 2
       workingDirectory: $(Build.SourcesDirectory)/cli
@@ -121,7 +133,7 @@ steps:
             fi
           fi
 
-          cargo build --config http.multiplexing=false --config net.retry=5 --release --target ${{ parameters.VSCODE_CLI_TARGET }} --bin=code
+          cargo build --config http.multiplexing=false --config net.retry=5 --release --locked --target ${{ parameters.VSCODE_CLI_TARGET }} --bin=code
 
           # verify glibc requirement
           if [ -n "$SYSROOT_ARCH" ] && [ -n "$OBJDUMP" ]; then
@@ -158,9 +170,21 @@ steps:
       # cargo build has also hung on Windows until the job timed out, failing the 11:00 insider
       # 489779 (#344111). As for clippy, the script fails itself after 20 min (the step takes
       # 1.5 to 4 min) and resets sccache, so the step's retry runs instead of a 90 min job timeout.
-      - script: node ../build/azure-pipelines/common/runWithTimeout.ts 1200 --on-timeout "sccache --stop-server" -- cargo build --config http.multiplexing=false --config net.retry=5 --release --target ${{ parameters.VSCODE_CLI_TARGET }} --bin=code
+      - script: node ../build/azure-pipelines/common/runWithTimeout.ts 1200 --on-timeout "sccache --stop-server" -- cargo build --config http.multiplexing=false --config net.retry=5 --release --locked --target ${{ parameters.VSCODE_CLI_TARGET }} --bin=code
         displayName: Compile ${{ parameters.VSCODE_CLI_TARGET }}
         retryCountOnTaskFailure: 2
+        workingDirectory: $(Build.SourcesDirectory)/cli
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
+          VSCODE_CLI_COMMIT: $(Build.SourceVersion)
+          RUSTC_WRAPPER: sccache
+          SCCACHE_DIR: $(Pipeline.Workspace)/sccache
+          ${{ each pair in parameters.VSCODE_CLI_ENV }}:
+            ${{ pair.key }}: ${{ pair.value }}
+
+    - ${{ if eq(parameters.VSCODE_CLI_TARGET, 'x86_64-pc-windows-msvc') }}:
+      - script: node ../build/azure-pipelines/common/runWithTimeout.ts 1200 -- cargo test --config http.multiplexing=false --config net.retry=5 --release --locked --target ${{ parameters.VSCODE_CLI_TARGET }} --test tunnel_service --test agent_tunnel
+        displayName: Test Windows CLI startup
         workingDirectory: $(Build.SourcesDirectory)/cli
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: true

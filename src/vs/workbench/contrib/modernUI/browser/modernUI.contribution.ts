@@ -18,6 +18,7 @@ import { COMPACT_NOTIFICATION_ROW_HEIGHT, DEFAULT_NOTIFICATION_ROW_HEIGHT, setNo
 import { DEFAULT_PANE_HEADER_SIZE, setGlobalPaneHeaderSize } from '../../../../base/browser/ui/splitview/paneview.js';
 import { CONNECTED_EDITOR_TABS_CLASS } from '../../../browser/parts/editor/editor.js';
 import { LayoutDensityMenu } from '../../../browser/actions/layoutDensityActions.js';
+import { registerEdgeScrollbar } from './edgeScrollbar.js';
 
 /** Reduced scrollbar size (px) applied when Modern UI is on. */
 const MODERN_UI_SCROLLBAR_SIZE = 8;
@@ -35,6 +36,7 @@ import './media/keyboardFocusOnly.css';
 import './media/notificationsDialogs.css';
 import './media/padding.css';
 import './media/paneHeaders.css';
+import './sidebarColors.js';
 import './media/roundedCorners.css';
 import './media/sashHandles.css';
 import './media/shadows.css';
@@ -119,6 +121,7 @@ export class ModernUIContribution extends Disposable implements IWorkbenchContri
 	) {
 		super();
 
+		this._register(registerEdgeScrollbar(this.layoutService.mainContainer));
 		this.layoutAffectingState = this.getLayoutAffectingState();
 
 		// A config change re-applies to every container (the global `update()`
@@ -138,9 +141,10 @@ export class ModernUIContribution extends Disposable implements IWorkbenchContri
 
 		// Apply the current selection to windows opened after startup (e.g.
 		// auxiliary windows). Subsequent config changes are handled by `update()`.
-		this._register(this.layoutService.onDidAddContainer(({ container }) => {
+		this._register(this.layoutService.onDidAddContainer(({ container, disposables }) => {
 			const enabled = this.isEnabled();
 			this.applyTo(container, enabled, enabled && this.isCompact(), enabled && this.useUppercaseViewHeaders());
+			disposables.add(registerEdgeScrollbar(container));
 		}));
 
 		this.update();

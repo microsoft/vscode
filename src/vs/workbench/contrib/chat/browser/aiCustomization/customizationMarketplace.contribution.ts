@@ -4,12 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as DOM from '../../../../../base/browser/dom.js';
-import { localize } from '../../../../../nls.js';
+import { localize, localize2 } from '../../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry, IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
+import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IPlatformCustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/platformCustomizationMarketplaceService.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -19,9 +22,12 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
+import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_EDITOR, CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_SECTION } from './aiCustomizationManagement.js';
 import { AICustomizationManagementEditor } from './aiCustomizationManagementEditor.js';
 import { CopilotConnectorsService, ICopilotConnectorsService } from './copilotConnectorsService.js';
+import { CopilotConnectorSuggestionService, ICopilotConnectorSuggestionService } from './copilotConnectorSuggestionService.js';
+import { CopilotConnectorToolsContribution } from './copilotConnectorTools.js';
 import { CustomizationMarketplaceInstallService } from './customizationMarketplaceInstallService.js';
 import { removeLegacyCustomizationMarketplaceInstallationRecords } from './customizationMarketplaceInstallationAssociation.js';
 import { CustomizationMarketplaceWorkbenchService, PlatformCustomizationMarketplaceWorkbenchService } from './customizationMarketplaceWorkbenchService.js';
@@ -31,7 +37,31 @@ if (isWeb) {
 }
 registerSingleton(ICustomizationMarketplaceService, CustomizationMarketplaceWorkbenchService, InstantiationType.Delayed);
 registerSingleton(ICopilotConnectorsService, CopilotConnectorsService, InstantiationType.Delayed);
+registerSingleton(ICopilotConnectorSuggestionService, CopilotConnectorSuggestionService, InstantiationType.Delayed);
 registerSingleton(ICustomizationMarketplaceInstallService, CustomizationMarketplaceInstallService, InstantiationType.Delayed);
+
+registerWorkbenchContribution2(CopilotConnectorToolsContribution.ID, CopilotConnectorToolsContribution, WorkbenchPhase.BlockRestore);
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'workbench.action.chat.resetConnectorSuggestions',
+			title: localize2('chat.resetConnectorSuggestions', "Reset Connector Suggestions"),
+			category: CHAT_CATEGORY,
+			f1: true,
+			precondition: ContextKeyExpr.and(
+				ChatContextKeys.enabled,
+				ContextKeyExpr.equals(`config.${CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled}`, true),
+				ContextKeyExpr.equals(`config.${CustomizationMarketplaceConfiguration.CopilotConnectorSuggestionsEnabled}`, true),
+			),
+		});
+	}
+
+	run(accessor: ServicesAccessor): void {
+		accessor.get(ICopilotConnectorSuggestionService).resetDeclined();
+		accessor.get(INotificationService).info(localize('chat.resetConnectorSuggestions.done', "Copilot can suggest connectors you chose not to be offered again."));
+	}
+});
 
 class CustomizationMarketplaceInstallationMigrationContribution implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.customizationMarketplaceInstallationMigration';
@@ -97,7 +127,7 @@ class CustomizationDiscoveryAccessibleView implements IAccessibleViewImplementat
 				localize('customizationDiscovery.help.navigation', "Use Tab and Shift+Tab between controls. In search results, use the arrow keys, Home, and End to navigate the list. Press Enter or Space on an available item to open its in-product details. Press Enter to open an installed item."),
 				localize('customizationDiscovery.help.install', "Review an available item's source, then choose Install. For connectors, choose Connect, Reconnect, or Disconnect to manage the connection. When the selected agent provides SDK installation management, its inventory is authoritative and its exact review is shown before installation or removal. Copilot SDK search omits candidates that the runtime does not mark installable. Installing a public Browse result through Copilot prompts for GitHub sign-in first when needed. Repair asks the owning SDK or local implementation to recover missing content. Installed marketplace items provide an Uninstall action. MCP servers that require unsupported local prerequisites provide View Setup to open the publisher's instructions instead. VS Code continues to apply destination, trust, policy, and compatibility checks."),
 				localize('customizationDiscovery.help.getStarted', "In an item's details, choose a prompt under Get started to install the item and open that prompt in a new Copilot session."),
-				localize('customizationDiscovery.help.links', "Available customization names no longer open external resources. Open an item's details to review its metadata, then use the explicitly labeled resource or repository actions for external navigation. Back or Escape returns to Browse and restores focus."),
+				localize('customizationDiscovery.help.links', "Available customization names no longer open external resources. Open an item's details to review its metadata, then use the homepage, source, or repository links when available for external navigation. Back or Escape returns to Browse and restores focus."),
 				localize('customizationDiscovery.help.paging', "Scrolling near the end of search results loads another page without removing loaded items. Retry repeats a failed marketplace request."),
 				localize('customizationDiscovery.help.sourceFailures', "Unavailable sources show a warning notification with a Retry action. Scrolling continues healthy sources. Retrying a source reloads all sources from the first page to restore relevance order."),
 				localize('customizationDiscovery.help.sourceRecovery', "Sources that need the same GitHub account share one Sign In action instead of showing duplicate prompts. Sign-in starts only when you choose it; cancelling keeps the other results available. Additional Connector permission is requested only when you explicitly connect, reconnect, disconnect, or check a connection."),

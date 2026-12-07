@@ -12,7 +12,7 @@ import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { AgentSession, type IAgentSessionMetadata } from '../../../../../../platform/agentHost/common/agent.js';
-import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_SESSION_SCHEME, CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxRequestError, isRetryableCloudSandboxError } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_SESSION_SCHEME, CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxRequestError, cloudSandboxTaskWebUrl, getCloudSandboxTaskId, isRetryableCloudSandboxError } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { getGitHubRepositoryId } from '../../../../../../platform/github/common/githubUrls.js';
 import { GITHUB_REMOTE_FILE_SCHEME, type ISession } from '../../../../../services/sessions/common/session.js';
@@ -131,6 +131,11 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 			...super._adapterOptions(agentProvider),
 			preserveStatusWhenDisconnected: true,
 			useSessionTitleForDefaultChat: true,
+			// A session that runs a task is followed on the task's page, as are the rows of the tasks.
+			webUrl: (resource: URI) => {
+				const taskId = getCloudSandboxTaskId(resource);
+				return taskId !== undefined ? cloudSandboxTaskWebUrl(taskId) : undefined;
+			},
 			isSessionTitlePlaceholder: (title: string, session: URI) => session.scheme === CLOUD_SANDBOX_SESSION_SCHEME && title === AgentSession.id(session),
 			externalSessionState: (resource: URI, store: DisposableStore) => {
 				const key = this._localSessionStorageKey(AgentSession.id(resource));
@@ -433,6 +438,11 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		return this._withheldSessions.size === 0
 			? sessions
 			: sessions.filter(session => !this._withheldSessions.has(this._sessionKeyFromChatId(session.sessionId) ?? ''));
+	}
+
+	override getSession(resource: URI): ISession | undefined {
+		const session = super.getSession(resource);
+		return session && this._withheldSessions.has(this._sessionKeyFromChatId(session.sessionId) ?? '') ? undefined : session;
 	}
 
 	protected override _isSessionEvictable(rawId: string): boolean {

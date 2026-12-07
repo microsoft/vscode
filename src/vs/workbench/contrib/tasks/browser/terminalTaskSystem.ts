@@ -73,6 +73,10 @@ interface IActiveTerminalData {
 	promise: Promise<ITaskSummary>;
 	state?: TaskEventKind;
 	count: IInstanceCount;
+	/**
+	 * Set when termination was requested before the task's terminal was attached.
+	 */
+	pendingTermination?: Async.DeferredPromise<ITaskTerminateResponse>;
 }
 
 export interface IReconnectionTaskData {
@@ -186,7 +190,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			VSCodeSequence(VSCodeOscPt.PromptStart) +
 			VSCodeSequence(VSCodeOscPt.Property, `${VSCodeOscProperty.Task}=True`) +
 			(cwd
-				? VSCodeSequence(VSCodeOscPt.Property, `${VSCodeOscProperty.Cwd}=${typeof cwd === 'string' ? cwd : cwd.fsPath}`)
+				? VSCodeSequence(VSCodeOscPt.Property, `${VSCodeOscProperty.Cwd}=${serializeVSCodeOscMessage(typeof cwd === 'string' ? cwd : cwd.fsPath)}`)
 				: ''
 			) +
 			VSCodeSequence(VSCodeOscPt.CommandStart)
@@ -291,7 +295,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 				throw new TaskError(Severity.Error, error.message, TaskErrors.UnknownError);
 			} else {
 				this._log(error.toString());
-				throw new TaskError(Severity.Error, nls.localize('TerminalTaskSystem.unknownError', 'A unknown error has occurred while executing a task. See task output log for details.'), TaskErrors.UnknownError);
+				throw new TaskError(Severity.Error, nls.localize('TerminalTaskSystem.unknownError', 'An unknown error has occurred while executing a task. See task output log for details.'), TaskErrors.UnknownError);
 			}
 		}
 	}
@@ -475,8 +479,15 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 		}
 		const terminal = activeTerminal.terminal;
 		if (!terminal) {
-			return Promise.resolve<ITaskTerminateResponse>({ success: false, task: undefined });
+			// The task was accepted but has not attached its terminal yet. Keep the request so
+			// the task is stopped as soon as its terminal is attached instead of running on.
+			activeTerminal.pendingTermination ??= new Async.DeferredPromise<ITaskTerminateResponse>();
+			return activeTerminal.pendingTermination.p;
 		}
+		return this._terminateActiveTerminal(activeTerminal, terminal);
+	}
+
+	private _terminateActiveTerminal(activeTerminal: IActiveTerminalData, terminal: ITerminalInstance): Promise<ITaskTerminateResponse> {
 		return new Promise<ITaskTerminateResponse>((resolve, reject) => {
 			const onExit = terminal.onExit(() => {
 				const terminatedTask = activeTerminal.task;
@@ -613,6 +624,8 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 			if (this._activeTasks[mapKey] === activeTask) {
 				delete this._activeTasks[mapKey];
 			}
+			// The task ended before its terminal was attached, so there is nothing left to terminate.
+			activeTask.pendingTermination?.complete({ success: true, task });
 			if (customExecution) {
 				this._fireTaskEvent(TaskEvent.general(TaskEventKind.CustomExecutionFinished, task));
 			}
@@ -1211,13 +1224,22 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
 				await this._terminalService.focusInstance(terminal);
 			}
 		}
-		if (this._activeTasks[task.getMapKey()]) {
-			this._activeTasks[task.getMapKey()].terminal = terminal;
+		const activeTask = this._activeTasks[task.getMapKey()];
+		if (activeTask) {
+			this._attachTerminal(activeTask, terminal);
 		} else {
 			this._logService.warn('No active tasks found for the terminal.');
 		}
 		this._fireTaskEvent(TaskEvent.changed());
 		return promise;
+	}
+
+	private _attachTerminal(activeTask: IActiveTerminalData, terminal: ITerminalInstance): void {
+		activeTask.terminal = terminal;
+		const pendingTermination = activeTask.pendingTermination;
+		if (pendingTermination) {
+			this._terminateActiveTerminal(activeTask, terminal).then(response => pendingTermination.complete(response));
+		}
 	}
 
 	private _takeTaskDuration(terminalId: number | undefined): number | undefined {

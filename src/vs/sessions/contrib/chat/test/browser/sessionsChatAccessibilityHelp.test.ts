@@ -37,11 +37,12 @@ import { AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING, AGENT_SESSIONS_RESPONS
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { SessionComparisonAccessibleView, SessionsChatAccessibilityHelp } from '../../browser/sessionsChatAccessibilityHelp.js';
-import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { EVEN_SESSION_SIZES_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_MOVE_COMMANDS, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../../chatWindow/common/chatWindows.js';
 import type { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
 import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { KEYBINDING_CONTEXT_WEBVIEW_FIND_WIDGET_FOCUSED } from '../../../../../workbench/contrib/webview/browser/webview.js';
@@ -52,11 +53,11 @@ import { ITestSessionWithChat, testGridPane } from '../../../../../workbench/con
 suite('SessionsChatAccessibilityHelp', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function getHelp(configuration = new TestConfigurationService(), screenReaderOptimized = false, hidden = false): string {
+	function getHelp(configuration = new TestConfigurationService(), screenReaderOptimized = false, hidden = false, contextKeys: Readonly<Record<string, boolean>> = {}): string {
 		const instantiation = store.add(new TestInstantiationService());
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		instantiation.stub(IConfigurationService, configuration);
-		stubContextKeyService(instantiation, configuration);
+		stubContextKeyService(instantiation, configuration, undefined, undefined, contextKeys);
 		instantiation.stub(IChatEntitlementService, { sentiment: { hidden } });
 		instantiation.stub(IAccessibilityService, { isScreenReaderOptimized: () => screenReaderOptimized });
 		instantiation.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() { }());
@@ -93,6 +94,16 @@ suite('SessionsChatAccessibilityHelp', () => {
 			newSession: help.includes('newSession to open New Session and focus its input'),
 			triageAlgorithms: /aggregate status|last 7 days|first automatic move spotlights/.test(help),
 		}, { toggle: true, tree: true, autoAdvance: true, approvalNavigation: true, choices: true, newSession: true, triageAlgorithms: false });
+	});
+
+	test('describes the Inbox scope pickers only while their setting shows them, and otherwise that setting', () => {
+		assert.deepStrictEqual([{}, { [SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING]: true }].map(configuration => {
+			const help = getHelp(new TestConfigurationService(configuration));
+			return {
+				pickers: help.includes('use Tab to reach the workspace and environment pickers above the list'),
+				enable: help.includes(`Enable ${SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING} to show workspace and environment pickers`),
+			};
+		}), [{ pickers: false, enable: true }, { pickers: true, enable: false }]);
 	});
 
 	test('only includes scheduled-message navigation when Send Later is enabled', () => {
@@ -190,18 +201,28 @@ suite('SessionsChatAccessibilityHelp', () => {
 		});
 	});
 
-	test('only includes separate-window and activity-bar navigation when enabled', () => {
-		assert.deepStrictEqual([false, true].map(enabled => {
+	test('includes separate-window navigation while AI is visible, and activity-bar navigation only when enabled', () => {
+		assert.deepStrictEqual([
+			{ activityBar: false, disabled: false, hidden: false },
+			{ activityBar: true, disabled: false, hidden: false },
+			{ activityBar: true, disabled: true, hidden: false },
+			{ activityBar: true, disabled: false, hidden: true },
+		].map(({ activityBar, disabled, hidden }) => {
 			const help = getHelp(new TestConfigurationService({
-				[CHAT_WINDOWS_ENABLED_SETTING]: enabled,
-				[SESSION_ACTIVITY_BAR_SETTING]: enabled,
-			}));
+				[SESSION_ACTIVITY_BAR_SETTING]: activityBar,
+				'chat.disableAIFeatures': disabled,
+			}), false, hidden);
 			return {
 				window: help.includes('Use Open Chat in New Window'),
 				newSession: help.includes('In a chat window, New Session<keybinding:sessions.chatWindow.newSession>'),
 				activityBar: help.includes('Tab past the input controls to reach the Session Activity Bar'),
 			};
-		}), [false, true].map(enabled => ({ window: enabled, newSession: enabled, activityBar: enabled })));
+		}), [
+			{ window: true, newSession: true, activityBar: false },
+			{ window: true, newSession: true, activityBar: true },
+			{ window: false, newSession: false, activityBar: true },
+			{ window: false, newSession: false, activityBar: true },
+		]);
 	});
 
 	test('documents side chats in the side panel, and leaves them out of the archive help, while side chats show there', () => {
@@ -295,7 +316,7 @@ suite('SessionsChatAccessibilityHelp', () => {
 		}, { environmentPicker: true, harnessPicker: true });
 	});
 
-	function stubContextKeyService(instantiationService: TestInstantiationService, configuration: TestConfigurationService, promoteNewChatAction = SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, sideChatsInSidePane = false): void {
+	function stubContextKeyService(instantiationService: TestInstantiationService, configuration: TestConfigurationService, promoteNewChatAction = SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, sideChatsInSidePane = false, contextKeys: Readonly<Record<string, boolean>> = {}): void {
 		instantiationService.stub(IChatViewFactory, { newSessionInput: worktreeSuggestionInputPresentation, newSessionPresentation: defaultNewSessionPresentation });
 		instantiationService.stub(ITelemetryService, new TestExperimentTriggerTelemetryService());
 		instantiationService.stub(IAccessibilityService, { isScreenReaderOptimized: () => false });
@@ -304,6 +325,10 @@ suite('SessionsChatAccessibilityHelp', () => {
 		const contextKeyService = store.add(new ContextKeyService(configuration));
 		SessionsListPromoteNewChatActionContext.bindTo(contextKeyService).set(promoteNewChatAction);
 		ChatContextKeys.sideChatsInSidePane.bindTo(contextKeyService).set(sideChatsInSidePane);
+		const keys = { [ChatContextKeys.enabled.key]: true, [SessionWorkspaceEditorAvailableContext.key]: true, ...contextKeys };
+		for (const [key, value] of Object.entries(keys)) {
+			contextKeyService.createKey(key, value);
+		}
 		instantiationService.stub(IContextKeyService, contextKeyService);
 	}
 
@@ -456,6 +481,29 @@ suite('SessionsChatAccessibilityHelp', () => {
 		})));
 	});
 
+	test('describes adding folders, and workspaces only while they are available', () => {
+		const workspaces = { [SessionWorkspacesEnabledContext.key]: true };
+		assert.deepStrictEqual([
+			{},
+			workspaces,
+			{ ...workspaces, [SessionWorkspaceEditorAvailableContext.key]: false },
+			{ ...workspaces, [ChatContextKeys.enabled.key]: false },
+		].map(contextKeys => {
+			const help = getHelp(undefined, undefined, undefined, contextKeys);
+			return {
+				addFolders: help.includes('choose Folder... to add folders'),
+				workspacesGroup: help.includes('the workspace picker lists your workspaces, named sets of folders, under Workspaces'),
+				worktreeForAllFolders: help.includes('the isolation picker also offers New Worktree for All Folders'),
+				newWorkspace: help.includes('run New Workspace... from the Command Palette'),
+			};
+		}), [
+			{ addFolders: !isWeb, workspacesGroup: false, worktreeForAllFolders: false, newWorkspace: false },
+			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: true },
+			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+		]);
+	});
+
 	test('describes controls according to the effective new-session layout', () => {
 		const getLayoutHelp = (agentPickerInAttachContext = false, screenReader = false) => {
 			const instantiationService = store.add(new TestInstantiationService());
@@ -572,10 +620,12 @@ suite('SessionsChatAccessibilityHelp', () => {
 		assert.deepStrictEqual(selectionHelp, [undefined, undefined]);
 	});
 
-	for (const { configuredValue, expectedConversation, expectedListAction, expectedGroupCloseHelp } of [
-		{ configuredValue: undefined, expectedConversation: 'show multiple tabs', expectedListAction: 'show a chat as the session view', expectedGroupCloseHelp: true },
-		{ configuredValue: SessionsChatTabsMode.Multiple, expectedConversation: 'show a single chat', expectedListAction: 'open a chat as a tab', expectedGroupCloseHelp: false },
-		{ configuredValue: SessionsChatTabsMode.Single, expectedConversation: 'show multiple tabs', expectedListAction: 'show a chat as the session view', expectedGroupCloseHelp: true },
+	const closeOthersHelp = 'To close every other chat tab in the tab row at once, focus a chat tab, open its context menu<keybinding:editor.action.showContextMenu>, and choose Close Others. This includes the main chat. Chats closed this way are not offered by Reopen Closed Chat or Session; reopen them from the Chats menu, or open the main chat from its row in the Sessions list. A new chat that was never sent is deleted.';
+
+	for (const { configuredValue, expectedConversation, expectedListAction, expectedGroupCloseHelp, expectedCloseOthersHelp } of [
+		{ configuredValue: undefined, expectedConversation: 'show multiple tabs', expectedListAction: 'show a chat as the session view', expectedGroupCloseHelp: true, expectedCloseOthersHelp: undefined },
+		{ configuredValue: SessionsChatTabsMode.Multiple, expectedConversation: 'show a single chat', expectedListAction: 'open a chat as a tab', expectedGroupCloseHelp: false, expectedCloseOthersHelp: closeOthersHelp },
+		{ configuredValue: SessionsChatTabsMode.Single, expectedConversation: 'show multiple tabs', expectedListAction: 'show a chat as the session view', expectedGroupCloseHelp: true, expectedCloseOthersHelp: undefined },
 	]) {
 		test(`describes sessions list chat presentation when the setting is ${configuredValue ?? 'default'}`, () => {
 			const instantiationService = store.add(new TestInstantiationService());
@@ -599,6 +649,7 @@ suite('SessionsChatAccessibilityHelp', () => {
 				pinHelp: content.some(line => line.includes('Pin keeps that chat visible when another chat opens')),
 				groupCloseHelp: content.some(line => line.includes('Close removes that chat group')),
 				lastGroupCloseHelp: content.some(line => line.includes('Closing the last group closes the session from the grid. Non-main chats are hidden and can be reopened later.')),
+				closeOthersHelp: content.find(line => line.startsWith('To close every other chat tab')),
 			}, {
 				conversationDescription: true,
 				menuAvailability: true,
@@ -607,6 +658,7 @@ suite('SessionsChatAccessibilityHelp', () => {
 				pinHelp: expectedGroupCloseHelp,
 				groupCloseHelp: expectedGroupCloseHelp,
 				lastGroupCloseHelp: expectedGroupCloseHelp,
+				closeOthersHelp: expectedCloseOthersHelp,
 			});
 		});
 	}
@@ -642,16 +694,20 @@ suite('SessionsChatAccessibilityHelp', () => {
 		const sessionGridHelp = content.split('\n').find(line => line.includes('Session panes form a separate grid'));
 
 		assert.deepStrictEqual({
-			navigation: [
+			missingKeybindings: [
 				'workbench.action.navigateLeft',
 				'workbench.action.navigateRight',
 				'workbench.action.navigateUp',
 				'workbench.action.navigateDown',
-			].map(commandId => sessionGridHelp?.includes(`<keybinding:${commandId}>`)),
+				...Object.values(SESSION_GRID_MOVE_COMMANDS),
+				...Object.values(SESSION_GRID_DOCK_COMMANDS),
+				EVEN_SESSION_SIZES_COMMAND_ID,
+				TOGGLE_MAXIMIZE_SESSION_COMMAND_ID,
+			].filter(commandId => !sessionGridHelp?.includes(`<keybinding:${commandId}>`)),
 			openInGrid: content.includes('Open in Grid'),
 			splitView: content.includes('choose Split View from the Open in submenu of the session row\'s context menu'),
 			editorWindow: content.includes('choose Editor Window from the Open in submenu of its context menu in the Sessions list'),
-		}, { navigation: [true, true, true, true], openInGrid: false, splitView: true, editorWindow: true });
+		}, { missingKeybindings: [], openInGrid: false, splitView: true, editorWindow: true });
 	});
 
 	test('provides the focused Judge result as plain text and restores focus', () => {

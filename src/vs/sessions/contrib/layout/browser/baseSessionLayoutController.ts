@@ -59,6 +59,7 @@ import { IChat, ISession, SessionStatus } from '../../../../workbench/services/s
 import { ChatLayoutOwnerKeyRegistry } from './chatLayoutOwnerKeys.js';
 import { ISessionEditorWorkingSetOwner, ISessionEditorWorkingSetService, IStashedSessionEditors } from '../common/sessionEditorWorkingSet.js';
 import { IShownChat } from '../../../../workbench/services/sessions/common/sessionPane.js';
+import { SessionWorktreeCleanupEditorInput } from '../../../../workbench/contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanupEditorInput.js';
 
 const secondarySidebarToggleClosedIcon = registerIcon('agent-secondary-sidebar-toggle-closed', Codicon.layoutSidebarRightOff, localize('agentSecondarySidebarToggleClosedIcon', "Icon for the sessions secondary sidebar when closed."));
 const secondarySidebarToggleOpenIcon = registerIcon('agent-secondary-sidebar-toggle-open', Codicon.layoutSidebarRight, localize('agentSecondarySidebarToggleOpenIcon', "Icon for the sessions secondary sidebar when open."));
@@ -457,6 +458,16 @@ export abstract class BaseLayoutController extends Disposable {
 			this._syncPanelView(shown ? this._ownerKeyFor(shown, reader) : undefined);
 		}));
 		this._register(this._layoutService.onDidChangePartVisibility(e => {
+			if (e.partId === Parts.CUSTOM_VIEW_GRID_PART && !e.visible) {
+				const shown = this._shownByMainWindow();
+				if (this._isPanelVisibilityPerSession) {
+					this._syncPanelVisibility(shown ? this._panelVisibilityKeyFor(shown) : undefined);
+				}
+				if (this._isPanelViewPerSession) {
+					this._syncPanelView(shown ? this._ownerKeyFor(shown) : undefined);
+				}
+				return;
+			}
 			if (!this._isPanelViewPerSession || e.partId !== Parts.PANEL_PART || !e.visible) {
 				return;
 			}
@@ -501,6 +512,8 @@ export abstract class BaseLayoutController extends Disposable {
 		const workspaceFoldersObs = observableFromEvent(
 			this._workspaceContextService.onDidChangeWorkspaceFolders,
 			() => this._workspaceContextService.getWorkspace().folders);
+		const cleanupActive = observableFromEvent(this._editorService.onDidActiveEditorChange,
+			() => this._editorService.activeEditor instanceof SessionWorktreeCleanupEditorInput);
 
 		// Publish the intended working-set owner immediately, before workspace
 		// hydration allows its working set to apply. This prevents live editors
@@ -523,6 +536,10 @@ export abstract class BaseLayoutController extends Disposable {
 		const activeSessionForWorkingSet = derivedObservableWithCache<IEditorWorkingSetTarget>(this, (reader, lastValue) => {
 			const workspaceFolders = workspaceFoldersObs.read(reader);
 			const target = activeEditorWorkingSetTarget.read(reader);
+			// Keep the window-wide cleanup tool alive without treating the incoming owner's editors as restored.
+			if (cleanupActive.read(reader)) {
+				return lastValue ?? { shown: undefined, key: undefined, owner: undefined };
+			}
 			// The target keeps its owner while the session switches between chats that share it; readiness follows the chat
 			// the main window shows of that session now, whose workspace the folders sync to.
 			const live = this._shownByMainWindow(reader);
@@ -599,7 +616,7 @@ export abstract class BaseLayoutController extends Disposable {
 			if (previous.shown && isEqual(current.key, currentWorkingSetTarget.key)) {
 				const immediate = this._takePendingEditorWorkingSetRestore(current.key);
 				if (immediate) {
-					if (isEqual(current.key, this._settledEditorWorkingSetKey)) {
+					if (isEqual(current.key, this._settledEditorWorkingSetKey) && !cleanupActive.get()) {
 						this._applyPendingEditorWorkingSetRestore(immediate);
 					} else {
 						immediate.restore.dispose();
@@ -856,7 +873,7 @@ export abstract class BaseLayoutController extends Disposable {
 		// so the incoming session inherits the outgoing draft's on-screen layout.
 		const activeSession = this._mainWindowSession.get();
 		const replacedSessionIsActive = isEqual(activeSession?.resource, from.resource) || isEqual(activeSession?.resource, to.resource);
-		if (!isEqual(from.resource, to.resource)) {
+		if (!isEqual(from.resource, to.resource) && isEqual(this._mainWindowShown.get()?.session.resource, from.resource)) {
 			this._replacedSessionResources.add(from.resource);
 		}
 
@@ -1252,6 +1269,9 @@ export abstract class BaseLayoutController extends Disposable {
 	// --- Panel [B1] ---
 
 	private _syncPanelVisibility(sessionResource: URI | undefined): void {
+		if (this._isCustomViewVisible()) {
+			return;
+		}
 		if (!sessionResource) {
 			this._layoutService.setPartHidden(true, Parts.PANEL_PART);
 			return;
@@ -1270,7 +1290,7 @@ export abstract class BaseLayoutController extends Disposable {
 	 * otherwise reveal the panel, whose visibility is governed elsewhere.
 	 */
 	private _syncPanelView(sessionResource: URI | undefined): void {
-		if (!sessionResource || !this._layoutService.isVisible(Parts.PANEL_PART)) {
+		if (this._isCustomViewVisible() || !sessionResource || !this._layoutService.isVisible(Parts.PANEL_PART)) {
 			return;
 		}
 		const viewContainerId = this._panelViewBySession.get(sessionResource) ?? TERMINAL_VIEW_ID;
@@ -1419,6 +1439,10 @@ export abstract class BaseLayoutController extends Disposable {
 	}
 
 	private _saveWorkingSet(sessionResource: URI): void {
+		if (this._pendingEditorWorkingSetRestore && isEqual(this._pendingEditorWorkingSetRestore.key, sessionResource)
+			&& !isEqual(this._settledEditorWorkingSetKey, sessionResource)) {
+			return;
+		}
 		const mainEditors = this._editorGroupsService.mainPart.groups.flatMap(group => group.editors);
 		if (this._workingSets.has(sessionResource) && this._unappliedWorkingSets.has(sessionResource) && mainEditors.length > 0 && mainEditors.every(editor => editor instanceof EmptyFileEditorInput)) {
 			return;

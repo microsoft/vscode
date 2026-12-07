@@ -32,10 +32,14 @@ export function readHostSandboxProfile(connection: IAgentConnection): ISandboxPr
  * new sessions use the host's default sandbox values. The last write from any client wins.
  */
 export function assignHostSandboxProfile(connection: IAgentConnection, profile: ISandboxProfile | undefined): void {
+	setHostSandboxProfileAssignment(connection, profile && toHostSandboxProfile(profile));
+}
+
+export function setHostSandboxProfileAssignment(connection: IAgentConnection, assignment: ISandboxProfileAssignment | undefined): void {
 	connection.dispatch(ROOT_STATE_URI, {
 		type: ActionType.RootConfigChanged,
 		// Root config changes merge, so `{}`, not an absent key, clears the assignment.
-		config: { [AgentHostSandboxConfigKey.SandboxProfile]: profile ? toHostSandboxProfile(profile) : {} },
+		config: { [AgentHostSandboxConfigKey.SandboxProfile]: assignment ?? {} },
 	});
 }
 
@@ -52,16 +56,35 @@ export interface IKnownSandboxProfileAssignment {
 }
 
 // Per machine and not synced, like the profile library: it records what this machine last saw on each host.
-const assignmentsKey = 'chat.sandboxProfileAssignments.v1';
+// Each host has its own key, so windows that record different hosts at the same time never overwrite each
+// other's entries. A window only rewrites the key of the host it records.
+const assignmentKeyPrefix = 'chat.sandboxProfileAssignment.v1/';
+
+function assignmentKey(address: string): string {
+	return assignmentKeyPrefix + address;
+}
+
+/** What is stored for one host; its address is in the key. */
+interface IStoredSandboxProfileAssignment {
+	readonly name: string;
+	readonly profile: ISandboxProfileAssignment;
+}
 
 /** Reads the last-known assignments, which remain available while hosts are disconnected and after a restart. */
 export function readSandboxProfileAssignments(storage: IStorageService): readonly IKnownSandboxProfileAssignment[] {
-	return storage.getObject<IKnownSandboxProfileAssignment[]>(assignmentsKey, StorageScope.APPLICATION_SHARED, []);
+	// List the stored items rather than keys by target: the key-to-target map is one value that windows rewrite as a whole.
+	return storage.keys(StorageScope.APPLICATION_SHARED).flatMap(key => {
+		if (!key.startsWith(assignmentKeyPrefix)) {
+			return [];
+		}
+		const stored = storage.getObject<IStoredSandboxProfileAssignment>(key, StorageScope.APPLICATION_SHARED);
+		return stored ? [{ address: key.slice(assignmentKeyPrefix.length), name: stored.name, profile: stored.profile }] : [];
+	});
 }
 
 /** Reads the last-known assignment of the host at `address`. */
 export function readKnownHostSandboxProfile(storage: IStorageService, address: string): ISandboxProfileAssignment | undefined {
-	return readSandboxProfileAssignments(storage).find(assignment => assignment.address === address)?.profile;
+	return storage.getObject<IStoredSandboxProfileAssignment>(assignmentKey(address), StorageScope.APPLICATION_SHARED)?.profile;
 }
 
 /**
@@ -72,19 +95,24 @@ export function rememberSandboxProfileAssignment(storage: IStorageService, addre
 	if (profile === undefined) {
 		return;
 	}
-	const assignments = readSandboxProfileAssignments(storage);
-	const previous = assignments.find(assignment => assignment.address === address);
-	const next = profile ? { address, name, profile } : undefined;
-	if (equals(previous, next)) {
+	const key = assignmentKey(address);
+	if (profile === null) {
+		storage.remove(key, StorageScope.APPLICATION_SHARED);
 		return;
 	}
-	const remaining = assignments.filter(assignment => assignment.address !== address);
-	storage.store(assignmentsKey, next ? [...remaining, next] : remaining, StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+	const next: IStoredSandboxProfileAssignment = { name, profile };
+	if (!equals(storage.getObject<IStoredSandboxProfileAssignment>(key, StorageScope.APPLICATION_SHARED), next)) {
+		storage.store(key, next, StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+	}
 }
 
-/** Calls `onChange` whenever the last-known assignments change, including from another window. */
+/** Calls `onChange` whenever a last-known assignment changes, including from another window. */
 export function watchSandboxProfileAssignments(storage: IStorageService, store: DisposableStore, onChange: () => void): void {
-	store.add(storage.onDidChangeValue(StorageScope.APPLICATION_SHARED, assignmentsKey, store)(() => onChange()));
+	store.add(storage.onDidChangeValue(StorageScope.APPLICATION_SHARED, undefined, store)(e => {
+		if (e.key.startsWith(assignmentKeyPrefix)) {
+			onChange();
+		}
+	}));
 }
 
 /** Converts a profile from VS Code setting IDs to the host's sandbox keys. */
@@ -96,7 +124,12 @@ export function toHostSandboxProfile(profile: ISandboxProfile): ISandboxProfileA
 			sandbox[key] = value;
 		}
 	}
-	return { id: profile.id, name: profile.name, sandbox: sandbox as ISandboxConfigValue };
+	return {
+		id: profile.id,
+		name: profile.name,
+		sandbox: sandbox as ISandboxConfigValue,
+		...(typeof profile.updatedAt === 'number' ? { updatedAt: profile.updatedAt } : undefined),
+	};
 }
 
 /** Converts a host's assigned profile back to VS Code setting IDs, for saving it to the library. */
@@ -109,5 +142,24 @@ export function fromHostSandboxProfile(assignment: ISandboxProfileAssignment): I
 			settings[setting] = value;
 		}
 	}
-	return { id: assignment.id, name: assignment.name, settings };
+	return {
+		id: assignment.id,
+		name: assignment.name,
+		settings,
+		...(typeof assignment.updatedAt === 'number' ? { updatedAt: assignment.updatedAt } : undefined),
+	};
+}
+
+/** Returns whether a host's copy of a profile differs in sandbox settings from this machine's copy. */
+export function isSandboxProfileOutOfSync(host: ISandboxProfileAssignment, local: ISandboxProfile): boolean {
+	return !equals(host.sandbox, toHostSandboxProfile(local).sandbox);
+}
+
+/**
+ * Returns whether this machine's local profile should be pushed to a reconnecting host: whenever the local
+ * copy has a strictly newer `updatedAt`, even if its content matches. Pushing an equal copy still records
+ * the newer timestamp on the host, so another device's older edit can't overwrite it later.
+ */
+export function shouldPushSandboxProfileToHost(host: ISandboxProfileAssignment, local: ISandboxProfile): boolean {
+	return typeof local.updatedAt === 'number' && local.updatedAt > (host.updatedAt ?? 0);
 }

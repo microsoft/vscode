@@ -566,9 +566,9 @@ function find_context_core(
 	fuzz |= Fuzz.EditDistanceMatch;
 	if (maxDistance > 0) {
 		const ctxPass6 = ctxPass5.split('\n');
-		for (let i = start; i < lines.length; i++) {
+		for (let i = start; i <= lines.length - ctxPass6.length; i++) {
 			let totalDistance = 0;
-			for (let j = 0; j < ctxPass6.length && totalDistance < maxDistance; j++) {
+			for (let j = 0; j < ctxPass6.length && totalDistance <= maxDistance; j++) {
 				totalDistance += computeLevenshteinDistance(workingLines[i + j], ctxPass6[j]);
 			}
 			if (totalDistance <= maxDistance) {

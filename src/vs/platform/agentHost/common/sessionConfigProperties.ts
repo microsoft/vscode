@@ -20,9 +20,13 @@ const copilotApprovalValues = new Set(['manual', 'assisted', 'allow-all']);
 const vscodeIsolationValues = new Set(['folder', 'worktree']);
 const copilotIsolationValues = new Set(['workspace', 'worktree']);
 
-/** Copilot creation-time integration options are not user-facing chat controls. */
+/**
+ * Properties that never get a picker of their own: Copilot creation-time integration options, and the host's
+ * `worktreeFolders`, which is not shown as a separate choice.
+ */
 export function isHiddenSessionConfigProperty(key: string): boolean {
-	return key === 'remoteSession'
+	return key === SessionConfigKey.WorktreeFolders
+		|| key === 'remoteSession'
 		|| key === 'enableManagedSettings'
 		|| key === 'enableSessionStore'
 		|| key === 'imageGeneration'

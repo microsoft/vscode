@@ -5,6 +5,7 @@
 
 import { hostname } from 'os';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Disposable, DisposableStore, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -32,6 +33,7 @@ import { IAgentHostProviderService } from '../agentHostProviderService.js';
 import { IAgentHostProxyResolver } from '../agentHostProxyResolver.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
 import { ProtocolServerHandler } from '../protocolServerHandler.js';
+import { MissionControlAccountPolicy } from './missionControlAccountPolicy.js';
 import { MissionControlEnvironment, type IMissionControlRelayDiagnostic } from './missionControlEnvironment.js';
 import { toMissionControlSocket, type MissionControlProtocolServer, type MissionControlPublishDiagnostic, type MissionControlRelayCloseReason } from './missionControlProtocolServer.js';
 import { MissionControlSdkEventSource } from './missionControlSdkEventSource.js';
@@ -268,10 +270,15 @@ class MissionControlPublishTelemetry extends Disposable {
 }
 
 export function getMissionControlEnvironmentName(product: IProductService, machineName = hostname()): string {
+	return formatMissionControlEnvironmentName(product, machineName.replace(/\.local$/i, ''));
+}
+
+/** Adds the application name to an environment name, keeping the name itself as given. */
+export function formatMissionControlEnvironmentName(product: IProductService, name: string): string {
 	const applicationName = product.quality === 'stable' ? 'VS Code'
 		: product.quality === 'insider' ? 'VS Code Insiders'
 			: product.nameShort === 'Code - OSS' || product.nameShort === 'Code - OSS Dev' ? 'VS Code OSS' : product.nameShort;
-	return `${machineName.replace(/\.local$/i, '')} (${applicationName})`;
+	return `${name} (${applicationName})`;
 }
 
 /** Entry-owned adapter from the native runtime graph to the registration lifecycle. */
@@ -320,6 +327,10 @@ export class MissionControlHost extends Disposable {
 			getProjectRoots: () => this._projectRoots(),
 			getCloneRoot: () => this.environment.cloneRoot,
 		}));
+		const accountPolicy = new MissionControlAccountPolicy(
+			(input, init) => proxyResolver.fetch(input, init),
+			error => this._logService.warn(`[AgentHost] Mission Control could not refresh account policy; using the last known policy: ${getErrorMessage(error)}`),
+		);
 		this.environment = this._register(this._instantiationService.createInstance(MissionControlEnvironment, {
 			userDataPath: environmentService.userDataPath,
 			name: getMissionControlEnvironmentName(productService),
@@ -338,6 +349,7 @@ export class MissionControlHost extends Disposable {
 				return true;
 			},
 			updateProjects: () => this._projects.initialize(),
+			onExcludedDirectory: path => this._logService.info(`[AgentHost] Mission Control is not sharing a network-backed directory; path=${path}`),
 			onError: error => {
 				this._publishTelemetry.flush();
 				this._logService.error(`[AgentHost] Mission Control failure: ${formatConnectionDiagnosticError(getConnectionDiagnosticError(error))}`);
@@ -352,7 +364,8 @@ export class MissionControlHost extends Disposable {
 				}
 			},
 			getSessionCount: () => this._agentService.getSessionCount(),
-			getRemoteControlPolicy: () => this._readRemoteControlPolicy(),
+			getRemoteControlPolicy: credential => this._readRemoteControlPolicy(credential),
+			isDisabledByAccountPolicy: (apiBase, accountId, credential) => accountPolicy.isGitHubEnvironmentDisabled(apiBase, accountId, credential),
 			onReady: environmentId => this._logService.info(`[AgentHost] Mission Control ready; environmentId=${environmentId}`),
 			getIdentityApiBase: () => this._gitHubEndpoints.getApiBaseUri(),
 			onDidChangeIdentityAuthority: this._gitHubEndpoints.onDidChange,
@@ -422,12 +435,12 @@ export class MissionControlHost extends Disposable {
 		}
 	}
 
-	private _readRemoteControlPolicy(): Promise<Record<string, unknown> | undefined> {
+	private _readRemoteControlPolicy(credential: string): Promise<Record<string, unknown> | undefined> {
 		const provider = this._providerService.getProvider('copilotcli');
 		if (!provider?.getRemoteControlManagedSettings) {
-			throw new Error('Copilot runtime cannot read device remote-control policy');
+			throw new Error('Copilot runtime cannot read remote-control policy');
 		}
-		return provider.getRemoteControlManagedSettings();
+		return provider.getRemoteControlManagedSettings(credential);
 	}
 
 	private _attachRelay(relay: MissionControlProtocolServer, roots: readonly string[], getRoots: () => readonly string[], getProjects: () => readonly string[], defaultDirectory?: string): IDisposable {
@@ -454,6 +467,7 @@ export class MissionControlHost extends Disposable {
 				relayRootMeta: relay.rootMeta,
 				ahpLogDirectory: this._ahpLogDirectory,
 				advertisedModelProviders: ['copilotcli'],
+				relayModelSources: true,
 				sessionConfigAdapter: missionControlSessionConfigAdapter,
 				sessionSummaryFilter: summary => !readSessionExternal(summary._meta),
 				sessionListAdapter: toMissionControlSessionList,
@@ -486,7 +500,8 @@ export class MissionControlHost extends Disposable {
 		const mirror = this._instantiationService.createInstance(MissionControlSessionMirror, environmentId, {});
 		const sources = new DisposableStore();
 		try {
-			const publisher = sources.add(this._instantiationService.createInstance(MissionControlSessionPublisher, mirror, () => this.environment.isEnabled, () => this.environment.isRepositoryMetadataEnabled));
+			const publisher = sources.add(this._instantiationService.createInstance(MissionControlSessionPublisher, mirror, () => this.environment.isEnabled, () => this.environment.isRepositoryMetadataEnabled,
+				(session, token) => this._providerService.getProviderForSession(session.toString())?.prepareSessionForEnvironmentPublication?.(session, token)));
 			const sdk = sources.add(this._instantiationService.createInstance(MissionControlSdkEventSource, environmentId, mirror, () => this.environment.isEnabled, session => publisher.registerSession(session)));
 			const attachPlanHints = (provider: IAgent) => {
 				if (provider.getSessionPlan && provider.onDidChatSessionEvent) {

@@ -58,8 +58,8 @@
     "inlineCompletionsAdditions",
     "devDeviceId",
     "languageModelProxy",
-    "agentSessionsWorkspace",
-    "linkPresentation"
+    "linkPresentation",
+    "workbenchMode"
   ],
   "private": true,
   "activationEvents": [],

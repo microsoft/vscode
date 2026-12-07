@@ -41,7 +41,7 @@ import { AgentPluginEnablementService } from '../../../common/plugins/agentPlugi
 import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPluginRepositoryService.js';
 import { IAgentPluginEnablementService } from '../../../common/plugins/agentPluginService.js';
 import { getPluginCacheUri, parseMarketplaceObjectEntry, validatePluginCacheUri } from '../../../common/plugins/marketplaceReference.js';
-import { IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginMarketplaceService, PluginSourceKind, extraKnownMarketplacesToConfigDict, getGitHubRepositorySourceUri, getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, getMarketplacePluginSourceUri, getPluginSourceLabel, parseMarketplaceReference, parseMarketplaceReferences, parsePluginSource, readConfiguredMarketplaces } from '../../../common/plugins/pluginMarketplaceService.js';
+import { IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginMarketplaceService, PluginSourceKind, extraKnownMarketplacesToConfigDict, getGitHubRepositorySourceUri, getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, getMarketplacePluginSourceUri, parseMarketplaceReference, parseMarketplaceReferences, parsePluginSource, readConfiguredMarketplaces } from '../../../common/plugins/pluginMarketplaceService.js';
 import { StrictKnownMarketplaces } from '../../../common/plugins/strictKnownMarketplaces.js';
 import { IWorkspacePluginSettingsService } from '../../../common/plugins/workspacePluginSettingsService.js';
 
@@ -193,11 +193,10 @@ suite('PluginMarketplaceService', () => {
 		});
 	}
 
-	test('workspace marketplace traversal cannot replace an allowed clone target', async () => {
-		const allowed = 'https://github.com/microsoft/vscode.git';
+	async function assertWorkspaceMarketplaceCannotReplaceAllowed(allowed: string, workspaceUrl: string): Promise<void> {
 		const workspaceReference = parseMarketplaceObjectEntry({
 			name: 'workspace-tools',
-			source: { source: 'git', url: 'https://github.com/microsoft/vscode/../../example/unapproved.git' },
+			source: { source: 'git', url: workspaceUrl },
 		});
 		const clones: string[] = [];
 		const instantiationService = store.add(new TestInstantiationService());
@@ -235,12 +234,28 @@ suite('PluginMarketplaceService', () => {
 		});
 		instantiationService.stub(IExtensionsWorkbenchService, { getAutoUpdateValue: () => 'off' });
 		stubMarketplaceServices(instantiationService);
-		instantiationService.stub(IManagedSettingsService, store.add(new TestManagedSettingsService([{ source: 'github', repo: 'microsoft/vscode' }])));
+		instantiationService.stub(IManagedSettingsService, store.add(new TestManagedSettingsService([{ source: 'git', url: allowed }])));
 
 		const service = store.add(instantiationService.createInstance(PluginMarketplaceService));
 		await service.fetchMarketplacePlugins(CancellationToken.None);
-		assert.deepStrictEqual(clones, [allowed]);
+		assert.deepStrictEqual({
+			clones,
+			workspaceTrusted: workspaceReference ? service.isMarketplaceTrusted(workspaceReference) : false,
+		}, { clones: [allowed], workspaceTrusted: false });
+	}
+
+	test('workspace marketplace traversal cannot replace an allowed clone target', async () => {
+		await assertWorkspaceMarketplaceCannotReplaceAllowed(
+			'https://github.com/microsoft/vscode.git',
+			'https://github.com/microsoft/vscode/../../example/unapproved.git',
+		);
 	});
+
+	for (const prefix of ['https://example.com/', 'ssh://git@example.com/', 'git@example.com:']) {
+		test(`workspace marketplace case variant cannot replace an allowed clone target for ${prefix}`, async () => {
+			await assertWorkspaceMarketplaceCannotReplaceAllowed(`${prefix}Team/Catalog.git`, `${prefix}team/catalog.git`);
+		});
+	}
 
 	test('parses GitHub shorthand marketplace', () => {
 		const parsed = parseMarketplaceReference('microsoft/vscode');
@@ -443,6 +458,23 @@ suite('PluginMarketplaceService', () => {
 		const refs = parseMarketplaceReferences(readConfiguredMarketplaces(configService as unknown as IConfigurationService).effectiveValues);
 		assert.strictEqual(refs.length, 1);
 		assert.strictEqual(refs[0].autoUpdate, true);
+	});
+
+	test('a user marketplace case variant does not shadow a managed Git marketplace', () => {
+		const configService = new TestConfigurationService({
+			[ChatConfiguration.PluginMarketplaces]: ['https://example.com/team/catalog.git'],
+			[ChatConfiguration.ExtraMarketplaces]: {
+				managed: '{"source":"https://example.com/Team/Catalog.git","autoUpdate":true}',
+			},
+		});
+		const refs = parseMarketplaceReferences(readConfiguredMarketplaces(configService).effectiveValues);
+		assert.deepStrictEqual(refs.map(reference => ({
+			url: reference.cloneUrl,
+			autoUpdate: reference.autoUpdate,
+		})), [
+			{ url: 'https://example.com/team/catalog.git', autoUpdate: undefined },
+			{ url: 'https://example.com/Team/Catalog.git', autoUpdate: true },
+		]);
 	});
 
 	test('extraKnownMarketplacesToConfigDict: github source with ref appends #ref', () => {
@@ -1107,6 +1139,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 		meteredConnectionService?: IMeteredConnectionService;
 		pluginRepositoryService?: Partial<IAgentPluginRepositoryService>;
 		managedSettingsService?: IManagedSettingsService;
+		storageService?: IStorageService;
 	}): PluginMarketplaceService {
 		const instantiationService = store.add(new TestInstantiationService());
 
@@ -1122,7 +1155,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 		} as IAgentPluginRepositoryService);
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IWorkbenchGitHubService, {});
-		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
+		instantiationService.stub(IStorageService, options?.storageService ?? store.add(new InMemoryStorageService()));
 		instantiationService.stub(IWorkspacePluginSettingsService, {
 			extraMarketplaces: observableValue('test.extraMarketplaces', []),
 			enabledPlugins: observableValue('test.enabledPlugins', new Map()),
@@ -1145,6 +1178,22 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 	test('installedPlugins observable is empty with no plugins', () => {
 		const service = createService();
 		assert.deepStrictEqual(service.installedPlugins.get(), []);
+	});
+
+	test('legacy Git trust does not authorize either case variant and fresh trust survives restart', () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const upper = parseMarketplaceReference('https://example.com/Team/Catalog.git')!;
+		const lower = parseMarketplaceReference('https://example.com/team/catalog.git')!;
+		const github = parseMarketplaceReference('Microsoft/VSCode')!;
+		storageService.store('chat.plugins.trustedMarketplaces.v1', JSON.stringify([lower.canonicalId, github.canonicalId]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const service = createService({ storageService });
+		const before = [upper, lower, github].map(reference => service.isMarketplaceTrusted(reference));
+		service.trustMarketplace(upper);
+		const restarted = createService({ storageService });
+		assert.deepStrictEqual({
+			before,
+			after: [upper, lower, github].map(reference => restarted.isMarketplaceTrusted(reference)),
+		}, { before: [false, false, true], after: [true, false, true] });
 	});
 
 	for (const staleValue of [[], [{ source: 'github', repo: 'other/catalog' }]]) {
@@ -2313,6 +2362,12 @@ suite('parsePluginSource', () => {
 		assert.deepStrictEqual(result, { kind: PluginSourceKind.GitHub, repo: 'owner/repo', ref: 'v2.0.0', sha: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0', path: undefined });
 	});
 
+	test('parses github object source with a SHA-256 sha', () => {
+		const sha = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2';
+		const result = parsePluginSource({ source: 'github', repo: 'owner/repo', sha }, undefined, logContext);
+		assert.deepStrictEqual(result, { kind: PluginSourceKind.GitHub, repo: 'owner/repo', ref: undefined, sha, path: undefined });
+	});
+
 	test('parses github object source with path', () => {
 		const result = parsePluginSource({ source: 'github', repo: 'owner/repo', path: 'plugins/my-plugin' }, undefined, logContext);
 		assert.deepStrictEqual(result, { kind: PluginSourceKind.GitHub, repo: 'owner/repo', ref: undefined, sha: undefined, path: 'plugins/my-plugin' });
@@ -2413,49 +2468,5 @@ suite('parsePluginSource', () => {
 
 	test('returns undefined for object source without source discriminant', () => {
 		assert.strictEqual(parsePluginSource({ package: 'test' } as never, undefined, logContext), undefined);
-	});
-});
-
-suite('getPluginSourceLabel', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('formats relative path', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.RelativePath, path: 'plugins/foo' }), 'plugins/foo');
-	});
-
-	test('formats empty relative path', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.RelativePath, path: '' }), '.');
-	});
-
-	test('formats github source', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.GitHub, repo: 'owner/repo' }), 'owner/repo');
-	});
-
-	test('formats github source with path', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.GitHub, repo: 'owner/repo', path: 'plugins/foo' }), 'owner/repo/plugins/foo');
-	});
-
-	test('formats url source', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.GitUrl, url: 'https://example.com/repo.git' }), 'https://example.com/repo.git');
-	});
-
-	test('formats url source with path', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.GitUrl, url: 'https://example.com/repo.git', path: 'plugins/foo' }), 'https://example.com/repo.git/plugins/foo');
-	});
-
-	test('formats npm source without version', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.Npm, package: '@acme/plugin' }), '@acme/plugin');
-	});
-
-	test('formats npm source with version', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.Npm, package: '@acme/plugin', version: '1.0.0' }), '@acme/plugin@1.0.0');
-	});
-
-	test('formats pip source without version', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.Pip, package: 'my-plugin' }), 'my-plugin');
-	});
-
-	test('formats pip source with version', () => {
-		assert.strictEqual(getPluginSourceLabel({ kind: PluginSourceKind.Pip, package: 'my-plugin', version: '2.0' }), 'my-plugin==2.0');
 	});
 });

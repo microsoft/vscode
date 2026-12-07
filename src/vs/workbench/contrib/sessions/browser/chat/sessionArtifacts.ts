@@ -27,13 +27,14 @@ import { IFileDialogService } from '../../../../../platform/dialogs/common/dialo
 import { WebFileSystemAccess } from '../../../../../platform/files/browser/webFileSystemAccess.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { GitHubCommit } from '../../../../../platform/github/common/githubQueryService.js';
-import { parseGitHubCommitTarget, type IGitHubCommitTarget } from '../../../../../platform/github/common/githubUrls.js';
+import { parseGitHubCommitTarget, parseGitHubPullRequestUrl, type IGitHubCommitTarget } from '../../../../../platform/github/common/githubUrls.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
@@ -106,7 +107,7 @@ class CopyFeedbackAction extends Action {
 export class CopyFeedbackActionCache extends Disposable {
 	private readonly _actions = this._register(new DisposableMap<string, CopyFeedbackAction>());
 
-	get(key: string, label: string, copy: () => Promise<void>, copyValue = key, id = `sessionChatPills.copy.${key}`): IAction {
+	get(key: string, label: string, copy: () => Promise<void>, copyValue: string, id: string): IAction {
 		let action = this._actions.get(key);
 		if (!action) {
 			action = new CopyFeedbackAction(id, label, copy, copyValue);
@@ -189,6 +190,12 @@ function copyArtifactAction(artifact: ISessionArtifact, actions: ISessionArtifac
 	});
 }
 
+/** Whether the entry is a GitHub pull request recorded as an artifact, which the GitHub pull request integration presents. */
+function isGitHubPullRequestArtifact(artifact: ISessionArtifact): boolean {
+	return artifact.isArtifact && artifact.kind === SessionArtifactKind.PullRequest && artifact.isGitHub !== false
+		&& !!artifact.link && !!parseGitHubPullRequestUrl(artifact.link.toString(true));
+}
+
 function artifactValueKey(artifact: ISessionArtifact): string {
 	if (artifact.uri) {
 		return getChatImageResourceComparisonKey(artifact.uri);
@@ -259,12 +266,12 @@ function isRemoteFileUri(uri: URI): boolean {
  * The action that takes a file or folder artifact into the OS: revealing it
  * when it is on this device, or downloading it when it lives on a remote one.
  */
-function getFileLocationAction(artifact: ISessionArtifact, uri: URI, name: string, actions: ISessionArtifactActions): IChatPillAction | undefined {
+function getFileLocationAction(uri: URI, name: string, actions: ISessionArtifactActions): IChatPillAction | undefined {
 	const localUri = toLocalFileUri(uri);
 	const revealInOS = actions.revealInOS;
 	if (localUri && revealInOS) {
 		return toAction({
-			id: `sessions.artifacts.revealInOS.${artifact.id}`,
+			id: 'sessions.artifacts.revealInOS',
 			label: revealInOSLabel,
 			class: ThemeIcon.asClassName(Codicon.folderOpened),
 			run: () => revealInOS(localUri),
@@ -273,7 +280,7 @@ function getFileLocationAction(artifact: ISessionArtifact, uri: URI, name: strin
 	const downloadResource = actions.downloadResource;
 	if (downloadResource && isRemoteFileUri(uri)) {
 		return toAction({
-			id: `sessions.artifacts.download.${artifact.id}`,
+			id: 'sessions.artifacts.download',
 			label: downloadLabel,
 			class: ThemeIcon.asClassName(Codicon.cloudDownload),
 			run: () => downloadResource(uri, name),
@@ -329,7 +336,7 @@ function withRemoveAction(artifact: ISessionArtifactPresentation, entry: IChatPi
 	return {
 		...entry,
 		promotedAction: withChatPillHoverLabel(toAction({
-			id: `sessions.artifacts.remove.${artifact.id}`,
+			id: 'sessions.artifacts.remove',
 			label: artifact.isArtifact
 				? localize('sessionArtifacts.removeArtifact', "Remove \"{0}\" Artifact", artifact.label)
 				: localize('sessionArtifacts.removeReference', "Remove \"{0}\" Reference", artifact.label),
@@ -345,9 +352,9 @@ function openArtifact(artifact: ISessionArtifactPresentation, actions: ISessionA
 }
 
 /** The row action opening a pull request's changes, shared by the pull requests pill and recorded pull request rows. */
-export function createOpenPullRequestChangesAction(pullRequest: Pick<IGitHubPullRequestRef, 'owner' | 'repo' | 'number'>, run: () => unknown): IChatPillAction {
+export function createOpenPullRequestChangesAction(run: () => unknown): IChatPillAction {
 	return withChatPillHoverLabel(toAction({
-		id: `sessionChatPills.openPullRequestChanges.${pullRequest.owner.toLowerCase()}.${pullRequest.repo.toLowerCase()}.${pullRequest.number}`,
+		id: 'sessionChatPills.openPullRequestChanges',
 		label: localize('sessionChatPills.openPullRequestChanges', "Open Pull Request Changes"),
 		class: ThemeIcon.asClassName(Codicon.diffMultiple),
 		run,
@@ -363,16 +370,16 @@ function toEntry(artifact: ISessionArtifact, actions: ISessionArtifactActions, l
 		const label = basename(uri);
 		const fullPath = labelService.getUriLabel(uri, { noPrefix: true });
 		const relativePath = labelService.getUriLabel(uri, { relative: true, noPrefix: true });
-		const locationAction = getFileLocationAction(artifact, uri, label, actions);
+		const locationAction = getFileLocationAction(uri, label, actions);
 		const videoMimeType = getVideoMimeType(uri);
 		return withRemoveAction(artifact, {
 			id: artifact.id,
 			label,
 			resource: uri,
 			...(videoMimeType ? { videoPreview: { resource: uri, mimeType: videoMimeType } } : {}),
-			toolbarActions: [...(locationAction ? [locationAction] : []), copyArtifactAction(artifact, actions, `sessions.artifacts.copyFilePath.${artifact.id}`, localize('sessionArtifacts.copyFilePath', "Copy Path"), fullPath)],
+			toolbarActions: [...(locationAction ? [locationAction] : []), copyArtifactAction(artifact, actions, 'sessions.artifacts.copyFilePath', localize('sessionArtifacts.copyFilePath', "Copy Path"), fullPath)],
 			hoverActions: [toAction({
-				id: `sessions.artifacts.copyFileRelativePath.${artifact.id}`,
+				id: 'sessions.artifacts.copyFileRelativePath',
 				label: localize('sessionArtifacts.copyFileRelativePath', "Copy Relative Path"),
 				class: ThemeIcon.asClassName(Codicon.copy),
 				run: () => actions.copy(relativePath),
@@ -404,10 +411,10 @@ function toEntry(artifact: ISessionArtifact, actions: ISessionArtifactActions, l
 			id: artifact.id,
 			label,
 			icon,
-			toolbarActions: [withChatPillHoverLabel(copyArtifactAction(artifact, actions, `sessions.artifacts.copyCommitUrl.${artifact.id}`, localize('sessionArtifacts.copyCommitUrl', "Copy Commit URL"), link.toString(true)), chatPillCopyUrlHoverLabel)],
+			toolbarActions: [withChatPillHoverLabel(copyArtifactAction(artifact, actions, 'sessions.artifacts.copyCommitUrl', localize('sessionArtifacts.copyCommitUrl', "Copy Commit URL"), link.toString(true)), chatPillCopyUrlHoverLabel)],
 			...((artifact.commitHash || commit?.sha) ? {
 				hoverActions: [withChatPillHoverLabel(toAction({
-					id: `sessions.artifacts.copyCommitHash.${artifact.id}`,
+					id: 'sessions.artifacts.copyCommitHash',
 					label: localize('sessionArtifacts.copyCommitHash', "Copy Commit Hash"),
 					class: ThemeIcon.asClassName(Codicon.copy),
 					run: () => actions.copy(artifact.commitHash ?? commit!.sha),
@@ -425,12 +432,12 @@ function toEntry(artifact: ISessionArtifact, actions: ISessionArtifactActions, l
 			return undefined;
 		}
 		const uri = artifact.uri;
-		const locationAction = getFileLocationAction(artifact, uri, basename(uri) || artifact.label, actions);
+		const locationAction = getFileLocationAction(uri, basename(uri) || artifact.label, actions);
 		return withRemoveAction(artifact, {
 			id: artifact.id,
 			label: artifact.label,
 			icon,
-			toolbarActions: [...(locationAction ? [locationAction] : []), withChatPillHoverLabel(copyArtifactAction(artifact, actions, `sessions.artifacts.copyResourceUri.${artifact.id}`, localize('sessionArtifacts.copyResourceUri', "Copy URI"), uri.toString(true)), chatPillCopyUrlHoverLabel)],
+			toolbarActions: [...(locationAction ? [locationAction] : []), withChatPillHoverLabel(copyArtifactAction(artifact, actions, 'sessions.artifacts.copyResourceUri', localize('sessionArtifacts.copyResourceUri', "Copy URI"), uri.toString(true)), chatPillCopyUrlHoverLabel)],
 			...sessionArtifactLocation(sessionArtifactLocationText(uri, labelService), artifact.label),
 			open: () => openArtifact(artifact, actions, () => actions.openResource(uri)),
 		}, actions);
@@ -476,7 +483,7 @@ function toEntry(artifact: ISessionArtifact, actions: ISessionArtifactActions, l
 	const location = sessionArtifactLocationText(link, labelService);
 	const pullRequest = artifact.kind === SessionArtifactKind.PullRequest ? parseGitHubArtifactLink(artifact) : undefined;
 	const pullRequestChangesAction = pullRequest
-		? [createOpenPullRequestChangesAction(pullRequest, () => actions.openPullRequestChanges({
+		? [createOpenPullRequestChangesAction(() => actions.openPullRequestChanges({
 			...pullRequest,
 			uri: link,
 			...(artifact.label ? { title: artifact.label } : {}),
@@ -552,19 +559,19 @@ export function buildSessionArtifactSections(artifacts: readonly ISessionArtifac
 				const fullPath = labelService.getUriLabel(uri, { noPrefix: true });
 				const relativePath = labelService.getUriLabel(uri, { relative: true, noPrefix: true });
 				// Images on this device are revealed like other files; anywhere else they download, including web and generated images.
-				const localImageAction = toLocalFileUri(uri) ? getFileLocationAction(artifact, uri, label, actions) : undefined;
+				const localImageAction = toLocalFileUri(uri) ? getFileLocationAction(uri, label, actions) : undefined;
 				const entry = withRemoveAction(artifact, {
 					id: artifact.id,
 					label,
 					resource: uri,
 					toolbarActions: [localImageAction ?? toAction({
-						id: `sessions.artifacts.downloadImage.${artifact.id}`,
+						id: 'sessions.artifacts.downloadImage',
 						label: downloadLabel,
 						class: ThemeIcon.asClassName(Codicon.cloudDownload),
 						run: () => actions.downloadImage(uri, label),
-					}), copyArtifactAction(artifact, actions, `sessions.artifacts.copyFilePath.${artifact.id}`, localize('sessionArtifacts.copyFilePath', "Copy Path"), fullPath)],
+					}), copyArtifactAction(artifact, actions, 'sessions.artifacts.copyFilePath', localize('sessionArtifacts.copyFilePath', "Copy Path"), fullPath)],
 					hoverActions: [toAction({
-						id: `sessions.artifacts.copyFileRelativePath.${artifact.id}`,
+						id: 'sessions.artifacts.copyFileRelativePath',
 						label: localize('sessionArtifacts.copyFileRelativePath', "Copy Relative Path"),
 						class: ThemeIcon.asClassName(Codicon.copy),
 						run: () => actions.copy(relativePath),
@@ -776,7 +783,12 @@ export class SessionArtifacts extends Disposable {
 			if (!current) {
 				return;
 			}
-			if (!integrationsEnabled.read(reader) || !current.capabilities.read(reader).supportsArtifactIntegrations) {
+			const supportsIntegrations = current.capabilities.read(reader).supportsArtifactIntegrations === true;
+			if (supportsIntegrations && artifacts.some(isGitHubPullRequestArtifact)) {
+				// Logged in every arm, where the setting decides whether the pull request gets live state, actions and Autopilot.
+				logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, ArtifactIntegrationsSettingId);
+			}
+			if (!integrationsEnabled.read(reader) || !supportsIntegrations) {
 				lifetimes.clearAndDisposeAll();
 				presentations.set(new Map(), undefined);
 				return;

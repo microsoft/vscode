@@ -21,8 +21,23 @@ import { StringDecoder } from 'string_decoder';
 // https://github.com/microsoft/vscode/issues/65693
 const MAX_CLI_LENGTH = 30000;
 
+/**
+ * A full Git object ID has 40 hexadecimal characters in a SHA-1 repository and 64 in a
+ * SHA-256 repository. The 64 character alternative comes first so that a pattern in which
+ * nothing follows the object ID does not match only the first 40 characters of a SHA-256 ID.
+ */
+const OBJECT_ID = '(?:[0-9a-f]{64}|[0-9a-f]{40})';
+const objectIdRegex = new RegExp(`^${OBJECT_ID}$`, 'i');
+
+/**
+ * Returns whether the value is a full SHA-1 or SHA-256 Git object ID.
+ */
+export function isObjectId(value: string): boolean {
+	return objectIdRegex.test(value);
+}
+
 function assertValidObjectId(sha: string, allowZero = false): void {
-	if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha) || (!allowZero && /^0+$/.test(sha))) {
+	if (!isObjectId(sha) || (!allowZero && /^0+$/.test(sha))) {
 		throw new Error(allowZero ? 'Expected a full Git object ID' : 'Expected a full, non-zero Git object ID');
 	}
 }
@@ -694,7 +709,18 @@ export class Git {
 			options.stdio = ['ignore', null, null]; // Unless provided, ignore stdin and leave default streams for stdout and stderr
 		}
 
-		options.env = assign({}, process.env, this.env, options.env || {}, {
+		// When VS Code is launched by git (ex: as `core.editor` during `git commit`), it
+		// inherits the temporary index file of that git command. Using it would make every
+		// repository look broken, so ignore it unless it is explicitly provided. Environment
+		// variable names are case-insensitive on Windows.
+		const processEnv = { ...process.env };
+		for (const key of Object.keys(processEnv)) {
+			if ((isWindows ? key.toUpperCase() : key) === 'GIT_INDEX_FILE') {
+				delete processEnv[key];
+			}
+		}
+
+		options.env = assign({}, processEnv, this.env, options.env || {}, {
 			VSCODE_GIT_COMMAND: args[0],
 			LANGUAGE: 'en',
 			LC_ALL: 'en_US.UTF-8',
@@ -940,7 +966,7 @@ export function parseGitRemotes(raw: string): MutableRemote[] {
 	return remotes;
 }
 
-const commitRegex = /([0-9a-f]{40})\n(.*)\n(.*)\n(.*)\n(.*)\n(.*)\n(.*)(?:\n([^]*?))?(?:\x00)(?:\n((?:.*)files? changed(?:.*))$)?/gm;
+const commitRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\n(.*)\n(.*)\n(.*)\n(.*)\n(.*)(?:\n([^]*?))?(?:\x00)(?:\n((?:.*)files? changed(?:.*))$)?`, 'gm');
 
 export function parseGitCommits(data: string): Commit[] {
 	const commits: Commit[] = [];
@@ -987,7 +1013,7 @@ export function parseGitCommits(data: string): Commit[] {
 }
 
 // `--numstat` adds `<added>\t<deleted>\t<path>\0`, or `<added>\t<deleted>\t\0<old path>\0<new path>\0` for renames, after each commit
-const fileLogNumStatRegex = /(([0-9a-f]{40})\n[^\x00]*\x00\n)(?:-|\d+)\t(?:-|\d+)\t(?:\x00[^\x00]*\x00([^\x00]*)|([^\x00]*))\x00/g;
+const fileLogNumStatRegex = new RegExp(String.raw`((${OBJECT_ID})\n[^\x00]*\x00\n)(?:-|\d+)\t(?:-|\d+)\t(?:\x00[^\x00]*\x00([^\x00]*)|([^\x00]*))\x00`, 'g');
 
 /**
  * Parses the output of `git log --numstat` for a single file, setting the path of the file at each commit.
@@ -1028,6 +1054,22 @@ export function parseCoAuthors(message: string): CoAuthor[] {
 	}
 
 	return coAuthors;
+}
+
+/**
+ * Removes comment lines from a commit message the way `git stripspace --strip-comments`
+ * does: consecutive empty lines are collapsed into one, and leading and trailing empty
+ * lines are removed.
+ */
+// TODO: Support core.commentChar
+export function stripCommitMessageComments(message: string): string {
+	return message
+		.split(/\r?\n/)
+		.filter(line => !/^\s*#/.test(line))
+		.map(line => line.trim().length === 0 ? '' : line)
+		.join('\n')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
 }
 
 const diffShortStatRegex = /(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/;
@@ -1085,7 +1127,7 @@ export function getWorktreePathFromGitdir(worktreeGitDirPath: string, gitdirCont
 	return path.isAbsolute(worktreePath) ? worktreePath : path.resolve(worktreeGitDirPath, worktreePath);
 }
 
-const stashRegex = /([0-9a-f]{40})\n(.*)\nstash@{(\d+)}\n(WIP\s)?on\s([^:]+):\s(.*)\n(\d+)\n(\d+)(?:\x00)/gmi;
+const stashRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\nstash@{(\d+)}\n(WIP\s)?on\s([^:]+):\s(.*)\n(\d+)\n(\d+)(?:\x00)`, 'gmi');
 
 function parseGitStashes(raw: string): Stash[] {
 	const result: Stash[] = [];
@@ -1272,7 +1314,7 @@ export interface BlameInformation {
 
 function parseGitBlame(data: string): BlameInformation[] {
 	const lineSeparator = /\r?\n/;
-	const commitRegex = /^([0-9a-f]{40})/gm;
+	const commitRegex = new RegExp(`^${OBJECT_ID}`, 'gm');
 
 	const blameInformation = new Map<string, BlameInformation>();
 
@@ -1332,7 +1374,7 @@ const REFS_FORMAT = '%(refname)%00%(objectname)%00%(*objectname)';
 const REFS_WITH_DETAILS_FORMAT = `${REFS_FORMAT}%00%(parent)%00%(*parent)%00%(authorname)%00%(*authorname)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(subject)%00%(*subject)`;
 
 function parseRefs(data: string): (Ref | Branch)[] {
-	const refRegex = /^(refs\/[^\0]+)\0([0-9a-f]{40})\0([0-9a-f]{40})?(?:\0(.*))?$/gm;
+	const refRegex = new RegExp(String.raw`^(refs\/[^\0]+)\0(${OBJECT_ID})\0(${OBJECT_ID})?(?:\0(.*))?$`, 'gm');
 
 	const headRegex = /^refs\/heads\/([^ ]+)$/;
 	const remoteHeadRegex = /^refs\/remotes\/([^/]+)\/([^ ]+)$/;
@@ -1714,20 +1756,67 @@ export class Repository {
 	}
 
 	async getGitFilePath(ref: string, filePath: string): Promise<string> {
-		const elements: { file: string }[] = ref
-			? await this.lstree(ref, undefined, { recursive: true })
-			: await this.lsfiles(this.repositoryRoot);
+		const relativePath = this.sanitizeRelativePath(filePath);
+		const gitRelativePath = ref
+			? await this.findTreePathIgnoreCase(ref, relativePath)
+			: await this.findIndexPathIgnoreCase(relativePath);
 
-		const relativePathLowercase = this.sanitizeRelativePath(filePath).toLowerCase();
-		const element = elements.find(file => file.file.toLowerCase() === relativePathLowercase);
-
-		if (!element) {
+		if (!gitRelativePath) {
 			throw new GitError({
-				message: `Git relative path not found. Was looking for ${relativePathLowercase} among ${JSON.stringify(elements.map(({ file }) => file), null, 2)}`,
+				message: `Git relative path not found. Was looking for ${relativePath}`,
 			});
 		}
 
-		return path.join(this.repositoryRoot, element.file);
+		return path.join(this.repositoryRoot, gitRelativePath);
+	}
+
+	private async findIndexPathIgnoreCase(relativePath: string): Promise<string | undefined> {
+		const relativePathLowercase = relativePath.toLowerCase();
+		const elements = await this.lsfiles(`:(icase,literal)${relativePath}`);
+
+		return elements.find(element => element.file.toLowerCase() === relativePathLowercase)?.file;
+	}
+
+	/**
+	 * Resolves a relative path against the tree of a ref, ignoring the case of
+	 * each path segment. Lists one folder at a time so that the lookup does not
+	 * have to list the whole tree.
+	 */
+	private async findTreePathIgnoreCase(ref: string, relativePath: string): Promise<string | undefined> {
+		const segments = relativePath.split('/');
+
+		// Folders can only match the intermediate segments of the path
+		const findInFolder = async (folder: string, pathLowercase: string, isFolder: boolean) => {
+			const elements = await this.lstree(ref, folder ? `${folder}/` : undefined);
+			return elements
+				.filter(element => (element.type === 'tree') === isFolder && element.file.toLowerCase() === pathLowercase)
+				.map(element => element.file);
+		};
+
+		// Common case: only the case of the file name differs
+		const dirname = segments.slice(0, -1).join('/');
+		const [file] = await findInFolder(dirname, relativePath.toLowerCase(), false);
+		if (file || !dirname) {
+			return file;
+		}
+
+		// The case of a folder differs: resolve one segment at a time. A tree can
+		// contain folders whose names only differ in case, so try each of them.
+		const resolve = async (folder: string, index: number): Promise<string | undefined> => {
+			const candidate = folder ? `${folder}/${segments[index]}` : segments[index];
+			const isFolder = index < segments.length - 1;
+
+			for (const resolved of await findInFolder(folder, candidate.toLowerCase(), isFolder)) {
+				const result = isFolder ? await resolve(resolved, index + 1) : resolved;
+				if (result) {
+					return result;
+				}
+			}
+
+			return undefined;
+		};
+
+		return resolve('', 0);
 	}
 
 	async detectObjectType(object: string): Promise<{ mimetype: string; encoding?: string }> {
@@ -3030,7 +3119,7 @@ export class Repository {
 		}
 
 		// Detached
-		const commitMatch = raw.match(/^(?<commit>[0-9a-f]{40})$/m);
+		const commitMatch = raw.match(new RegExp(`^(?<commit>${OBJECT_ID})$`, 'm'));
 		if (commitMatch?.groups?.commit) {
 			return { name: undefined, commit: commitMatch.groups.commit, type: RefType.Head };
 		}
@@ -3104,12 +3193,15 @@ export class Repository {
 
 		const result = await this.exec(args, { cancellationToken: opts?.cancellationToken });
 
+		const headRegex = new RegExp(String.raw`^(${OBJECT_ID})\trefs\/heads\/([^ ]+)$`);
+		const tagRegex = new RegExp(String.raw`^(${OBJECT_ID})\trefs\/tags\/([^ ]+)$`);
+
 		const fn = (line: string): Ref | null => {
 			let match: RegExpExecArray | null;
 
-			if (match = /^((?:[0-9a-f]{40}|[0-9a-f]{64}))\trefs\/heads\/([^ ]+)$/.exec(line)) {
+			if (match = headRegex.exec(line)) {
 				return { name: match[2], commit: match[1], type: RefType.Head };
-			} else if (match = /^((?:[0-9a-f]{40}|[0-9a-f]{64}))\trefs\/tags\/([^ ]+)$/.exec(line)) {
+			} else if (match = tagRegex.exec(line)) {
 				return { name: match[2], commit: match[1], type: RefType.Tag };
 			}
 
@@ -3359,17 +3451,12 @@ export class Repository {
 		return this.getBranch(result.stdout.trim());
 	}
 
-	// TODO: Support core.commentChar
-	stripCommitMessageComments(message: string): string {
-		return message.replace(/^\s*#.*$\n?/gm, '').trim();
-	}
-
 	async getSquashMessage(): Promise<string | undefined> {
 		const squashMsgPath = path.join(this.repositoryRoot, '.git', 'SQUASH_MSG');
 
 		try {
 			const raw = await fs.readFile(squashMsgPath, 'utf8');
-			return this.stripCommitMessageComments(raw);
+			return stripCommitMessageComments(raw);
 		} catch {
 			return undefined;
 		}
@@ -3380,7 +3467,7 @@ export class Repository {
 
 		try {
 			const raw = await fs.readFile(mergeMsgPath, 'utf8');
-			return this.stripCommitMessageComments(raw);
+			return stripCommitMessageComments(raw);
 		} catch {
 			return undefined;
 		}
@@ -3404,7 +3491,7 @@ export class Repository {
 			}
 
 			const raw = await fs.readFile(templatePath, 'utf8');
-			return this.stripCommitMessageComments(raw);
+			return stripCommitMessageComments(raw);
 		} catch (err) {
 			return '';
 		}

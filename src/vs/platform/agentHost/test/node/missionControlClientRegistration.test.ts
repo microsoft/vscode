@@ -4,12 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Emitter } from '../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import type { IMissionControlOptions } from '../../common/agentService.js';
 import type { IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { MissionControlClientRegistration } from '../../node/missionControl/missionControlClientRegistration.js';
 
 class TestEnvironment {
+	readonly withdrawnForPolicy = new Emitter<string>();
+	readonly onDidWithdrawForPolicy = this.withdrawnForPolicy.event;
 	readonly calls: string[] = [];
 	options: IMissionControlOptions | undefined;
 	failNextRegistration = false;
@@ -26,6 +29,10 @@ class TestEnvironment {
 			this.options = undefined;
 			return;
 		}
+		// Mirrors the environment, which cannot rename a configured registration.
+		if (this.options && this.options.name !== options.name) {
+			throw new Error('Cannot rename a configured environment.');
+		}
 		this.calls.push(`configure ${options.accountId} ${options.credential} roots=${options.roots.join(',')} live=${options.live}`);
 		this.options = options;
 		this.onConfigure?.();
@@ -39,11 +46,12 @@ class TestEnvironment {
 suite('MissionControlClientRegistration', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function create(environment: TestEnvironment, name?: string) {
+	function create(environment: TestEnvironment, name?: string, formatClientName?: (name: string) => string) {
 		const registration = disposables.add(new MissionControlClientRegistration(environment, {
 			homeDirectory: '/home/user',
 			getFileSystemRoots: async () => ['/', '/home/user'],
 			...(name ? { name } : {}),
+			...(formatClientName ? { formatClientName } : {}),
 		}));
 		const registered: boolean[] = [];
 		disposables.add(registration.onDidChangeRegistered(value => registered.push(value)));
@@ -106,6 +114,20 @@ suite('MissionControlClientRegistration', () => {
 		});
 	});
 
+	test('names a new registration after the client, keeping the name while it is registered', async () => {
+		const environment = new TestEnvironment();
+		const { registration } = create(environment, 'Ubuntu on host', name => `${name} (App)`);
+		const names = [
+			(await registration.register('account', 'token-1', ' nov16 ')).name,
+			(await registration.register('account', 'token-2', 'renamed')).name,
+			await registration.unregister('account'),
+			(await registration.register('account', 'token-3')).name,
+			await registration.unregister('account'),
+			(await registration.register('account', 'token-4', '  ')).name,
+		];
+		assert.deepStrictEqual(names, ['nov16 (App)', 'nov16 (App)', undefined, 'Ubuntu on host', undefined, 'Ubuntu on host']);
+	});
+
 	test('withdraws a failed registration and refuses a host that is already registered by its host', async () => {
 		const environment = new TestEnvironment();
 		const { registration, registered, status, statuses } = create(environment);
@@ -127,5 +149,23 @@ suite('MissionControlClientRegistration', () => {
 				'configure host host-token roots= live=true',
 			],
 		});
+	});
+
+	test('reports a registration that enterprise policy withdrew', async () => {
+		const environment = new TestEnvironment();
+		const { registration, registered, status, statuses } = create(environment);
+		await registration.register('account', 'token');
+		environment.options = undefined;
+		environment.withdrawnForPolicy.fire('disabled by policy');
+		assert.deepStrictEqual({ registered, statuses, status: status(), isRegistered: registration.isRegistered }, {
+			registered: [true, false],
+			statuses: [
+				{ registration: { accountId: 'account', environmentId: 'environment-account', name: 'Host' } },
+				{},
+			],
+			status: {},
+			isRegistered: false,
+		});
+		environment.withdrawnForPolicy.dispose();
 	});
 });

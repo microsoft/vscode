@@ -55,7 +55,7 @@ import { Link } from '../../../../../platform/opener/browser/link.js';
 import product from '../../../../../platform/product/common/product.js';
 import { Progress } from '../../../../../platform/progress/common/progress.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { asCssVariable } from '../../../../../platform/theme/common/colorRegistry.js';
 import { SaveReason } from '../../../../common/editor.js';
 import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { ACTIVE_GROUP, IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -113,11 +113,13 @@ import { ChatListWidget } from './chatListWidget.js';
 import { ChatFindWidget, IChatFindHost } from './chatFind/chatFindWidget.js';
 import { ChatEditorOptions, SESSIONS_CHAT_CONTENT_HORIZONTAL_PADDING } from './chatOptions.js';
 import { ChatViewWelcomePart, IChatViewWelcomeContent } from '../viewsWelcome/chatViewWelcomeController.js';
+import { chatWelcomeContentRegistry } from '../viewsWelcome/chatWelcomeContent.js';
 import { ChatCustomizationMigrationNotice, IChatCustomizationMigrationNoticeContext } from '../aiCustomization/chatCustomizationMigrationNotice.js';
 import { hasImmutablePrimaryWorkingDirectory, resolveFolderPickerDecisionUpdate, IAgentHostNewSessionFolderService } from '../agentSessions/agentHost/agentHostNewSessionFolderService.js';
 import { IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatTipService } from '../chatTipService.js';
 import { ChatInputTipPresenter } from './input/chatInputTipPresenter.js';
+import { isModelRouter } from './input/modelPicker/modelPickerPresentation.js';
 import { ChatProgressSubPart } from './chatContentParts/chatProgressContentPart.js';
 import { animateChatProgress } from './chatProgressAnimation.js';
 import { IAgentSessionsService } from '../agentSessions/agentSessionsService.js';
@@ -225,6 +227,20 @@ export async function acceptAndAwaitSentRequest(result: ChatSendResult, onReques
 
 	const sent = ChatSendResult.isQueued(result) ? await result.deferred : result;
 	return ChatSendResult.isSent(sent) ? sent : undefined;
+}
+
+/** How long {@link ChatWidget.revealRequest} waits for the chat to have the request. */
+const REVEAL_REQUEST_TIMEOUT = 10_000;
+/** How many pages of older history {@link ChatWidget.revealRequest} reads for the request. */
+const REVEAL_REQUEST_MAX_HISTORY_PAGES = 10;
+
+/** A request that {@link ChatWidget.revealRequest} shows once the chat has it. */
+interface IPendingRequestReveal extends IDisposable {
+	readonly requestId: string;
+	readonly viewModel: ChatViewModel;
+	/** The cursors of the pages of older history that were asked for. */
+	readonly readCursors: Set<string>;
+	loadingOlderHistory: boolean;
 }
 
 /**
@@ -488,12 +504,24 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	/** Suppresses auto-scroll for the duration of an inline request edit. */
 	private readonly _editingAutoScrollHold = this._register(new MutableDisposable<IDisposable>());
+	private readonly _requestReveal = this._register(new MutableDisposable<IPendingRequestReveal>());
+	private readonly _revealedRequestAutoScrollHold = this._register(new MutableDisposable<IDisposable>());
+	/** View-model changes are batched: whether some have not reached the list yet. */
+	private _viewModelChangesPending = false;
 
 	/** Listeners and the inline input's services that only live while a request is edited. */
 	private readonly _editingDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private _scheduledRequestEdit: { id: string; state: IChatScheduledRequestEditing } | undefined;
 
 	private welcomeMessageContainer!: HTMLElement;
+	/** Content that contributions show in the center of the empty Chat, below the welcome message. */
+	private readonly welcomeContentContainer = $('.chat-welcome-content');
+	/** Below the content, as tall as the view above the widget, so the content centers on the whole view. */
+	private readonly welcomeContentSpacer = $('.chat-welcome-content-spacer');
+	private readonly _welcomeShown = observableValue(this, false);
+	private readonly _welcomeContentHeight = observableValue(this, 0);
+	/** Height of the content that contributions show in the center of the empty Chat, 0 when there is none. */
+	readonly welcomeContentHeight: IObservable<number> = this._welcomeContentHeight;
 	private readonly welcomePart: MutableDisposable<ChatViewWelcomePart> = this._register(new MutableDisposable());
 
 	private readonly _gettingStartedTip = this._register(new MutableDisposable<ChatInputTipPresenter>());
@@ -614,12 +642,22 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return this._viewModel;
 	}
 
+	resolveVoiceTarget(): URI | undefined {
+		return this.viewOptions.resolveVoiceTarget ? this.viewOptions.resolveVoiceTarget() : this.viewModel?.sessionResource;
+	}
+
 	private readonly _editingSession = observableValue<IChatEditingSession | undefined>(this, undefined);
 	private readonly _viewModelObs = observableFromEvent(this, this.onDidChangeViewModel, () => this.viewModel);
 	// Requests must not retain the widget through this observable's debug owner.
 	private readonly _requestToolsWidget = observableValue<ChatWidget | undefined>('requestToolsWidget', this);
 	// Request-owned keys keep original tool sources alive only while their requests are retained.
 	private _requestToolsSources = new WeakMap<object, IObservable<UserSelectedTools>>();
+
+	/**
+	 * Created once: the input is parsed as it changes, also while the widget's
+	 * host tears down, when its instantiation service can already be disposed.
+	 */
+	private readonly requestParser: ChatRequestParser;
 
 	private parsedChatRequest: IParsedChatRequest | undefined;
 	get parsedInput() {
@@ -646,8 +684,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	 * that an inline attachment pill stands for get the pill's range in the input.
 	 */
 	private parseInputForEditor(context: IChatParserContext): IParsedChatRequest {
-		const parsed = this.instantiationService.createInstance(ChatRequestParser)
-			.parseChatRequestWithReferences(getDynamicVariablesForWidget(this), getSelectedToolAndToolSetsForWidget(this), this.getInput(), this.location, context);
+		const parsed = this.requestParser.parseChatRequestWithReferences(getDynamicVariablesForWidget(this), getSelectedToolAndToolSetsForWidget(this), this.getInput(), this.location, context);
 		return this.input.inlineAttachments?.rebaseParsedRequest(parsed) ?? parsed;
 	}
 
@@ -687,7 +724,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		@IChatPasteTargetService private readonly chatPasteTargetService: IChatPasteTargetService,
 		@IChatAccessibilityService private readonly chatAccessibilityService: IChatAccessibilityService,
 		@ILogService private readonly logService: ILogService,
-		@IThemeService private readonly themeService: IThemeService,
 		@IChatSlashCommandService private readonly chatSlashCommandService: IChatSlashCommandService,
 		@IChatEditingService chatEditingService: IChatEditingService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
@@ -719,6 +755,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		@IChatOpenDiagnosticsService private readonly chatOpenDiagnosticsService: IChatOpenDiagnosticsService,
 	) {
 		super();
+		this.requestParser = instantiationService.createInstance(ChatRequestParser);
 		this._persistentContentHeight = viewOptions.persistentContentHeight ?? 0;
 		this.policyRequiresAgentHost = observableFromEvent(this, Event.any(
 			managedSettingsService.onDidChangeManagedSettings,
@@ -1243,7 +1280,13 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			this.editorOverflowWidgetsDomNode = this.editorOverflowWidgetsHost.element;
 		}
 		this.welcomeMessageContainer = dom.append(this.container, $('.chat-welcome-view-container', { style: 'display: none' }));
-		this._register(dom.addStandardDisposableListener(this.welcomeMessageContainer, dom.EventType.CLICK, () => this.focusInput()));
+		this._register(dom.addStandardDisposableListener(this.welcomeMessageContainer, dom.EventType.CLICK, e => {
+			// The contributed content has its own actions
+			if (!dom.isAncestor(e.target, this.welcomeContentContainer)) {
+				this.focusInput();
+			}
+		}));
+		this.renderWelcomeContent();
 
 		this._register(this.chatSuggestNextWidget.onDidChangeHeight(() => {
 			if (this.bodyDimension) {
@@ -1635,6 +1678,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (showWelcome !== undefined) {
 			dom.setVisibility(showWelcome, this.welcomeMessageContainer);
 			dom.setVisibility(!showWelcome, this.listContainer);
+			this._welcomeShown.set(showWelcome, undefined);
 
 			// Re-evaluate the getting-started tip. When the empty state goes away the
 			// presenter drops the cached tip so the next empty state picks a fresh
@@ -1785,7 +1829,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 							firstLinkToButton: !!this._agentEmptyChatMessage,
 						}
 					);
-					dom.append(this.welcomeMessageContainer, this.welcomePart.value.element);
+					dom.append(this.welcomeMessageContainer, this.welcomePart.value.element, this.welcomeContentContainer, this.welcomeContentSpacer);
 				}
 			}
 
@@ -1793,6 +1837,38 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		} finally {
 			this._isRenderingWelcome = false;
 		}
+	}
+
+	/**
+	 * Centers the content in the center of the empty Chat on the whole view that
+	 * hosts this widget, when the view shows more above the widget, such as sessions.
+	 * The content moves down instead of overlapping what is above it.
+	 * @param offset The height of the view above this widget.
+	 */
+	setWelcomeContentOffset(offset: number): void {
+		this.welcomeContentSpacer.style.flexBasis = `${Math.max(0, offset)}px`;
+	}
+
+	private renderWelcomeContent(): void {
+		if (this.viewOptions.renderStyle === 'compact' || this.viewOptions.renderStyle === 'minimal') {
+			return;
+		}
+		const store = this._register(new DisposableStore());
+		const visible = derived(this, reader => this._visible.read(reader) && this._welcomeShown.read(reader));
+		const render = () => {
+			store.clear();
+			dom.clearNode(this.welcomeContentContainer);
+			for (const contribution of chatWelcomeContentRegistry.get()) {
+				const container = dom.append(this.welcomeContentContainer, $('.chat-welcome-content-item'));
+				store.add(contribution.render(container, { widget: this, visible }));
+			}
+		};
+		render();
+		this._register(chatWelcomeContentRegistry.onDidChange(render));
+
+		// Contributions render when their content applies, so the size tells whether there is any
+		const observer = this._register(new dom.DisposableResizeObserver('chatWelcomeContent', () => this._welcomeContentHeight.set(this.welcomeContentContainer.offsetHeight, undefined), dom.getWindow(this.container)));
+		this._register(observer.observe(this.welcomeContentContainer));
 	}
 
 	private renderGettingStartedTipIfNeeded(): void {
@@ -2541,6 +2617,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 					// Do it after a timeout because the container is not visible yet (it should be but offsetHeight returns 0 here)
 					if (this._visible.get()) {
 						this.onDidChangeItems(true);
+						this.revealPendingRequest();
 					}
 				}, 0);
 
@@ -2997,9 +3074,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const isInput = this.configurationService.getValue<string>('chat.editRequests') === 'input';
 
 		if (!isInput) {
-			// The inline editor is self-contained: it shows the model its request ran on, submits
-			// with it (see `acceptInput`, which reads the model from here before this runs), and
-			// disappears. The bottom input keeps whatever the user left it on.
 			this.inputPart?.toggleChatInputOverlay(false);
 			this.disposeInlineInput();
 		}
@@ -3066,6 +3140,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			renderWorkingSet: this.viewOptions.enableWorkingSet === 'explicit',
 			supportsChangingModes: this.viewOptions.supportsChangingModes,
 			dndContainer: this.viewOptions.dndContainer,
+			dndChat: this.viewOptions.dndChat,
 			inputEditorMinLines: this.viewOptions.inputEditorMinLines,
 			inputEditorOptions: this.viewOptions.inputEditorOptions,
 			inputEditorPadding: this.viewOptions.inputEditorPadding,
@@ -3309,8 +3384,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	private onDidStyleChange(): void {
 		this.container.style.setProperty('--vscode-interactive-result-editor-background-color', this.editorOptions.configuration.resultEditor.backgroundColor?.toString() ?? '');
-		this.container.style.setProperty('--vscode-interactive-session-foreground', this.editorOptions.configuration.foreground?.toString() ?? '');
-		this.container.style.setProperty('--vscode-chat-list-background', this.themeService.getColorTheme().getColor(this.styles.listBackground)?.toString() ?? '');
+		this.container.style.setProperty('--vscode-interactive-session-foreground', asCssVariable(this.styles.listForeground));
+		this.container.style.setProperty('--vscode-chat-list-background', asCssVariable(this.styles.listBackground));
 	}
 
 	/**
@@ -3348,6 +3423,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			// Updating editorOptions fires onDidChange which triggers onDidStyleChange
 			// and also propagates the new colors to subscribers like CodeBlockPart.
 			this.editorOptions.setColors(styles.listForeground, styles.inputEditorBackground, styles.resultEditorBackground);
+		} else if (listColorsChanged && this.container) {
+			this.onDidStyleChange();
 		}
 	}
 
@@ -3479,7 +3556,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		this._applyInputPlaceholder();
 
+		this.viewModelDisposables.add(this.viewModel.onDidChange(() => this._viewModelChangesPending = true));
 		this.viewModelDisposables.add(Event.runAndSubscribe(Event.accumulate(this.viewModel.onDidChange), (events => {
+			this._viewModelChangesPending = false;
 			if (!this.viewModel || this._store.isDisposed) {
 				// See https://github.com/microsoft/vscode/issues/278969
 				return;
@@ -3499,6 +3578,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			if (events?.some(e => e?.kind === 'addRequest') && this.visible && !this.listWidget.isAutoScrollHeld) {
 				this.listWidget.scrollToEnd();
 			}
+			this._revealedRequestAutoScrollHold.clear();
+			this.revealPendingRequest();
 		})));
 		this.viewModelDisposables.add(this.viewModel.onDidDisposeModel(() => {
 			// Ensure that view state is saved here, because we will load it again when a new model is assigned
@@ -3619,6 +3700,74 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	reveal(item: ChatTreeItem, relativeTop?: number): void {
 		this.listWidget.reveal(item, relativeTop);
+	}
+
+	revealRequest(requestId: string): void {
+		const viewModel = this._viewModel;
+		if (!viewModel) {
+			return;
+		}
+		const store = new DisposableStore();
+		// Turns that arrive meanwhile do not scroll the transcript to its end.
+		store.add(this.listWidget.acquireAutoScrollHold());
+		store.add(disposableTimeout(() => this._requestReveal.clear(), REVEAL_REQUEST_TIMEOUT));
+		this._requestReveal.value = { requestId, viewModel, readCursors: new Set(), loadingOlderHistory: false, dispose: () => store.dispose() };
+		this.revealPendingRequest();
+	}
+
+	/** Called when the transcript may have gained the request to show: after a refresh, a page of older history, or becoming visible. */
+	private revealPendingRequest(): void {
+		const pending = this._requestReveal.value;
+		if (!pending) {
+			return;
+		}
+		if (pending.viewModel !== this._viewModel) {
+			this._requestReveal.clear();
+			return;
+		}
+		// A page of older history can arrive in steps: the steps after the one with the request would scroll past it.
+		if (!this.visible || pending.loadingOlderHistory) {
+			return;
+		}
+		const request = pending.viewModel.getItems().find(item => isRequestVM(item) && item.id === pending.requestId);
+		if (!request) {
+			void this.loadOlderHistoryToReveal(pending);
+			return;
+		}
+		if (!this.listWidget.hasElement(request)) {
+			// View-model changes are batched: the list does not have the row yet.
+			this.listWidget.refresh();
+		}
+		// A batch of view-model changes that is pending scrolls to the end for a turn it adds: held until it has run.
+		this._revealedRequestAutoScrollHold.value = this._viewModelChangesPending ? this.listWidget.acquireAutoScrollHold() : undefined;
+		this._requestReveal.clear();
+		this.listWidget.reveal(request, 0);
+	}
+
+	/** A chat with paged history has its latest turns only: reads the next older page, which may have the request. */
+	private async loadOlderHistoryToReveal(pending: IPendingRequestReveal): Promise<void> {
+		const model = pending.viewModel.model;
+		const cursor = model.olderHistoryCursor?.get();
+		if (pending.loadingOlderHistory || !model.loadOlderHistory || cursor === undefined || pending.readCursors.has(cursor) || model.olderHistoryUnavailable?.get()) {
+			// The chat may still be restoring its turns: the reveal waits for them until it gives up.
+			return;
+		}
+		if (pending.readCursors.size >= REVEAL_REQUEST_MAX_HISTORY_PAGES) {
+			this._requestReveal.clear();
+			return;
+		}
+		pending.readCursors.add(cursor);
+		pending.loadingOlderHistory = true;
+		try {
+			await model.loadOlderHistory();
+		} catch (error) {
+			this.logService.warn('Failed to load older chat history', error);
+		} finally {
+			pending.loadingOlderHistory = false;
+		}
+		if (this._requestReveal.value === pending) {
+			this.revealPendingRequest();
+		}
 	}
 
 	/**
@@ -3825,7 +3974,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (!inputValue.trimStart().startsWith(chatAgentLeader) || IsSessionsWindowContext.getValue(this.contextKeyService) || this.viewOptions.isSessionsWindow) {
 			return undefined;
 		}
-		const parsed = this.instantiationService.createInstance(ChatRequestParser).parseChatRequest(sessionResource, inputValue, this.location, { selectedAgent: this._lastSelectedAgent });
+		const parsed = this.requestParser.parseChatRequest(sessionResource, inputValue, this.location, { selectedAgent: this._lastSelectedAgent });
 		const participantPart = parsed.parts.find((part): part is ChatRequestAgentPart => part instanceof ChatRequestAgentPart);
 		if (!participantPart || participantPart.agent.isCore || this.chatSessionsService.getChatSessionContribution(participantPart.agent.id)) {
 			return undefined;
@@ -4284,13 +4433,22 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (await this._executeSlashCommandDuringRequest(requestInputs.input, { attachedContext }, isUserQuery, options.preserveFocus, forkPromptSourceInput?.clear)) {
 			return;
 		}
-		const isEditing = this.viewModel?.editing;
+		const editingViewModel = this.viewModel;
+		const isEditing = editingViewModel.editing;
 		const submittedFromEditing = shouldUnlockChatPetRequestRevision(isEditing !== undefined, isUserQuery);
-		// Captured before `finishedEditing` tears the inline editor down, while `this.input` still
-		// resolves to it. The inline editor owns the model and mode for a resubmit — those are the
-		// pickers the user actually chose in — so these stay authoritative over the bottom input.
+		// Capture the inline pickers before `finishedEditing` tears them down.
 		const isInlineEdit = isEditing && this.configurationService.getValue<string>('chat.editRequests') !== 'input';
 		const editedModelRequestOptions = isInlineEdit ? this.getSelectedModelRequestOptions() : undefined;
+		const editedModelId = editedModelRequestOptions?.userSelectedModelId;
+		const modelToKeep = isUserQuery && !options.preserveInput && editedModelId && isEditing
+			&& isEditing.pendingKind === undefined && editedModelId !== isEditing.modelId && this.input.hasUserSelectedModel
+			? {
+				id: editedModelId,
+				configuration: editedModelRequestOptions?.userSelectedModelConfiguration,
+				previousComposerModelId: this.inputPart.currentLanguageModel,
+				composerModelSelectionRevision: this.inputPart.modelSelectionRevision,
+			}
+			: undefined;
 		const editedModeKind = isInlineEdit ? this.input.currentModeKind : undefined;
 		const editedModeInfo = isInlineEdit ? this.input.currentModeInfo : undefined;
 		// Tools and instruction routing belong to the mode, so they come from the same editor at the
@@ -4488,6 +4646,14 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			return;
 		}
 
+		if (modelToKeep && !this._store.isDisposed && this.viewModel === editingViewModel && !this.viewModel.editing
+			&& this.inputPart.currentLanguageModel === modelToKeep.previousComposerModelId
+			&& this.inputPart.modelSelectionRevision === modelToKeep.composerModelSelectionRevision) {
+			if (!this.inputPart.switchModelByIdentifier(modelToKeep.id, false, true, modelToKeep.configuration)) {
+				this.logService.debug('[ChatWidget] The model chosen for the revised request is no longer selectable in the composer');
+			}
+		}
+
 		this.logThinkingStyleUsage('submit');
 
 		// visibility sync before firing events to hide the welcome view
@@ -4569,7 +4735,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (!viewModel?.model.hasActiveRequest.get()) {
 			return false;
 		}
-		const parsedRequest = this.instantiationService.createInstance(ChatRequestParser).parseChatRequest(
+		const parsedRequest = this.requestParser.parseChatRequest(
 			viewModel.sessionResource,
 			input,
 			this.location,
@@ -4643,14 +4809,13 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (!viewModel) {
 			return { executed: false, preserveInput: false };
 		}
-		const parsedRequest = parsedInput ?? this.instantiationService.createInstance(ChatRequestParser)
-			.parseChatRequestWithReferences(getDynamicVariablesForWidget(this), getSelectedToolAndToolSetsForWidget(this), input, this.location, {
-				selectedAgent: this._lastSelectedAgent,
-				mode: this.input.currentModeKind,
-				attachmentCapabilities: this.attachmentCapabilities,
-				forcedAgent: this._lockedAgent?.id ? this.chatAgentService.getAgent(this._lockedAgent.id) : undefined,
-				sessionType: getChatSessionType(viewModel.model.sessionResource)
-			});
+		const parsedRequest = parsedInput ?? this.requestParser.parseChatRequestWithReferences(getDynamicVariablesForWidget(this), getSelectedToolAndToolSetsForWidget(this), input, this.location, {
+			selectedAgent: this._lastSelectedAgent,
+			mode: this.input.currentModeKind,
+			attachmentCapabilities: this.attachmentCapabilities,
+			forcedAgent: this._lockedAgent?.id ? this.chatAgentService.getAgent(this._lockedAgent.id) : undefined,
+			sessionType: getChatSessionType(viewModel.model.sessionResource)
+		});
 		const commandPart = getImmediateSilentSlashCommandPart(parsedRequest);
 		if (!commandPart) {
 			return { executed: false, preserveInput: false };
@@ -4730,6 +4895,12 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		// An inline request edit owns its selection independently of the main composer's intent.
 		const isInlineEdit = this.viewModel?.editing && this.configurationService.getValue<string>('chat.editRequests') !== 'input';
 		if (!isInlineEdit && this._lockedAgent?.agentHostProviderId && model?.getRequests().length && intendedModel && intendedModel.modelId !== modelId) {
+			// The picker shows a stand-in for the model this conversation runs on. The stand-in is not sent, so the agent
+			// host keeps the model its session is on. A model router is picked anew for each turn and is not that model:
+			// a turn that left it out would skip the router and run on the last route's model. So the turn names the router.
+			if (intendedModel.model && isModelRouter(intendedModel.model)) {
+				return { userSelectedModelId: intendedModel.modelId, userSelectedModelConfiguration: this.input.getModelConfiguration(intendedModel.modelId) };
+			}
 			return { userSelectedModelId: undefined, userSelectedModelConfiguration: undefined };
 		}
 		return {

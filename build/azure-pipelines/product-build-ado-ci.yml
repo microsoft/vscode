@@ -13,14 +13,6 @@ parameters:
       - exploration
       - insider
       - stable
-  - name: NPM_REGISTRY
-    displayName: "Custom NPM Registry"
-    type: string
-    default: 'https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/npm/registry/'
-  - name: CARGO_REGISTRY
-    displayName: "Custom Cargo Registry"
-    type: string
-    default: 'sparse+https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/Cargo/index/'
   - name: VSCODE_BUILD_WIN32
     displayName: "🎯 Windows x64"
     type: boolean
@@ -73,41 +65,16 @@ parameters:
     displayName: "Use legacy OSS Notice"
     type: boolean
     default: false
-  # SDK -> VS Code integration: override Copilot dependencies with versions
-  # already published to the private feed. 'none' = use the OSS SDK version.
-  # See microsoft/vscode-engineering specs/sdk-vscode-integration.spec.md.
-  - name: VSCODE_SDK_CANARY_VERSION
-    displayName: "SDK canary: @microsoft/copilot-sdk version ('none' = normal build)"
-    type: string
-    default: none
-  - name: VSCODE_CLI_CANARY_VERSION
-    displayName: "Expected SDK-bundled runtime version ('auto' = infer from SDK)"
-    type: string
-    default: auto
 
 variables:
   - name: VSCODE_PRIVATE_BUILD
     value: ${{ ne(variables['Build.Repository.Uri'], 'https://github.com/microsoft/vscode.git') }}
-  # Ensure test suites (e.g. test/smoke) are always compiled, regardless of
-  # any "step on it" fast-path that would otherwise skip this compile step.
-  - name: VSCODE_STEP_ON_IT
-    value: false
   - name: NPM_REGISTRY
-    value: ${{ parameters.NPM_REGISTRY }}
-  # Normalize sentinels back to empty so the override script can distinguish
-  # the normal SDK and inferred runtime paths.
-  - name: VSCODE_SDK_CANARY_VERSION
-    ${{ if eq(parameters.VSCODE_SDK_CANARY_VERSION, 'none') }}:
-      value: ""
-    ${{ else }}:
-      value: ${{ parameters.VSCODE_SDK_CANARY_VERSION }}
-  - name: VSCODE_CLI_CANARY_VERSION
-    ${{ if eq(parameters.VSCODE_CLI_CANARY_VERSION, 'auto') }}:
-      value: ""
-    ${{ else }}:
-      value: ${{ parameters.VSCODE_CLI_CANARY_VERSION }}
+    value: 'https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/npm/registry/'
+    readonly: true
   - name: CARGO_REGISTRY
-    value: ${{ parameters.CARGO_REGISTRY }}
+    value: 'sparse+https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/Cargo/index/'
+    readonly: true
   - name: VSCODE_QUALITY
     value: ${{ parameters.VSCODE_QUALITY }}
   - name: VSCODE_BUILD_STAGE_WINDOWS
@@ -238,92 +205,6 @@ extends:
     settings:
       networkIsolationPolicy: Permissive,CFSClean,CFSClean2,CFSClean3
     stages:
-      - stage: Validate
-        displayName: Validate Commit
-        dependsOn: []
-        jobs:
-          - job: CheckCommitTrailer
-            displayName: Check for Trailer
-            pool:
-              name: 1es-ubuntu-22.04-x64
-              os: linux
-            steps:
-              - checkout: self
-                path: s
-                fetchDepth: 0
-                fetchTags: false
-                retryCountOnTaskFailure: 3
-                displayName: Checkout microsoft/vscode
-
-              - script: |
-                  set -euo pipefail
-
-                  # Only validate trailers for PR builds
-                  if [ "$(Build.Reason)" != "PullRequest" ]; then
-                    echo "Skipping trailer check for non-PR builds"
-                    exit 0
-                  fi
-
-                  # Azure normally checks out a synthetic merge commit for PR validation. Its first
-                  # parent is the target and its second parent is the PR head. Fall back to finding
-                  # the merge base when the provider checks out the PR head directly.
-                  parent_count=$(git rev-list --parents -n 1 HEAD | awk '{ print NF - 1 }')
-                  if [ "$parent_count" = "2" ]; then
-                    base_sha=$(git rev-parse HEAD^1)
-                    head_sha=$(git rev-parse HEAD^2)
-                  else
-                    target_branch="${SYSTEM_PULLREQUEST_TARGETBRANCH#refs/heads/}"
-                    refspec="refs/heads/$target_branch:refs/remotes/origin/$target_branch"
-                    if [ "$BUILD_REPOSITORY_PROVIDER" = "TfsGit" ]; then
-                      git --config-env="http.${BUILD_REPOSITORY_URI}.extraheader=GIT_AUTH_HEADER" fetch origin "$refspec"
-                    else
-                      git fetch origin "$refspec"
-                    fi
-                    head_sha=$(git rev-parse HEAD)
-                    base_sha=$(git merge-base "origin/$target_branch" "$head_sha")
-                  fi
-
-                  # Check each commit in the PR for the Msrc-Case-Id trailer
-                  commits=$(git rev-list "$base_sha..$head_sha")
-                  commits_with_trailer=0
-                  total_commits=0
-
-                  for commit in $commits; do
-                    total_commits=$((total_commits + 1))
-
-                    # Extract Msrc-Case-Id trailer values from this commit
-                    mapfile -t trailer_values < <(
-                      git log -1 --pretty='format:%(trailers:key=Msrc-Case-Id,valueonly=true)' "$commit" |
-                        sed '/^[[:space:]]*$/d'
-                    )
-
-                    if [ "${#trailer_values[@]}" -gt 0 ]; then
-                      commits_with_trailer=$((commits_with_trailer + 1))
-
-                      # Validate all trailer values are numeric or N/A
-                      for value in "${trailer_values[@]}"; do
-                        if [[ ! "$value" =~ ^[0-9]+$ && "$value" != "N/A" ]]; then
-                          echo "##vso[task.logissue type=error]Commit $commit has an invalid 'Msrc-Case-Id' trailer value. Expected a number or N/A."
-                          printf "Use a numeric case id or N/A, for example:\n\n    Msrc-Case-Id: 12345\n\n"
-                          exit 1
-                        fi
-                      done
-
-                      echo "Commit $commit has the following 'Msrc-Case-Id' trailers: ${trailer_values[*]}"
-                    fi
-                  done
-
-                  # At least one commit must have the Msrc-Case-Id trailer
-                  if [ "$commits_with_trailer" -lt 1 ]; then
-                    echo "##vso[task.logissue type=error]Expected at least one commit with 'Msrc-Case-Id' trailer, but found $commits_with_trailer out of $total_commits commits with a trailer."
-                    printf "Add a trailer to at least one commit message, for example:\n\n    Msrc-Case-Id: 12345\n\nIf there is no associated case ID, use N/A:\n\n    Msrc-Case-Id: N/A\n\n"
-                    exit 1
-                  fi
-                displayName: Verify Commit and Trailer
-                env:
-                  ${{ if eq(variables['Build.Repository.Provider'], 'TfsGit') }}:
-                    GIT_AUTH_HEADER: "Authorization: Bearer $(System.AccessToken)"
-
       - stage: Quality
         dependsOn: []
         pool:
@@ -331,6 +212,8 @@ extends:
           os: linux
         jobs:
           - template: build/azure-pipelines/product-quality-checks.yml@self
+            parameters:
+              VSCODE_PRIVILEGED_CONNECTIONS: false
 
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_WINDOWS'], true) }}:
         - stage: Windows
@@ -505,6 +388,7 @@ extends:
                   VSCODE_ARCH: arm64
                   VSCODE_CHECK_ONLY: true
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_PRIVILEGED_CONNECTIONS: false
 
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
@@ -513,6 +397,7 @@ extends:
                 VSCODE_JOB_DISPLAY_NAME: Unit Tests (Electron)
                 VSCODE_TEST_IDS:
                   - unit-electron
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -521,6 +406,7 @@ extends:
                 VSCODE_TEST_IDS:
                   - unit-node
                   - unit-browser-webkit
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -531,6 +417,7 @@ extends:
                   - integration-remote
                   - smoke-browser-chromium
                   - smoke-remote
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -538,6 +425,7 @@ extends:
                 VSCODE_JOB_DISPLAY_NAME: Integration Tests (Electron)
                 VSCODE_TEST_IDS:
                   - integration-electron
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -545,6 +433,7 @@ extends:
                 VSCODE_JOB_DISPLAY_NAME: Agent Host E2E Tests (Electron)
                 VSCODE_TEST_IDS:
                   - integration-agent-host-e2e
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -555,5 +444,6 @@ extends:
                   - smoke-agents-pac-proxy
                   - smoke-agents-kerberos-pac-proxy
                   - smoke-agents-basic-proxy
+                VSCODE_PRIVILEGED_CONNECTIONS: false
 
 

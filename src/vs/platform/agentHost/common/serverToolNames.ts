@@ -30,6 +30,7 @@ export const enum SessionServerToolName {
 	GetSessionContext = 'get_session_context',
 	DeleteSession = 'delete_session',
 	MoveSession = 'move_session',
+	CheckoutPullRequestSession = 'checkout_pr_session',
 }
 
 /**
@@ -65,4 +66,14 @@ export const enum ArtifactIntegrationServerToolName {
 	RunArtifactAction = 'run_artifact_action',
 	SetArtifactAutomation = 'set_artifact_automation',
 	DisableArtifactAutomation = 'disable_artifact_automation',
+}
+
+/** Name of the tool that presents finished work to the user, shared between `common/` and `node/`. */
+export const enum WorkPresentationServerToolName {
+	PresentWork = 'present_work',
+}
+
+/** Whether {@link toolName} (bare, or prefixed like Claude's `mcp__<server>__<name>`) refers to `present_work`. */
+export function isPresentWorkTool(toolName: string): boolean {
+	return toolName === WorkPresentationServerToolName.PresentWork || toolName.endsWith(`__${WorkPresentationServerToolName.PresentWork}`);
 }

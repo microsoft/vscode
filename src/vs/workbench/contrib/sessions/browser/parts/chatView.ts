@@ -17,7 +17,7 @@ import { IEditorOptions } from '../../../../../editor/common/config/editorOption
 import { IAgentsWindowDraft } from '../../../../../platform/window/common/window.js';
 import { defaultProgressBarStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IProgressScope, ScopedProgressIndicator } from '../../../../services/progress/browser/progressIndicator.js';
-import { IChat, ISession } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionWorkspaceConfig } from '../../../../services/sessions/common/session.js';
 import { INewSessionDraftSlot } from '../../common/sessionsManagement.js';
 import { IComposerInputSnapshot } from '../../common/newChatDraftState.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
@@ -128,6 +128,21 @@ export interface INewSessionDraftHost {
 	readonly onDidRetarget?: Event<INewSessionTarget>;
 	/** How its workspace picker shows one of its {@link allowedFolders}, such as a linked checkout of a window's folder. */
 	getFolderPresentation?(folderUri: URI): IAllowedFolderPresentation | undefined;
+	/**
+	 * The `.code-workspace` file whose default folder is the first of its {@link allowedFolders}, such as that of a multi-root
+	 * window: its workspace picker selects that folder as this workspace, so the composer creates its sessions in it.
+	 */
+	readonly allowedWorkspace?: IObservable<URI | undefined>;
+	/**
+	 * Whether the composer offers New Worktree itself with its {@link allowedFolders}, in its folder picker or as a checkbox;
+	 * otherwise its agent's isolation picker does, as in the Agents window. It does unless the host says otherwise.
+	 */
+	readonly offersNewWorktree?: IObservable<boolean>;
+	/**
+	 * Whether the composer offers a chat without a workspace (Chat) beside its {@link allowedFolders}, as in the Agents window.
+	 * It does not unless the host says so.
+	 */
+	readonly offersQuickChat?: IObservable<boolean>;
 	/** Opens a session the composer started in the background, in the composer's own window. */
 	openStartedSession(session: ISession): Promise<void>;
 	/**
@@ -143,6 +158,8 @@ export interface INewSessionDraftHost {
 export interface INewSessionTarget {
 	/** The folder of the drafts; none for a workspace-less quick chat, which only the Agents window has: an editor window's drafts work in its folder. */
 	readonly folderUri?: URI;
+	/** The `.code-workspace` file the drafts are created in, whose default folder is {@link folderUri}, selected in the composer as its workspace. */
+	readonly workspaceConfig?: ISessionWorkspaceConfig;
 	readonly providerId?: string;
 	readonly sessionTypeId?: string;
 	/** Applied when the session type offers it; otherwise the agent's default model. */
@@ -164,6 +181,11 @@ export interface INewSessionTarget {
 	readonly placement?: 'worktree';
 	/** Whether {@link placement} is a remembered preference, which the composer drops silently where it cannot apply it. */
 	readonly placementIsPreference?: boolean;
+	/**
+	 * Whether it asks for a chat without a workspace, a quick chat, rather than for the window's folder, which an editor window's
+	 * composer otherwise works in without {@link folderUri}. Only where the composer's host offers quick chats.
+	 */
+	readonly noWorkspace?: boolean;
 }
 
 /** A background send of a composer ({@link INewSessionDraftHost.trackBackgroundSend}). */
@@ -347,6 +369,11 @@ export abstract class AbstractChatView extends Disposable implements ISerializab
 	 */
 	selectWorkspace(_folderUri: URI, _options?: ISelectWorkspaceOptions): WorkspaceSelectionResult {
 		return 'notReady';
+	}
+
+	/** Views without a workspace picker have no workspace selection. */
+	getWorkspaceSelectionId(): number | undefined {
+		return undefined;
 	}
 
 	applyDraft(_draft: IAgentsWindowDraft, _folderUri: URI | undefined, _options: ISelectWorkspaceOptions, _token: CancellationToken): Promise<WorkspaceSelectionResult> {

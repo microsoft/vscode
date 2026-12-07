@@ -8,11 +8,14 @@
 /** @type {ServiceWorkerGlobalScope} */
 const sw = /** @type {any} */ (self);
 
-const VERSION = 6;
+const VERSION = 8;
 
 const maxActiveHostResourceResponseBodies = 32;
 
 const resourceCacheName = `vscode-resource-cache-${VERSION}`;
+const resourceCacheLimits = { entries: 64, bytes: 64 * 1024 * 1024 };
+// Keep the measured body size on the stored key so eviction never has to open cached bodies.
+const resourceCacheSizeHeader = 'X-VSCode-Resource-Size';
 
 const rootPath = sw.location.pathname.replace(/\/service-worker.js$/, '');
 
@@ -43,10 +46,17 @@ perfMark('scriptStart');
 /** @type {number} */
 const resolveTimeout = 30_000;
 
+/**
+ * How often requests that hold a host resource slot check whether the frames
+ * they were sent to still exist.
+ * @type {number}
+ */
+const removedClientCheckInterval = 250;
+
 
 /**
  * @template T
- * @typedef {{ status: 'ok', value: T } | { status: 'timeout' }} RequestStoreResult
+ * @typedef {{ status: 'ok', value: T } | { status: 'timeout' } | { status: 'cancelled' }} RequestStoreResult
  */
 
 
@@ -106,6 +116,92 @@ class RequestStore {
 		entry.resolve({ status: 'ok', value: result });
 		this.map.delete(requestId);
 		return true;
+	}
+
+	/**
+	 * Stops waiting for the result of a request.
+	 *
+	 * @param {number} requestId
+	 */
+	cancel(requestId) {
+		const entry = this.map.get(requestId);
+		if (entry) {
+			entry.resolve({ status: 'cancelled' });
+			this.map.delete(requestId);
+		}
+	}
+}
+
+/**
+ * Notices when clients are removed. Service workers get no event for that, so
+ * this lists the clients on an interval, but only while something is watched.
+ */
+class ClientRemovalWatcher {
+	/**
+	 * @param {number} checkInterval
+	 */
+	constructor(checkInterval) {
+		this.checkInterval = checkInterval;
+		/** @type {Set<{ readonly clientIds: readonly string[], readonly onRemoved: () => void }>} */
+		this.watches = new Set();
+		this.isCheckScheduled = false;
+	}
+
+	/**
+	 * Calls `onRemoved` once none of the given clients exists anymore.
+	 *
+	 * @param {readonly string[]} clientIds
+	 * @param {() => void} onRemoved
+	 * @returns {() => void} A function that stops watching.
+	 */
+	watch(clientIds, onRemoved) {
+		const watch = { clientIds, onRemoved };
+		this.watches.add(watch);
+		this.scheduleCheck();
+		return () => {
+			this.watches.delete(watch);
+		};
+	}
+
+	scheduleCheck() {
+		if (this.isCheckScheduled || !this.watches.size) {
+			return;
+		}
+
+		this.isCheckScheduled = true;
+		setTimeout(async () => {
+			try {
+				await this.check();
+			} finally {
+				this.isCheckScheduled = false;
+				this.scheduleCheck();
+			}
+		}, this.checkInterval);
+	}
+
+	async check() {
+		// Only check the watches that exist before listing the clients: clients
+		// added after that may be missing from the list.
+		const watches = [...this.watches];
+		if (!watches.length) {
+			return;
+		}
+
+		/** @type {Set<string>} */
+		let existingClientIds;
+		try {
+			const clients = await sw.clients.matchAll({ includeUncontrolled: true });
+			existingClientIds = new Set(clients.map(client => client.id));
+		} catch {
+			return; // Check again after the next interval
+		}
+
+		for (const watch of watches) {
+			if (this.watches.has(watch) && !watch.clientIds.some(clientId => existingClientIds.has(clientId))) {
+				this.watches.delete(watch);
+				watch.onRemoved();
+			}
+		}
 	}
 }
 
@@ -218,12 +314,88 @@ function trackReadableStreamLifetime(stream, onDidFinish) {
 }
 
 /**
+ * @param {Request} request
+ * @param {Record<string, string>} headers
+ * @param {ReadableStream<Uint8Array>} stream
+ * @param {() => void} releaseBody
+ */
+async function cacheResource(request, headers, stream, releaseBody) {
+	let bytes = 0;
+	let fits = true;
+	const limitedStream = stream.pipeThrough(new TransformStream({
+		transform(chunk, controller) {
+			if (pendingResourceCacheBytes + chunk.byteLength > resourceCacheLimits.bytes) {
+				fits = false;
+				controller.terminate(); // Cancel only the cache branch of the tee.
+			} else {
+				bytes += chunk.byteLength;
+				pendingResourceCacheBytes += chunk.byteLength;
+				controller.enqueue(chunk);
+			}
+		}
+	}));
+	try {
+		const body = await new Response(limitedStream).blob().finally(releaseBody);
+		if (fits) {
+			await putCacheEntry(request, headers, body);
+		}
+	} finally {
+		pendingResourceCacheBytes -= bytes;
+	}
+}
+
+/**
+ * @param {Request} request
+ * @param {Record<string, string>} headers
+ * @param {Blob} body
+ */
+async function putCacheEntry(request, headers, body) {
+	const release = await resourceCacheWriter.acquire();
+	try {
+		// Different worker scopes can share this origin. Never wait for another scope or frame.
+		await navigator.locks.request(resourceCacheName, { ifAvailable: true }, async lock => {
+			if (!lock) {
+				return;
+			}
+			const cache = await caches.open(resourceCacheName);
+			const [replaced] = await cache.keys(request);
+			const keys = await cache.keys();
+			let bytes = body.size;
+			let entries = 1;
+			// Cache.keys() is in insertion order. Keep the newest suffix that fits with the new body.
+			for (let i = keys.length - 1; i >= 0; i--) {
+				const key = keys[i];
+				if (key.url === replaced?.url) {
+					continue;
+				}
+				const size = Number(key.headers.get(resourceCacheSizeHeader) ?? Infinity);
+				bytes += Number.isSafeInteger(size) && size >= 0 ? size : Infinity;
+				if (++entries > resourceCacheLimits.entries || bytes > resourceCacheLimits.bytes) {
+					await cache.delete(key);
+				}
+			}
+			// A no-cors request's headers cannot be extended; only change the mode of the stored key.
+			const key = new Request(request, request.mode === 'no-cors' ? { mode: 'cors' } : undefined);
+			key.headers.set(resourceCacheSizeHeader, String(body.size));
+			await cache.put(key, new Response(body, { headers }));
+		});
+	} finally {
+		release();
+	}
+}
+
+/**
  * Map of requested paths to responses.
  */
 /** @type {RequestStore<ResourceResponse>} */
 const resourceRequestStore = new RequestStore();
 
 const hostResourceResponseBodySemaphore = new AsyncSemaphore(maxActiveHostResourceResponseBodies);
+const resourceCacheWriter = new AsyncSemaphore(1);
+let pendingResourceCacheWrites = 0;
+let pendingResourceCacheBytes = 0;
+
+const clientRemovalWatcher = new ClientRemovalWatcher(removedClientCheckInterval);
 
 /**
  * Safari fallback: map of active chunk-based streaming responses.
@@ -467,6 +639,11 @@ async function processResourceRequest(
 			return requestTimeout();
 		}
 
+		if (result.status === 'cancelled') {
+			releaseHostResourceResponseBody();
+			return notFound();
+		}
+
 		/** @type {Record<string, string>} */
 		const accessControlHeaders = {
 			'Access-Control-Allow-Origin': '*',
@@ -531,15 +708,14 @@ async function processResourceRequest(
 				return new Response(trackReadableStreamLifetime(entry.stream, releaseHostResourceResponseBody), { status: 206, headers });
 			}
 
-			if (shouldTryCaching && entry.etag) {
+			if (shouldTryCaching && entry.etag && pendingResourceCacheWrites < resourceCacheLimits.entries) {
 				const [responseStream, cacheStream] = entry.stream.tee();
 				const releaseAfterResponseAndCache = createJoinedFinalizer(releaseHostResourceResponseBody, 2);
 				const response = new Response(trackReadableStreamLifetime(responseStream, releaseAfterResponseAndCache), { status: 200, headers });
-				const responseForCache = new Response(cacheStream, { status: 200, headers });
-				void caches.open(resourceCacheName)
-					.then(cache => cache.put(event.request, responseForCache))
-					.then(undefined, () => undefined)
-					.finally(releaseAfterResponseAndCache);
+				pendingResourceCacheWrites++;
+				event.waitUntil(cacheResource(event.request, headers, cacheStream, releaseAfterResponseAndCache)
+					.catch(error => console.warn('Could not cache webview resource', error))
+					.finally(() => { pendingResourceCacheWrites--; }));
 				return response;
 			}
 
@@ -576,22 +752,26 @@ async function processResourceRequest(
 		}
 	}
 
-	/** @type {Client[] | undefined} */
-	let parentClients;
-	if (webviewId) {
-		parentClients = await getOuterIframeClient(webviewId);
-		if (!parentClients.length) {
-			console.log('Could not find parent client for request');
-			return notFound();
-		}
-	}
-
-	const releaseHostResourceResponseBody = shouldLimitHostResourceResponseBodies && webviewId
+	const holdsHostResourceSlot = shouldLimitHostResourceResponseBodies && !!webviewId;
+	const releaseHostResourceResponseBody = holdsHostResourceSlot
 		? await hostResourceResponseBodySemaphore.acquire()
 		: () => { };
 
-	const { requestId, promise } = resourceRequestStore.create();
 	try {
+		// Look for the frames only once the request has a slot: the webview may have
+		// been removed while the request waited, and then nobody would answer it.
+		/** @type {Client[] | undefined} */
+		let parentClients;
+		if (webviewId) {
+			parentClients = await getOuterIframeClient(webviewId);
+			if (!parentClients.length) {
+				console.log('Could not find parent client for request');
+				releaseHostResourceResponseBody();
+				return notFound();
+			}
+		}
+
+		const { requestId, promise } = resourceRequestStore.create();
 		if (parentClients) {
 			for (const parentClient of parentClients) {
 				parentClient.postMessage({
@@ -607,7 +787,13 @@ async function processResourceRequest(
 			}
 		}
 
+		// Nobody answers once the frames the request was sent to are gone. Stop
+		// waiting then, instead of keeping the slot until the request times out.
+		const stopWatchingParentClients = parentClients && holdsHostResourceSlot
+			? clientRemovalWatcher.watch(parentClients.map(client => client.id), () => resourceRequestStore.cancel(requestId))
+			: () => { };
 		const entry = await promise;
+		stopWatchingParentClients();
 		try {
 			return resolveResourceEntry(entry, cached, releaseHostResourceResponseBody);
 		} catch (error) {

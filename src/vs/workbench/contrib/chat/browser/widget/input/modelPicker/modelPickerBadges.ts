@@ -35,9 +35,6 @@ export interface IModelBadge {
 	readonly tone: ModelBadgeTone;
 }
 
-/** Warning categories that mean the model itself is going away. */
-const DEPRECATION_WARNING_CODES: ReadonlySet<string> = new Set(['model_pending_deprecation', 'model_deprecated']);
-
 export interface IModelBadgeContext {
 	/** The provider a model came from, when the list does not already group by it. */
 	readonly providerLabel?: string;
@@ -63,5 +60,5 @@ export function getModelBadge(
 
 /** Whether the model is retiring, which its provider reports as a warning category. */
 export function isDeprecated(model: ILanguageModelChatMetadataAndIdentifier): boolean {
-	return Object.keys(model.metadata.warningText ?? {}).some(code => DEPRECATION_WARNING_CODES.has(code));
+	return ILanguageModelChatMetadata.isRetiring(model.metadata);
 }

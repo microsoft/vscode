@@ -18,7 +18,7 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../../../base/common/date.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable, trackDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable, trackDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { revive } from '../../../../../../base/common/marshalling.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -137,6 +137,7 @@ import { TestColorTheme, TestThemeService } from '../../../../../../platform/the
 import { IMarkdownRendererService } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
+import { captureGlobalTimeApi, createVirtualTimeApi, pushGlobalTimeApi, VirtualClock } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { IResourceMultiDiffEditorInput, isResourceMultiDiffEditorInput, IUntypedEditorInput } from '../../../../../common/editor.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchGitHubService } from '../../../../../services/github/common/githubService.js';
@@ -869,6 +870,13 @@ suite('ChatListRenderer', () => {
 				'4:56 PM',
 				'1m 23s',
 			]);
+		});
+
+		test('formats elapsed time of an hour or more with hours', () => {
+			assert.deepStrictEqual(
+				[59_999, 3_599_999, 3_600_000, 3_605_000, (12_349 * 60 + 8) * 1000].map(formatElapsedTime),
+				['59s', '59m 59s', '1h 0m 0s', '1h 0m 5s', '205h 49m 8s'],
+			);
 		});
 
 		test('renders completion time with elapsed-time alternate only in verbose mode', () => {
@@ -2947,6 +2955,32 @@ suite('ChatListRenderer', () => {
 			beforeFrame: { measurements: 0, sticky: false },
 			measurements: 1,
 			sticky: true,
+		});
+	});
+
+	test('sticky progress updates its status once when response parts arrive together', async () => {
+		const { model, request, container, renderer } = createPersistentProgressRenderer();
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		let measurements = 0;
+		renderer.setWorkingProgressContainer(sticky, () => {
+			measurements++;
+			return true;
+		});
+		const read = () => ({ measurements, label: sticky.querySelector('.chat-working-progress .progress-step')?.textContent });
+		measurements = 0;
+
+		for (let i = 1; i <= 20; i++) {
+			model.acceptResponseProgress(request, { kind: 'progressMessage', content: new MarkdownString(`Step ${i}`) });
+		}
+		const whileArriving = read();
+		await timeout(0);
+		const settled = read();
+		request.response!.complete();
+
+		assert.deepStrictEqual({ whileArriving, settled, copiesAfterCompletion: sticky.querySelectorAll('.chat-working-progress').length }, {
+			whileArriving: { measurements: 0, label: 'Working' },
+			settled: { measurements: 1, label: 'Step 20' },
+			copiesAfterCompletion: 0,
 		});
 	});
 
@@ -7848,7 +7882,7 @@ suite('ChatListRenderer', () => {
 				model.acceptResponseProgress(request, restored ? tool.toJSON() : tool);
 				renderer.renderElement(node, 0, template);
 				assert.deepStrictEqual({
-					mcpIcons: template.value.querySelectorAll('.chat-tool-call-icon.codicon-mcp').length,
+					mcpIcons: template.value.querySelectorAll('.chat-tool-call-icon.codicon-mcp-compact').length,
 					searchIcons: template.value.querySelectorAll('.chat-tool-call-icon.codicon-search-compact').length,
 				}, { mcpIcons: 1, searchIcons: 0 });
 				request.response?.complete();
@@ -8450,13 +8484,17 @@ suite('ChatListRenderer', () => {
 	for (const kind of ['subagents', 'backgroundShells', 'combined'] as const) {
 		for (const fontSize of [13, 18]) {
 			test(`persistent ${kind} label matches ordinary working progress typography and alignment (fontSize=${fontSize})`, () => {
-				const { disposables, instantiationService, response, container } = createPersistentProgressRenderer();
+				const { disposables, instantiationService, configurationService, model, request, response, container } = createPersistentProgressRenderer();
+				configurationService.setUserConfiguration(ChatConfiguration.ResponseStats, ChatResponseStats.ProgressWithMessage);
+				// A timed model call adds its speed to the stats, and so a separator between them.
+				model.acceptResponseProgress(request, { kind: 'usage', promptTokens: 900, completionTokens: 40, latestModelCall: { duration: 5000, outputTokens: 300 } });
 				container.classList.add('monaco-workbench');
 				container.style.fontSize = `${fontSize}px`;
 				container.style.width = '760px';
 				container.style.setProperty('--vscode-codiconFontSize-compact', '12px');
 				container.style.setProperty('--vscode-spacing-size20', '2px');
 				container.style.setProperty('--vscode-spacing-size40', '4px');
+				container.style.setProperty('--vscode-spacing-size120', '12px');
 				container.style.setProperty('--vscode-spacing-size160', '16px');
 				container.style.setProperty('--vscode-spacing-size240', '24px');
 				const sections = observableValue<readonly IChatPillSection[]>(kind, [{
@@ -8490,6 +8528,30 @@ suite('ChatListRenderer', () => {
 					range.selectNodeContents(text);
 					const textBounds = range.getBoundingClientRect();
 					const iconBounds = icon.getBoundingClientRect();
+					const stats = part.domNode.querySelector('.chat-working-progress-trailing-stats');
+					const statsSeparator = stats?.querySelector('.chat-live-response-stats-separator');
+					assert.ok(stats && statsSeparator);
+					range.selectNodeContents(stats);
+					const statsBounds = range.getBoundingClientRect();
+					const separatorWidth = statsSeparator.getBoundingClientRect().width;
+					const disclosureAlignment = [];
+					if (interactive) {
+						const button = part.domNode.querySelector('.chat-pill-button');
+						const chevron = part.domNode.querySelector('.chat-pill-chevron');
+						assert.ok(button && chevron);
+						for (const state of ['resting', 'hovered', 'expanded']) {
+							button.classList.toggle('hovered', state === 'hovered');
+							button.setAttribute('aria-expanded', String(state === 'expanded'));
+							range.selectNodeContents(stats);
+							const currentStatsBounds = range.getBoundingClientRect();
+							const chevronBounds = chevron.getBoundingClientRect();
+							disclosureAlignment.push({
+								state,
+								stable: Math.abs(currentStatsBounds.left - statsBounds.left) < 1 / 64,
+								centered: Math.abs((chevronBounds.left + chevronBounds.right) / 2 - (statsBounds.left - separatorWidth / 2)) < 1 / 64,
+							});
+						}
+					}
 					return {
 						typography: {
 							fontSize: style.fontSize,
@@ -8506,19 +8568,28 @@ suite('ChatListRenderer', () => {
 							textHeight: textBounds.height,
 							textWidth: textBounds.width,
 							lineBoxHeight: text.getBoundingClientRect().height,
+							statsOffset: statsBounds.left - textBounds.right,
 						},
+						// The separator before the stats and the one between them. The first is measured from the box of the label,
+						// which is laid out in whole layout units, because WebKit ends the text a fraction of one before it.
+						separatorWidths: [statsBounds.left - text.getBoundingClientRect().right, separatorWidth],
+						disclosureAlignment,
 					};
 				};
 				const ordinary = createProgress(false);
 				const interactive = createProgress(true);
-				const geometryKeys = ['textOffset', 'textTop', 'textHeight', 'textWidth', 'lineBoxHeight'] as const;
+				const geometryKeys = ['textOffset', 'textTop', 'textHeight', 'textWidth', 'lineBoxHeight', 'statsOffset'] as const;
 				// Browser engines can differ by a fractional layout unit when measuring text ranges.
 				assert.deepStrictEqual({
 					typography: interactive.typography,
 					geometry: geometryKeys.map(key => ({ key, aligned: Math.abs(interactive.geometry[key] - ordinary.geometry[key]) < 1 / 64 })),
+					separatorWidths: ordinary.separatorWidths.map(width => Math.round(width * 64) / 64),
+					disclosureAlignment: interactive.disclosureAlignment,
 				}, {
 					typography: ordinary.typography,
 					geometry: geometryKeys.map(key => ({ key, aligned: true })),
+					separatorWidths: [12, 12],
+					disclosureAlignment: ['resting', 'hovered', 'expanded'].map(state => ({ state, stable: true, centered: true })),
 				});
 			});
 		}
@@ -10097,7 +10168,7 @@ suite('ChatListRenderer', () => {
 			}
 			assert.deepStrictEqual(snapshots, [false, true, false].map(enabled => ({
 				pixelSpinners: type === 'terminal' || !enabled ? 1 : 0,
-				terminalAnimations: type === 'terminal' && !mainWindow.matchMedia('(prefers-reduced-motion: reduce)').matches ? 6 : 0,
+				terminalAnimations: type === 'terminal' ? 6 : 0,
 				workingLogos: enabled ? 1 : 0,
 				contentParts: 1,
 				details: type === 'terminal' ? 'echo hello' : 'Starting MCP servers alpha...',
@@ -10471,7 +10542,7 @@ suite('ChatListRenderer', () => {
 				const reasoning = template.value.querySelector('.chat-persistent-reasoning');
 				const header = reasoning?.querySelector<HTMLElement>('.chat-used-context-label');
 				const button = header?.querySelector<HTMLElement>('.monaco-button');
-				const headerIcon = header?.querySelector('.codicon-thinking');
+				const headerIcon = header?.querySelector('.codicon-thinking-compact');
 				const thoughtRows = [...reasoning?.querySelectorAll('.chat-thinking-item.markdown-content') ?? []];
 				const toolRows = [...template.value.querySelectorAll('.chat-tool-chain .chat-thinking-tool-wrapper')];
 				const firstThoughtIcon = thoughtRows[0]?.querySelector('.chat-thinking-icon');
@@ -11162,7 +11233,7 @@ suite('ChatListRenderer', () => {
 						const labelBounds = label.getBoundingClientRect();
 						return {
 							standalone: !pill.closest('.chat-thinking-tool-wrapper'),
-							editIcon: icon?.classList.contains('codicon-pencil') && icon.getClientRects().length > 0,
+							editIcon: icon?.classList.contains('codicon-edit-compact') && icon.getClientRects().length > 0,
 							decorativeIcon: icon?.getAttribute('aria-hidden'),
 							iconCentered: !!iconBounds && Math.abs(iconBounds.top + iconBounds.height / 2 - labelBounds.top - labelBounds.height / 2) < 0.1,
 							textOffset: Math.round(labelBounds.left - pill.getBoundingClientRect().left),
@@ -13203,8 +13274,8 @@ suite('ChatListRenderer', () => {
 	}[] = [
 			{ toolId: 'read_file', expectedIcon: Codicon.book },
 			{ toolId: 'grep', expectedIcon: Codicon.search },
-			{ toolId: 'apply_patch', expectedIcon: Codicon.pencil },
-			{ toolId: 'create_file', expectedIcon: Codicon.pencil },
+			{ toolId: 'apply_patch', expectedIcon: Codicon.edit },
+			{ toolId: 'create_file', expectedIcon: Codicon.edit },
 			{ toolId: 'listComments', expectedIcon: Codicon.comment },
 			{ toolId: 'run_in_terminal', expectedIcon: Codicon.terminal },
 			{ toolId: 'custom_action', registeredIcon: Codicon.beaker, expectedIcon: Codicon.beaker },
@@ -14125,7 +14196,7 @@ suite('ChatListRenderer', () => {
 				const reasoning = template.value.querySelector<HTMLElement>('.chat-persistent-reasoning');
 				const button = reasoning?.querySelector<HTMLElement>(':scope > .chat-used-context-label .monaco-button');
 				const label = button?.querySelector('.monaco-button-mdlabel');
-				const icon = button?.querySelector('.codicon-thinking');
+				const icon = button?.querySelector('.codicon-thinking-compact');
 				const toolText = template.value.querySelector('.chat-tool-chain .progress-container p');
 				const prose = template.value.querySelector(':scope > .chat-markdown-part > p');
 				const secondParagraph = prose?.nextElementSibling;
@@ -14264,7 +14335,7 @@ suite('ChatListRenderer', () => {
 			const logo = template.value.querySelector('.chat-working-logo');
 			assert.ok(button && logo);
 			const snapshot = () => {
-				const icon = button.querySelector<HTMLElement>(':scope > .codicon-thinking');
+				const icon = button.querySelector<HTMLElement>(':scope > .codicon-thinking-compact');
 				return {
 					icon: !!icon,
 					decorative: icon?.getAttribute('aria-hidden'),
@@ -14982,6 +15053,79 @@ suite('ChatListRenderer', () => {
 		});
 	}
 
+	for (const rendersAgain of [false, true]) {
+		test(`a row that moves in the DOM remounts its Mermaid output once, also when the list does not render it again (rendersAgain=${rendersAgain})`, async () => {
+			const disposables = store.add(new DisposableStore());
+			const instantiationService = workbenchInstantiationService(undefined, disposables);
+			const configurationService = new TestConfigurationService();
+			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Off);
+			configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, false);
+			configurationService.setUserConfiguration(ChatConfiguration.CheckpointsEnabled, false);
+			configurationService.setUserConfiguration('workbench.reduceMotion', 'on');
+			instantiationService.stub(IConfigurationService, configurationService);
+			instantiationService.stub(IChatService, new MockChatService());
+			instantiationService.stub(IChatModelFeedbackSurveyService, new MockChatModelFeedbackSurveyService());
+			instantiationService.stub(IChatAgentService, disposables.add(instantiationService.createInstance(ChatAgentService)));
+			instantiationService.stub(IAiEditTelemetryService, { createSuggestionId: () => undefined! });
+			const outputStates = new Map<string, IOutputPartState>();
+			instantiationService.stub(IChatOutputPartStateCache, {
+				get: key => outputStates.get(key),
+				set: (key, state) => outputStates.set(key, state),
+			});
+			const remounts: boolean[] = [];
+			instantiationService.stub(IChatOutputRendererService, {
+				hasCodeBlockRenderer: identifier => identifier === 'mermaid',
+				renderCodeBlock: async (_identifier, _data, parent) => {
+					const output = dom.append(parent, dom.$('div', undefined, 'Rendered diagram'));
+					return {
+						webview: upcastPartial<RenderedOutputPart['webview']>({ onDidUpdateState: Event.None }),
+						onDidChangeHeight: Event.None,
+						reinitialize: () => remounts.push(parent.isConnected),
+						dispose: () => output.remove(),
+					};
+				},
+			});
+
+			const model = disposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+			const viewModel = disposables.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+			const request = model.addRequest({
+				text: 'Diagram',
+				parts: [new ChatRequestTextPart(new OffsetRange(0, 7), new Range(1, 1, 1, 8), 'Diagram')],
+			}, { variables: [] }, 0);
+			const response = viewModel.getItems().find(isResponseVM);
+			assert.ok(response);
+			const container = dom.append(mainWindow.document.body, dom.$('div'));
+			disposables.add(toDisposable(() => container.remove()));
+			const renderer = disposables.add(instantiationService.createInstance(
+				ChatListItemRenderer, {} as ChatEditorOptions, {},
+				{
+					getListLength: () => 1, onDidScroll: () => Disposable.None, container,
+					currentChatMode: () => ChatModeKind.Agent, isStickyScrollEnabled: () => false,
+					refreshStickyScroll: () => { }, stickyScrollTopPadding: 0,
+				},
+				undefined, viewModel,
+			));
+			const template = renderer.renderTemplate(container);
+			disposables.add(toDisposable(() => renderer.disposeTemplate(template)));
+			const node = { element: response, children: [], depth: 0, visibleChildrenCount: 0, visibleChildIndex: 0, collapsible: false, collapsed: false, visible: true, filterData: undefined };
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('```mermaid\ngraph TD\n```') });
+			renderer.renderElement(node, 0, template);
+			await timeout(0);
+
+			// As moving the view that shows the chat in the workbench moves the list's rows, without the list rendering them again
+			const moved = dom.append(mainWindow.document.body, dom.$('div'));
+			disposables.add(toDisposable(() => moved.remove()));
+			moved.appendChild(container);
+			if (rendersAgain) {
+				renderer.renderElement(node, 0, template);
+			}
+			await timeout(0);
+
+			assert.deepStrictEqual({ remounts, mounted: template.renderedPartsMounted }, { remounts: [true], mounted: true });
+			request.response?.complete();
+		});
+	}
+
 	test('a queued render from a virtualized row does not claim code block registrations owned by another template', async () => {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
@@ -15450,6 +15594,20 @@ suite('ChatListRenderer', () => {
 		});
 	}
 
+	/** Holds `setTimeout` callbacks until disposed, which drops them. Intervals, clocks and animation frames keep running. */
+	function holdTimeouts(): IDisposable {
+		const real = captureGlobalTimeApi();
+		const held = createVirtualTimeApi(new VirtualClock());
+		return pushGlobalTimeApi({
+			...real,
+			setTimeout: held.setTimeout,
+			clearTimeout: id => {
+				held.clearTimeout(id);
+				real.clearTimeout(id);
+			},
+		});
+	}
+
 	for (const { name, width, imageWidth, imageHeight, imageCount, animate, batch } of [
 		{ name: 'portrait', width: 760, imageWidth: 800, imageHeight: 1600, imageCount: 1 },
 		{ name: 'landscape', width: 760, imageWidth: 1600, imageHeight: 800, imageCount: 1 },
@@ -15510,6 +15668,10 @@ suite('ChatListRenderer', () => {
 				}
 				renderer.renderElement(node, 0, template);
 			}
+			// A reveal also ends on a real-time deadline, a few seconds after its image loads, which pausing its
+			// animations doesn't hold. Hold timeouts until the reveal has been sampled, so that a slow run can't end it
+			// between samples. Intervals, clocks and animation frames keep running.
+			const heldTimeouts = animate ? disposables.add(holdTimeouts()) : undefined;
 			await tool.didExecuteTool({
 				content: [],
 				toolSpecificData: { kind: 'generatedImage' },
@@ -15540,11 +15702,17 @@ suite('ChatListRenderer', () => {
 				extraHeight: group.getBoundingClientRect().height - imageReveal!.getBoundingClientRect().height,
 			});
 			const revealStates = animate ? [revealState()] : [];
-			await retry(async () => {
+			const nextFrame = () => new Promise<void>(resolve => disposables.add(dom.scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+			const imagesLoaded = () => {
 				const images = [...template.value.querySelectorAll<HTMLImageElement>('.chat-generated-image-result img')];
-				assert.ok(images.length === imageCount && images.every(image => image.complete && image.naturalWidth > 0
-					&& image.closest('.image-attachment')?.getAttribute('aria-busy') === 'false'));
-			}, 20, 50);
+				return images.length === imageCount && images.every(image => image.complete && image.naturalWidth > 0
+					&& image.closest('.image-attachment')?.getAttribute('aria-busy') === 'false');
+			};
+			// Timeouts don't run while they're held, so wait for the images by animation frames.
+			for (let frame = 0; frame < 300 && !imagesLoaded(); frame++) {
+				await nextFrame();
+			}
+			assert.ok(imagesLoaded());
 			if (animate) {
 				assert.ok(imageReveal);
 				assert.ok(imageReveal.classList.contains('revealing'));
@@ -15557,7 +15725,7 @@ suite('ChatListRenderer', () => {
 						animation.pause();
 						animation.currentTime = Number(animation.effect?.getTiming().duration) * fraction;
 					}
-					await new Promise<void>(resolve => disposables.add(dom.scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+					await nextFrame();
 					revealStates.push(revealState());
 				}
 				const bounds = () => {
@@ -15579,6 +15747,7 @@ suite('ChatListRenderer', () => {
 				// same cleanup its real-time deadline runs (covered with virtual time in chatImageReveal.test.ts).
 				motionReduced = true;
 				reducedMotionChanged.fire();
+				heldTimeouts?.dispose();
 				assert.ok(!imageReveal.classList.contains('revealing'));
 				const afterFinish = bounds();
 				assert.deepStrictEqual({
@@ -17567,8 +17736,6 @@ suite('ChatListRenderer', () => {
 
 		test('keeps agent host MCP confirmations inline while the carousel is enabled', async () => {
 			const context = createConfirmationRenderer();
-			// Agent host protocol tools all carry an internal source; MCP calls are recognizable only by
-			// their `mcp__<server>__<tool>` id, like extension-hosted MCP tools are by their source.
 			const mcpTool = new ChatToolInvocation(
 				{ invocationMessage: 'Query the database', confirmationMessages: { title: 'Run the query?', message: new MarkdownString('Runs a read-only query.') } },
 				{ id: 'mcp__database__query', displayName: 'Query', modelDescription: 'Query', source: ToolDataSource.Internal },
@@ -17584,6 +17751,41 @@ suite('ChatListRenderer', () => {
 				pending: context.carousel?.pendingCount ?? 0,
 				carouselHostsMcp: context.carousel?.hasToolInvocation(mcpTool.toolCallId) ?? false,
 			}, { toolParts: 1, confirmations: 1, pending: 1, carouselHostsMcp: false });
+		});
+
+		test('keeps the second approval for a native MCP tool inline after authentication', async () => {
+			const context = createConfirmationRenderer();
+			context.instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+				override getMcpServers() { return []; }
+			}());
+			const prepared = { invocationMessage: 'Query documentation', confirmationMessages: { title: 'Run the query?', message: 'Allow the MCP tool.' } };
+			const tool = new ChatToolInvocation(
+				prepared,
+				{ id: 'docs-query', displayName: 'Query', modelDescription: 'Query documentation', source: ToolDataSource.AgentHostMcp },
+				'query', undefined, {},
+			);
+			context.model.acceptResponseProgress(context.request, tool);
+			context.render();
+			const snapshot = () => ({
+				inline: [...context.template.value.querySelectorAll('.chat-confirmation-widget2 .monaco-button')].some(button => button.textContent?.trim() === 'Allow Once'),
+				carousel: context.carousel?.hasToolInvocation(tool.toolCallId) ?? false,
+			});
+			const first = snapshot();
+
+			IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction });
+			tool.setAuthenticationRequired({ id: 'docs', name: 'Documentation', resource: 'https://docs.example.com' });
+			context.render();
+			const authentication = context.template.value.textContent?.includes('MCP authentication required');
+			tool.setAuthenticationResolved();
+			tool.requestConfirmation(prepared);
+			await timeout(0);
+			context.render();
+
+			assert.deepStrictEqual({ first, authentication, second: snapshot() }, {
+				first: { inline: true, carousel: false },
+				authentication: true,
+				second: { inline: true, carousel: false },
+			});
 		});
 
 		test('respects read-only rendering and the carousel setting without approving hidden tools', () => {

@@ -5,6 +5,7 @@
 
 import { constObservable } from '../../../../../base/common/observable.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ChatViewSessionsListService, IChatViewSessionsListService } from '../../common/chatViewSessionsListService.js';
@@ -14,10 +15,17 @@ import { ChatViewSessionsListService, IChatViewSessionsListService } from '../..
  * has as it is read, also of those a test stubs after it calls this.
  */
 export function stubChatViewSessionsListService(instantiationService: TestInstantiationService): void {
-	const current = () => instantiationService.createInstance(ChatViewSessionsListService);
+	const current = () => {
+		// A test that does not stub it runs outside Agents mode
+		if (!instantiationService.get(IAgentsModeService)) {
+			instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
+		}
+		return instantiationService.createInstance(ChatViewSessionsListService);
+	};
 	instantiationService.stub(IChatViewSessionsListService, {
 		get enabled() { return current().enabled; },
 		get surfacesAllLocalAgentHostAgents() { return current().surfacesAllLocalAgentHostAgents; },
+		get listsAllSessions() { return current().listsAllSessions; },
 	});
 }
 

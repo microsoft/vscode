@@ -18,7 +18,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IChatModel, IChatRequestModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -29,20 +29,22 @@ import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.j
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING, CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { IAutomationDescriptor } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
-import { AutomationCatalogueState, AutomationMutationGuard, IAutomationService, IGuardedAutomationUpdateResult, IUpdateAutomationOptions } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
+import { AutomationCatalogueState, AutomationMutationGuard, IAutomationProviderDescriptor, IAutomationService, IGuardedAutomationUpdateResult, IUpdateAutomationOptions } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { IAutomationDialogService, IShowAutomationDialogOptions } from '../../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
 import { IAutomationRunner, IAutomationRunDispatch, IAutomationRunOperation } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { AutomationsModalCommands } from '../../browser/automationsModalActions.js';
 import { AutomationCommands } from '../../browser/automationCommands.js';
 import { AutomationsModalWidget } from '../../browser/automationsModalWidget.js';
 import { TableAutomationService, TableEnvironmentService, TableRemoteService, tableAutomation, setupModalHistoryServices } from './automationsTableTestUtils.js';
+import { createDragEvent, fileDataTransfer, ProtectedModeDataTransfer } from './automationDragTestUtils.js';
 import { createTestSession } from '../../../sessions/test/browser/sessionsListTestUtils.js';
 import { SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { AutomationDisableConditionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
-import { SessionItemIsAutomationContext, SessionItemIsInSessionsListContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionItemIsAutomationContext, SessionItemIsInSessionsListContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionIsArchivedContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 
@@ -58,7 +60,7 @@ suite('Automations modal table', () => {
 		}
 	}
 
-	function setup(applyCommand = false, initialAutomations?: readonly IAutomationDescriptor[]) {
+	function setup(applyCommand = false, initialAutomations?: readonly IAutomationDescriptor[], remoteAgentHostService: IRemoteAgentHostService = new TableRemoteService()) {
 		const container = dom.append(dom.getActiveDocument().body, dom.$('div'));
 		container.style.width = '1100px';
 		container.style.height = '560px';
@@ -110,7 +112,7 @@ suite('Automations modal table', () => {
 				return { whenDispatched: dispatch.result, whenCompleted: Promise.resolve() };
 			}
 		}());
-		services.stub(IRemoteAgentHostService, new TableRemoteService());
+		services.stub(IRemoteAgentHostService, remoteAgentHostService);
 		services.stub(IMissionControlEnvironmentService, new TableEnvironmentService());
 		const configurationService = new TestConfigurationService({ chat: { automations: { enabled: true, cloud: { enabled: true } } } });
 		services.stub(IConfigurationService, configurationService);
@@ -138,7 +140,11 @@ suite('Automations modal table', () => {
 		services.stub(IMenuService, menuService);
 		let agentDrafts = 0;
 		const openedRuns: string[] = [];
-		const widget = store.add(services.createInstance(TestAutomationsModalWidget, container, async () => { agentDrafts++; }, async resource => { openedRuns.push(resource.toString()); }));
+		const runOpened = new DeferredPromise<void>();
+		const widget = store.add(services.createInstance(TestAutomationsModalWidget, container, async () => { agentDrafts++; }, async resource => {
+			openedRuns.push(resource.toString());
+			await runOpened.complete();
+		}));
 		widget.layout();
 		const click = (label: string) => {
 			const button = [...container.querySelectorAll<HTMLElement>('.monaco-button')].find(button => button.textContent === label);
@@ -159,7 +165,7 @@ suite('Automations modal table', () => {
 				getActions: () => getFlatActionBarActions(menuService.getMenuActions(contextMenu.menuId!, contextMenu.contextKeyService!, contextMenu.menuActionOptions)),
 			};
 		};
-		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, editDialogs, updates, errors, runs, click, names, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts };
+		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, editDialogs, updates, errors, runs, click, names, openContextMenu, historyServices, openedRuns, runOpened: runOpened.p, failures, dispatch, agentDrafts: () => agentDrafts };
 	}
 
 	test('row context menu deletes the clicked automation through the existing guarded command', async () => {
@@ -241,7 +247,7 @@ suite('Automations modal table', () => {
 	});
 
 	test('details history filters exact automation identity, switches scope and opens the exact run session', async () => {
-		const { container, automations, historyServices, openedRuns, widget } = setup();
+		const { container, automations, historyServices, openedRuns, runOpened, widget } = setup();
 		const first = createTestSession('Alpha run', { resourceId: 'local/run', status: SessionStatus.Completed }).session;
 		const other = createTestSession('Bravo run', { resourceId: 'remote/run', status: SessionStatus.Completed }).session;
 		historyServices.sessions.sessions = [first, other];
@@ -258,8 +264,7 @@ suite('Automations modal table', () => {
 		rows()[1].click();
 		const secondScope = history();
 		container.querySelector<HTMLElement>('.automations-modal-history .monaco-list-row')!.click();
-		await Promise.resolve();
-		await Promise.resolve();
+		await runOpened;
 		const globalMarkAllRead = container.querySelector('.automations-modal-history .automations-mark-all-read');
 		container.querySelector<HTMLElement>('.automations-modal-history .monaco-list')!.focus();
 		automations.automations.set(automations.automations.get().filter(automation => automation.id !== 'bravo'), undefined);
@@ -651,6 +656,16 @@ suite('Automations modal table', () => {
 		});
 	});
 
+	test('dragging an automation file over the modal offers to import it', () => {
+		const { widget } = setup();
+		const file = new File(['x'], 'review.automation.md', { type: 'text/markdown' });
+		widget.domNode.dispatchEvent(createDragEvent(dom.EventType.DRAG_ENTER, new ProtectedModeDataTransfer(fileDataTransfer(file))));
+		const overlay = widget.domNode.querySelector('.automation-import-drop-overlay');
+		assert.deepStrictEqual({ className: overlay?.className, label: overlay?.textContent }, {
+			className: 'automation-import-drop-overlay visible accept', label: 'Import Automation File',
+		});
+	});
+
 	test('a local view option remains reachable when cloud automations are disabled', async () => {
 		store.add(MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsModalViewOptions, {
 			command: { id: 'test.localViewOption', title: 'Local View Option' }, group: '2_organize', order: 1,
@@ -709,7 +724,7 @@ suite('Automations modal table', () => {
 		}, { command: 'sessions.automations.disable', id: 'alpha', enabled: true, checked: 'true' });
 	});
 
-	test('provider loss disables mutations but retains readable catalogue and reasons', () => {
+	test('provider disconnection disables mutations without showing a warning', () => {
 		const { container, automations, widget } = setup();
 		automations.mutable = false;
 		automations.unavailableProviders.set([{ id: 'local', label: 'This Computer', unavailableReasonCode: 'disconnected' }], undefined);
@@ -718,7 +733,83 @@ suite('Automations modal table', () => {
 			disabled: [...container.querySelectorAll('[role="checkbox"]')].every(element => element.getAttribute('aria-disabled') === 'true'),
 			rows: container.querySelectorAll('.monaco-list-row').length,
 			reason: widget.getAccessibilityContent().includes('disconnected'),
-		}, { disabled: true, rows: 3, reason: true });
+			message: container.querySelector('.automations-modal-message')?.textContent,
+			warning: container.querySelector<HTMLElement>('.automations-modal-warnings')?.hidden,
+		}, { disabled: true, rows: 3, reason: false, message: '3 automations found', warning: true });
+	});
+
+	test('preserves catalogue failures while suppressing disconnected-only status', () => {
+		const { container, automations } = setup();
+		const disconnected: IAutomationProviderDescriptor = { id: 'wsl', label: 'WSL', unavailableReasonCode: 'disconnected' };
+		const messages: (string | null | undefined)[] = [];
+		const capture = () => messages.push(container.querySelector('.automations-modal-message')?.textContent);
+		automations.catalogueState.set('unavailable', undefined);
+		automations.unavailableProviders.set([disconnected], undefined);
+		capture();
+		automations.unavailableProviders.set([disconnected, { id: 'old', label: 'Old host', unavailableReasonCode: 'incompatible' }], undefined);
+		capture();
+		automations.unavailableProviders.set([], undefined);
+		capture();
+		automations.unavailableProviders.set([disconnected], undefined);
+		automations.catalogueState.set('loading', undefined);
+		capture();
+		automations.catalogueState.set('error', undefined);
+		capture();
+		automations.catalogueState.set('unavailable', undefined);
+		capture();
+		automations.automations.set([], undefined);
+		capture();
+		automations.catalogueState.set('ready', undefined);
+		capture();
+
+		assert.deepStrictEqual(messages, [
+			'3 automations found',
+			'Some providers are unavailable. Showing available automations.',
+			'Some providers are unavailable. Showing available automations.',
+			'Loading automations...',
+			'The catalogue could not be read completely. Use Refresh to try again.',
+			'3 automations found',
+			'0 automations found',
+			'0 automations found',
+		]);
+	});
+
+	test('a disconnected remote count is informational, not a warning', async () => {
+		const remote = new class extends mock<IRemoteAgentHostService>() {
+			override readonly onDidChangeConfiguredEntries = BaseEvent.None;
+			override readonly onDidChangeConnections = BaseEvent.None;
+			override readonly configuredEntries: readonly IRemoteAgentHostEntry[] = [{ name: 'Remote', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'remote', clusterId: 'use' } }];
+			override readonly connections = [];
+		}();
+		const { container, configurationService, automations } = setup(false, undefined, remote);
+		for (const setting of [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]) {
+			await configurationService.setUserConfiguration(setting, true);
+		}
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]),
+			change: { keys: [ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING], overrides: [] },
+			affectsConfiguration: key => key === ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING,
+		});
+		const status = container.querySelector<HTMLElement>('.automations-modal-warnings')!;
+
+		const snapshot = () => ({
+			text: status.textContent,
+			hidden: status.hidden,
+			warning: status.classList.contains('has-warning'),
+			iconHidden: status.querySelector<HTMLElement>('.codicon-warning')?.hidden,
+		});
+		const informational = snapshot();
+		const disconnected: IAutomationProviderDescriptor = { id: 'wsl', label: 'WSL', unavailableReasonCode: 'disconnected' };
+		automations.unavailableProviders.set([disconnected, { id: 'old', label: 'Old host', unavailableReasonCode: 'incompatible' }], undefined);
+		const mixed = snapshot();
+		automations.unavailableProviders.set([disconnected], undefined);
+
+		assert.deepStrictEqual({ informational, mixed, disconnectedAgain: snapshot() }, {
+			informational: { text: '0/1 remotes connected', hidden: false, warning: false, iconHidden: true },
+			mixed: { text: '0/1 remotes connected The agent host needs to be updated to use automations on Old host.', hidden: false, warning: true, iconHidden: false },
+			disconnectedAgain: { text: '0/1 remotes connected', hidden: false, warning: false, iconHidden: true },
+		});
 	});
 
 	test('follows main visibility for shared automations created by others', async () => {

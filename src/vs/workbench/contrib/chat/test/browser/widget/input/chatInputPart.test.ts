@@ -20,8 +20,7 @@ import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { CodeEditorWidget } from '../../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { EditorOption } from '../../../../../../../editor/common/config/editorOptions.js';
-import { Range } from '../../../../../../../editor/common/core/range.js';
-import { createCodeEditorServices, withAsyncTestCodeEditor } from '../../../../../../../editor/test/browser/testCodeEditor.js';
+import { createCodeEditorServices } from '../../../../../../../editor/test/browser/testCodeEditor.js';
 import { createTextModel } from '../../../../../../../editor/test/common/testTextModel.js';
 import { IAccessibilitySignalService } from '../../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
@@ -29,6 +28,7 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../../../../platform/actions/common/actions.js';
 import { IActionWidgetService } from '../../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { InMemoryStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import { MenuService } from '../../../../../../../platform/actions/common/menuService.js';
 import { MenuEntryActionViewItem } from '../../../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../../platform/commands/common/commands.js';
@@ -50,6 +50,7 @@ import { ChatSessionWorkingSetKeptChanges } from '../../../../browser/widget/inp
 import { ChatSessionReviewPreferencesService, IChatSessionReviewPreferencesService } from '../../../../common/editing/chatSessionReviewPreferences.js';
 import { CollapsibleListPool } from '../../../../browser/widget/chatContentParts/chatReferencesContentPart.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind } from '../../../../common/constants.js';
+import { storeSelectedModel } from '../../../../common/chatSelectedModel.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../common/languageModels.js';
 import { IChatSessionsService, SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
@@ -650,6 +651,28 @@ suite('ChatInputPart', () => {
 			// Set ahead for a chat that is not bound yet: the bound chat is not revalidated against it.
 			otherChat: { target: 'agent-host-copilotcli', models: [copilot.identifier], revalidations: [] },
 		});
+	});
+
+	test('reads the remembered model of the session type the input validates against before a chat is bound', () => {
+		const sessionType = 'agent-host-copilotcli';
+		const storageService = store.add(new InMemoryStorageService());
+		storeSelectedModel(storageService, ChatAgentLocation.Chat, undefined, 'copilot/gpt-6.1-sol');
+		storeSelectedModel(storageService, ChatAgentLocation.Chat, sessionType, `${sessionType}:claude-sonnet-5.5`);
+		const initialized: (string | undefined)[] = [];
+		const inputPart: { initSelectedModel(): void } = Object.assign(Object.create(ChatInputPart.prototype), {
+			location: ChatAgentLocation.Chat,
+			options: { sessionTypePickerDelegate: { getActiveSessionProvider: () => sessionType } },
+			storageService,
+			_currentSessionTypeObservable: observableValue<string | undefined>('currentSessionType', undefined),
+			_modelSessionTypeOverride: observableValue<undefined>('override', undefined),
+			_modelConfigStore: { clear: () => { } },
+			_modelSelectionController: { initialize: (modelId: string | undefined) => initialized.push(modelId) },
+			chatSessionsService: upcastPartial<IChatSessionsService>({ requiresCustomModelsForSessionType: type => type === sessionType, getChatSessionContribution: () => undefined }),
+		});
+
+		inputPart.initSelectedModel();
+
+		assert.deepStrictEqual(initialized, [`${sessionType}:claude-sonnet-5.5`]);
 	});
 
 	test('catalog conversations select only their acquired environment model pool', () => {
@@ -1592,28 +1615,6 @@ suite('ChatInputPart', () => {
 			empty: false,
 			onlyHostContent: true,
 			blockedByHost: false,
-		});
-	});
-
-	test('starting the prompt with a slash command keeps what is written, with its references, and can be undone', async () => {
-		await withAsyncTestCodeEditor('#file:cart.js fix this', {}, async editor => {
-			const model = editor.getModel()!;
-			const [reference] = model.deltaDecorations([], [{ range: new Range(1, 1, 1, 14), options: { description: 'reference' } }]);
-			const input: ChatInputPart = Object.assign(Object.create(ChatInputPart.prototype), { inputEnabled: true, _inputEditor: editor });
-			input.startPromptWith('/model-router');
-			// The command is already there, so it is not written twice.
-			input.startPromptWith('/model-router');
-			const started = { value: model.getValue(), referenceKept: !!model.getDecorationRange(reference) };
-			await model.undo();
-			const undone = model.getValue();
-			// Another command that merely begins the same way is not the command.
-			model.setValue('/model-router-review');
-			input.startPromptWith('/model-router');
-			assert.deepStrictEqual({ started, undone, besideAnotherCommand: model.getValue() }, {
-				started: { value: '/model-router #file:cart.js fix this', referenceKept: true },
-				undone: '#file:cart.js fix this',
-				besideAnotherCommand: '/model-router /model-router-review',
-			});
 		});
 	});
 });

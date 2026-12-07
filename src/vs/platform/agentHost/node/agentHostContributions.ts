@@ -9,6 +9,7 @@ import { IInstantiationService, ServicesAccessor } from '../../instantiation/com
 import { ILogService } from '../../log/common/log.js';
 import { IAgentHostChangesetOperationService } from '../common/agentHostChangesetOperationService.js';
 import { AgentHostAcceptChangesOperationContribution } from './agentHostAcceptChangesOperationProvider.js';
+import { AgentHostBaseBranchOperationContribution } from './agentHostBaseBranchOperationProvider.js';
 import { AgentHostCheckoutOperationContribution } from './agentHostCheckoutOperationProvider.js';
 import { IAgentHostStateManager } from './agentHostStateManager.js';
 import { AgentHostCommitOperationContribution } from './agentHostCommitOperationProvider.js';
@@ -18,6 +19,7 @@ import { AgentHostFileCompletionProvider } from './agentHostFileCompletionProvid
 import { AgentHostMergeOperationContribution } from './agentHostMergeOperationProvider.js';
 import { AgentHostPullRequestOperationContribution } from './agentHostPullRequestOperationProvider.js';
 import { AgentHostRenameCompletionProvider } from './agentHostRenameCommand.js';
+import { AgentCommandCompletionProvider } from './localCommands/agentLocalCommand.js';
 import { AgentHostSyncOperationContribution } from './agentHostSyncOperationProvider.js';
 import { AgentHostWorkspaceFiles } from './agentHostWorkspaceFiles.js';
 import { AgentHostChatCompletionProvider } from './agentHostChatCompletionProvider.js';
@@ -41,6 +43,7 @@ export function activateAgentHostContributions(accessor: ServicesAccessor, insta
 		store.add(changesetOperationService.registerContribution(instantiationService.createInstance(AgentHostAcceptChangesOperationContribution)));
 		store.add(changesetOperationService.registerContribution(instantiationService.createInstance(AgentHostDiscardChangesOperationContribution)));
 		store.add(changesetOperationService.registerContribution(instantiationService.createInstance(AgentHostCheckoutOperationContribution)));
+		store.add(changesetOperationService.registerContribution(instantiationService.createInstance(AgentHostBaseBranchOperationContribution)));
 
 		const completions = accessor.get(IAgentHostCompletions);
 		const stateManager = accessor.get(IAgentHostStateManager);
@@ -51,6 +54,7 @@ export function activateAgentHostContributions(accessor: ServicesAccessor, insta
 		store.add(completions.registerProvider(new AgentHostRenameCompletionProvider(
 			session => (stateManager.getSessionState(session)?.turns.length ?? 0) > 0,
 		)));
+		store.add(completions.registerProvider(new AgentCommandCompletionProvider(channel => stateManager.getSessionState(channel))));
 		store.add(completions.registerProvider(new CodexCompactCompletionProvider(
 			session => (stateManager.getSessionState(session)?.turns.length ?? 0) > 0,
 			session => stateManager.getSessionSummary(session)?.provider,

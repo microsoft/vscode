@@ -441,6 +441,10 @@ class QuickDiffWidget extends PeekViewWidget {
 		}
 
 		this.diffEditor.revealLinesInCenter(start, end, ScrollType.Immediate);
+
+		// Place the cursor of the embedded editor on the change so that
+		// moving focus into the widget keeps the change in view
+		this.diffEditor.getModifiedEditor().setPosition(new Position(Math.max(1, change.modifiedStartLineNumber), 1));
 	}
 
 	private _applyTheme(theme: IColorTheme) {

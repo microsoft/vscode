@@ -116,12 +116,12 @@ test/sanity/** @dmitrivMS
 
 # Agents Workbench
 # Ensure the Agents workbench team is aware of changes to the sessions model and services
-src/vs/sessions/services/sessions/** @sandy081 @lszomoru
-src/vs/workbench/contrib/sessions/common/** @sandy081 @lszomoru
-src/vs/workbench/contrib/sessions/browser/*Service.ts @sandy081 @lszomoru
-src/vs/workbench/services/sessions/** @sandy081 @lszomoru
-src/vs/workbench/browser/parts/sessions/** @sandy081 @lszomoru
-src/vs/workbench/services/editor/*/diffEditorOptionsService.ts @sandy081 @lszomoru
+src/vs/sessions/services/sessions/** @sandy081
+src/vs/workbench/contrib/sessions/common/** @sandy081
+src/vs/workbench/contrib/sessions/browser/*Service.ts @sandy081
+src/vs/workbench/services/sessions/** @sandy081
+src/vs/workbench/browser/parts/sessions/** @sandy081
+src/vs/workbench/services/editor/*/diffEditorOptionsService.ts @sandy081
 
 # Agents Window architecture specifications and their routing policy.
 /src/vs/sessions/*.md @sandy081

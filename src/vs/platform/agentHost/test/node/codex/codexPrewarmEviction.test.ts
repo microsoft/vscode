@@ -10,7 +10,7 @@ import { IAgentHostStartupPerformance, NullAgentHostStartupPerformance } from '.
 import { PassThrough } from 'stream';
 import * as fs from 'fs';
 import * as os from 'os';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, Sequencer } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -34,7 +34,7 @@ import { PluginFormat, type IParsedPlugin } from '../../../../agentPlugins/commo
 import { McpServerType } from '../../../../mcp/common/mcpPlatformTypes.js';
 import { AgentSession, type AgentSignal, type IAgentChatContext, type IAgentCreateChatOptions, type IAgentCreateChatResult, fixedChatOwnerRef } from '../../../common/agent.js';
 import { IAgentPluginManager } from '../../../common/agentPluginManager.js';
-import { AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
 import { buildChatUri, buildDefaultChatUri, readSessionWorkspaceless, ResponsePartKind, ToolCallStatus, ToolResultContentType, type StringOrMarkdown } from '../../../common/state/sessionState.js';
 import { CustomizationEnablementKind, CustomizationType, McpServerStatus, SessionStatus, type Customization } from '../../../common/state/protocol/channels-session/state.js';
@@ -211,6 +211,7 @@ function readNextRequest(stream: PassThrough): Promise<ITestWireRequest> {
 }
 
 interface ICreateAgentOptions {
+	readonly syncCustomizations?: IAgentPluginManager['syncCustomizations'];
 	readonly telemetryService?: ITelemetryService;
 	readonly sessionConfig?: Readonly<Record<string, boolean | string | readonly string[]>>;
 	readonly database?: TestSessionDatabase;
@@ -297,7 +298,7 @@ async function createAgent(disposables: Pick<DisposableStore, 'add'>, options: I
 		_serviceBrand: undefined,
 		basePath: URI.file('/plugins'),
 		hostPluginsPath: URI.file('/plugins/.host'),
-		syncCustomizations: async (_clientId, customizations) => customizations.map(customization => ({ customization })),
+		syncCustomizations: options.syncCustomizations ?? (async (_clientId, customizations) => customizations.map(customization => ({ customization }))),
 	});
 	instantiationService.stub(ICopilotApiService, { _serviceBrand: undefined, models: async () => models });
 	instantiationService.stub(ICodexProxyService, { _serviceBrand: undefined });
@@ -938,6 +939,44 @@ suite('CodexAgent prewarm eviction', () => {
 			: []), [
 			{ resource: session.toString(), type: ActionType.SessionCustomizationUpdated, id: customization.id },
 			{ resource: session.toString(), type: ActionType.SessionCustomizationRemoved, id: customization.id },
+		]);
+	});
+
+	test('publishes the client and source URIs for materialized bundle children', async () => {
+		const pluginDir = URI.file('/plugins/cache/bundle');
+		const sourceRoot = URI.parse('vscode-synced-customization:/bundle');
+		const childPath = 'skills/review/SKILL.md';
+		const skillUri = URI.joinPath(pluginDir, childPath);
+		const agent = await createAgent(disposables, {
+			syncCustomizations: async (_clientId, customizations, progress) => customizations.map(customization => {
+				progress?.(customization);
+				return { customization, pluginDir };
+			}),
+		});
+		agent['_schedulePrewarm'] = () => { };
+		await agent['_fileService'].writeFile(skillUri, VSBuffer.fromString('---\nname: review\n---\nReview code.'));
+		const { session } = await createSession(agent);
+		const signals: AgentSignal[] = [];
+		disposables.add(agent.onDidChatProgress(signal => signals.push(signal)));
+
+		await agent['_syncClientCustomizations'](session, 'client-1', [{
+			type: CustomizationType.Plugin, id: 'bundle', uri: sourceRoot.toString(), name: 'VS Code Synced Data',
+		}]);
+
+		assert.deepStrictEqual(signals.flatMap(signal => {
+			if (signal.kind !== 'action' || signal.action.type !== ActionType.SessionCustomizationUpdated || signal.action.customization.type !== CustomizationType.Plugin) {
+				return [];
+			}
+			const { uri, clientId, children } = signal.action.customization;
+			return [{
+				uri, clientId, skills: children?.filter(child => child.type === CustomizationType.Skill).map(child => ({
+					uri: child.uri,
+					sourceUri: child._meta?.['vscode.sourceUri'],
+				}))
+			}];
+		}), [
+			{ uri: sourceRoot.toString(), clientId: 'client-1', skills: undefined },
+			{ uri: sourceRoot.toString(), clientId: 'client-1', skills: [{ uri: skillUri.toString(), sourceUri: URI.joinPath(sourceRoot, childPath).toString() }] },
 		]);
 	});
 
@@ -3903,6 +3942,118 @@ suite('CodexAgent prewarm eviction', () => {
 		}
 	});
 
+	test('managed auto-approval restriction launches saved elevated presets with default permissions', async () => {
+		const agent = await createAgent(disposables);
+		const peer = disposables.add(createTestPeer());
+		agent['_connection'] = {
+			kind: 'ready',
+			client: new CodexAppServerClient(peer.transport),
+			usageSource: 'github',
+			child: { kill: () => true },
+		} as never;
+		agent['_refreshSkillHookCustomizations'] = async () => { };
+		const configurationService = agent['_configurationService'];
+		assert.ok(configurationService instanceof TestCodexConfigurationService);
+		configurationService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		const launches: Record<string, unknown> = {};
+
+		try {
+			for (const preset of ['auto-review', 'full-access'] as const) {
+				configurationService.setSessionConfig({ [CodexSessionConfigKey.PermissionsPreset]: preset });
+				const { session } = await createSession(agent, {
+					session: AgentSession.uri('codex', `restricted-${preset}`),
+					workingDirectories: [URI.file('/repo')],
+					model: { id: COPILOT_TEST_MODEL },
+				});
+				const entry = agent['_sessions'].get(AgentSession.id(session))!;
+				const start = await readNextRequest(peer.outbound);
+				peer.push({ id: start.id, result: { thread: { id: `thread-restricted-${preset}` } } });
+				await entry.materializePromise;
+				const turn = agent['_turnStartOptions'](entry, 'gpt-test', undefined, entry.owner.get());
+				launches[preset] = {
+					threadStart: { approvalPolicy: start.params.approvalPolicy, approvalsReviewer: start.params.approvalsReviewer, permissions: start.params.permissions },
+					turnStart: { approvalPolicy: turn.approvalPolicy, approvalsReviewer: turn.approvalsReviewer, permissions: turn.permissions },
+				};
+			}
+
+			const defaultPermissions = { approvalPolicy: 'on-request', approvalsReviewer: 'user', permissions: 'vscode-workspace' };
+			assert.deepStrictEqual(launches, {
+				'auto-review': { threadStart: defaultPermissions, turnStart: defaultPermissions },
+				'full-access': { threadStart: defaultPermissions, turnStart: defaultPermissions },
+			});
+		} finally {
+			peer.exit();
+		}
+	});
+
+	test('a turn relaunches its thread when a managed restriction changes its skill permission profile during preparation', async () => {
+		const agent = await createAgent(disposables, { sessionConfig: { [CodexSessionConfigKey.PermissionsPreset]: 'full-access' } });
+		const peer = disposables.add(createTestPeer());
+		agent['_connection'] = {
+			kind: 'ready',
+			client: new CodexAppServerClient(peer.transport),
+			usageSource: 'github',
+			child: { kill: () => true },
+		} as never;
+		agent['_refreshSkillHookCustomizations'] = async () => { };
+		// Skill read roots make a turn keep its thread's permission profile. The
+		// profile follows the policy when a launch build starts; the restriction
+		// arrives while the turn's final launch check is still building.
+		let restrictDuringTurnPreparation = false;
+		let preparingTurn = false;
+		const ensureLaunch = agent['_ensureCurrentLaunchBeforeTurn'].bind(agent);
+		agent['_ensureCurrentLaunchBeforeTurn'] = async (entry, configResource, conn) => {
+			preparingTurn = true;
+			try {
+				return await ensureLaunch(entry, configResource, conn);
+			} finally {
+				preparingTurn = false;
+			}
+		};
+		const buildLaunch = agent['_buildCustomizationLaunch'].bind(agent);
+		agent['_buildCustomizationLaunch'] = async entry => {
+			const restricted = agent['_isAutoApprovePolicyRestricted']();
+			const launch = await buildLaunch(entry);
+			if (restrictDuringTurnPreparation && preparingTurn) {
+				restrictDuringTurnPreparation = false;
+				agent['_configurationService'].updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+			}
+			const skillPermissionProfile = restricted ? 'vscode-workspace' : ':danger-full-access';
+			return { ...launch, skillPermissionProfile, signature: JSON.stringify([launch.signature, skillPermissionProfile]) };
+		};
+		const repo = URI.file('/repo');
+
+		try {
+			const { session } = await createSession(agent, { workingDirectories: [repo], model: { id: COPILOT_TEST_MODEL } });
+			const entry = agent['_sessions'].get(AgentSession.id(session))!;
+			const requests = [await readNextRequest(peer.outbound)];
+			peer.push({ id: requests[0].id, result: { thread: { id: 'thread-full-access' } } });
+			await entry.materializePromise;
+
+			restrictDuringTurnPreparation = true;
+			const send = agent.chats.sendMessage(defaultChatOf(session), 'run', [repo], undefined, 'turn-1');
+			while (requests.at(-1)!.method !== 'turn/start') {
+				const request = await readNextRequest(peer.outbound);
+				requests.push(request);
+				peer.push({ id: request.id, result: request.method === 'thread/start' ? { thread: { id: 'thread-restricted' } } : request.method === 'hooks/list' ? { data: [] } : {} });
+			}
+			await send;
+
+			assert.deepStrictEqual(requests.filter(request => request.method === 'thread/start' || request.method === 'turn/start').map(request => ({
+				method: request.method,
+				threadId: request.params.threadId,
+				approvalPolicy: request.params.approvalPolicy,
+				permissions: request.params.permissions,
+			})), [
+				{ method: 'thread/start', threadId: undefined, approvalPolicy: 'never', permissions: ':danger-full-access' },
+				{ method: 'thread/start', threadId: undefined, approvalPolicy: 'on-request', permissions: 'vscode-workspace' },
+				{ method: 'turn/start', threadId: 'thread-restricted', approvalPolicy: 'on-request', permissions: undefined },
+			]);
+		} finally {
+			peer.exit();
+		}
+	});
+
 	test('multi-root start and turn separate workspace roots from additional writable directories', async () => {
 		const additionalDirectory = URI.file('/manual-write').fsPath;
 		const sessionUri = AgentSession.uri('codex', 'multi-root');
@@ -4566,6 +4717,8 @@ suite('CodexAgent prewarm eviction', () => {
 		readonly requiresConfirmation: boolean;
 		readonly agentMergeTurn?: boolean;
 		readonly approved?: boolean;
+		readonly policyRestricted?: boolean;
+		readonly fullAccessTurn?: boolean;
 	}[] = [
 			{ name: 'full-access preset', config: { [CodexSessionConfigKey.PermissionsPreset]: 'full-access' }, requiresConfirmation: false },
 			{ name: 'legacy full-access permissions', config: { [CodexSessionConfigKey.ApprovalPolicy]: 'never', [CodexSessionConfigKey.SandboxMode]: 'danger-full-access' }, requiresConfirmation: false },
@@ -4575,11 +4728,16 @@ suite('CodexAgent prewarm eviction', () => {
 			{ name: 'never with workspace-write sandbox', config: { [CodexSessionConfigKey.ApprovalPolicy]: 'never', [CodexSessionConfigKey.SandboxMode]: 'workspace-write' }, requiresConfirmation: true },
 			{ name: 'Agent Merge with full access', config: { [CodexSessionConfigKey.PermissionsPreset]: 'full-access' }, requiresConfirmation: true, agentMergeTurn: true },
 			{ name: 'denied default approval', config: {}, requiresConfirmation: true, approved: false },
+			{ name: 'managed restriction over a saved full-access preset', config: { [CodexSessionConfigKey.PermissionsPreset]: 'full-access' }, requiresConfirmation: true, policyRestricted: true },
+			{ name: 'managed restriction during a full-access turn', config: { [CodexSessionConfigKey.PermissionsPreset]: 'full-access' }, requiresConfirmation: true, policyRestricted: true, fullAccessTurn: true },
 		];
 
 	for (const scenario of serverToolApprovalCases) {
 		test(`workspace-less server tool approval honors ${scenario.name}`, async () => {
 			const agent = await createAgent(disposables, { sessionConfig: scenario.config });
+			if (scenario.policyRestricted) {
+				agent['_configurationService'].updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+			}
 			const tool = sessionServerToolDefinitions.find(definition => definition.name === SessionServerToolName.SetWorkspace)!;
 			const executions: { readonly chatUri: string; readonly toolName: string }[] = [];
 			agent.setServerToolHost({
@@ -4599,6 +4757,9 @@ suite('CodexAgent prewarm eviction', () => {
 			const entry = agent['_sessions'].get(AgentSession.id(session))!;
 			entry.threadId = 'server-tool-thread';
 			entry.agentMergeTurn = scenario.agentMergeTurn;
+			if (scenario.fullAccessTurn) {
+				entry.turnPermissions = { turnId: 'turn-1', applied: { approvalPolicy: 'never', permissions: ':danger-full-access', approvalsReviewer: 'user' }, updates: new Sequencer() };
+			}
 			agent['_sessionIdByThreadId'].set(entry.threadId, entry.sessionId);
 			entry.mapState.itemToToolCall.set('call-1', { toolCallId: 'tool-1', turnId: 'turn-1', toolName: tool.name, output: '' });
 			const confirmations: StringOrMarkdown[] = [];
