@@ -78,6 +78,9 @@ class SessionFileWatcher extends AbstractSessionFileWatcher {
 			const segments = fileWatcherPolling.split(delimiter);
 			const pollingInterval = Number(segments[0]);
 			if (pollingInterval > 0) {
+				if (segments.length === 2 && segments[1] === 'wsl-windows-drives') {
+					return { usePolling: 'wsl-windows-drives', pollingInterval };
+				}
 				const usePolling = segments.length > 1 ? segments.slice(1) : true;
 				return { usePolling, pollingInterval };
 			}

@@ -76,10 +76,10 @@ export interface IRecursiveWatchRequest extends IWatchRequest {
 	readonly recursive: true;
 
 	/**
-	 * @deprecated this only exists for WSL1 support and should never
-	 * be used in any other case.
+	 * @deprecated Only for explicit WSL polling. Prefer native file notifications.
 	 */
 	pollingInterval?: number;
+	pollingOnWslWindowsDrivesOnly?: boolean;
 }
 
 export function isRecursiveWatchRequest(request: IWatchRequest): request is IRecursiveWatchRequest {
@@ -153,20 +153,17 @@ export interface IRecursiveWatcherWithSubscribe extends IRecursiveWatcher {
 export interface IRecursiveWatcherOptions {
 
 	/**
-	 * If `true`, will enable polling for all watchers, otherwise
-	 * will enable it for paths included in the string array.
+	 * Poll all roots, only the listed paths, or only roots backed by Windows drives in WSL 2.
 	 *
-	 * @deprecated this only exists for WSL1 support and should never
-	 * be used in any other case.
+	 * @deprecated Only for explicit WSL polling. Prefer native file notifications.
 	 */
-	readonly usePolling: boolean | string[];
+	readonly usePolling: boolean | string[] | 'wsl-windows-drives';
 
 	/**
 	 * If polling is enabled (via `usePolling`), defines the duration
 	 * in which the watcher will poll for changes.
 	 *
-	 * @deprecated this only exists for WSL1 support and should never
-	 * be used in any other case.
+	 * @deprecated Only for explicit WSL polling. Prefer native file notifications.
 	 */
 	readonly pollingInterval?: number;
 }

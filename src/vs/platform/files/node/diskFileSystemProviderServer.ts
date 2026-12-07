@@ -297,11 +297,12 @@ export abstract class AbstractSessionFileWatcher extends Disposable implements I
 		private readonly uriTransformer: IURITransformer,
 		sessionEmitter: Emitter<IFileChange[] | string>,
 		logService: ILogService,
-		private readonly environmentService: IEnvironmentService
+		private readonly environmentService: IEnvironmentService,
+		fileWatcherCtor = DiskFileSystemProvider
 	) {
 		super();
 
-		this.fileWatcher = this._register(new DiskFileSystemProvider(logService));
+		this.fileWatcher = this._register(new fileWatcherCtor(logService, { watcher: { recursive: this.getRecursiveWatcherOptions(environmentService) } }));
 
 		this.registerListeners(sessionEmitter);
 	}
