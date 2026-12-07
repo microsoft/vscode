@@ -9,7 +9,7 @@ import { IKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { ContextView, ContextViewDOMPosition } from '../../../base/browser/ui/contextview/contextview.js';
 import { IMenuStyles, Menu, unthemedMenuStyles } from '../../../base/browser/ui/menu/menu.js';
 import { ensureCodeWindow, mainWindow } from '../../../base/browser/window.js';
-import { Action, IAction, Separator } from '../../../base/common/actions.js';
+import { Action, IAction } from '../../../base/common/actions.js';
 import { KeyCodeUtils } from '../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { isMacintosh, isWeb, isWindows } from '../../../base/common/platform.js';
@@ -27,8 +27,8 @@ import { ResolutionResult, ResultKind } from '../../../platform/keybinding/commo
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../platform/theme/test/common/testThemeService.js';
 import { AppearanceCustomization } from '../../browser/appearanceCustomization/appearanceCustomization.js';
-import { AppearanceCustomizationLayout, AppearanceCustomizationModel, AppearanceCustomizationProperty, AppearanceCustomizationSettings, IAppearanceCustomizationPatch, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../browser/appearanceCustomization/appearanceCustomizationModel.js';
-import { AppearanceIconPanel, IAppearanceEmojiPicker } from '../../browser/appearanceCustomization/appearanceCustomizationWidget.js';
+import { AppearanceCustomizationModel, AppearanceCustomizationProperty, IAppearanceCustomizationPatch, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../browser/appearanceCustomization/appearanceCustomizationModel.js';
+import { AppearanceCombinedPanel, IAppearanceEmojiPicker } from '../../browser/appearanceCustomization/appearanceCustomizationWidget.js';
 import { getPickableIcons } from '../../services/userDataProfile/browser/iconPicker.js';
 
 /** A menu that disposes its items when it is disposed. */
@@ -54,7 +54,7 @@ suite('AppearanceCustomization', () => {
 	const palette = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].map(name => ({ id: `terminal.ansi${name}`, label: name }));
 	const otherColors = palette.map(color => ({ id: color.id.replace('terminal.ansi', 'terminal.ansiBright'), label: `Bright ${color.label}` }));
 
-	function setup(overrides: Partial<IAppearanceMenuOptions> = {}, layout: AppearanceCustomizationLayout = 'separate', container: HTMLElement = document.body) {
+	function setup(overrides: Partial<IAppearanceMenuOptions> = {}, container: HTMLElement = document.body) {
 		const host = dom.append(container, dom.$('div'));
 		host.style.cssText = 'position: fixed; top: 40px; left: 40px; width: 900px; height: 700px;';
 		const target = dom.append(host, dom.$('button', undefined, 'Builds'));
@@ -112,11 +112,11 @@ suite('AppearanceCustomization', () => {
 				override setupManagedHover() { return { dispose: () => { }, show: () => { }, hide: () => { }, update: () => { } }; }
 			}()],
 			[IThemeService, theme],
-			[IConfigurationService, new TestConfigurationService({ [AppearanceCustomizationSettings.LAYOUT]: layout })],
+			[IConfigurationService, new TestConfigurationService()],
 		), true));
 		const controller = store.add(services.createInstance(TestAppearanceCustomization));
 
-		/** Renders the appearance items (Change Color (0) and Change Icon (1), or Appearance (0)) in a menu with Rename, and disposes the items with the menu, as a consumer's context menu does. */
+		/** Renders the Appearance item (0) in a menu with Rename, and disposes the items with the menu, as a consumer's context menu does. */
 		const openMenu = (styles = unthemedMenuStyles) => {
 			const owned = store.add(new DisposableStore());
 			const actions = controller.createMenuActions(() => options).map(action => owned.add(action));
@@ -128,7 +128,9 @@ suite('AppearanceCustomization', () => {
 		const swatches = () => queryAll('.appearance-swatches .appearance-swatch');
 		/** The first menu item with this label. */
 		const item = (label: string) => queryAll('.action-menu-item').find(row => !row.closest('.appearance-panel') && row.textContent === label)!;
-		return { host, target, options, patches, resets, summaries, providers, keybindings, view, theme, services, controller, openMenu, query, queryAll, panel, swatches, item };
+		/** Expands More Colors or, focusing its search as a click does, More Icons. */
+		const expand = (property: AppearanceCustomizationProperty) => click(query(`${property === 'color' ? '.appearance-swatches' : '.appearance-icon-presets'} .appearance-more`)!, true);
+		return { expand, host, target, options, patches, resets, summaries, providers, keybindings, view, theme, services, controller, openMenu, query, queryAll, panel, swatches, item };
 	}
 
 	function press(element: HTMLElement, key: string, keyCode: number, init?: KeyboardEventInit): KeyboardEvent {
@@ -150,58 +152,6 @@ suite('AppearanceCustomization', () => {
 		return elements.flatMap((element, index) => element.getAttribute('aria-checked') === 'true' ? [index] : []);
 	}
 
-	test('the first menu has plain Change Color and Change Icon items, whose flyouts apply choices, stay open and report one close', () => {
-		const { openMenu, query, queryAll, panel, swatches, item, patches, summaries } = setup();
-		const menu = openMenu();
-		const firstLevel = {
-			items: queryAll('.action-menu-item').map(row => [row.textContent, row.getAttribute('role'), row.getAttribute('aria-haspopup')]),
-			choices: queryAll('.appearance-choice').length,
-		};
-
-		menu.trigger(0);
-		const group = query('.appearance-swatches [role="radiogroup"]')!;
-		const colorPanel = {
-			label: panel()!.getAttribute('aria-label'), group: [group.getAttribute('role'), group.getAttribute('aria-label')],
-			swatches: swatches().map(swatch => [swatch.getAttribute('role'), swatch.getAttribute('aria-label')]),
-			order: Array.from(panel()!.children, child => ['appearance-swatches', 'appearance-color-editor', 'appearance-footer'].find(name => child.classList.contains(name))).filter(Boolean),
-			editor: Array.from(query('.appearance-color-editor')!.children, child => child.className),
-			hex: [query('.appearance-hex-value')?.textContent, query('.appearance-hex-header')?.getAttribute('aria-label')],
-		};
-		click(swatches()[1], true);
-		const afterColor = { open: panel()?.dataset.appearanceProperty, checked: checked(swatches()), focused: dom.getActiveElement() === swatches()[1] };
-
-		// The user goes on to the other item without reopening the menu
-		menu.trigger(1);
-		const iconPanel = { open: panel()?.dataset.appearanceProperty, label: panel()!.getAttribute('aria-label'), search: !!query('.icon-select-input-container input'), panels: queryAll('.appearance-panel').length };
-		type(query<HTMLInputElement>('.icon-select-input-container input')!, 'rocket');
-		click(query('[role="option"][aria-label="rocket"]')!, true);
-		const afterIcon = { open: panel()?.dataset.appearanceProperty, current: query('[aria-current="true"]')?.ariaLabel };
-		press(panel()!, 'Escape', 27);
-		const escaped = { open: !!panel(), focused: dom.getActiveElement() === item('Change Icon') };
-		const beforeClose = summaries.length;
-		menu.dispose();
-
-		assert.deepStrictEqual({
-			firstLevel, colorPanel, afterColor, iconPanel, afterIcon, escaped, patches, beforeClose, popups: query('.monaco-menu-content'),
-			summaries: summaries.map(({ changedParts, pointerInteractionCount, keyboardInteractionCount }) => ({ changedParts, pointerInteractionCount, keyboardInteractionCount })),
-		}, {
-			firstLevel: { items: [['Change Color', 'menuitem', 'dialog'], ['Change Icon', 'menuitem', 'dialog'], ['Rename...', 'menuitem', null]], choices: 0 },
-			colorPanel: {
-				label: 'Color', group: ['radiogroup', 'Theme Colors'],
-				swatches: palette.map(color => ['radio', color.label]),
-				order: ['appearance-swatches', 'appearance-color-editor', 'appearance-footer'],
-				editor: ['appearance-hex-header empty', 'appearance-hex-input', 'appearance-picker'],
-				hex: ['Hex Color', 'Hex color, not set'],
-			},
-			afterColor: { open: 'color', checked: [1], focused: true },
-			iconPanel: { open: 'icon', label: 'Icon', search: true, panels: 1 },
-			afterIcon: { open: 'icon', current: 'rocket' },
-			escaped: { open: false, focused: true },
-			patches: [{ color: 'terminal.ansiRed' }, { icon: 'rocket' }], beforeClose: 0, popups: null,
-			summaries: [{ changedParts: ['icon', 'color'], pointerInteractionCount: 2, keyboardInteractionCount: 0 }],
-		});
-	});
-
 	test('a clicked swatch takes focus, so Enter afterwards repeats it rather than the previously focused swatch', () => {
 		const { openMenu, panel, swatches, patches } = setup();
 		const menu = openMenu();
@@ -215,37 +165,35 @@ suite('AppearanceCustomization', () => {
 		assert.deepStrictEqual({ focused, open, patches }, { focused: true, open: true, patches: [{ color: 'terminal.ansiYellow' }] });
 	});
 
-	test('the keyboard opens Change Color on a swatch, moves between swatches, and Left on the first swatch returns to the item with the menu open', () => {
-		const { openMenu, panel, swatches, item, patches } = setup();
+	test('the keyboard opens Appearance on the current swatch, moves between swatches, and Left on the first swatch returns to the item with the menu open', () => {
+		const { openMenu, panel, swatches, item, patches } = setup({ appearance: { icon: undefined, color: 'terminal.ansiBlack' } });
 		const menu = openMenu();
 		let cancelled = 0;
 		store.add(menu.onDidCancel(() => cancelled++));
-		const row = item('Change Color');
-		const open = () => {
-			row.focus();
-			press(row, 'ArrowRight', 39);
-			row.dispatchEvent(new KeyboardEvent(dom.EventType.KEY_UP, { key: 'ArrowRight', keyCode: 39, bubbles: true }));
-		};
+		const row = item('Appearance');
+		row.focus();
+		press(row, 'ArrowRight', 39);
+		row.dispatchEvent(new KeyboardEvent(dom.EventType.KEY_UP, { key: 'ArrowRight', keyCode: 39, bubbles: true }));
 		const focusedSwatch = () => swatches().indexOf(dom.getActiveElement() as HTMLElement);
-		open();
 		const opened = focusedSwatch();
 		press(swatches()[0], 'ArrowRight', 39);
 		const right = focusedSwatch();
-		press(swatches()[1], 'End', 35);
-		const end = focusedSwatch();
-		press(swatches()[7], 'Home', 36);
+		press(swatches()[1], 'Home', 36);
+		const home = focusedSwatch();
 		press(swatches()[0], 'ArrowLeft', 37);
 		const left = { open: !!panel(), focused: dom.getActiveElement() === row, cancelled };
 		menu.dispose();
-		assert.deepStrictEqual({ opened, right, end, left, patches }, {
-			opened: 0, right: 1, end: 7, left: { open: false, focused: true, cancelled: 0 }, patches: [],
+		assert.deepStrictEqual({ opened, right, home, left, patches }, {
+			opened: 0, right: 1, home: 0, left: { open: false, focused: true, cancelled: 0 }, patches: [],
 		});
 	});
 
 	test('the hex color shows the current color, and Enter or F2 edits it: Enter applies a valid color, with or without #, and Escape cancels, with the menu open', () => {
-		const { openMenu, query, panel, swatches, patches } = setup({ appearance: { icon: undefined, color: '#123456' } });
+		const { expand, openMenu, query, panel, swatches, patches } = setup({ appearance: { icon: undefined, color: '#123456' } });
 		const menu = openMenu();
 		menu.trigger(0);
+		const openedFocus = swatches().indexOf(dom.getActiveElement() as HTMLElement);
+		expand('color');
 		const header = query('.appearance-hex-header')!;
 		const input = query<HTMLInputElement>('.appearance-hex-input')!;
 		const state = () => ({
@@ -253,10 +201,8 @@ suite('AppearanceCustomization', () => {
 			focus: dom.getActiveElement() === header ? 'header' : dom.getActiveElement() === input ? 'input' : swatches().indexOf(dom.getActiveElement() as HTMLElement),
 			value: query('.appearance-hex-value')!.textContent, label: header.getAttribute('aria-label'), open: !!panel(),
 		});
-		const opened = { ...state(), role: header.getAttribute('role'), tabIndex: header.tabIndex, description: header.getAttribute('aria-description'), checked: checked(swatches()) };
-		// Down from the swatches reaches the hex color
-		press(swatches()[0], 'ArrowDown', 40);
-		const down = state().focus;
+		const opened = { ...state(), focus: openedFocus, role: header.getAttribute('role'), tabIndex: header.tabIndex, description: header.getAttribute('aria-description'), checked: checked(swatches()) };
+		header.focus();
 		press(header, 'Enter', 13);
 		const editing = { ...state(), text: input.value, selected: [input.selectionStart, input.selectionEnd] };
 		type(input, 'ab12cd');
@@ -271,9 +217,8 @@ suite('AppearanceCustomization', () => {
 		press(input, 'Enter', 13);
 		const invalid = state();
 		menu.dispose();
-		assert.deepStrictEqual({ opened, down, editing, applied, cancelled, invalid, patches }, {
+		assert.deepStrictEqual({ opened, editing, applied, cancelled, invalid, patches }, {
 			opened: { editing: false, focus: 0, value: '#123456', label: 'Hex color #123456', open: true, role: 'button', tabIndex: 0, description: 'Press Enter or F2 to edit.', checked: [] },
-			down: 'header',
 			editing: { editing: true, focus: 'input', value: '#123456', label: 'Hex color #123456', open: true, text: '#123456', selected: [0, 7] },
 			applied: { editing: false, focus: 'header', value: '#ab12cd', label: 'Hex color #ab12cd', open: true },
 			cancelled: { editing: false, focus: 'header', value: '#ab12cd', label: 'Hex color #ab12cd', open: true },
@@ -282,128 +227,13 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
-	test('flyout commands follow ordinary menu row geometry and paint', () => {
-		const { openMenu, query, item } = setup({ appearance: { icon: undefined, color: 'terminal.ansiRed' } });
-		const menu = openMenu();
-		menu.trigger(0);
-		const stock = item('Rename...');
-		const footer = query('.appearance-menu-row')!;
-		const gutter = (element: HTMLElement) => {
-			const label = element.querySelector<HTMLElement>('.action-label')!;
-			return label.getBoundingClientRect().left - element.getBoundingClientRect().left + parseFloat(dom.getWindow(label).getComputedStyle(label).paddingLeft);
-		};
-		// Footer rows are native buttons, which must not keep the platform's button paint
-		const paint = (element: HTMLElement) => {
-			const style = dom.getWindow(element).getComputedStyle(element);
-			return [style.backgroundColor, style.color, style.cursor, dom.getWindow(element).getComputedStyle(element.querySelector('.action-label')!).textAlign];
-		};
-		const footerMargin = dom.getWindow(footer).getComputedStyle(footer);
-		assert.deepStrictEqual([
-			item('Change Color').offsetHeight, footer.offsetHeight, gutter(footer),
-			footer.offsetWidth + parseFloat(footerMargin.marginLeft) + parseFloat(footerMargin.marginRight) === footer.parentElement!.clientWidth,
-			...paint(footer),
-		], [stock.offsetHeight, stock.offsetHeight, gutter(stock), true, ...paint(stock)]);
-	});
-
-	test('Reset to Default is spaced from its separator and the flyout edge like the last row after a separator in a stock menu', () => {
-		const { host, openMenu, panel } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
-		host.style.cssText += '--vscode-strokeThickness: 1px; --vscode-spacing-size40: 4px; --vscode-spacing-size80: 8px;';
-		/** The space from the separator line to the row, and from the row to the menu's inner border edge. */
-		const gaps = (separator: HTMLElement, row: HTMLElement, edge: HTMLElement) => {
-			const box = row.getBoundingClientRect();
-			const border = parseFloat(dom.getWindow(edge).getComputedStyle(edge).borderBottomWidth);
-			return [box.top - separator.getBoundingClientRect().bottom, edge.getBoundingClientRect().bottom - border - box.bottom];
-		};
-		// Positioned like a context view's menu container, so the menu's percentage heights don't resolve against the host when the test page renders in quirks mode
-		const stockContainer = dom.append(host, dom.$('div'));
-		stockContainer.style.position = 'absolute';
-		store.add(new Menu(stockContainer, [store.add(new Action('first', 'First')), new Separator(), store.add(new Action('last', 'Last'))], {}, unthemedMenuStyles));
-		const stock = gaps(stockContainer.querySelector<HTMLElement>('.action-label.separator')!, stockContainer.querySelectorAll<HTMLElement>('.action-menu-item')[1], stockContainer.querySelector<HTMLElement>('.monaco-menu')!);
-		const menu = openMenu();
-		const flyouts = [0, 1].map(index => {
-			menu.trigger(index);
-			const flyout = panel()!;
-			return gaps(flyout.querySelector<HTMLElement>('.appearance-separator')!, flyout.querySelector<HTMLElement>('.appearance-menu-row')!, flyout);
-		});
-		menu.dispose();
-		assert.deepStrictEqual(flyouts, [stock, stock]);
-	});
-
-	test('Tab stays in the flyout after Reset to Default becomes unavailable', () => {
-		const { openMenu, query, swatches } = setup({
-			appearance: { icon: undefined, color: 'terminal.ansiRed' },
-			capabilities: { name: false, customColor: false, emoji: false },
-		});
-		const menu = openMenu();
-		menu.trigger(0);
-		const reset = query('.appearance-menu-row')!;
-		reset.focus();
-		click(reset);
-		const disabled = reset.getAttribute('aria-disabled');
-		const forward = press(reset, 'Tab', 9);
-		const forwardFocus = swatches().indexOf(dom.getActiveElement() as HTMLElement);
-		reset.focus();
-		const backward = press(reset, 'Tab', 9, { shiftKey: true });
-		const backwardFocus = swatches().indexOf(dom.getActiveElement() as HTMLElement);
-		menu.dispose();
-		assert.deepStrictEqual({ disabled, forward: forward.defaultPrevented, forwardFocus, backward: backward.defaultPrevented, backwardFocus }, {
-			disabled: 'true', forward: true, forwardFocus: 0, backward: true, backwardFocus: 0,
-		});
-	});
-
-	test('a focused flyout command paints like a focused stock menu row, without the panel focus ring', function () {
+	test('choices, the hex color and the icon search retain keyboard focus rings inside a context-view menu', function () {
 		// Hidden Electron windows do not match focus pseudo-classes; run these tests in a browser.
 		if (!mainWindow.document.hasFocus()) {
 			this.skip();
 		}
 
-		const { host, openMenu, query, item, swatches, resets } = setup({ appearance: { icon: undefined, color: 'terminal.ansiRed' } });
-		host.style.cssText += '--vscode-strokeThickness: 1px; --vscode-focusBorder: rgb(0, 0, 255); --vscode-list-hoverBackground: rgb(10, 20, 30); --vscode-list-hoverForeground: rgb(40, 50, 60);';
-		const menu = openMenu({ ...unthemedMenuStyles, selectionForegroundColor: 'var(--vscode-list-hoverForeground)', selectionBackgroundColor: 'var(--vscode-list-hoverBackground)', selectionBorderColor: 'var(--vscode-menu-selectionBorder)' });
-		const paint = (element: HTMLElement) => {
-			const style = dom.getWindow(element).getComputedStyle(element);
-			return [style.outlineStyle === 'none' ? 'none' : `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor} ${style.outlineOffset}`, style.backgroundColor, style.color];
-		};
-		// Dark and light themes define no menu selection border; high contrast does. Context menus render inside the context view, whose menu styles remove focus outlines.
-		const themes = (element: () => HTMLElement) => [false, true].flatMap(contextView => [false, true].map(highContrast => {
-			host.classList.toggle('context-view', contextView);
-			host.classList.toggle('monaco-menu-container', contextView);
-			host.style.setProperty('--vscode-menu-selectionBorder', highContrast ? 'rgb(250, 100, 0)' : null);
-			host.classList.toggle('hc-black', highContrast);
-			return paint(element());
-		}));
-		menu.focus(2);
-		const stock = themes(() => item('Rename...'));
-		menu.trigger(0);
-		const footer = query('.appearance-menu-row')!;
-		footer.focus();
-		const focusVisible = footer.matches(':focus-visible');
-		const focused = themes(() => footer);
-		click(footer);
-		const reset = {
-			disabled: footer.getAttribute('aria-disabled'), focused: dom.getActiveElement() === footer,
-			paint: themes(() => footer), resets,
-		};
-		swatches()[0].focus();
-		const disabledPaint = themes(() => footer);
-		footer.classList.add('hovered');
-		const disabledHover = themes(() => footer);
-		menu.dispose();
-		const theme = [['none', 'rgb(10, 20, 30)', 'rgb(40, 50, 60)'], ['solid 1px rgb(250, 100, 0) -1px', 'rgb(10, 20, 30)', 'rgb(40, 50, 60)']];
-		const expected = [...theme, ...theme];
-		assert.deepStrictEqual({ focusVisible, stock, focused, reset, disabledHover }, {
-			focusVisible: true, stock: expected, focused: expected,
-			reset: { disabled: 'true', focused: true, paint: expected, resets: ['color'] }, disabledHover: disabledPaint,
-		});
-	});
-
-	test('non-row controls retain keyboard focus rings inside a context-view menu', function () {
-		// Hidden Electron windows do not match focus pseudo-classes; run these tests in a browser.
-		if (!mainWindow.document.hasFocus()) {
-			this.skip();
-		}
-
-		const { host, openMenu, query, panel, swatches } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
+		const { expand, host, openMenu, query, panel, swatches } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
 		host.classList.add('monaco-workbench', 'context-view', 'monaco-menu-container');
 		host.style.setProperty('--vscode-focusBorder', 'rgb(0, 0, 255)');
 		const menu = openMenu();
@@ -419,9 +249,9 @@ suite('AppearanceCustomization', () => {
 			host.style.setProperty('--vscode-strokeThickness', '1px');
 			menu.trigger(0);
 			const swatch = swatches().map(element => paint(element));
+			expand('color');
 			const hex = paint(query('.appearance-hex-header')!);
-			press(panel()!, 'Escape', 27);
-			menu.trigger(1);
+			expand('icon');
 			const search = paint(query('.icon-select-input-container input')!);
 			const grid = query('.icon-select-icons-container')!;
 			const icon = paint(grid, query('.icon-container.focused')!);
@@ -437,7 +267,7 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('selection uses a marker flush with the bottom edge independently of the focused choice', () => {
-		const { host, openMenu, query, queryAll, swatches, panel } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
+		const { expand, host, openMenu, query, queryAll, swatches, panel } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
 		host.classList.add('monaco-workbench');
 		host.style.setProperty('--vscode-inputOption-activeBorder', 'rgb(0, 128, 0)');
 		const menu = openMenu();
@@ -452,8 +282,7 @@ suite('AppearanceCustomization', () => {
 			menu.trigger(0);
 			press(swatches()[1], 'ArrowRight', 39);
 			const color = { selected: marker(swatches()[1]), other: marker(swatches()[2]), checked: checked(swatches()) };
-			press(panel()!, 'Escape', 27);
-			menu.trigger(1);
+			expand('icon');
 			const search = query<HTMLInputElement>('.icon-select-input-container input')!;
 			type(search, 'arrow');
 			const filtered = queryAll('.icon-container.current').length;
@@ -473,7 +302,7 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('choice glyphs stay centered in their square targets with room for the selection marker', () => {
-		const { openMenu, query, queryAll } = setup({ appearance: { icon: 'beaker', color: 'terminal.ansiRed' } }, 'combined');
+		const { openMenu, query, queryAll } = setup({ appearance: { icon: 'beaker', color: 'terminal.ansiRed' } });
 		const geometry = (elements: HTMLElement[]) => ({
 			centered: elements.every(element => {
 				const target = element.getBoundingClientRect();
@@ -503,7 +332,7 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('the combined flyout keeps compact preset spacing and room for the icon grid focus outline', () => {
-		const { host, openMenu, query, queryAll, panel } = setup({}, 'combined');
+		const { host, openMenu, query, queryAll, panel } = setup({});
 		host.style.cssText += '--vscode-strokeThickness: 1px; --vscode-menu-border: black; --vscode-spacing-size20: 2px; --vscode-spacing-size40: 4px;';
 		const menu = openMenu();
 		menu.trigger(0);
@@ -542,7 +371,7 @@ suite('AppearanceCustomization', () => {
 			this.skip();
 		}
 
-		const { host, openMenu, query, panel } = setup();
+		const { expand, host, openMenu, query } = setup();
 		host.classList.add('context-view', 'monaco-menu-container');
 		host.style.setProperty('--vscode-strokeThickness', 'var(--vscode-strokeThickness)');
 		host.style.setProperty('--vscode-focusBorder', 'rgb(0, 0, 255)');
@@ -553,22 +382,24 @@ suite('AppearanceCustomization', () => {
 			return [element.matches(':focus-visible'), style.outlineStyle, style.outlineWidth, style.outlineColor, style.outlineOffset];
 		};
 		menu.trigger(0);
+		expand('color');
 		const hex = paint(query('.appearance-hex-header')!);
-		press(panel()!, 'Escape', 27);
-		menu.trigger(1);
+		expand('icon');
 		const search = paint(query('.icon-select-input-container input')!);
 		const ring = [true, 'solid', '1px', 'rgb(0, 0, 255)', '-1px'];
+		menu.dispose();
 		assert.deepStrictEqual({ hex, search }, { hex: [true, 'solid', '1px', 'rgb(0, 0, 255)', '1px'], search: ring });
 	});
 
 	test('the hex color and its icon are black or white, whichever contrasts more with the color, not the workbench icon color', () => {
-		const { host, openMenu, query } = setup({ appearance: { icon: 'rocket', color: '#1e1e1e' } });
+		const { expand, host, openMenu, query } = setup({ appearance: { icon: 'rocket', color: '#1e1e1e' } });
 		host.classList.add('monaco-workbench');
 		host.style.setProperty('--vscode-icon-foreground', 'rgb(1, 2, 3)');
 		// As the workbench colors every codicon
 		dom.append(host, dom.$('style')).textContent = '.monaco-workbench .codicon { color: var(--vscode-icon-foreground); }';
 		const menu = openMenu();
 		menu.trigger(0);
+		expand('color');
 		const header = query('.appearance-hex-header')!;
 		const paint = () => [header, header.querySelector<HTMLElement>('.codicon')!].map(element => dom.getWindow(element).getComputedStyle(element).color);
 		// Dark gray, then a blue that is dark by brightness but contrasts more with black, then yellow
@@ -584,61 +415,20 @@ suite('AppearanceCustomization', () => {
 		assert.deepStrictEqual(actual, [[white, white], [black, black], [black, black]]);
 	});
 
-	test('Reset to Default clears only its own property', () => {
-		const { host, openMenu, query, queryAll, panel, swatches, patches, resets, summaries } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
-		host.style.setProperty('--vscode-disabledForeground', 'rgb(1, 2, 3)');
-		const menu = openMenu();
-		menu.trigger(0);
-		const reset = () => queryAll('.appearance-menu-row').find(row => row.textContent === 'Reset to Default')!;
-		click(reset());
-		const disabledRow = reset();
-		const disabledPaint = [dom.getWindow(disabledRow).getComputedStyle(disabledRow).opacity, dom.getWindow(disabledRow).getComputedStyle(disabledRow.querySelector('.action-label')!).color];
-		const afterColor = { resets: [...resets], disabled: reset().getAttribute('aria-disabled'), disabledPaint, color: checked(swatches()), open: !!panel() };
-		click(reset());
-		press(panel()!, 'Escape', 27);
-		menu.trigger(1);
-		const iconReset = { enabled: reset().getAttribute('aria-disabled'), current: query('[aria-current="true"]')?.ariaLabel };
-		menu.dispose();
-		assert.deepStrictEqual({ afterColor, resets, iconReset, patches, panel: query('.appearance-panel'), changed: summaries.map(summary => summary.changedParts) }, {
-			afterColor: { resets: ['color'], disabled: 'true', disabledPaint: ['1', 'rgb(1, 2, 3)'], color: [], open: true },
-			resets: ['color'], iconReset: { enabled: 'false', current: 'rocket' }, patches: [], panel: null, changed: [['color']],
-		});
-	});
-
-	test('terminals offer the eight theme colors and Reset to Default, and search Codicons only', () => {
-		const { openMenu, query, queryAll, panel, swatches, patches } = setup({ name: undefined, capabilities: { name: false, customColor: false, emoji: false } });
-		const menu = openMenu();
-		menu.trigger(0);
-		const rows = () => queryAll('.appearance-menu-row').filter(row => !row.hidden).map(row => [row.textContent, row.getAttribute('aria-disabled')]);
-		const flyout = { rows: rows(), swatches: swatches().length, hex: !!query('.appearance-color-editor'), picker: !!query('.appearance-picker'), focus: dom.getActiveElement() === swatches()[0] };
-		for (const swatch of swatches()) {
-			click(swatch);
-		}
-		const afterColor = { rows: rows(), open: !!panel() };
-		menu.trigger(1);
-		// Without emoji support, a typed emoji is an ordinary search with no matching icons
-		type(query<HTMLInputElement>('.icon-select-input-container input')!, '🚀');
-		const icon = { rows: queryAll('.appearance-menu-row').filter(row => !row.hidden).map(row => row.textContent), options: queryAll('.icon-select-icons-container [role="option"]').length, results: query('.icon-no-results')?.textContent };
-		menu.dispose();
-		assert.deepStrictEqual({ flyout, afterColor, colors: patches.map(patch => patch.color), icon }, {
-			flyout: { rows: [['Reset to Default', 'true']], swatches: 8, hex: false, picker: false, focus: true },
-			afterColor: { rows: [['Reset to Default', 'false']], open: true },
-			colors: palette.map(color => color.id),
-			icon: { rows: ['Reset to Default'], options: 0, results: 'No results' },
-		});
-	});
-
 	test('a stored bright color stays current and keeps its name without being offered or rewritten', () => {
 		const open = (overrides: Partial<IAppearanceMenuOptions>) => {
-			const { theme, openMenu, query, queryAll, panel, swatches, patches, providers } = setup({ appearance: { icon: undefined, color: 'terminal.ansiBrightBlue' }, ...overrides });
+			const { theme, expand, openMenu, query, panel, swatches, patches, providers } = setup({ appearance: { icon: undefined, color: 'terminal.ansiBrightBlue' }, ...overrides });
 			theme.setTheme(new TestColorTheme({ 'terminal.ansiBrightBlue': '#3b8eea' }));
 			const menu = openMenu();
 			menu.trigger(0);
-			const reset = queryAll('.appearance-menu-row').find(row => row.textContent === 'Reset to Default')!;
+			const focus = dom.getActiveElement() === swatches()[0];
+			if (query('.appearance-swatches .appearance-more')) {
+				expand('color');
+			}
 			const result = {
 				checked: checked(swatches()), swatches: swatches().length,
 				hex: query('.appearance-hex-value')?.textContent,
-				reset: reset.getAttribute('aria-disabled'), focus: dom.getActiveElement() === swatches()[0],
+				reset: query('.appearance-swatches .appearance-reset')!.getAttribute('aria-checked'), focus,
 			};
 			press(panel()!, 'F2', 113, { altKey: true });
 			const content = providers[0].provideContent();
@@ -652,13 +442,14 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
-	test('only the icon grid scrolls vertically while search and reset stay in place', () => {
-		const { openMenu, query, panel } = setup();
+	test('only the icon grid scrolls vertically while the presets and search stay in place', () => {
+		const { expand, openMenu, query, panel } = setup();
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const element = panel()!;
 		const grid = query('.icon-select-icons-container')!;
-		const fixed = () => ['.icon-select-input-container', '.appearance-footer'].map(selector => Math.round(query(selector)!.getBoundingClientRect().top));
+		const fixed = () => ['.appearance-icon-presets', '.icon-select-input-container'].map(selector => Math.round(query(selector)!.getBoundingClientRect().top));
 		const before = fixed();
 		grid.scrollTop = 200;
 		grid.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, bubbles: true }));
@@ -676,12 +467,13 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('the icon flyout keeps its layout while the search changes and after an emoji is applied', () => {
-		const { openMenu, query, panel } = setup();
+		const { expand, openMenu, query, panel } = setup();
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const element = panel()!;
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
-		const layout = () => ({ height: element.offsetHeight, footer: Math.round(query('.appearance-footer')!.getBoundingClientRect().top - element.getBoundingClientRect().top) });
+		const layout = () => ({ height: element.offsetHeight, search: Math.round(query('.icon-select-input-container')!.getBoundingClientRect().top - element.getBoundingClientRect().top) });
 		const opened = layout();
 		input.focus();
 		type(input, 'a');
@@ -695,9 +487,10 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('one emoji entered in the search applies at once without rewriting its text or selection', () => {
-		const { openMenu, query, queryAll, panel, patches } = setup();
+		const { expand, openMenu, query, queryAll, panel, patches } = setup();
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		const first = () => queryAll('.icon-select-icons-container [role="option"]')[0];
 		input.focus();
@@ -713,16 +506,17 @@ suite('AppearanceCustomization', () => {
 		menu.dispose();
 		assert.deepStrictEqual({ searched, applied, unqualified, patches }, {
 			searched: { patches: 0, value: '1' },
-			applied: { open: 'icon', value: ' 🚀 ', selection: [4, 4], searchFocused: true, first: 'Emoji: 🚀', current: 'true', active: true },
+			applied: { open: 'combined', value: ' 🚀 ', selection: [4, 4], searchFocused: true, first: 'Emoji: 🚀', current: 'true', active: true },
 			unqualified: { value: '❤', searchFocused: true },
 			patches: [{ icon: '🚀' }, { icon: '❤\uFE0F' }],
 		});
 	});
 
 	test('repeated emoji commits preserve native text and selection, while a paste replaces previous commits', () => {
-		const { openMenu, query, panel, patches } = setup();
+		const { expand, openMenu, query, panel, patches } = setup();
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		input.focus();
 		const searchState = () => ({ value: input.value, selection: [input.selectionStart, input.selectionEnd], searchFocused: dom.getActiveElement() === input });
@@ -754,9 +548,10 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('an input method converting its own script, perhaps to an emoji, is applied only when the composition ends, and Escape belongs to it', () => {
-		const { openMenu, query, panel, patches } = setup();
+		const { expand, openMenu, query, panel, patches } = setup();
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		input.focus();
 		input.dispatchEvent(new CompositionEvent('compositionstart'));
@@ -778,9 +573,10 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('an emoji picker composing its emoji, after any keyword it searched for, applies it without rewriting the composition text', () => {
-		const { openMenu, query, panel, patches } = setup();
+		const { expand, openMenu, query, panel, patches } = setup();
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		input.focus();
 		input.dispatchEvent(new CompositionEvent('compositionstart'));
@@ -803,9 +599,10 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('an emoji inserted after typed search text applies and subsequent typing replaces the committed text', () => {
-		const { openMenu, query, patches } = setup();
+		const { expand, openMenu, query, patches } = setup();
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		input.focus();
 		type(input, 'roc');
@@ -831,8 +628,9 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('a standalone icon panel stays open while an emoji picker takes window focus from the search, and applies the emoji it inserts', () => {
-		const { controller, options, query, panel, patches, summaries } = setup();
+		const { expand, controller, options, query, panel, patches, summaries } = setup();
 		const opened = store.add(controller.show({ ...options, initialControl: 'icon' }));
+		expand('icon');
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		const searchFocused = dom.getActiveElement() === input;
 		// An operating system emoji picker takes window focus
@@ -862,8 +660,9 @@ suite('AppearanceCustomization', () => {
 		store.add(toDisposable(() => iframe.remove()));
 		const targetWindow = iframe.contentWindow!;
 		ensureCodeWindow(targetWindow, 999);
-		const { controller, options, query, panel, patches } = setup({}, 'separate', targetWindow.document.body);
+		const { expand, controller, options, query, panel, patches } = setup({}, targetWindow.document.body);
 		const opened = store.add(controller.show({ ...options, initialControl: 'icon' }));
+		expand('icon');
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		const states: { open: boolean; searchFocused: boolean }[] = [];
 		for (const target of [targetWindow, input]) {
@@ -893,7 +692,7 @@ suite('AppearanceCustomization', () => {
 		store.add(toDisposable(() => iframe.remove()));
 		const targetWindow = iframe.contentWindow!;
 		ensureCodeWindow(targetWindow, 999);
-		const { openMenu, query, item, panel, patches } = setup({}, 'separate', targetWindow.document.body);
+		const { expand, openMenu, query, item, panel, patches } = setup({}, targetWindow.document.body);
 		const menu = openMenu();
 		store.add(menu.onDidBlur(() => menu.dispose()));
 		store.add(dom.addDisposableListener(targetWindow, dom.EventType.BLUR, () => {
@@ -901,7 +700,8 @@ suite('AppearanceCustomization', () => {
 				menu.dispose();
 			}
 		}));
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		targetWindow.dispatchEvent(new FocusEvent('blur'));
 		input.dispatchEvent(new FocusEvent('blur'));
@@ -928,7 +728,8 @@ suite('AppearanceCustomization', () => {
 
 	function renderIconPanel(services: InstantiationService, host: HTMLElement, options: IAppearanceMenuOptions, emojiPicker: IAppearanceEmojiPicker | undefined) {
 		const model = new AppearanceCustomizationModel(options);
-		const panel = store.add(services.invokeFunction(accessor => new AppearanceIconPanel(dom.append(host, dom.$('div')), model, { showAccessibleView: () => { }, getAccessibleViewType: () => undefined, emojiPicker }, { close: () => { }, closeAll: () => { } }, { hoverService: accessor.get(IHoverService), themeService: accessor.get(IThemeService) })));
+		const panel = store.add(services.invokeFunction(accessor => new AppearanceCombinedPanel(dom.append(host, dom.$('div')), model, { showAccessibleView: () => { }, getAccessibleViewType: () => undefined, emojiPicker }, { close: () => { }, closeAll: () => { } }, { hoverService: accessor.get(IHoverService), themeService: accessor.get(IThemeService) })));
+		click(panel.domNode.querySelector<HTMLElement>('.appearance-icon-presets .appearance-more')!, true);
 		const input = panel.domNode.querySelector<HTMLInputElement>('.icon-select-input-container input')!;
 		const hint = panel.domNode.querySelector<HTMLElement>('.appearance-emoji-hint');
 		const describedBy = input.getAttribute('aria-describedby');
@@ -964,44 +765,14 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('the session icon search names the operating system emoji picker shortcut where the desktop app has one', () => {
-		const { openMenu, query } = setup();
+		const { expand, openMenu, query } = setup();
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const hint = query('.appearance-emoji-hint')?.textContent;
 		menu.dispose();
 		const desktop = !isWeb && (isWindows || isMacintosh);
 		assert.strictEqual(hint, !desktop ? undefined : isMacintosh ? 'Press \u2303\u2318Space to open the emoji picker.' : 'Press Windows+. to open the emoji picker.');
-	});
-
-	test('native Change Icon and Change Color items open the same panel on its own, focused, and Escape returns to the target', async () => {
-		const { controller, options, target, query, queryAll, panel, swatches, summaries } = setup();
-		const actions = controller.createMenuActions(() => options).map(action => store.add(action));
-		const shown = () => {
-			const element = panel();
-			return {
-				property: element?.dataset.appearanceProperty,
-				// Hosted like the flyout: panel content inside a menu container
-				host: !!element?.parentElement?.classList.contains('monaco-menu-content') && !!element.parentElement.parentElement?.classList.contains('monaco-menu-container'),
-				menus: queryAll('.monaco-menu:not(.appearance-footer-menu)').length,
-				focusInside: !!element && dom.isAncestor(dom.getActiveElement(), element),
-			};
-		};
-		const labels = actions.map(action => [action.label, action.nativeLabel]);
-		await actions[0].run();
-		const color = { ...shown(), swatches: swatches().length, picker: !!query('.appearance-picker'), swatchFocused: dom.getActiveElement() === swatches()[0] };
-		press(panel()!, 'Escape', 27);
-		const afterColor = { open: !!panel(), focus: dom.getActiveElement() === target, summaries: summaries.length };
-		await actions[1].run();
-		const icon = { ...shown(), searchFocused: dom.getActiveElement() === query('.icon-select-input-container input') };
-		press(dom.getActiveElement() as HTMLElement, 'Escape', 27);
-		const afterIcon = { open: !!panel(), focus: dom.getActiveElement() === target, summaries: summaries.length };
-		assert.deepStrictEqual({ labels, color, afterColor, icon, afterIcon }, {
-			labels: [['Change Color', 'Change Color...'], ['Change Icon', 'Change Icon...']],
-			color: { property: 'color', host: true, menus: 0, focusInside: true, swatches: 8, picker: true, swatchFocused: true },
-			afterColor: { open: false, focus: true, summaries: 1 },
-			icon: { property: 'icon', host: true, menus: 0, focusInside: true, searchFocused: true },
-			afterIcon: { open: false, focus: true, summaries: 2 },
-		});
 	});
 
 	test('standalone panels restore focus in their own document on Escape and disposal, without stealing external focus', () => {
@@ -1010,10 +781,11 @@ suite('AppearanceCustomization', () => {
 		const targetWindow = iframe.contentWindow!;
 		ensureCodeWindow(targetWindow, 999);
 		const targetDocument = targetWindow.document;
-		const { controller, options, target, query, panel, view } = setup({}, 'separate', targetDocument.body);
+		const { expand, controller, options, target, query, panel, view } = setup({}, targetDocument.body);
 		const closed = ['escape', 'dispose'].map(reason => {
 			target.focus();
 			const opened = store.add(controller.show({ ...options, initialControl: 'icon' }));
+			expand('icon');
 			const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 			const searchFocused = targetDocument.activeElement === input;
 			if (reason === 'escape') {
@@ -1037,14 +809,16 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('a panel shown on its own applies choices live; Enter in the hex color applies it with the panel open, and Escape then closes it', () => {
-		const { controller, options, target, query, panel, swatches, patches } = setup();
+		const { expand, controller, options, target, query, panel, swatches, patches } = setup();
 		const icon = store.add(controller.show({ ...options, initialControl: 'icon' }));
+		expand('icon');
 		type(query<HTMLInputElement>('.icon-select-input-container input')!, 'rocket');
 		click(query('[role="option"][aria-label="rocket"]')!, true);
 		const afterIcon = { property: panel()?.dataset.appearanceProperty, patches: [...patches] };
 		icon.dispose();
 		store.add(controller.show({ ...options, initialControl: 'color' }));
 		click(swatches()[2], true);
+		expand('color');
 		const afterSwatch = !!panel();
 		const header = query('.appearance-hex-header')!;
 		press(header, 'Enter', 13);
@@ -1054,7 +828,7 @@ suite('AppearanceCustomization', () => {
 		const afterHex = { open: !!panel(), headerFocused: dom.getActiveElement() === header };
 		press(header, 'Escape', 27);
 		assert.deepStrictEqual({ afterIcon, afterSwatch, afterHex, patches, open: !!panel(), focus: dom.getActiveElement() === target }, {
-			afterIcon: { property: 'icon', patches: [{ icon: 'rocket' }] }, afterSwatch: true, afterHex: { open: true, headerFocused: true },
+			afterIcon: { property: 'combined', patches: [{ icon: 'rocket' }] }, afterSwatch: true, afterHex: { open: true, headerFocused: true },
 			patches: [{ icon: 'rocket' }, { color: 'terminal.ansiGreen' }, { color: '#12ab34' }], open: false, focus: true,
 		});
 	});
@@ -1074,7 +848,7 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
-	test('a menu session keeps its controller reference between flyouts and releases it on final close', () => {
+	test('a menu session keeps its controller reference after Escape returns to the menu and releases it on final close', () => {
 		const { controller, openMenu, panel, summaries } = setup();
 		const menu = openMenu();
 		menu.trigger(0);
@@ -1082,7 +856,7 @@ suite('AppearanceCustomization', () => {
 		assert.ok(session);
 		press(panel()!, 'Escape', 27);
 		const held = controller.activeSession === session && !session.isClosed;
-		menu.trigger(1);
+		menu.trigger(0);
 		const reused = controller.activeSession === session;
 		menu.dispose();
 		assert.deepStrictEqual({ held, reused, released: !controller.activeSession, closes: summaries.length }, {
@@ -1091,23 +865,24 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('with an emoji icon, color choices stay enabled and apply, and the emoji leads the icon grid', () => {
-		const { openMenu, query, queryAll, panel, swatches, item, patches, resets } = setup({ appearance: { icon: '🎉', color: 'terminal.ansiBlue' } });
+		const { expand, openMenu, query, queryAll, panel, swatches, item, patches, resets } = setup({ appearance: { icon: '🎉', color: 'terminal.ansiBlue' } });
 		const menu = openMenu();
-		const colorItem = { disabled: item('Change Color').getAttribute('aria-disabled'), parentDisabled: item('Change Color').parentElement!.classList.contains('disabled') };
+		const colorItem = { disabled: item('Appearance').getAttribute('aria-disabled'), parentDisabled: item('Appearance').parentElement!.classList.contains('disabled') };
 		menu.trigger(0);
-		const reset = () => queryAll('.appearance-menu-row').find(row => row.textContent === 'Reset to Default')!;
+		const focused = dom.getActiveElement() === swatches()[4];
+		expand('color');
 		const colorPanel = {
 			checked: checked(swatches()), disabled: swatches().filter(swatch => swatch.getAttribute('aria-disabled') === 'true').length,
-			hex: query('.appearance-hex-header')!.tabIndex, description: !!query('.appearance-color-panel .appearance-description'),
-			reset: reset().getAttribute('aria-disabled'), focused: dom.getActiveElement() === swatches()[4],
+			hex: query('.appearance-hex-header')!.tabIndex, description: !!query('.appearance-color-section .appearance-description'),
+			reset: query('.appearance-swatches .appearance-reset')!.getAttribute('aria-checked'), focused,
 		};
 		click(swatches()[1], true);
 		const afterSwatch = { checked: checked(swatches()), open: !!panel() };
-		menu.trigger(1);
+		expand('icon');
 		// The empty search leads with the current emoji, marked current
 		const firstOption = () => queryAll('.icon-select-icons-container [role="option"]')[0];
 		const current = { label: firstOption().ariaLabel, current: firstOption().getAttribute('aria-current'), active: query('.icon-select-icons-container')!.getAttribute('aria-activedescendant') === firstOption().id };
-		click(reset());
+		click(query('.appearance-icon-presets .appearance-reset')!);
 		menu.dispose();
 		assert.deepStrictEqual({ colorItem, colorPanel, afterSwatch, current, resets, patches }, {
 			colorItem: { disabled: null, parentDisabled: false },
@@ -1118,8 +893,9 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('browses the workbench catalog while retaining and searching exact alias IDs without a write on open', () => {
-		const { openMenu, query, queryAll, patches } = setup({ appearance: { icon: 'plus', color: undefined } });
-		openMenu().trigger(1);
+		const { expand, openMenu, query, queryAll, patches } = setup({ appearance: { icon: 'plus', color: undefined } });
+		openMenu().trigger(0);
+		expand('icon');
 		const ids = () => queryAll('[role="option"]').map(option => option.ariaLabel);
 		const original = ids();
 		const current = query('[aria-current="true"]')?.ariaLabel;
@@ -1153,25 +929,8 @@ suite('AppearanceCustomization', () => {
 		providers[0].dispose();
 		assert.deepStrictEqual({ types: providers.map(provider => provider.options.type), content, whileShown, returned, summaries: summaries.length, released: !controller.activeSession }, {
 			types: [AccessibleViewType.View], content: 'Color: Red\nIcon: rocket', whileShown: { closes: 0, retained: true },
-			returned: { property: 'color', focused: true, retained: true }, summaries: 1, released: true,
+			returned: { property: 'combined', focused: true, retained: true }, summaries: 1, released: true,
 		});
-	});
-
-	test('the help describes the items, that choices keep the menu open, and how color applies with an emoji', () => {
-		const { openMenu, panel, providers } = setup();
-		const menu = openMenu();
-		menu.trigger(1);
-		press(panel()!, 'F1', 112, { altKey: true });
-		const content = providers[0].provideContent();
-		menu.dispose();
-		providers[0].dispose();
-		assert.deepStrictEqual(content.split('\n'), [
-			'Change the color and icon of this item.',
-			'In a menu, Change Color and Change Icon open their choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape or Left returns to the menu. Commands and native menus open the choices on their own, and Escape closes them.',
-			'Choices apply immediately and stay open. In a menu, you can change the color and then the icon; Escape on the menu closes it.',
-			'Change Color offers preset theme colors; use the Left and Right arrow keys to move between them. Below them, the hex color shows the current color: press Enter or F2 on it to type a hex color, then Enter to apply it or Escape to cancel. You can also pick a color in the color picker. Reset to Default clears only the color.',
-			'Change Icon lets you search icons and choose one from the grid. Type or paste one emoji in the search to use it right away. Reset to Default clears only the icon. With an emoji icon, the color applies to the label.',
-		]);
 	});
 
 	test('the help and the accessible view follow the user\'s keybindings, such as Shift+Alt+F1 on Linux', () => {
@@ -1191,12 +950,13 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('the icon grid marks the current icon apart from the active option, through search and reopening', () => {
-		const { openMenu, query, queryAll, panel } = setup({ appearance: { icon: 'rocket', color: undefined } });
+		const { expand, openMenu, query, queryAll, panel } = setup({ appearance: { icon: 'rocket', color: undefined } });
 		const grid = () => query('.icon-select-icons-container')!;
 		const current = () => queryAll('.icon-select-icons-container .current').map(option => option.getAttribute('aria-label'));
 		const active = () => grid().querySelector(`#${grid().getAttribute('aria-activedescendant')}`)?.getAttribute('aria-label');
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		const opened = { current: current(), active: active(), ariaCurrent: query('[aria-current="true"]')?.getAttribute('aria-label') };
 		grid().focus();
 		press(grid(), 'ArrowRight', 39);
@@ -1207,7 +967,8 @@ suite('AppearanceCustomization', () => {
 		menu.dispose();
 		const mixed = setup({ appearance: { icon: mixedAppearanceValue, color: undefined } });
 		const mixedMenu = mixed.openMenu();
-		mixedMenu.trigger(1);
+		mixedMenu.trigger(0);
+		mixed.expand('icon');
 		const none = mixed.queryAll('.icon-select-icons-container .current').length;
 		mixedMenu.dispose();
 		assert.deepStrictEqual({ opened, moved, searched, none }, {
@@ -1219,9 +980,10 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('returning from the accessible view reopens the panel with its control and search', async () => {
-		const { openMenu, query, providers, patches, summaries, view } = setup();
+		const { expand, openMenu, query, providers, patches, summaries, view } = setup();
 		const menu = openMenu();
-		menu.trigger(1);
+		menu.trigger(0);
+		expand('icon');
 		type(query<HTMLInputElement>('.icon-select-input-container input')!, 'rock');
 		const grid = query('.icon-select-icons-container')!;
 		grid.focus();
@@ -1260,13 +1022,14 @@ suite('AppearanceCustomization', () => {
 	});
 
 	test('returning from help after Reset to Default never applies a stale or unapplied hex color', async () => {
-		const { openMenu, query, queryAll, providers, patches, resets, summaries, view } = setup({ appearance: { icon: undefined, color: '#123456' } });
+		const { expand, openMenu, query, providers, patches, resets, summaries, view } = setup({ appearance: { icon: undefined, color: '#123456' } });
 		const menu = openMenu();
 		menu.trigger(0);
+		expand('color');
 		const header = () => query('.appearance-hex-header')!;
 		const input = () => query<HTMLInputElement>('.appearance-hex-input')!;
 		const value = () => query('.appearance-hex-value')!.textContent;
-		click(queryAll('.appearance-menu-row').find(row => row.textContent === 'Reset to Default')!);
+		click(query('.appearance-swatches .appearance-reset')!);
 		header().focus();
 		const cleared = value();
 		press(header(), 'F1', 112, { altKey: true });
@@ -1293,13 +1056,12 @@ suite('AppearanceCustomization', () => {
 			patches: [], resets: ['color'], summaries: 1,
 		});
 	});
-
 	suite('combined layout', () => {
 		const presetIcons = ['github-alt', 'lightbulb', 'bell', 'beaker', 'book', 'symbol-method', 'heart', 'globe'];
 		const shown = (element: HTMLElement | null | undefined) => !!element && element.style.display !== 'none';
 
 		function combined(overrides: Partial<IAppearanceMenuOptions> = {}) {
-			const env = setup(overrides, 'combined');
+			const env = setup(overrides);
 			const colorRow = () => env.queryAll<HTMLButtonElement>('.appearance-swatches .appearance-choice');
 			const iconRow = () => env.queryAll<HTMLButtonElement>('.appearance-icon-presets .appearance-choice');
 			const more = (property: 'color' | 'icon') => (property === 'color' ? colorRow() : iconRow()).find(cell => cell.classList.contains('appearance-more'));
@@ -1415,7 +1177,7 @@ suite('AppearanceCustomization', () => {
 
 			assert.deepStrictEqual({
 				firstLevel, flyout, afterChoices, escaped, patches, beforeClose,
-				summaries: summaries.map(({ layout, changedParts, pointerInteractionCount }) => ({ layout, changedParts, pointerInteractionCount })),
+				summaries: summaries.map(({ changedParts, pointerInteractionCount }) => ({ changedParts, pointerInteractionCount })),
 			}, {
 				firstLevel: [['Appearance', 'menuitem', 'dialog'], ['Rename...', 'menuitem', null]],
 				flyout: {
@@ -1427,7 +1189,7 @@ suite('AppearanceCustomization', () => {
 				afterChoices: { open: true, color: [1], icon: [2] },
 				escaped: { open: false, focused: true },
 				patches: [{ color: 'terminal.ansiRed' }, { icon: 'bell' }], beforeClose: 0,
-				summaries: [{ layout: 'combined', changedParts: ['icon', 'color'], pointerInteractionCount: 2 }],
+				summaries: [{ changedParts: ['icon', 'color'], pointerInteractionCount: 2 }],
 			});
 		});
 
@@ -1532,23 +1294,6 @@ suite('AppearanceCustomization', () => {
 			});
 		});
 
-		test('the layout setting is read when a menu opens: separate offers Change Color and Change Icon', async () => {
-			const { controller, services, options } = combined();
-			const labels = () => {
-				const actions = controller.createMenuActions(() => options);
-				const result = actions.map(action => [action.id, action.label]);
-				actions.forEach(action => action.dispose());
-				return result;
-			};
-			const before = labels();
-			const configuration = services.invokeFunction(accessor => accessor.get(IConfigurationService)) as TestConfigurationService;
-			await configuration.setUserConfiguration(AppearanceCustomizationSettings.LAYOUT, 'separate');
-			assert.deepStrictEqual({ before, after: labels() }, {
-				before: [['appearanceCustomization.appearance', 'Appearance']],
-				after: [['appearanceCustomization.color', 'Change Color'], ['appearanceCustomization.icon', 'Change Icon']],
-			});
-		});
-
 		test('a native Appearance item opens the combined panel on its own; the icon entry point focuses the icon row, and Escape returns to the target', async () => {
 			const { controller, options, target, panel, more, sections, focused, summaries } = combined();
 			const [action] = controller.createMenuActions(() => options).map(action => store.add(action));
@@ -1562,13 +1307,13 @@ suite('AppearanceCustomization', () => {
 			click(more('icon')!, true);
 			const expanded = { ...sections(), open: !!panel(), focus: focused() };
 			press(panel()!, 'Escape', 27);
-			assert.deepStrictEqual({ fromMenu, afterMenu, fromIcon, expanded, open: !!panel(), focus: dom.getActiveElement() === target, summaries: summaries.map(summary => summary.layout) }, {
+			assert.deepStrictEqual({ fromMenu, afterMenu, fromIcon, expanded, open: !!panel(), focus: dom.getActiveElement() === target, summaries: summaries.length }, {
 				// With the default appearance, focus starts on the checked Reset to Default of the row
 				fromMenu: { property: 'combined', focus: `color ${palette.length}` },
 				afterMenu: { open: false, focus: true },
 				fromIcon: `icon ${presetIcons.length}`,
 				expanded: { divider: true, color: false, icon: true, colorExpanded: 'false', iconExpanded: 'true', open: true, focus: 'search' },
-				open: false, focus: true, summaries: ['combined', 'combined'],
+				open: false, focus: true, summaries: 2,
 			});
 		});
 

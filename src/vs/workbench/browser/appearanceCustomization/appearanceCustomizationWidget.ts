@@ -54,7 +54,7 @@ interface IAppearanceServices {
 const iconSize = 32;
 const iconGap = 2;
 
-/** What a detail panel needs to show again as it was, for example after the accessible view closes it. */
+/** What the panel needs to show again as it was, for example after the accessible view closes it. */
 export interface IAppearancePanelState {
 	/** Index of the focused control among the panel's focusable controls, or -1. */
 	readonly focusIndex: number;
@@ -63,16 +63,11 @@ export interface IAppearancePanelState {
 	readonly activeIcon?: number;
 	/** Hex text that was being edited and is not applied. */
 	readonly hexDraft?: string;
-	/** Index of the preset that is the tab stop of the color presets. */
-	readonly swatch?: number;
 	/** The section the combined panel shows below its rows. */
 	readonly expanded?: AppearanceCustomizationProperty;
 	/** The focused preset of the combined panel, which is the tab stop of its row. */
 	readonly preset?: { readonly row: AppearanceCustomizationProperty; readonly index: number };
 }
-
-/** A detail panel of one property, or the combined panel of both. */
-type AppearancePanelKind = AppearanceCustomizationProperty | 'combined';
 
 /** Icons offered as presets in the combined panel; More Icons searches all of them. */
 const presetIcons: readonly ThemeIcon[] = [Codicon.githubAlt, Codicon.lightbulb, Codicon.bell, Codicon.beaker, Codicon.book, Codicon.symbolMethod, Codicon.heart, Codicon.globe];
@@ -106,20 +101,6 @@ function createChoice(container: HTMLElement, label: string, className: string, 
 
 function appendIcon(element: HTMLElement, icon: ThemeIcon): void {
 	dom.append(element, renderIcon(icon)).setAttribute('aria-hidden', 'true');
-}
-
-function createMenuRow(container: HTMLElement, label: string): HTMLButtonElement {
-	const actionItem = dom.append(container, dom.$('.action-item'));
-	const element = dom.append(actionItem, dom.$<HTMLButtonElement>('button.action-menu-item.appearance-menu-row', { type: 'button' }));
-	dom.append(element, dom.$('span.action-label', undefined, label));
-	return element;
-}
-
-/** Disables a footer row the way the menu disables its own items, so it reuses the menu's disabled styling. */
-function setMenuRowEnabled(row: HTMLElement, enabled: boolean): void {
-	row.setAttribute('aria-disabled', `${!enabled}`);
-	row.tabIndex = enabled ? 0 : -1;
-	row.parentElement?.classList.toggle('disabled', !enabled);
 }
 
 function appendInk(element: HTMLElement, colorId: string): void {
@@ -622,7 +603,6 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 	private restoredFocus: number | undefined;
 
 	constructor(
-		readonly kind: AppearancePanelKind,
 		container: HTMLElement,
 		label: string,
 		protected readonly model: AppearanceCustomizationModel,
@@ -631,8 +611,8 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 		protected readonly services: IAppearanceServices,
 	) {
 		super();
-		this.domNode = dom.append(container, dom.$(`.appearance-panel.appearance-${kind}-panel`, { role: 'dialog', 'aria-label': label, tabindex: '-1' }));
-		this.domNode.dataset.appearanceProperty = kind;
+		this.domNode = dom.append(container, dom.$('.appearance-panel.appearance-combined-panel', { role: 'dialog', 'aria-label': label, tabindex: '-1' }));
+		this.domNode.dataset.appearanceProperty = 'combined';
 		if (delegate.accessibilityHint) {
 			this.domNode.setAttribute('aria-description', delegate.accessibilityHint);
 		}
@@ -653,15 +633,6 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 				dom.EventHelper.stop(e, true);
 				focusable[e.shiftKey ? focusable.length - 1 : 0].focus();
 			}
-		}
-	}
-
-	/** Moves focus to the focusable control {@link offset} places from {@link from}, wrapping around. */
-	protected focusSibling(from: HTMLElement, offset: 1 | -1): void {
-		const focusable = this.getFocusable();
-		if (focusable.length) {
-			const index = focusable.indexOf(from);
-			focusable[(index + offset + focusable.length) % focusable.length].focus();
 		}
 	}
 
@@ -714,174 +685,6 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 	}
 }
 
-/** A panel of one property, which ends with Reset to Default for that property. */
-abstract class AppearanceFooterPanel extends AppearancePanel {
-	protected readonly resetRow: HTMLButtonElement;
-	protected readonly footer: HTMLElement;
-	protected readonly footerActionsContainer: HTMLElement;
-
-	constructor(
-		readonly property: AppearanceCustomizationProperty,
-		container: HTMLElement,
-		label: string,
-		model: AppearanceCustomizationModel,
-		delegate: IAppearanceCustomizationDelegate,
-		menu: IMenuContentDelegate,
-		services: IAppearanceServices,
-	) {
-		super(property, container, label, model, delegate, menu, services);
-		this.footer = dom.$('.appearance-footer');
-		dom.append(this.footer, dom.$('.appearance-separator', { role: 'separator' }));
-		const footerMenu = dom.append(this.footer, dom.$('.monaco-menu.appearance-footer-menu'));
-		const actions = dom.append(footerMenu, dom.$('.monaco-action-bar.vertical.appearance-footer-actions'));
-		this.footerActionsContainer = dom.append(actions, dom.$('.actions-container'));
-		// Mark the focused row's item as the menu marks its own, so the menu's selection border paints it in high contrast
-		for (const [type, focused] of [[dom.EventType.FOCUS_IN, true], [dom.EventType.FOCUS_OUT, false]] as const) {
-			this._register(dom.addDisposableListener(this.footerActionsContainer, type, e => {
-				if (dom.isHTMLElement(e.target) && e.target.classList.contains('appearance-menu-row')) {
-					e.target.parentElement?.classList.toggle('focused', focused);
-				}
-			}));
-		}
-		this.resetRow = createMenuRow(this.footerActionsContainer, localize('resetToDefault', "Reset to Default"));
-		this._register(dom.addDisposableListener(this.resetRow, dom.EventType.CLICK, e => {
-			if (!isDisabled(this.resetRow)) {
-				model.interact(e);
-				model.resetProperty(property);
-			}
-		}));
-	}
-
-	protected override onKeyDown(e: KeyboardEvent): void {
-		super.onKeyDown(e);
-		if (!e.defaultPrevented && !hasModifier(e) && e.key === 'ArrowLeft' && e.target === this.resetRow) {
-			// Like a submenu, Left returns to the item of the first menu that opened the panel
-			dom.EventHelper.stop(e, true);
-			this.menu.close();
-		}
-	}
-
-	protected updateReset(disabled: boolean): void {
-		setMenuRowEnabled(this.resetRow, !disabled);
-	}
-}
-
-/**
- * The color choices: the consumer's theme colors as presets, then, when custom colors are supported, the hex color and the
- * editor color picker, then Reset to Default.
- */
-export class AppearanceColorPanel extends AppearanceFooterPanel {
-	private readonly presets: AppearancePresetRow;
-	private readonly editor: AppearanceColorEditor | undefined;
-	private restoredSwatch: number | undefined;
-
-	constructor(container: HTMLElement, model: AppearanceCustomizationModel, delegate: IAppearanceCustomizationDelegate, menu: IMenuContentDelegate, services: IAppearanceServices) {
-		super('color', container, localize('color', "Color"), model, delegate, menu, services);
-		const moveVertically = (element: HTMLElement, offset: 1 | -1) => this.focusSibling(element, offset);
-		this.presets = this._register(new AppearancePresetRow(this.domNode, localize('themeColors', "Theme Colors"), 'appearance-swatches', services, this.groupId, {
-			leave: () => menu.close(),
-			moveVertically,
-		}));
-		for (const color of model.options.palette) {
-			const swatch = this.presets.addRadio(color.label, 'appearance-swatch', () => model.color === color.id, e => {
-				model.interact(e);
-				model.apply({ color: color.id });
-			});
-			appendInk(swatch, color.id);
-		}
-		if (model.options.capabilities.customColor) {
-			this.editor = this._register(new AppearanceColorEditor(this.domNode, model, services, moveVertically));
-		}
-		dom.append(this.domNode, this.footer);
-		this.update();
-	}
-
-	protected update(): void {
-		const { model } = this;
-		describe(this.presets.group, model.color === mixedAppearanceValue ? localize('mixedColors', "The selected items use different colors.") : undefined);
-		this.presets.update();
-		this.editor?.update();
-		this.updateReset(model.isDefaultProperty('color'));
-	}
-
-	protected override saveControls(): Omit<IAppearancePanelState, 'focusIndex'> {
-		return {
-			hexDraft: this.editor?.keepDraft(),
-			swatch: this.presets.elements.findIndex(swatch => swatch === dom.getActiveElement()),
-		};
-	}
-
-	protected override restoreControls(state: IAppearancePanelState): void {
-		this.restoredSwatch = state.swatch;
-		if (state.hexDraft !== undefined) {
-			// Restoring shows the draft as it was; it must not apply a color the user did not commit
-			this.editor?.startEdit(state.hexDraft, false);
-		}
-	}
-
-	focus(selectFirst?: boolean): void {
-		this.editor?.layout();
-		if (selectFirst === false) {
-			this.domNode.focus();
-			return;
-		}
-		// The saved focus index counts the focused swatch as the group's tab stop
-		if (this.restoredSwatch !== undefined && this.restoredSwatch >= 0) {
-			this.presets.setTabStop(this.presets.elements[this.restoredSwatch]);
-		}
-		this.restoredSwatch = undefined;
-		if (!this.focusRestored()) {
-			this.presets.focus();
-		}
-	}
-
-	layout(): void {
-		this.editor?.layout();
-	}
-}
-
-/** Searchable codicons; when supported, one emoji typed or pasted in the search. */
-export class AppearanceIconPanel extends AppearanceFooterPanel {
-	private readonly search: AppearanceIconSearch;
-
-	constructor(container: HTMLElement, model: AppearanceCustomizationModel, delegate: IAppearanceCustomizationDelegate, menu: IMenuContentDelegate, services: IAppearanceServices) {
-		super('icon', container, localize('icon', "Icon"), model, delegate, menu, services);
-		this.search = this._register(new AppearanceIconSearch(this.domNode, model, delegate, services, this.groupId));
-		dom.append(this.domNode, this.footer);
-		this.update();
-	}
-
-	protected update(): void {
-		this.search.update();
-		this.updateReset(this.model.isDefaultProperty('icon'));
-	}
-
-	override retainOnWindowBlur(): boolean {
-		return this.search.retainOnWindowBlur();
-	}
-
-	protected override saveControls(): Omit<IAppearancePanelState, 'focusIndex'> {
-		return this.search.saveState();
-	}
-
-	protected override restoreControls(state: IAppearancePanelState): void {
-		this.search.restoreState(state);
-	}
-
-	focus(selectFirst?: boolean): void {
-		this.layout();
-		if (selectFirst === false) {
-			this.domNode.focus();
-		} else if (!this.focusRestored()) {
-			this.search.focus();
-		}
-	}
-
-	layout(): void {
-		layoutIconSearch(this.domNode, this.search);
-	}
-}
-
 /**
  * Both properties in one panel: a row of preset colors above a row of preset icons. Each row ends with Reset to Default
  * for its property and, where there are more choices, More, which expands them below the rows: the hex color and the
@@ -901,7 +704,7 @@ export class AppearanceCombinedPanel extends AppearancePanel {
 	private restoredPreset: IAppearancePanelState['preset'];
 
 	constructor(container: HTMLElement, model: AppearanceCustomizationModel, delegate: IAppearanceCustomizationDelegate, menu: IMenuContentDelegate, services: IAppearanceServices) {
-		super('combined', container, localize('appearance', "Appearance"), model, delegate, menu, services);
+		super(container, localize('appearance', "Appearance"), model, delegate, menu, services);
 		const resetHover = localize('resetToDefault', "Reset to Default");
 		const moreHover = localize('more', "More");
 
@@ -1095,7 +898,7 @@ export class AppearanceCombinedPanel extends AppearancePanel {
 }
 
 export function getAppearanceAccessibleContent(model: AppearanceCustomizationModel, type: AccessibleViewType): string {
-	if (type === AccessibleViewType.Help && model.layout === 'combined') {
+	if (type === AccessibleViewType.Help) {
 		const { customColor, emoji } = model.options.capabilities;
 		return [
 			localize('appearanceHelp', "Change the color and icon of this item."),
@@ -1105,19 +908,6 @@ export function getAppearanceAccessibleContent(model: AppearanceCustomizationMod
 			emoji
 				? localize('appearanceCombinedHelpIcons', "More Icons shows an icon search below the rows: search icons and choose one from the grid, or type or paste one emoji to use it right away. With an emoji icon, the color applies to the label.")
 				: localize('appearanceCombinedHelpIconsOnly', "More Icons shows an icon search below the rows: search icons and choose one from the grid."),
-		].join('\n');
-	}
-	if (type === AccessibleViewType.Help) {
-		return [
-			localize('appearanceHelp', "Change the color and icon of this item."),
-			localize('appearanceHelpMenu', "In a menu, Change Color and Change Icon open their choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape or Left returns to the menu. Commands and native menus open the choices on their own, and Escape closes them."),
-			localize('appearanceHelpApply', "Choices apply immediately and stay open. In a menu, you can change the color and then the icon; Escape on the menu closes it."),
-			model.options.capabilities.customColor
-				? localize('appearanceHelpColor', "Change Color offers preset theme colors; use the Left and Right arrow keys to move between them. Below them, the hex color shows the current color: press Enter or F2 on it to type a hex color, then Enter to apply it or Escape to cancel. You can also pick a color in the color picker. Reset to Default clears only the color.")
-				: localize('appearanceHelpColorTheme', "Change Color offers preset theme colors; use the Left and Right arrow keys to move between them. Reset to Default clears only the color."),
-			model.options.capabilities.emoji
-				? localize('appearanceHelpIcons', "Change Icon lets you search icons and choose one from the grid. Type or paste one emoji in the search to use it right away. Reset to Default clears only the icon. With an emoji icon, the color applies to the label.")
-				: localize('appearanceHelpIconsOnly', "Change Icon lets you search icons and choose one from the grid. Reset to Default clears only the icon."),
 		].join('\n');
 	}
 	const icon = model.icon === mixedAppearanceValue ? localize('mixed', "Mixed") : model.icon ?? localize('defaultIcon', "Default");

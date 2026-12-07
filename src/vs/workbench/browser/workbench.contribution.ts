@@ -859,17 +859,6 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				experiment: { mode: 'auto' },
 				description: localize('appearanceCustomization.enabled', "Controls whether context menus of session groups and terminals offer an Appearance item that changes the color and the icon together, in place of their separate color and icon pickers."),
 			},
-			[AppearanceCustomizationSettings.LAYOUT]: {
-				type: 'string',
-				enum: ['combined', 'separate'],
-				enumDescriptions: [
-					localize('appearanceCustomization.layout.combined', "Context menus offer one Appearance item that changes the color and the icon."),
-					localize('appearanceCustomization.layout.separate', "Context menus offer separate Change Color and Change Icon items."),
-				],
-				default: 'combined',
-				tags: ['experimental', 'advanced'],
-				description: localize('appearanceCustomization.layout', "Controls how context menus of session groups and terminals offer changing the color and icon."),
-			},
 			[LayoutSettings.SHADOWS]: {
 				'type': 'boolean',
 				'default': true,

@@ -44,6 +44,7 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { AppearanceCustomization } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
+import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
@@ -4891,8 +4892,9 @@ suite('Sessions - SessionsList', () => {
 		});
 
 		test('edits a known workspace on a double-click on its row, but not on one on the row\'s inline actions, nor where the window has no Workspace editor', () => {
-			const doubleClickAgents = (editorAvailable: boolean) => {
+			const doubleClickAgents = (editorAvailable: boolean, appearanceEnabled: boolean) => {
 				const { container, harness } = render(harness => {
+					(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, appearanceEnabled);
 					const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
 					ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 					SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(true);
@@ -4909,9 +4911,16 @@ suite('Sessions - SessionsList', () => {
 				return { onActions, onRow: harness.commandService.calls.slice(before).map(call => `${call.commandId} ${(call.args[0] as URI).toString()}`) };
 			};
 
-			assert.deepStrictEqual({ withEditor: doubleClickAgents(true), withoutEditor: doubleClickAgents(false) }, {
-				withEditor: { onActions: 0, onRow: [`sessions.workspaces.edit ${agents.uri.toString()}`] },
-				withoutEditor: { onActions: 0, onRow: [] },
+			assert.deepStrictEqual({
+				enabledWithEditor: doubleClickAgents(true, true),
+				enabledWithoutEditor: doubleClickAgents(false, true),
+				disabledWithEditor: doubleClickAgents(true, false),
+				disabledWithoutEditor: doubleClickAgents(false, false),
+			}, {
+				enabledWithEditor: { onActions: 0, onRow: [`sessions.workspaces.edit ${agents.uri.toString()}`] },
+				enabledWithoutEditor: { onActions: 0, onRow: [] },
+				disabledWithEditor: { onActions: 0, onRow: [`sessions.workspaces.edit ${agents.uri.toString()}`] },
+				disabledWithoutEditor: { onActions: 0, onRow: [] },
 			});
 		});
 

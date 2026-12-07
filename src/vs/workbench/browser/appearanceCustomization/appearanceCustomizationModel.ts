@@ -15,14 +15,10 @@ export type AppearanceCustomizationControl = 'name' | 'color' | 'icon';
 
 export const enum AppearanceCustomizationSettings {
 	ENABLED = 'workbench.appearanceCustomization.enabled',
-	LAYOUT = 'workbench.appearanceCustomization.layout',
 }
 
 /** Whether session groups, sections and terminals offer the appearance items, see {@link AppearanceCustomizationSettings.ENABLED}. */
 export const AppearanceCustomizationEnabledContext = ContextKeyExpr.equals(`config.${AppearanceCustomizationSettings.ENABLED}`, true);
-
-/** Whether context menus offer one combined Appearance item or separate Change Color and Change Icon items. */
-export type AppearanceCustomizationLayout = 'combined' | 'separate';
 
 export interface IAppearanceCustomizationPatch {
 	readonly name?: string;
@@ -40,7 +36,6 @@ export interface IAppearanceCustomizationSummary {
 	readonly keyboardInteractionCount: number;
 	readonly usedIconFilter: boolean;
 	readonly usedCustomColor: boolean;
-	readonly layout: AppearanceCustomizationLayout;
 	readonly durationMs: number;
 }
 
@@ -99,7 +94,6 @@ export class AppearanceCustomizationModel {
 	private keyboardInteractions = 0;
 	usedIconFilter = false;
 	usedCustomColor = false;
-	layout: AppearanceCustomizationLayout = 'separate';
 	name: string | undefined;
 	icon: AppearanceCustomizationValue;
 	color: AppearanceCustomizationValue;
@@ -184,7 +178,6 @@ export class AppearanceCustomizationModel {
 			keyboardInteractionCount: this.keyboardInteractions,
 			usedIconFilter: this.usedIconFilter,
 			usedCustomColor: this.usedCustomColor,
-			layout: this.layout,
 			durationMs: this.stopwatch.elapsed(),
 		};
 	}

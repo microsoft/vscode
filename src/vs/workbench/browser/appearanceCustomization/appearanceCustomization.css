@@ -66,7 +66,7 @@
 	background: var(--vscode-list-inactiveSelectionBackground);
 }
 
-/* Detail panels, hosted by the menu like a submenu */
+/* The panel, hosted by the menu like a submenu */
 
 .appearance-panel {
 	box-sizing: border-box;
@@ -88,15 +88,6 @@
 	cursor: default;
 }
 
-/* Eight 32px choices with 2px gaps and 4px edge padding, plus the border. */
-.appearance-panel.appearance-color-panel {
-	width: 280px;
-}
-
-.appearance-panel.appearance-icon-panel {
-	width: 280px;
-}
-
 /* Ten presets wide: the presets, Reset to Default and More of each row */
 .appearance-panel.appearance-combined-panel {
 	width: 348px;
@@ -111,9 +102,10 @@
 	outline: none;
 }
 
-/* Outrank the context menu's focus reset, including its vertical action bar. Menu rows keep stock focus paint. */
-.appearance-panel :focus-visible:not(.appearance-menu-row),
-.context-view.monaco-menu-container .monaco-menu-content .appearance-panel :focus-visible:not(.appearance-menu-row) {
+/* Outrank the context menu's focus reset, including its vertical action bar */
+.appearance-panel :focus-visible,
+.context-view.monaco-menu-container .monaco-action-bar.vertical .appearance-panel :focus-visible,
+.context-view.monaco-menu-container .monaco-menu-content .appearance-panel :focus-visible {
 	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
 }
@@ -126,7 +118,7 @@
 	outline-offset: 0;
 }
 
-.appearance-panel > :not(.appearance-footer, .appearance-icon-search),
+.appearance-panel > :not(.appearance-icon-search),
 .appearance-panel .appearance-icon-search > :not(.appearance-icons) {
 	margin-inline: var(--vscode-spacing-size40);
 }
@@ -294,71 +286,14 @@
 	margin-top: 0;
 }
 
-.appearance-panel .appearance-footer {
-	flex: none;
-	display: flex;
-	flex-direction: column;
-}
-
-/* Spaced like a separator between the menu's own items: full width, with the menu's separator margin */
-.appearance-panel .appearance-separator {
-	margin: 5px 0;
-	border-top: var(--vscode-strokeThickness) solid var(--vscode-menu-separatorBackground);
-}
-
-/*
- * After a separator, the footer rows follow it directly and the panel's bottom padding ends them, as in the menu.
- * Outranks the menu's own vertical action bar padding, whose stylesheet is added after this one.
- */
-.appearance-panel .appearance-footer-menu .monaco-action-bar.vertical.appearance-footer-actions {
-	padding-block: 0;
-}
-
-.appearance-panel .appearance-footer-actions > .actions-container > .action-item > button.action-menu-item[hidden] {
-	display: none;
-}
-
-.appearance-panel .appearance-footer-menu {
-	min-width: 0;
-	border: 0;
-	border-radius: 0;
-}
-
-/* Stock menu rows are anchors; reset the native button look so footer rows inherit the menu's colors and alignment */
-.appearance-panel .appearance-menu-row {
-	padding: 0;
-	border: 0;
-	font: inherit;
-	color: inherit;
-	background: none;
-	text-align: inherit;
-	cursor: inherit;
-}
-
-/* The menu styles its own rows with these tokens when they are focused; the panel handles its rows' events itself */
-.appearance-panel .appearance-menu-row:not([aria-disabled='true']):is(:hover, .hovered),
-.appearance-panel .appearance-menu-row:focus-visible {
-	color: var(--vscode-list-hoverForeground);
-	background-color: var(--vscode-list-hoverBackground);
-}
-
-/* Like the context view's menu, drop the native focus ring; in high contrast the menu's own rule outlines the focused item */
-.appearance-panel .appearance-menu-row:focus {
-	outline: none;
-}
-
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel {
 	border-color: var(--vscode-contrastBorder);
 	box-shadow: none;
 }
 
-.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .appearance-menu-row, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
 	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
-}
-
-/* Menu rows keep the list hover fill under the outline, as ordinary menu rows do */
-.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
 	background: transparent;
 }
 

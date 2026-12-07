@@ -302,7 +302,7 @@ suite('terminalActions', () => {
 			sinon.stub(AppearanceCustomization.prototype, 'show').callsFake(options => {
 				options.onClose({
 					hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100,
-					interactionCount: 2, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false, layout: 'combined',
+					interactionCount: 2, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false,
 				});
 				return store.add(toDisposable(() => { }));
 			});
@@ -337,7 +337,7 @@ suite('terminalActions', () => {
 			customization.show([terminal], undefined, true);
 			deepStrictEqual(events, ['keyboardContext', 'pointerContext', 'pointerContext', 'command', 'pointerContext'].map(entryPoint => ({
 				name: 'appearanceCustomizationDismissed',
-				data: { surface: 'terminalEditor', entryPoint, layout: 'combined', durationMs: 100, hadChanges: false },
+				data: { surface: 'terminalEditor', entryPoint, durationMs: 100, hadChanges: false },
 			})));
 		});
 
@@ -379,7 +379,7 @@ suite('terminalActions', () => {
 			instantiationService.stub(ITelemetryService, new class extends NullTelemetryServiceShape {
 				override publicLog2(name?: string, data?: object): void { events.push({ name, data }); }
 			});
-			const summary = { hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100, interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false, layout: 'combined' } as const;
+			const summary = { hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100, interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false } as const;
 			const closes = [summary, { ...summary, interactionCount: 2, pointerInteractionCount: 1 }];
 			sinon.stub(AppearanceCustomization.prototype, 'createMenuActions').callsFake(getOptions => {
 				getOptions().onClose(closes.shift()!);
@@ -392,7 +392,7 @@ suite('terminalActions', () => {
 			customization.createMenuActions([terminal], $('div'), 'keyboardContext');
 			deepStrictEqual(events, [{
 				name: 'appearanceCustomizationDismissed',
-				data: { surface: 'terminalPanel', entryPoint: 'keyboardContext', layout: 'combined', durationMs: 100, hadChanges: false },
+				data: { surface: 'terminalPanel', entryPoint: 'keyboardContext', durationMs: 100, hadChanges: false },
 			}]);
 		});
 	});
