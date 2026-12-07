@@ -503,7 +503,7 @@ export class UserDataProfilesService extends Disposable implements IUserDataProf
 		}
 
 		// Keep folders of profiles associated with a window or workspace to preserve extension cleanup (#186290).
-		const isProfileInUse = this.isProfileAssociatedToWorkspace(profile);
+		let isProfileInUse = this.isProfileAssociatedToWorkspace(profile);
 		const joiners: Promise<void>[] = [];
 		this._onWillRemoveProfile.fire({
 			profile,
@@ -518,11 +518,13 @@ export class UserDataProfilesService extends Disposable implements IUserDataProf
 			this.logService.error(error);
 		}
 
+		const latestProfile = this.profiles.find(p => p.id === profile.id) ?? profile;
+		isProfileInUse = isProfileInUse || this.isProfileAssociatedToWorkspace(latestProfile);
 		this.updateProfiles([], [profile], []);
 
-		if (!isProfileInUse) {
+		if (!isProfileInUse && !latestProfile.isTransient) {
 			try {
-				await this.fileService.del(profile.location, { recursive: true });
+				await this.fileService.del(latestProfile.location, { recursive: true });
 			} catch (error) {
 				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
 					this.logService.error(error);

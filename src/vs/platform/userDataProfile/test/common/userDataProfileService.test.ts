@@ -105,6 +105,35 @@ suite('UserDataProfileService (Common)', () => {
 		assert.strictEqual(testObject.profiles.length, 1);
 	});
 
+	test('keeps profile directory when profile is associated while being removed', async () => {
+		const profile = await testObject.createNamedProfile('associated-during-removal');
+		let resolveRemoval: (() => void) | undefined;
+		const removal = new Promise<void>(resolve => { resolveRemoval = resolve; });
+		const listener = testObject.onWillRemoveProfile(e => e.join(removal));
+
+		try {
+			const removePromise = testObject.removeProfile(profile);
+			const workspace = URI.file('/workspace1');
+			await testObject.setProfileForWorkspace({ id: workspace.path, uri: workspace }, profile);
+			resolveRemoval!();
+			await removePromise;
+		} finally {
+			listener.dispose();
+		}
+
+		assert.strictEqual(await fileService.exists(profile.location), true);
+		assert.strictEqual(testObject.profiles.length, 1);
+	});
+
+	test('keeps transient profile directory when profile is removed', async () => {
+		const profile = await testObject.createTransientProfile();
+
+		await testObject.removeProfile(profile);
+
+		assert.strictEqual(await fileService.exists(profile.location), true);
+		assert.strictEqual(testObject.profiles.length, 1);
+	});
+
 	test('profiles always include default profile', () => {
 		assert.deepStrictEqual(testObject.profiles.length, 1);
 		assert.deepStrictEqual(testObject.profiles[0].isDefault, true);
