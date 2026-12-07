@@ -72,8 +72,8 @@ export class ChangesRepositoryPickerAction extends Action2 {
 
 
 /**
- * Chooses whether the Changes show the changes of every repository of the chat, grouped by repository, or of one, whose
- * own actions, branch and pull request the Changes then offer.
+ * Chooses which one of the repositories of the chat the Changes show, with its own actions, branch and pull request. Showing
+ * the changes of all of them at once is not offered, for the time being: their branches can differ.
  */
 export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActionViewItem {
 
@@ -96,32 +96,21 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		// Without an explicit scope the picker follows the active session
 		const changes = scope?.changes ?? getActiveSessionChanges(changesViewService);
 		const onDidChangeActions = new Emitter<void>();
-		const select = (repository: IChangesRepository | undefined) => {
+		const select = (repository: IChangesRepository) => {
 			const session = scope?.session.get();
 			// An explicit scope without a session must never write to the active session
 			if (scope && !session) {
 				return;
 			}
-			changesViewService.setRepository(repository?.root, session, scope?.chat.get());
+			changesViewService.setRepository(repository.root, session, scope?.chat.get());
 		};
 		const actionProvider: IActionWidgetDropdownActionProvider = {
 			onDidChangeActions: onDidChangeActions.event,
 			getActions: () => {
 				const selected = changes.repositoryObs.get();
 				const failures = changes.changesetObs.get()?.folderFailures?.get() ?? [];
-				const all: IActionWidgetDropdownAction = {
-					...action,
-					id: `${REPOSITORY_PICKER_ACTION_ID}.all`,
-					label: localize('changesRepositoryPicker.all', "All Repositories"),
-					tooltip: '',
-					icon: Codicon.repoClone,
-					checked: !selected,
-					enabled: true,
-					category: { label: '', order: 0, showHeader: false },
-					run: async () => select(undefined),
-				};
 				// A folder in no Git repository is grouped on its own but can't be picked
-				return [all, ...changes.repositoriesObs.get().filter(repository => repository.kind !== undefined).map((repository): IActionWidgetDropdownAction => {
+				return changes.repositoriesObs.get().filter(repository => repository.kind !== undefined).map((repository): IActionWidgetDropdownAction => {
 					const failure = changesViewService.findRepositoryFailure(repository, failures);
 					return {
 						...action,
@@ -136,7 +125,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 						category: { label: '', order: 1, showHeader: false },
 						run: async () => select(repository),
 					};
-				})];
+				});
 			},
 		};
 
@@ -175,9 +164,10 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		if (!this._iconElement || !this._nameElement) {
 			return;
 		}
+		// Shown only while the Changes show one repository (see ChangesHasRepositoriesContext)
 		const repository = this._changes.repositoryObs.get();
-		dom.reset(this._iconElement, renderIcon(repository ? this._getRepositoryIcon(repository) : Codicon.repoClone));
-		this._nameElement.textContent = repository ? repository.description ?? repository.name : localize('changesRepositoryPicker.all', "All Repositories");
+		dom.reset(this._iconElement, renderIcon(repository ? this._getRepositoryIcon(repository) : Codicon.repo));
+		this._nameElement.textContent = repository ? repository.description ?? repository.name : this.action.label;
 		this.updateTooltip();
 		this.updateAriaLabel();
 	}
@@ -186,13 +176,15 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		const repository = this._changes?.repositoryObs.get();
 		return repository
 			? localize('changesRepositoryPicker.tooltip', "Showing the changes of {0}", repository.description ?? repository.name)
-			: localize('changesRepositoryPicker.tooltipAll', "Showing the changes of all repositories");
+			: this.action.label;
 	}
 
 	protected override setAriaLabelAttributes(element: HTMLElement): void {
 		super.setAriaLabelAttributes(element);
 		const repository = this._changes?.repositoryObs.get();
-		element.ariaLabel = localize('changesRepositoryPicker.ariaLabel', "Repository: {0}", repository ? repository.description ?? repository.name : localize('changesRepositoryPicker.all', "All Repositories"));
+		if (repository) {
+			element.ariaLabel = localize('changesRepositoryPicker.ariaLabel', "Repository: {0}", repository.description ?? repository.name);
+		}
 	}
 
 	/** The icon of a repository, or of a folder in none. */

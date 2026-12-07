@@ -37,10 +37,10 @@ const REPOSITORIES: readonly IChangesRepository[] = [
 ];
 
 /**
- * Renders the Repository picker of the files header of the Changes view, as it shows all repositories or one, or open
- * with its list, or of a Changes editor's header, beside the changeset picker it looks like there.
+ * Renders the Repository picker of the files header of the Changes view, as it shows one repository, or open with its
+ * list, or of a Changes editor's header, beside the changeset picker it looks like there.
  */
-function renderPicker({ container, disposableStore, theme }: ComponentFixtureContext, selected: IChangesRepository | undefined, { open = false, inEditorHeader = false } = {}): void {
+function renderPicker({ container, disposableStore, theme }: ComponentFixtureContext, selected: IChangesRepository, { open = false, inEditorHeader = false } = {}): void {
 	container.style.padding = '8px';
 	container.style.backgroundColor = 'var(--vscode-editor-background)';
 	if (open) {
@@ -124,15 +124,10 @@ function renderPicker({ container, disposableStore, theme }: ComponentFixtureCon
 }
 
 export default defineThemedFixtureGroup({ path: 'sessions/changes/repositoryPicker/' }, {
-	AllRepositories: defineComponentFixture({
-		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['A compact picker shows a repositories icon, the label "All Repositories" and a chevron.'],
-		render: ctx => renderPicker(ctx, undefined),
-	}),
 	Open: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The picker is open below its trigger: "All Repositories" checked, then "vscode" with its branch, then "vscode-docs" with an error icon and its failure message.'],
-		render: ctx => renderPicker(ctx, undefined, { open: true }),
+		expectedVisualDescriptions: ['The picker is open below its trigger: "vscode" checked with its branch, then "vscode-docs" with an error icon and its failure message.'],
+		render: ctx => renderPicker(ctx, REPOSITORIES[0], { open: true }),
 	}),
 	OneRepository: defineComponentFixture({
 		labels: { kind: 'screenshot' },

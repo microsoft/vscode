@@ -78,7 +78,10 @@ export interface IChangesSessionObservables {
 	readonly baseBranchRefObs: IObservable<string | undefined>;
 	/** The repositories the changes are grouped by; empty when they are not grouped (see the service's grouping). */
 	readonly repositoriesObs: IObservable<readonly IChangesRepository[]>;
-	/** The repository whose changes {@link changesObs} has; `undefined` for all of them. */
+	/**
+	 * The repository whose changes {@link changesObs} has: the picked one, else the one of the workspace's default folder, for
+	 * the time being; `undefined` when the changes are not in several repositories, or in none that can be picked.
+	 */
 	readonly repositoryObs: IObservable<IChangesRepository | undefined>;
 	/**
 	 * The changeset whose changeset-scoped operations {@link changesetOperationsObs} has: that of {@link repositoryObs} on its
@@ -194,7 +197,7 @@ export interface IChangesViewService {
 
 	/**
 	 * Shows the changes of one repository (by its root) of `chat` of `session`, which default to those of the main window,
-	 * or of all of them (`undefined`). It filters the selected changeset; the changeset stays selected.
+	 * or of its default repository (`undefined`). It filters the selected changeset; the changeset stays selected.
 	 */
 	setRepository(repositoryRoot: URI | undefined, session?: ISession, chat?: IChat): void;
 

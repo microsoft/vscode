@@ -140,9 +140,9 @@ suite('ChangesRepositoryPicker', () => {
 		assert.deepStrictEqual({ upper: checkedRows(repositories[0]), lower: checkedRows(repositories[1]) }, { upper: ['Mono'], lower: ['mono'] });
 	});
 
-	test('does not offer a folder in no Git repository', () => {
+	test('offers only the repositories, neither all of them at once nor a folder in no Git repository', () => {
 		const { show } = createPicker([repository('/work/api'), repository('/work/notes', false), repository('/work/web')]);
-		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['All Repositories', 'api', 'web']);
+		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['api', 'web']);
 	});
 
 	test('reports picking a repository, and picking the same one again, without the repositories\' roots or names', () => {

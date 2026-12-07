@@ -37,18 +37,18 @@ suite('ChangesViewService', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('binds whether the changes are in several repositories on each host\'s own context key service', () => {
-		const changesOf = (repositories: readonly IChangesRepository[]) => upcastPartial<IChangesSessionObservables>({
+	test('binds whether the changes show one of several repositories on each host\'s own context key service', () => {
+		const changesOf = (repository: IChangesRepository | undefined) => upcastPartial<IChangesSessionObservables>({
 			changesetObs: constObservable(undefined),
 			changesetOperationsObs: constObservable([]),
 			changesObs: constObservable([]),
-			repositoriesObs: constObservable(repositories),
+			repositoryObs: constObservable(repository),
 		});
-		// The main window shows a chat in one folder; a chat window, one in two repositories.
+		// The main window shows a chat in one folder; a chat window, one of two repositories.
 		const mainWindow = new MockContextKeyService();
 		const chatWindow = new MockContextKeyService();
-		disposables.add(bindChangesetContextKeys(changesOf([]), mainWindow));
-		disposables.add(bindChangesetContextKeys(changesOf([upcastPartial<IChangesRepository>({ root: URI.file('/api') }), upcastPartial<IChangesRepository>({ root: URI.file('/web') })]), chatWindow));
+		disposables.add(bindChangesetContextKeys(changesOf(undefined), mainWindow));
+		disposables.add(bindChangesetContextKeys(changesOf(upcastPartial<IChangesRepository>({ root: URI.file('/api') })), chatWindow));
 
 		assert.deepStrictEqual({
 			mainWindow: mainWindow.getContextKeyValue(ChangesHasRepositoriesContext.key),
@@ -1512,7 +1512,7 @@ suite('ChangesViewService', () => {
 
 			const ofSingleFolderChat = summarizeActive();
 			activeChat.set(multiFolderChat, undefined);
-			// A folder in no repository is never picked, not even when chosen before
+			// A folder in no repository is never picked, not even when chosen before: the default repository is shown instead
 			service.setRepository(docs, session, multiFolderChat);
 			const ofMultiFolderChat = summarizeActive();
 			activeChat.set(uiChat, undefined);
@@ -1522,7 +1522,7 @@ suite('ChangesViewService', () => {
 
 			assert.deepStrictEqual({ ofSingleFolderChat, ofMultiFolderChat, ofNestedFolderChat, ofOtherHostChat }, {
 				ofSingleFolderChat: { repositories: [], changes: ['file:///work/api/a.ts', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
-				ofMultiFolderChat: { repositories: ['web', 'ui', 'docs'], changes: ['file:///work/web/w.ts', 'file:///work/docs/d.md', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
+				ofMultiFolderChat: { repositories: ['web', 'ui', 'docs'], changes: ['file:///work/web/w.ts'], loading: false, selected: 'web' },
 				ofNestedFolderChat: { repositories: [], changes: ['file:///work/web/packages/ui/u.ts', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
 				ofOtherHostChat: { repositories: [], changes: ['file:///elsewhere/x.ts', 'file://server/work/api/z.ts'], loading: false, selected: undefined },
 			});
@@ -1542,7 +1542,7 @@ suite('ChangesViewService', () => {
 
 			assert.deepStrictEqual({ ofApiChat, ofLoadingMultiFolderChat, backInApiChat }, {
 				ofApiChat: { repositories: [], changes: ['file:///work/api/a.ts', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
-				ofLoadingMultiFolderChat: { repositories: ['web', 'ui', 'docs'], changes: ['file:///work/web/w.ts', 'file:///work/docs/d.md', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
+				ofLoadingMultiFolderChat: { repositories: ['web', 'ui', 'docs'], changes: ['file:///work/web/w.ts'], loading: false, selected: 'web' },
 				backInApiChat: { repositories: [], changes: ['file:///work/api/a.ts', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
 			});
 		});
@@ -1735,6 +1735,46 @@ suite('ChangesViewService', () => {
 				failure: undefined,
 			});
 		});
+
+		test('selects the repository of the default folder when none is picked, the deepest that contains it, else the first', () => {
+			const mono = URI.file('/work/mono');
+			const monoA = URI.file('/work/mono/a');
+			const selectedOf = (folders: ISessionFolder[], records?: ISessionRepository[]) => repositoriesOf(folders, records).service.activeSessionRepositoryObs.get()?.name;
+			assert.deepStrictEqual({
+				ownRepository: selectedOf([folder(web, gitRepository(web, 'w')), folder(api, gitRepository(api, 'a'))]),
+				// lib is listed first, but is found in the default folder rather than containing it
+				besideNestedRepository: selectedOf(
+					[folder(api, gitRepository(api, 'a')), folder(web, gitRepository(web, 'w'))],
+					[{ root: lib, folder: api, kind: SessionRepositoryKind.Nested }, { root: api, folder: api, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+				),
+				repositoryAboveFolder: selectedOf(
+					[folder(monoA, gitRepository(monoA, 'm')), folder(web, gitRepository(web, 'w'))],
+					[{ root: mono, folder: monoA, kind: SessionRepositoryKind.Folder }, { root: web, folder: web, kind: SessionRepositoryKind.Folder }],
+				),
+				folderInNoRepository: selectedOf([folder(docs), folder(web, gitRepository(web, 'w')), folder(api, gitRepository(api, 'a'))]),
+			}, {
+				ownRepository: 'web',
+				besideNestedRepository: 'api',
+				repositoryAboveFolder: 'mono',
+				folderInNoRepository: 'web',
+			});
+		});
+
+		test('keeps a picked repository while the chat has it, then selects the default one again', () => {
+			const workspaceOf = (folders: ISessionFolder[]): ISessionWorkspace => ({ uri: folders[0].workingDirectory, label: folders[0].name, icon: Codicon.folder, folders, requiresWorkspaceTrust: true, isVirtualWorkspace: false });
+			const workspace = observableValue<ISessionWorkspace>('test.workspace', workspaceOf([folder(web, gitRepository(web, 'w')), folder(api, gitRepository(api, 'a')), folder(docs, gitRepository(docs, 'd'))]));
+			const chat = upcastPartial<IChat>({ resource: URI.from({ scheme: 'test-chat', path: '/picked' }), changes: constObservable([]), changesets: constObservable([]), workspace });
+			const { service } = createHarness(createSession('picked', { workspace: workspace.get(), activeChat: constObservable(chat), mainChat: constObservable(chat), chats: constObservable([chat]) }));
+			const selected = () => service.activeSessionRepositoryObs.get()?.name;
+
+			const byDefault = selected();
+			service.setRepository(api);
+			const picked = selected();
+			workspace.set(workspaceOf([folder(web, gitRepository(web, 'w')), folder(docs, gitRepository(docs, 'd'))]), undefined);
+			const removed = selected();
+
+			assert.deepStrictEqual({ byDefault, picked, removed }, { byDefault: 'web', picked: 'api', removed: 'web' });
+		});
 	});
 
 	test('shows the changes of one repository of the chat\'s changeset, with that repository\'s own operations and Git state', () => {
@@ -1754,7 +1794,7 @@ suite('ChangesViewService', () => {
 			...session,
 			getRepositoryChangeset: (root, changesetId) => {
 				asked.push(`${root.path} ${changesetId}`);
-				return providesRepositoryChangeset.get() ? webChangeset : undefined;
+				return providesRepositoryChangeset.get() && root.path === '/work/web' ? webChangeset : undefined;
 			},
 		};
 		const { service } = createHarness(withRepositories);
@@ -1767,47 +1807,46 @@ suite('ChangesViewService', () => {
 			branch: service.activeSessionStateObs.get()?.branchName,
 		});
 
-		const all = snapshot();
+		// The repository of the default folder, which has no changeset of its own here, so offers the operations on its files only
+		const byDefault = snapshot();
 		service.setRepository(URI.file('/work/web'));
 		const web = snapshot();
-		// A changeset the repository has none of on its own offers the operations on its files only
 		providesRepositoryChangeset.set(false, undefined);
 		service.setRepository(undefined);
 		service.setRepository(URI.file('/work/web'));
 		const webWithoutOwnChangeset = snapshot();
 		service.setRepository(undefined);
 
-		assert.deepStrictEqual({ all, web, webWithoutOwnChangeset, allAgain: snapshot().repository, asked: [...new Set(asked)] }, {
-			all: { repositories: ['api', 'web'], repository: undefined, changes: ['/work/api/a.ts', '/work/web/b.ts'], operations: ['commit', 'discard'], operationsChangeset: 'chat', branch: 'feature/api' },
+		assert.deepStrictEqual({ byDefault, web, webWithoutOwnChangeset, defaultAgain: snapshot().repository, asked: [...new Set(asked)] }, {
+			byDefault: { repositories: ['api', 'web'], repository: 'api', changes: ['/work/api/a.ts'], operations: ['discard'], operationsChangeset: 'chat', branch: 'feature/api' },
 			web: { repositories: ['api', 'web'], repository: 'web', changes: ['/work/web/b.ts'], operations: ['create-pr'], operationsChangeset: 'web', branch: 'feature/web' },
 			webWithoutOwnChangeset: { repositories: ['api', 'web'], repository: 'web', changes: ['/work/web/b.ts'], operations: ['discard'], operationsChangeset: 'chat', branch: 'feature/web' },
-			allAgain: undefined,
-			// Asked only while a repository is shown
-			asked: ['/work/web branch'],
+			defaultAgain: 'api',
+			asked: ['/work/api branch', '/work/web branch'],
 		});
 	});
 
-	test('labels the changes of several repositories without a base branch, and those of a picked repository with its own', () => {
+	test('labels the changes of the default repository and of a picked repository with their own base branches', () => {
 		const repository = (path: string, baseBranchRef: string) => {
 			const uri = URI.file(path);
 			return upcastPartial<ISessionFolder>({ root: uri, workingDirectory: uri, name: path.split('/').pop(), gitRepository: upcastPartial<ISessionGitRepository>({ uri, branchName: `feature${path}`, baseBranchName: 'main', baseBranchRef, gitHubInfo: constObservable(undefined) }) });
 		};
 		const workspace = upcastPartial<ISessionWorkspace>({ uri: URI.file('/work/api'), folders: [repository('/work/api', 'refs/remotes/origin/api-base'), repository('/work/web', 'refs/remotes/origin/web-base')] });
-		// The chat's changeset describes its first folder, as a host's does
 		const changeset = { ...createChangeset([]), description: 'feature/work/api → origin/api-base' };
+		const apiChangeset = { ...createChangeset([]), description: 'feature/work/api → origin/api-base' };
 		const webChangeset = { ...createChangeset([]), description: 'feature/work/web → origin/web-base' };
 		const session = createSession('repositories', { workspace, changesets: [changeset] });
-		const { service } = createHarness({ ...session, getRepositoryChangeset: () => webChangeset });
+		const { service } = createHarness({ ...session, getRepositoryChangeset: root => root.path === '/work/web' ? webChangeset : apiChangeset });
 		const label = createChangesPickerLabelObservable({}, getActiveSessionChanges(service));
 		const snapshot = () => ({ label: label.get()?.label, tooltip: label.get()?.tooltip });
 
-		const all = snapshot();
+		const byDefault = snapshot();
 		service.setRepository(URI.file('/work/web'));
 		const web = snapshot();
 		service.setRepository(undefined);
 
-		assert.deepStrictEqual({ all, web }, {
-			all: { label: 'Branch Changes', tooltip: undefined },
+		assert.deepStrictEqual({ byDefault, web }, {
+			byDefault: { label: 'Branch Changes → origin/api-base', tooltip: 'feature/work/api → origin/api-base' },
 			web: { label: 'Branch Changes → origin/web-base', tooltip: 'feature/work/web → origin/web-base' },
 		});
 	});
