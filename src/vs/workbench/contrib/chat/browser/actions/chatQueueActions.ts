@@ -106,8 +106,8 @@ export class ChatQueueMessageAction extends Action2 {
 			return;
 		}
 
-		// If no request is in progress, send as a normal message instead of queuing
-		if (!widget.viewModel.model.requestInProgress.get()) {
+		// If no request is active, send as a normal message instead of queuing
+		if (!widget.viewModel.model.requestInProgress.get() && !widget.viewModel.model.requestNeedsInput.get()) {
 			widget.acceptInput();
 			return;
 		}
