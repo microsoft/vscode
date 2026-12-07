@@ -11,7 +11,7 @@ import { AppearanceCustomization, IAppearanceCustomizationSummary, IAppearanceMe
 import { findSearchWords, getSessionSearchHint, ISessionSearchDocument, ISessionSearchField, ISessionSearchHint, ISessionSearchMatch, ISessionsListSearchResults, matchSessionSearch, SessionsListFindController, SessionsListSearchQuery, SessionsListSearchTelemetry, SessionSearchFieldKind, toSearchFilterData } from './sessionsListSearch.js';
 import { ISessionRowIndent, SessionRowIndent, SessionsListIndentGuides } from './sessionsListIndentGuides.js';
 import { CANVASES_SECTION_ID, SessionItemContextMenuId, SessionItemOrganizeMenuGroup, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_CANVASES_SECTION_SETTING, IsSessionPinnedContext, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemHasUnreadNestedSessionsContext, SessionChatItemCanRenameContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext, SessionItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionChatItemCanMoveUpContext, SessionChatItemCanMoveDownContext, SessionsListFocusedChatItemContext, SessionItemInGroupContext, SessionItemInExternalSectionContext, SessionItemCanImportContext, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionWorkspaceKindContext, SessionSectionWorkspaceIsLocalContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem, SessionsListSearchOpenContext, RENAME_SESSION_GROUP_ACTION_ID, NEW_SESSION_IN_GROUP_ACTION_ID, NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID, SessionsListFocusedGroupContext } from './sessionsListCommon.js';
-import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, getEligibleNestedChats, getChatStatusCategory, hasNestedSummaryRow, isSummarizedNestedStatus, ISessionNestedStatusConfig, NestedStatusCategory, SessionsListNestedStatusEnabledContext, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
+import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, getEligibleNestedChats, getChatStatusCategory, isSummarizedNestedStatus, ISessionNestedStatusConfig, NestedStatusCategory, SessionsListNestedStatusEnabledContext, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
 import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
 import { SESSION_SHORTCUT_SECTION_TEMPLATE_ID, SESSION_HEADER_GAP, SESSION_SHORTCUT_ROW_HEIGHT, EMPTY_GUIDE_SESSION_IDS, isOpenChat, getSessionRowStatus, INSET_ROW_GAP, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, withSessionsListHoverPresentation, getCreatorHoverData, SessionChatItemRenderer, SessionItemActionRunner, ISessionOnboardingTarget, SessionItemRenderer, getSessionArchiveOnboardingTargetId, getSessionOnboardingTargetId, getWorkspaceSectionOnboardingTargetId, logDefaultSettingExperimentTrigger, ISessionHeaderStatusTrigger, SessionSectionRenderer, SessionShortcutListDelegate, SessionShortcutListRenderer, SessionGroupRenderer, SessionShowMoreRenderer, SessionPlaceholderRenderer, SessionsAccessibilityProvider } from './sessionsListRenderers.js';
 import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible } from './sessionsListDragAndDrop.js';
@@ -772,9 +772,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			? new Set(this.tree.getNode(session).children.flatMap(child =>
 				child.visible && child.element && isSessionChatItem(child.element) ? [child.element.chat.resource.toString()] : []))
 			: undefined;
+		const failingCIChatResources = nestedStatus.failingCIChatResources.get();
 		let changed = false;
 		for (const chat of nestedStatus.eligibleChats(session, undefined)) {
-			const category = getChatStatusCategory(chat, undefined);
+			const category = getChatStatusCategory(chat, undefined, failingCIChatResources);
 			const key = chat.resource.toString();
 			if ((!visibleChats || visibleChats.has(key)) && isSummarizedNestedStatus(category) && this._ackedNestedCategory.get(key) !== category) {
 				this._ackedNestedCategory.set(key, category);
@@ -942,6 +943,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 			const options = entry.factory();
 			const onDidHide = () => {
 				options.onDidHide?.();
+				if (!DOM.isAncestorOfActiveElement(this.tree.getHTMLElement())) {
+					return;
+				}
 				const source = this.findTreeElement((item): item is SessionListItem => getSessionListItemId(item) === sourceId);
 				if (source && this.tree.getNode(source).visible) {
 					this.tree.setFocus([source]);
@@ -1140,15 +1144,24 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const nestedCI = derived(this, reader => {
 			const sessionIds = new Set<string>();
 			const mainChatSessionIds = new Set<string>();
+			const failingCIChatResources = new Set<string>();
 			for (const [session, owners] of blockedSessions.read(reader)?.failingCIIncludingWorking.read(reader) ?? []) {
+				let hasEligibleOwner = false;
 				if (owners.has(session.mainChat.read(reader).resource)) {
 					mainChatSessionIds.add(session.sessionId);
 					sessionIds.add(session.sessionId);
-				} else if (eligibleChats(session, reader).some(chat => owners.has(chat.resource))) {
+				}
+				for (const chat of eligibleChats(session, reader)) {
+					if (owners.has(chat.resource)) {
+						failingCIChatResources.add(chat.resource.toString());
+						hasEligibleOwner = true;
+					}
+				}
+				if (hasEligibleOwner) {
 					sessionIds.add(session.sessionId);
 				}
 			}
-			return { sessionIds, mainChatSessionIds };
+			return { sessionIds, mainChatSessionIds, failingCIChatResources };
 		});
 		const sessionsWithFailingCI = derived(this, reader => {
 			const blocked = blockedSessions.read(reader);
@@ -1172,6 +1185,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			revealGroupMember: (groupId, sessionResource) => this.revealNestedStatusGroupMember(groupId, sessionResource),
 			failingCI: nestedCI.map(ci => ci.sessionIds),
 			mainChatFailingCI: nestedCI.map(ci => ci.mainChatSessionIds),
+			failingCIChatResources: nestedCI.map(ci => ci.failingCIChatResources),
 			registerRowHover: (element, row, factory) => this.registerNestedStatusRowHover(element, row, factory),
 		} : undefined;
 		const prioritiesEnabled = observableConfigValue(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, false, this.configurationService);
@@ -2609,6 +2623,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}
 		this.nestedStatusReconcile.value = autorun(reader => {
 			const modelChats = new Set<string>();
+			const failingCIChatResources = nestedStatus.failingCIChatResources.read(reader);
 			let acknowledgmentsChanged = false;
 			for (const session of this.sessions) {
 				for (const chat of session.chats.read(reader)) {
@@ -2616,7 +2631,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				}
 				for (const chat of nestedStatus.eligibleChats(session, reader)) {
 					const key = chat.resource.toString();
-					const category = getChatStatusCategory(chat, reader);
+					const category = getChatStatusCategory(chat, reader, failingCIChatResources);
 					const previous = this._lastSeenCategory.get(key);
 					if (previous !== undefined && previous !== category && isSummarizedNestedStatus(category)) {
 						acknowledgmentsChanged = this._ackedNestedCategory.delete(key) || acknowledgmentsChanged;
@@ -2723,7 +2738,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 		this.chatRowHeightReconcile.value = autorun(reader => {
 			for (const session of sessionItems) {
-				hasNestedSummaryRow(session, reader, this.nestedStatus!, this.isCompact());
 				this.updateSessionRowHeight(session, reader);
 			}
 			for (const session of quickChats) {

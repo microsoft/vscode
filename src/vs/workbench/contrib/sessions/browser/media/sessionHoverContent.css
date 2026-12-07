@@ -39,7 +39,7 @@ border; content keeps the 12px section inset. */
 }
 
 .session-summary-hover .nested-status-hover-action {
-	align-items: center;
+	align-items: flex-start;
 	min-height: 24px;
 	padding: 0 var(--vscode-spacing-size80);
 	/* Concentric with the hover's corner: its radius minus the border and the 4px inset. */

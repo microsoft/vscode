@@ -151,7 +151,7 @@ suite('Nested session status', () => {
 	function summary(list: NestedStatusTestList, session: ISession) {
 		const status = list.statusConfig;
 		assert.ok(status);
-		return getNestedStatusSummary(status.eligibleChats(session, undefined), undefined, status.isAcknowledged);
+		return getNestedStatusSummary(status.eligibleChats(session, undefined), undefined, status.isAcknowledged, status.failingCIChatResources.get());
 	}
 
 	function setCollapsedByClick(list: NestedStatusTestList, session: ISession, collapsed: boolean): void {
@@ -327,6 +327,7 @@ suite('Nested session status', () => {
 		const group: ISessionGroup = { id: 'group', name: 'Group', createdAt: 1 };
 		const { list, harness } = createList([session], {
 			enabled: true, gitHubService, agentMergeService, showHeaderStatus: true,
+			collapsed: [session],
 			groups: [group], memberships: new Map([[session.sessionId, group.id]]),
 		});
 		const blocked = harness.store.add(new BlockedSessions(harness.managementService, gitHubService, new NullLogService(), agentMergeService));
@@ -364,9 +365,23 @@ suite('Nested session status', () => {
 		const peer = fixture.chats.get('peer')!;
 		const nested = { ...pr, chat: peer.chat.resource };
 		artifacts.set([nested], undefined);
-		const peerOnly = attention();
+		const peerOnly = {
+			...attention(),
+			summary: summary(list, session).top,
+			failingCIChats: [...list.statusConfig!.failingCIChatResources.get()],
+		};
+		list.statusConfig!.expandSession(session);
+		const dismissed = summary(list, session).top;
+		peer.status.set(SessionStatus.NeedsInput, undefined);
+		const needsInput = summary(list, session).top;
+		peer.status.set(SessionStatus.Completed, undefined);
+		const resurfaced = summary(list, session).top;
 		peer.isArchived.set(true, undefined);
-		const excludedPeer = { ...attention(), blocked: blocked.failingCISessions.get().includes(session) };
+		const excludedPeer = {
+			...attention(),
+			blocked: blocked.failingCISessions.get().includes(session),
+			failingCIChats: [...list.statusConfig!.failingCIChatResources.get()],
+		};
 		list.setItemCollapsed({ group: group.id }, true);
 		const hasWarningIcon = () => !!list.getItemRow({ group: group.id })?.querySelector('.session-status-edge .codicon-circle-filled');
 		const excludedIcon = hasWarningIcon();
@@ -375,15 +390,25 @@ suite('Nested session status', () => {
 		list.setItemCollapsed({ group: group.id }, false);
 		const restoredPeer = attention();
 		artifacts.set([nested, { ...pr, id: 'main-pr' }], undefined);
+		const sharedOwners = [...list.statusConfig!.failingCIChatResources.get()];
 		peer.isArchived.set(true, undefined);
-		const shared = attention();
+		const shared = { ...attention(), failingCIChats: [...list.statusConfig!.failingCIChatResources.get()] };
 		harness.store.dispose();
-		assert.deepStrictEqual({ primary, peerOnly, excludedPeer, excludedIcon, restoredIcon, restoredPeer, shared }, {
-			primary: { parent: true, header: true }, peerOnly: { parent: false, header: true },
-			excludedPeer: { parent: false, header: false, blocked: true }, excludedIcon: false, restoredIcon: true,
+		assert.deepStrictEqual({ primary, peerOnly, dismissed, needsInput, resurfaced, excludedPeer, excludedIcon, restoredIcon, restoredPeer, shared }, {
+			primary: { parent: true, header: true },
+			peerOnly: {
+				parent: false, header: true,
+				summary: { category: NestedStatusCategory.PullRequestAttention, count: 1 },
+				failingCIChats: [peer.chat.resource.toString()],
+			},
+			dismissed: undefined,
+			needsInput: { category: NestedStatusCategory.NeedsInput, count: 1 },
+			resurfaced: { category: NestedStatusCategory.PullRequestAttention, count: 1 },
+			excludedPeer: { parent: false, header: false, blocked: true, failingCIChats: [] }, excludedIcon: false, restoredIcon: true,
 			restoredPeer: { parent: false, header: true },
-			shared: { parent: true, header: true },
+			shared: { parent: true, header: true, failingCIChats: [] },
 		});
+		assert.deepStrictEqual(sharedOwners, [peer.chat.resource.toString()]);
 		assert.deepStrictEqual({ failure, success, agentMerge, archived, completed, references }, {
 			failure: { nestedCI: ['working-ci'], blockedCI: [], blocked: [], aggregate: NestedStatusCategory.PullRequestAttention },
 			success: { nestedCI: [], blockedCI: [], blocked: [], aggregate: NestedStatusCategory.Working },
@@ -785,8 +810,7 @@ suite('Nested session status', () => {
 		});
 		const updates = list.spyOnHeightUpdates();
 		const offscreen = list.getItemRow({ session: target.session.resource }) === undefined;
-		target.status.set(SessionStatus.NeedsInput, undefined);
-		target.chats.get('peer')!.status.set(SessionStatus.NeedsInput, undefined);
+		target.mainChat.status.set(SessionStatus.NeedsInput, undefined);
 		const appliedHeight = updates.getCalls().filter(call => call.args[0] === target.session).at(-1)?.args[1];
 		list.revealItem({ session: target.session.resource });
 		const row = list.getItemRow({ session: target.session.resource });
@@ -811,8 +835,8 @@ suite('Nested session status', () => {
 		list.setHeaderCollapsed('recent', true);
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 		updates.resetHistory();
-		fixture.chats.get('peer')!.status.set(SessionStatus.NeedsInput, undefined);
-		const whileHidden = { top: list.getElementTop(fixture.session), updates: updates.callCount };
+		fixture.mainChat.status.set(SessionStatus.NeedsInput, undefined);
+		const whileHidden = { top: list.getElementTop(fixture.session), updates: updates.getCalls().filter(call => call.args[0] === fixture.session).length };
 		list.setHeaderCollapsed('recent', false);
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 		assert.deepStrictEqual({
