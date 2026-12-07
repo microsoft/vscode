@@ -204,8 +204,9 @@ window.addEventListener('wheel', event => {
 		viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
 		toolbar.updateZoom();
 	} else if (!container.contains(event.target as Node)) {
-		// The toolbar is outside of the document, so scroll the document under it
-		container.scrollBy(event.deltaX, event.deltaY);
+		// The toolbar is outside of the document, so scroll the document under it, in pixels like scrollBy
+		const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? container.clientHeight : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+		container.scrollBy(event.deltaX * unit, event.deltaY * unit);
 	}
 }, { passive: false });
 
