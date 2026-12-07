@@ -2744,13 +2744,15 @@ export class NewChatWidget extends Disposable {
 
 	/** Starts the next session without the folders the user added, once a sent one has taken them. */
 	private _didSendSessionFolders(accepted: boolean): void {
-		// A send can end after the widget is disposed, such as when the session it started replaced the widget.
-		if (this._store.isDisposed) {
-			return;
-		}
 		this._sendingSessionFolders = false;
 		if (accepted) {
+			// Also once the widget is disposed: its disposed picker still forgets the folders in the saved selection, which
+			// the next composer and a restart restore, unless another composer saved its own since
 			this._workspacePicker.resetSessionFolders();
+		}
+		// A send can end after the widget is disposed, such as when the session it started replaced the widget, whose input is gone.
+		if (this._store.isDisposed) {
+			return;
 		}
 		this._syncSessionFolderPills();
 	}
@@ -4029,6 +4031,10 @@ export class NewChatWidget extends Disposable {
 		}
 		if (!this._isCurrentWorkspaceSelection(folderUri)) {
 			await this._onWorkspaceSelected(folderUri);
+			// Its view can go while the selection waits, such as for the trust of the workspace
+			if (this._store.isDisposed) {
+				return;
+			}
 		}
 		if ((folderUri || !this._workspaceOptOutEnabled.get()) && !(notByUser && isTypingInEditableElement())) {
 			this._newChatInput.focus();

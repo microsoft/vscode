@@ -9,7 +9,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -23,7 +23,7 @@ import { IPathService } from '../../../../services/path/common/pathService.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { customizationSearchMatchesAny } from '../../common/aiCustomizationSearch.js';
 import { SessionType } from '../../common/chatSessionsService.js';
-import { ILanguageModelsService } from '../../common/languageModels.js';
+import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../common/languageModels.js';
 
 /** A model router as the agent lists it among its models. */
 export interface IModelRouterItem {
@@ -71,9 +71,24 @@ interface IModelRouterRouteInput {
 	readonly contextSize?: ModelRouterContextSize;
 	readonly when: string;
 	readonly guidance: string;
-	readonly examples: readonly string[];
 	/** The index of the route of the file the route was read from. A route without one is new. */
 	readonly from?: number;
+}
+
+/** Whether a language model is a router the Model Routers editor lists: one of this window's own agent. */
+function isListedModelRouter(metadata: ILanguageModelChatMetadata | undefined): metadata is ILanguageModelChatMetadata & { readonly modelRouterRoutes: readonly IAgentModelRouterRoute[] } {
+	return !!metadata?.modelRouterRoutes && metadata.targetChatSessionType === SessionType.AgentHostCopilot;
+}
+
+/**
+ * Whether the Model Routers editor lists the router of `file`. A router another agent host lists is read from a
+ * file of this machine too, when this window registered it there, and is only listed when this window's own agent has it.
+ */
+export function isModelRouterListed(languageModelsService: Pick<ILanguageModelsService, 'getLanguageModelIds' | 'lookupLanguageModel'>, file: URI): boolean {
+	return languageModelsService.getLanguageModelIds().some(id => {
+		const metadata = languageModelsService.lookupLanguageModel(id);
+		return isListedModelRouter(metadata) && !!metadata.detailsResource && isEqual(URI.revive(metadata.detailsResource), file);
+	});
 }
 
 /** A router's file as it was read to be changed. */
@@ -120,7 +135,7 @@ export class ModelRoutersViewModel extends Disposable {
 	private readRouters(): IModelRouterItem[] {
 		return this.languageModelsService.getLanguageModelIds().map(id => {
 			const metadata = this.languageModelsService.lookupLanguageModel(id);
-			if (!metadata?.modelRouterRoutes || metadata.targetChatSessionType !== SessionType.AgentHostCopilot) {
+			if (!isListedModelRouter(metadata)) {
 				return undefined;
 			}
 			return {
@@ -348,7 +363,6 @@ export class ModelRoutersViewModel extends Disposable {
 				...(route.effort ? { effort: route.effort } : {}),
 				...(route.contextSize ? { contextSize: route.contextSize } : {}),
 				when: route.when.trim(),
-				examples: route.examples,
 				...(route.guidance.trim() ? { mainAgentGuidance: route.guidance.trim() } : {}),
 				...(route.from !== undefined ? { from: route.from } : {}),
 			})),

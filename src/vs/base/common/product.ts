@@ -101,6 +101,8 @@ export type ExtensionVirtualWorkspaceSupport = {
 export interface IAgentSdkProductConfig {
 	readonly version: string;
 	readonly urlTemplate: string;
+	/** SHA-256 of each target's CDN tarball, checked before extraction. */
+	readonly integrityByTarget: Readonly<Record<string, string>>;
 }
 
 /**
@@ -114,6 +116,8 @@ export interface IAgentSdkProductConfig {
 export interface IDictationRuntimeProductConfig {
 	readonly version: string;
 	readonly urlTemplate: string;
+	/** SHA-256 of each target's CDN tarball, checked before extraction. */
+	readonly integrityByTarget: Readonly<Record<string, string>>;
 }
 
 export interface IProductConfiguration {

@@ -42,6 +42,7 @@ import { startCopilotChatWithPrompt } from '../agentSessions/copilotChatPrompt.j
 import { IChatWidgetService } from '../chat.js';
 import { getRouteSettingsLabel } from '../widget/input/modelPicker/modelPickerRouterDetails.js';
 import { ModelRouterForm } from './modelRouterForm.js';
+import type { IModelRouteAddition, ModelRouterOpenResult } from './modelRoutersEditorInput.js';
 import { IOpenedModelRouter, IModelRouterItem, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
@@ -323,6 +324,8 @@ export class ModelRoutersWidget extends Disposable {
 	private readonly formPage: HTMLElement;
 	private readonly form = this._register(new MutableDisposable<DisposableStore>());
 	private openForm: ModelRouterForm | undefined;
+	/** The file of the router the form is changing. */
+	private formFile: URI | undefined;
 	private size: { readonly height: number; readonly width: number } | undefined;
 	private readonly routerRenderer: ModelRouterRenderer;
 	/** Counts the forms asked for, so that a router read for one that is no longer wanted is dropped. */
@@ -496,7 +499,7 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	/** Shows the form in place of the list, for the router read from its file or for a new one. */
-	private showForm(existing: IOpenedModelRouter | undefined): void {
+	private showForm(existing: IOpenedModelRouter | undefined, addition?: IModelRouteAddition): void {
 		this.formRequest++;
 		const store = this.form.value = new DisposableStore();
 		DOM.clearNode(this.formPage);
@@ -506,7 +509,8 @@ export class ModelRoutersWidget extends Disposable {
 		this.formPage.appendChild(scrollable.getDomNode());
 		// The viewport still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
 		viewport.style.overflowY = 'auto';
-		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, viewport, this.viewModel, existing));
+		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, viewport, this.viewModel, existing, addition));
+		this.formFile = existing?.file;
 		// The scrollbar follows where the browser scrolled to. Measuring the form first would put back an offset that a shorter form no longer has.
 		const sync = () => {
 			const scrollTop = viewport.scrollTop;
@@ -531,6 +535,7 @@ export class ModelRoutersWidget extends Disposable {
 	private hideForm(): void {
 		this.formRequest++;
 		this.openForm = undefined;
+		this.formFile = undefined;
 		this.form.clear();
 		DOM.clearNode(this.formPage);
 		this.formPage.style.display = 'none';
@@ -614,27 +619,49 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	/**
-	 * Opens the router that `file` defines, as Enter on its row does. A form that is showing stays, as it can hold what
-	 * the user typed, and so do the routers when none of them is that file's.
+	 * Opens the router that `file` defines, as Enter on its row does, and says what came of it. A form that is
+	 * showing stays, as it can hold what the user typed, and so do the routers when none of them is that file's.
 	 */
-	async openRouterOfFile(file: URI): Promise<void> {
-		const item = this.form.value ? undefined : this.viewModel.routers.find(router => isEqual(router.file, file));
-		if (item) {
-			await this.openRouter(item);
+	async openRouterOfFile(file: URI): Promise<ModelRouterOpenResult> {
+		if (this.form.value) {
+			return isEqual(this.formFile, file) ? { kind: 'form' } : this.blockedByForm();
 		}
+		const item = this.viewModel.routers.find(router => isEqual(router.file, file));
+		return item ? this.openRouter(item) : this.blocked(localize('modelRouters.notListed', "{0} is not one of the model routers listed here.", basename(file)));
+	}
+
+	/** Opens a router as it was read in the form, with text added to one of its routes that is not saved yet. */
+	openRouterWithAddition(read: IOpenedModelRouter, addition: IModelRouteAddition): ModelRouterOpenResult {
+		if (this.form.value) {
+			return this.blockedByForm();
+		}
+		this.showForm(read, addition);
+		return { kind: 'form' };
+	}
+
+	private blockedByForm(): ModelRouterOpenResult {
+		return this.blocked(localize('modelRouters.formOpen', "Save or cancel the model router that is open first."));
+	}
+
+	private blocked(reason: string): ModelRouterOpenResult {
+		this.notificationService.info(reason);
+		return { kind: 'blocked', reason };
 	}
 
 	/** What Enter and a double click do: the router opens in the form, or as its file when the form cannot change it. */
-	private async openRouter(item: IModelRouterItem): Promise<void> {
+	private async openRouter(item: IModelRouterItem): Promise<ModelRouterOpenResult> {
 		if (!this.viewModel.canEdit(item)) {
-			return this.openRouterFile(item);
+			await this.openRouterFile(item);
+			return { kind: 'file' };
 		}
 		const error = await this.readForForm(item);
 		// A router the agent warns about can have a file that does not read as one, which is opened to be put right.
 		if (error !== undefined && item.hasWarning) {
-			return this.openRouterFile(item);
+			await this.openRouterFile(item);
+			return { kind: 'file' };
 		}
 		this.showEditError(item, error);
+		return error === undefined ? { kind: 'form' } : { kind: 'blocked', reason: error };
 	}
 
 	private async editRouter(item: IModelRouterItem): Promise<void> {

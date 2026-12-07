@@ -2,7 +2,6 @@
 title: "Illustration"
 kind: "foundation"
 isDraft: true
-order: 15
 aliases:
   - "illustrations"
   - "artwork"
@@ -14,7 +13,6 @@ aliases:
 
 Use a simplified picture of VS Code when it explains a concept faster than text alone. Illustration supports onboarding and feature discovery, not controls, status, or error reporting.
 
-<a id="illustration-usage"></a>
 ## Usage
 
 ### When to use
@@ -43,14 +41,12 @@ Draw the UI parts of the window where the idea happens. The illustration rules r
 
 Reuse kit parts instead of redrawing a window for each illustration.
 
-<a id="illustration-principles"></a>
 ## Principles
 
 Apply [One thing leads](principles.design.md#4-one-thing-leads-the-rest-supports) within the picture: show one idea with one accent. Keep supporting shapes quiet without reducing meaningful contrast.
 
 Reuse shared UI parts to apply [Sameness signals sameness](principles.design.md#6-sameness-signals-sameness). These are illustration-specific applications, not a separate set of design values.
 
-<a id="illustration-style"></a>
 ## Visual style
 
 | Property | Rule |
@@ -98,7 +94,6 @@ Keep illustrations static unless movement explains the idea. Follow [Motion](mot
 - Move the accent, not the whole scene.
 - Play once. The final frame must explain the idea on its own, and is also the reduced-motion version.
 
-<a id="illustration-accessibility"></a>
 ## Accessibility
 
 | Type | Markup | Example |
@@ -110,7 +105,6 @@ Keep illustrations static unless movement explains the idea. Follow [Motion](mot
 - Meaningful shapes need 3:1 contrast against the background.
 - Use culturally neutral metaphors. Avoid gestures, hand signs, and region-specific symbols.
 
-<a id="illustration-review"></a>
 ## Build and review
 
 ### Build and ship

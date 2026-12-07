@@ -15,6 +15,7 @@ import { quickInputBackground } from '../../../../platform/theme/common/colors/q
 import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
 import { IColorTheme } from '../../../../platform/theme/common/themeService.js';
+import { APPEARANCE_PRESET_COLORS } from '../../../common/appearanceCustomization/appearanceValue.js';
 import { SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 
 /** A color that a workspace's icon can have. */
@@ -24,7 +25,7 @@ export interface ISessionWorkspaceColor {
 	readonly label: string;
 }
 
-/** The colors that the Workspace editor offers, besides a custom color. */
+/** The colors that the Workspace editor offers, besides a custom color, without the appearance items. */
 export const SESSION_WORKSPACE_COLORS: readonly ISessionWorkspaceColor[] = [
 	{ id: 'terminal.ansiRed', label: localize('workspaceColor.red', "Red") },
 	{ id: 'terminal.ansiYellow', label: localize('workspaceColor.yellow', "Yellow") },
@@ -33,6 +34,14 @@ export const SESSION_WORKSPACE_COLORS: readonly ISessionWorkspaceColor[] = [
 	{ id: 'terminal.ansiBlue', label: localize('workspaceColor.blue', "Blue") },
 	{ id: 'terminal.ansiMagenta', label: localize('workspaceColor.magenta', "Magenta") },
 ];
+
+/**
+ * The colors that the Workspace and Group editors offer, besides a custom color: the appearance presets when session
+ * groups offer the appearance items (`workbench.appearanceCustomization.enabled`), else {@link SESSION_WORKSPACE_COLORS}.
+ */
+export function getSessionWorkspaceColors(appearanceCustomizationEnabled: boolean): readonly ISessionWorkspaceColor[] {
+	return appearanceCustomizationEnabled ? APPEARANCE_PRESET_COLORS : SESSION_WORKSPACE_COLORS;
+}
 
 /** Whether a workspace color is a custom `#rrggbb` color rather than a theme color ID. */
 export function isCustomSessionWorkspaceColor(color: string): boolean {
