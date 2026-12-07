@@ -80,6 +80,9 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 
 	try {
 		const pdfDocument = await task.promise;
+		if (id !== latestLoad) {
+			return; // pdf.js can still resolve the task of a version that a newer one replaced
+		}
 		// Restore the position after a reload or after the editor was hidden
 		const location = vscode.getState()?.location;
 		const restore = () => {
@@ -98,14 +101,20 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
+		// The toolbar needs only the pages, so it doesn't wait for the page labels and the outline
+		toolbar.setDocument(pdfDocument.numPages);
 
-		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
+		const pageLabels = await pdfDocument.getPageLabels();
 		if (id !== latestLoad) {
 			return; // A newer version of the file arrived meanwhile, and disabled the toolbar
 		}
 		viewer.setPageLabels(pageLabels);
+		toolbar.setPageLabels(pageLabels);
+		const sections = await getSections(pdfDocument);
+		if (id !== latestLoad) {
+			return;
+		}
 		sectionDestinations = sections.map(section => section.destination);
-		toolbar.setDocument(pdfDocument.numPages, pageLabels);
 		vscode.postMessage({ type: 'loaded', pageCount: pdfDocument.numPages, outline: sections.map(({ title, level, page }) => ({ title, level, page })) });
 	} catch {
 		// Unless a newer document replaced this one
@@ -209,7 +218,9 @@ window.addEventListener('wheel', event => {
 	} else if (!container.contains(event.target as Node)) {
 		// The toolbar is outside of the document, so scroll the document under it, in pixels like scrollBy
 		const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? container.clientHeight : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
-		container.scrollBy(event.deltaX * unit, event.deltaY * unit);
+		// Like the document, pan with Shift and a vertical wheel
+		const [x, y] = event.shiftKey && !event.deltaX ? [event.deltaY, 0] : [event.deltaX, event.deltaY];
+		container.scrollBy(x * unit, y * unit);
 	}
 }, { passive: false });
 

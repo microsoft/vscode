@@ -83,19 +83,27 @@ export class Toolbar {
 	}
 
 	/** Shows the pages of a loaded document, or disables the toolbar while no document shows. */
-	public setDocument(pages: number, pageLabels: readonly string[] | null = null): void {
+	public setDocument(pages: number): void {
 		if (!pages && this.hasFocus) {
 			this._container.focus();
 		}
 		this._pages = pages;
-		this._pageLabels = pageLabels;
 		this._element.inert = !pages;
 		this._element.classList.remove('visible');
 		if (pages) {
 			document.getElementById('pageCount')!.textContent = this._element.dataset.pageCount!.replace('{0}', String(pages));
-			this._pageInput.size = (pageLabels ?? []).reduce((size, label) => Math.max(size, label.length), Math.max(2, String(pages).length));
-			this._resetPage();
+			this.setPageLabels(null);
 			this.show();
+		}
+	}
+
+	/** Shows the page labels, which can arrive after the pages. */
+	public setPageLabels(pageLabels: readonly string[] | null): void {
+		this._pageLabels = pageLabels;
+		this._pageInput.size = (pageLabels ?? []).reduce((size, label) => Math.max(size, label.length), Math.max(2, String(this._pages).length));
+		// Don't replace what the user is typing
+		if (!this._edited) {
+			this._resetPage();
 		}
 	}
 
