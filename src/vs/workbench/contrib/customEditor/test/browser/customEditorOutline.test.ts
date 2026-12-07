@@ -16,7 +16,7 @@ import { runWithFakedTimers } from '../../../../../base/test/common/virtualSched
 import { SymbolKind } from '../../../../../editor/common/languages.js';
 import { ITextResourceConfigurationService } from '../../../../../editor/common/services/textResourceConfiguration.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
-import { ITextDiffEditorPane } from '../../../../common/editor.js';
+import { ITextDiffEditorPane, IUntypedEditorInput, IVisibleEditorPane } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -210,45 +210,65 @@ suite('CustomEditorOutlineCreator', () => {
 		const outline = store.add(new TestOutline());
 		const sideOutline = store.add(new TestOutline());
 		sideOutline.symbols = [];
-		const pinned: (EditorInput | undefined)[] = [];
+		// The editors that are pinned in their groups, and where the focus is
+		const pinned = new Set<EditorInput>();
+		const focus: { activePane: IVisibleEditorPane | undefined; editorPart: boolean } = { activePane: undefined, editorPart: true };
+		const group = new class extends mock<IEditorGroup>() {
+			override pinEditor(editor?: EditorInput) {
+				if (editor) {
+					pinned.add(editor);
+				}
+			}
+		};
+		const pane = new class extends mock<ITextDiffEditorPane>() {
+			override readonly input = createInput(outline);
+			override readonly group = group;
+		};
 		const sidePane = new class extends mock<ITextDiffEditorPane>() {
 			override readonly input = createInput(sideOutline);
+			override readonly group = group;
 		};
-		const panes: ITestPanes = {
-			pane: new class extends mock<ITextDiffEditorPane>() {
-				override readonly input = createInput(outline);
-				override readonly group = new class extends mock<IEditorGroup>() {
-					override pinEditor(editor?: EditorInput) { pinned.push(editor); }
-				};
-			},
-			sidePane,
-		};
+		focus.activePane = sidePane;
 		const creator = store.add(new CustomEditorOutlineCreator(
 			new class extends mock<IOutlineService>() {
 				override registerOutlineCreator() { return Disposable.None; }
 			},
 			new class extends mock<IEditorService>() {
-				override readonly activeEditorPane = sidePane;
-				override openEditor() { return open(panes); }
+				override get activeEditorPane() { return focus.activePane; }
+				// Like the group, which pins the editor that it opens when the options ask to
+				override async openEditor(editor: IUntypedEditorInput) {
+					const opened = await open({ pane, sidePane });
+					if (opened?.input && editor.options?.pinned) {
+						pinned.add(opened.input);
+					}
+					return opened;
+				}
 			},
 			new class extends mock<IEditorGroupsService>() {
 				override readonly supportsSplitting = true;
 			},
 			new class extends mock<IWorkbenchLayoutService>() {
-				override hasFocus() { return true; }
+				override hasFocus() { return focus.editorPart; }
 			},
 			instantiationService,
 		));
-		const model = await creator.createOutline(panes.pane, OutlineTarget.OutlinePane, CancellationToken.None);
-		const sideModel = await creator.createOutline(panes.sidePane, OutlineTarget.OutlinePane, CancellationToken.None);
+		const model = await creator.createOutline(pane, OutlineTarget.OutlinePane, CancellationToken.None);
+		const sideModel = await creator.createOutline(sidePane, OutlineTarget.OutlinePane, CancellationToken.None);
 		assert.ok(model instanceof CustomEditorOutlineModel && sideModel instanceof CustomEditorOutlineModel);
-		return { model, outline, sideModel, sideOutline, pane: panes.pane, sidePane, pinned, dispose: () => { model.dispose(); sideModel.dispose(); } };
+		return {
+			model, outline, sideModel, sideOutline, pane, sidePane, focus,
+			isPinned: (of: ITextDiffEditorPane) => !!of.input && pinned.has(of.input),
+			dispose: () => {
+				model.dispose();
+				sideModel.dispose();
+			},
+		};
 	}
 
 	test('reveals in the editor to the side only the symbol that the user chose there last, to the side or in place', async () => {
-		const { model, outline, sideModel, sideOutline, dispose } = await createOutlines(async ({ sidePane }) => sidePane);
+		const { model, outline, sideModel, sideOutline, pane, sidePane, isPinned, dispose } = await createOutlines(async panes => panes.sidePane);
 		// While the editor to the side finds the symbols, the user opens two of them there
-		const revealing = [model.reveal(model.entries[1].children[0], {}, true, false), model.reveal(model.entries[0], {}, true, false)];
+		const revealing = [model.reveal(model.entries[1].children[0], {}, true, false), model.reveal(model.entries[0], { pinned: true }, true, false)];
 		await timeout(0);
 		sideOutline.symbols = [introduction];
 		sideOutline.changed.fire();
@@ -260,31 +280,38 @@ suite('CustomEditorOutlineCreator', () => {
 		sideOutline.symbols = [introduction, methods];
 		sideOutline.changed.fire();
 		await revealingBackground;
-		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed }, {
+		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed, pinned: [isPinned(pane), isPinned(sidePane)] }, {
 			revealed: [],
 			revealedAside: [{ name: 'Introduction', preserveFocus: false }, { name: 'Introduction', preserveFocus: true }],
+			pinned: [false, true],
 		});
 		dispose();
 	});
 
 	test('reveals in place, and pins the editor, only when opening to the side shows the editor itself and no newer symbol was chosen there', async () => {
 		let open = async (_panes: ITestPanes): Promise<ITextDiffEditorPane | undefined> => undefined;
-		const { model, outline, sideOutline, pane, pinned, dispose } = await createOutlines(panes => open(panes));
+		const { model, outline, sideOutline, pane, focus, isPinned, dispose } = await createOutlines(panes => open(panes));
+		focus.activePane = pane;
 		// Another editor opens in the group meanwhile, which opens none to the side
 		await model.reveal(model.entries[0], { pinned: true }, true, false);
-		open = async panes => panes.pane;
-		await model.reveal(model.entries[1], { pinned: true }, true, false);
 		// Opening to the side shows the editor itself only once the user chose another symbol there
-		const opening = new DeferredPromise<ITextDiffEditorPane | undefined>();
+		let opening = new DeferredPromise<ITextDiffEditorPane | undefined>();
 		open = () => opening.p;
-		const revealing = model.reveal(model.entries[1].children[0], { pinned: true }, true, false);
+		const stale = model.reveal(model.entries[1].children[0], { pinned: true }, true, false);
 		await model.reveal(model.entries[0], {}, false, false);
 		opening.complete(pane);
-		await revealing;
-		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed, pinned: pinned.length }, {
-			revealed: [{ name: 'Methods', preserveFocus: false }, { name: 'Introduction', preserveFocus: false }],
+		await stale;
+		const pinnedAfterStale = isPinned(pane);
+		// Opening to the side shows the editor itself once the user put the focus elsewhere
+		opening = new DeferredPromise<ITextDiffEditorPane | undefined>();
+		const late = model.reveal(model.entries[1], { pinned: true }, true, false);
+		focus.editorPart = false;
+		opening.complete(pane);
+		await late;
+		assert.deepStrictEqual({ revealed: outline.revealed, revealedAside: sideOutline.revealed, pinned: [pinnedAfterStale, isPinned(pane)] }, {
+			revealed: [{ name: 'Introduction', preserveFocus: false }, { name: 'Methods', preserveFocus: true }],
 			revealedAside: [],
-			pinned: 1,
+			pinned: [false, true],
 		});
 		dispose();
 	});

@@ -440,7 +440,10 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 		// doesn't load
 		disposableTimeout(() => cts.cancel(), CustomEditorOutlineCreator._revealAsideTimeout, store);
 		try {
-			const pane = await raceCancellation(this._editorService.openEditor({ resource: input.resource, options: { ...options, override: input.viewType } }, SIDE_GROUP), cts.token);
+			// Pinning waits until the symbol is known to be revealed in the editor: opening to the side may
+			// show the editor itself, for which the user may have chosen another symbol meanwhile
+			const { pinned, ...openOptions } = options;
+			const pane = await raceCancellation(this._editorService.openEditor({ resource: input.resource, options: { ...openOptions, override: input.viewType } }, SIDE_GROUP), cts.token);
 			// Too late, or another editor opened in the group instead, which leaves none to reveal the symbol in
 			if (!pane || cts.token.isCancellationRequested) {
 				return true;
@@ -450,11 +453,16 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 			if (!sideInput || !this._claimReveal(sideInput, request, cts)) {
 				return true;
 			}
+			// Without taking the focus back if the user moved on while the editor opened or the document loaded
+			const preserveFocus = () => !!options.preserveFocus || !(this._editorService.activeEditorPane === pane && this._layoutService.hasFocus(Parts.EDITOR_PART));
 			if (sideInput === input) {
 				// Opening to the side showed the editor itself, where the symbol is revealed in place
 				pin(options);
-				await raceCancellation(outline.revealSymbol(entry.symbol, !!options.preserveFocus, cts.token), cts.token);
+				await raceCancellation(outline.revealSymbol(entry.symbol, preserveFocus(), cts.token), cts.token);
 				return true;
+			}
+			if (pinned && pane.input) {
+				pane.group.pinEditor(pane.input);
 			}
 			store.add(sideInput.onWillDispose(() => cts.cancel()));
 			// Once the editor is resolved, it has its outline, or a promise of it while the extension
@@ -468,9 +476,7 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 			// The extension finds the symbols once the document loaded, and may add them over time
 			const target = await model.findEntry(entry.id, cts.token);
 			if (target && !cts.token.isCancellationRequested) {
-				// Without taking the focus back if the user moved on while the document loaded
-				const movedOn = !(this._editorService.activeEditorPane === pane && this._layoutService.hasFocus(Parts.EDITOR_PART));
-				await raceCancellation(sideOutline.revealSymbol(target.symbol, !!options.preserveFocus || movedOn, cts.token), cts.token);
+				await raceCancellation(sideOutline.revealSymbol(target.symbol, preserveFocus(), cts.token), cts.token);
 			}
 			return true;
 		} finally {
