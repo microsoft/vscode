@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { decodeBase64, VSBuffer } from '../../../base/common/buffer.js';
+import { decodeBase64, encodeBase64, VSBuffer } from '../../../base/common/buffer.js';
 import { disposableTimeout, Limiter } from '../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -545,11 +545,23 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 		const connection = await this._getConnection(resource.authority);
 		try {
 			const originalUri = this._decodeUri(resource);
+			// Text as UTF-8, the smallest form, so it stays within the relay's message limit.
+			// Anything else as Base64: as a string, bytes that aren't valid UTF-8 become U+FFFD
+			// and corrupt binary files. `ignoreBOM` keeps a byte order mark, so it's written back.
+			let data: string;
+			let encoding: ContentEncoding;
+			try {
+				data = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content);
+				encoding = ContentEncoding.Utf8;
+			} catch {
+				data = encodeBase64(VSBuffer.wrap(content));
+				encoding = ContentEncoding.Base64;
+			}
 			await connection.resourceWrite({
 				channel: ROOT_STATE_URI,
 				uri: originalUri.toString(),
-				data: VSBuffer.wrap(content).toString(),
-				encoding: ContentEncoding.Utf8,
+				data,
+				encoding,
 			});
 		} catch (err) {
 			throw this._mapError(err, FileSystemProviderErrorCode.NoPermissions);

@@ -5,17 +5,17 @@
 
 import assert from 'assert';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
-import { VSBuffer } from '../../../../base/common/buffer.js';
+import { decodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event, setGlobalLeakWarningThreshold } from '../../../../base/common/event.js';
 import { constObservable, type IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { FileChangesEvent, FileChangeType, FilePermission, FileSystemProviderErrorCode, FileType, IFileChange, toFileSystemProviderErrorCode } from '../../../files/common/files.js';
+import { FileChangesEvent, FileChangeType, FilePermission, FileSystemProviderErrorCode, FileType, IFileChange, type IFileWriteOptions, toFileSystemProviderErrorCode } from '../../../files/common/files.js';
 import { AgentHostFileSystemProvider, agentHostRemotePath, agentHostUri, type IRemoteFilesystemConnection, type IRemoteWatchHandle } from '../../common/agentHostFileSystemProvider.js';
 import type { IAgentConnection } from '../../common/agentService.js';
 import { remoteAgentHostSessionTypeId } from '../../common/agentHostSessionType.js';
 import { AGENT_HOST_LABEL_FORMATTER, AGENT_HOST_SCHEME, agentHostAuthority, agentHostAuthorityPrefixPattern, createAgentHostResourceUriMapper, createEditorRemoteAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, isAgentHostContentRefUri, toAgentHostContentUri, toAgentHostUri } from '../../common/agentHostUri.js';
-import { ContentEncoding, PathStyle, ResourceType, type CreateResourceWatchParams, type InitializeResult, type ResourceCopyParams, type ResourceListResult, type ResourceMkdirParams, type ResourceReadResult, type ResourceRequestParams, type ResourceRequestResult, type ResourceResolveParams, type ResourceResolveResult } from '../../common/state/protocol/commands.js';
+import { ContentEncoding, PathStyle, ResourceType, type CreateResourceWatchParams, type InitializeResult, type ResourceCopyParams, type ResourceListResult, type ResourceMkdirParams, type ResourceReadResult, type ResourceRequestParams, type ResourceRequestResult, type ResourceResolveParams, type ResourceResolveResult, type ResourceWriteParams } from '../../common/state/protocol/commands.js';
 import { AhpErrorCodes } from '../../common/state/protocol/errors.js';
 import { ProtocolError } from '../../common/state/sessionProtocol.js';
 import { buildMcpResourceUri } from '../../common/mcpResourceUri.js';
@@ -1182,6 +1182,7 @@ suite('AgentHostFileSystemProvider - resolve / mkdir / copy / watch', () => {
 		readonly resolveCalls: ResourceResolveParams[] = [];
 		readonly mkdirCalls: ResourceMkdirParams[] = [];
 		readonly copyCalls: ResourceCopyParams[] = [];
+		readonly writeCalls: ResourceWriteParams[] = [];
 		readonly watchCalls: CreateResourceWatchParams[] = [];
 		onDidReconnect?: Event<void>;
 		initializeResult?: IObservable<InitializeResult | undefined>;
@@ -1192,7 +1193,10 @@ suite('AgentHostFileSystemProvider - resolve / mkdir / copy / watch', () => {
 
 		async resourceRead(): Promise<ResourceReadResult> { return { data: '', encoding: ContentEncoding.Utf8 }; }
 		async resourceList(): Promise<ResourceListResult> { return { entries: [] }; }
-		async resourceWrite(): Promise<{}> { return {}; }
+		async resourceWrite(params: ResourceWriteParams): Promise<{}> {
+			this.writeCalls.push(params);
+			return {};
+		}
 		async resourceDelete(): Promise<{}> { return {}; }
 		async resourceMove(): Promise<{}> { return {}; }
 		async resourceCopy(params: ResourceCopyParams): Promise<{}> {
@@ -1272,6 +1276,29 @@ suite('AgentHostFileSystemProvider - resolve / mkdir / copy / watch', () => {
 
 		assert.strictEqual(connection.mkdirCalls.length, 1);
 		assert.strictEqual(connection.mkdirCalls[0].uri, fromAgentHostUri(wrapped).toString());
+	});
+
+	test('writeFile sends text as UTF-8 and other bytes as Base64, so every byte survives', async () => {
+		const { provider, connection } = setup();
+		const options: IFileWriteOptions = { create: true, overwrite: true, unlock: false, atomic: false };
+		const textFile = agentHostUri('remote', '/notes.txt');
+		const binaryFile = agentHostUri('remote', '/images/logo.png');
+		// A byte order mark and non-ASCII text; a PNG signature followed by bytes that are not valid UTF-8.
+		const text = [...VSBuffer.fromString('\uFEFFcafé 🎉\n').buffer];
+		const binary = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0xC3, 0x00];
+
+		await provider.writeFile(textFile, new Uint8Array(text), options);
+		await provider.writeFile(binaryFile, new Uint8Array(binary), options);
+
+		// Decode the way the host does (fileSystemResources.ts) to see the bytes it would store.
+		assert.deepStrictEqual(connection.writeCalls.map(call => ({
+			uri: call.uri,
+			encoding: call.encoding,
+			bytes: [...(call.encoding === ContentEncoding.Base64 ? decodeBase64(call.data) : VSBuffer.fromString(call.data)).buffer],
+		})), [
+			{ uri: fromAgentHostUri(textFile).toString(), encoding: ContentEncoding.Utf8, bytes: text },
+			{ uri: fromAgentHostUri(binaryFile).toString(), encoding: ContentEncoding.Base64, bytes: binary },
+		]);
 	});
 
 	test('copy delegates to resourceCopy with overwrite mapped to !failIfExists', async () => {
