@@ -46,7 +46,7 @@ import { vBoolean, vNumber, vObj, vOptionalProp, vString } from '../../../../bas
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
+import { mock } from '../../../../base/test/common/mock.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { FileService } from '../../../files/common/fileService.js';
@@ -57,10 +57,9 @@ import { NullTelemetryService, TelemetryTrustedValue } from '../../../telemetry/
 import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
-import { type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService, type IAgentServiceNextActionPrediction } from '../../common/agentService.js';
-import type { IAgentHostNextActionPredictionSnapshot } from '../../common/agentHostNextActionPrediction.js';
+import { type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
 import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../../common/agentHostCustomChannel.js';
-import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult, NextActionPredictionOpenExtensionMethod, NextActionPredictionUpdateExtensionMethod, NextActionPredictionCloseExtensionMethod, NextActionPredictionSuggestionsNotification } from '../../common/agentHostExtensionProtocol.js';
+import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../../common/meta/agentHostSavedChatMeta.js';
@@ -2148,56 +2147,6 @@ suite('ProtocolServerHandler', () => {
 				'close x-test:/a custom-direct',
 				'close x-test:/a custom-passive',
 			],
-		});
-	});
-
-	test('streams Next Action Prediction suggestions only on the channels a client opened, until it closes them', async () => {
-		const onDidChange = disposables.add(new Emitter<IAgentHostNextActionPredictionSnapshot>());
-		const snapshot = (revision: number): IAgentHostNextActionPredictionSnapshot => ({ session: 'copilotcli:/s', chat: buildChatUri('copilotcli:/s', 'c'), epoch: 1, revision, suggestions: [], served: true });
-		const presence: string[] = [];
-		(agentService as { nextActionPrediction?: IAgentServiceNextActionPrediction }).nextActionPrediction = upcastPartial<IAgentServiceNextActionPrediction>({
-			onDidChange: onDidChange.event,
-			snapshots: () => [snapshot(1)],
-			updatePresence: (clientId, p) => { presence.push(`${clientId}:${p.length}`); },
-			clientDisconnected: () => { },
-		});
-		const connectionServer = disposables.add(new MockProtocolServer());
-		disposables.add(new ProtocolServerHandler(
-			agentService, stateManager, connectionServer, {},
-			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
-			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
-			new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
-		));
-		const connect = async (clientId: string) => {
-			const transport = disposables.add(new MockProtocolTransport());
-			connectionServer.simulateConnection(transport);
-			const initialized = waitForResponse(transport, 1);
-			transport.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId }));
-			await initialized;
-			transport.sent.length = 0;
-			return transport;
-		};
-		const call = async (transport: MockProtocolTransport, id: number, method: string, params: unknown) => {
-			const response = waitForResponse(transport, id);
-			transport.simulateMessage(request(id, method, params));
-			const result = await response;
-			return hasKey(result, { error: true }) ? result.error.code : hasKey(result, { result: true }) ? result.result ?? null : undefined;
-		};
-		const streamed = (transport: MockProtocolTransport) => transport.sent.flatMap(message => {
-			const notification = message as { method?: string; params?: { channel: string; revision: number } };
-			return notification.method === NextActionPredictionSuggestionsNotification ? [`${notification.params?.channel} r${notification.params?.revision}`] : [];
-		});
-		const a = await connect('client-nap-a');
-		const b = await connect('client-nap-b');
-		const opened = await call(a, 2, NextActionPredictionOpenExtensionMethod, { channel: 'vscode-nap:/a' });
-		const reopened = await call(a, 3, NextActionPredictionOpenExtensionMethod, { channel: 'vscode-nap:/a' });
-		const foreign = await call(b, 2, NextActionPredictionUpdateExtensionMethod, { channel: 'vscode-nap:/a', presence: [] });
-		onDidChange.fire(snapshot(2));
-		const closed = await call(a, 4, NextActionPredictionCloseExtensionMethod, { channel: 'vscode-nap:/a' });
-		onDidChange.fire(snapshot(3));
-		assert.deepStrictEqual({ opened, reopened, foreign, closed, a: streamed(a), b: streamed(b), presence }, {
-			opened: { snapshots: [snapshot(1)] }, reopened: JsonRpcErrorCodes.InvalidParams, foreign: JsonRpcErrorCodes.InvalidParams, closed: null,
-			a: ['vscode-nap:/a r2'], b: [], presence: ['client-nap-a:0'],
 		});
 	});
 

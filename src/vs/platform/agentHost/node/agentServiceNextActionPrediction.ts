@@ -8,12 +8,23 @@ import { Emitter, type Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IAgent, IAgentNextActionPrediction, IAgentSessionMetadata } from '../common/agent.js';
-import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionReportedSession, IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
-import type { IAgentServiceNextActionPrediction } from '../common/agentService.js';
+import type { IAgentHostCustomChannel, IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
+import { NextActionPredictionActionType, nextActionPredictionInteractionReportedValidator, nextActionPredictionPresenceChangedValidator, parseNextActionPredictionChannel, type AgentHostNextActionPredictionInput, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
+import { isAhpChatChannel } from '../common/state/sessionState.js';
+import { JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../common/meta/agentMessageMeta.js';
 import { MessageKind, readSessionGitState, ResponsePartKind, type Turn } from '../common/state/sessionState.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
+
+export interface IAgentServiceNextActionPrediction {
+	readonly onDidChange: Event<IAgentHostNextActionPredictionSnapshot>;
+	snapshots(): readonly IAgentHostNextActionPredictionSnapshot[];
+	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
+	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
+	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
+	clientDisconnected(clientId: string): void;
+}
 
 const REPORTED_SESSIONS_MS = 7 * 86_400_000;
 const LATEST_TURNS = 3;
@@ -164,5 +175,94 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		for (const nap of this._all) {
 			nap.clientDisconnected(clientId);
 		}
+	}
+}
+
+function channelState({ session, epoch, revision, suggestions, served, notifier }: IAgentHostNextActionPredictionSnapshot): IAgentHostNextActionPredictionState {
+	return { session, epoch, revision, suggestions, served, ...(notifier ? { notifier } : {}) };
+}
+
+/**
+ * Serves each chat's suggestions on its `x-vscode-nap:` channel, and takes what each client shows of the chat and what
+ * the user did with a suggestion. A client that closes its last channel, or disconnects, no longer shows any chat.
+ */
+export class NextActionPredictionChannelProvider implements IAgentHostCustomChannelProvider {
+	/** By client, then chat: the channels open on it, and what the client last said it shows of it. */
+	private readonly _clients = new Map<string, Map<string, { channels: number; presence?: IAgentHostNextActionPredictionChatPresence }>>();
+
+	constructor(private readonly _nap: IAgentServiceNextActionPrediction) { }
+
+	open(channel: string, clientId: string): IAgentHostCustomChannel {
+		const chat = parseNextActionPredictionChannel(channel);
+		if (!chat || !isAhpChatChannel(chat)) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'A Next Action Prediction channel names an Agent Host chat');
+		}
+		const chats = this._clients.get(clientId) ?? new Map();
+		this._clients.set(clientId, chats);
+		const entry = chats.get(chat) ?? { channels: 0 };
+		chats.set(chat, entry);
+		entry.channels++;
+		const onDidAction = new Emitter<IAgentHostCustomChannelAction>();
+		const listener = this._nap.onDidChange(snapshot => {
+			if (snapshot.chat === chat) {
+				onDidAction.fire({ type: NextActionPredictionActionType.SuggestionsChanged, ...channelState(snapshot) });
+			}
+		});
+		const current = this._nap.snapshots().find(snapshot => snapshot.chat === chat);
+		let closed = false;
+		return {
+			resource: chat,
+			state: current ? channelState(current) : { epoch: -1, revision: -1, suggestions: [], served: false },
+			onDidAction: onDidAction.event,
+			dispatch: action => {
+				if (!closed) {
+					this._dispatch(clientId, chat, entry, action);
+				}
+			},
+			dispose: () => {
+				if (closed) {
+					return;
+				}
+				closed = true;
+				listener.dispose();
+				onDidAction.dispose();
+				if (--entry.channels > 0) {
+					return;
+				}
+				chats.delete(chat);
+				if (!chats.size) {
+					this._clients.delete(clientId);
+					this._nap.clientDisconnected(clientId);
+				} else if (entry.presence) {
+					this._updatePresence(clientId, chats);
+				}
+			},
+		};
+	}
+
+	private _dispatch(clientId: string, chat: string, entry: { presence?: IAgentHostNextActionPredictionChatPresence }, action: IAgentHostCustomChannelAction): void {
+		switch (action.type) {
+			case NextActionPredictionActionType.PresenceChanged: {
+				const { content } = nextActionPredictionPresenceChangedValidator.validate(action);
+				const chats = this._clients.get(clientId);
+				if (content && chats) {
+					entry.presence = content.presence;
+					this._updatePresence(clientId, chats);
+				}
+				break;
+			}
+			case NextActionPredictionActionType.InteractionReported: {
+				const { content } = nextActionPredictionInteractionReportedValidator.validate(action);
+				if (content) {
+					// Synchronous up to the runtime call, so an `applied` answer is registered before the client's next message.
+					this._nap.report(URI.parse(chat, true), content.report);
+				}
+				break;
+			}
+		}
+	}
+
+	private _updatePresence(clientId: string, chats: ReadonlyMap<string, { presence?: IAgentHostNextActionPredictionChatPresence }>): void {
+		this._nap.updatePresence(clientId, [...chats].flatMap(([chat, { presence }]) => presence ? [{ ...presence, chat }] : []));
 	}
 }

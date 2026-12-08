@@ -15,10 +15,13 @@ import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import type { ITextModel } from '../../../../../../../editor/common/model.js';
-import type { IAgentHostNextActionPredictionChannelSnapshot, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { NextActionPredictionActionType, NextActionPredictionChannelScheme, nextActionPredictionChannel, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { AgentHostCustomChannelsMetaKey, type IAgentHostCustomChannelAction, type IAgentHostCustomChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostCustomChannel.js';
+import type { IAgentSessionMetadata } from '../../../../../../../platform/agentHost/common/agent.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
-import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { NotificationType, type INotification } from '../../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { SessionStatus } from '../../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatAIDisabledSettingId } from '../../../../../../../platform/chat/common/chatSettings.js';
 import type { IConfigurationChangeEvent } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -111,10 +114,11 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly ambient?: boolean;
 			/** The window's agent host serves sessions it doesn't show: the chat isn't bound here. */
 			readonly unbound?: boolean;
-			/** What the host has when the window opens a channel; by default, what it last published. */
+			/** What the host has when the window subscribes to a chat; by default, what it last published. */
 			readonly list?: (chat: string) => readonly IAgentHostNextActionPredictionSnapshot[];
 			readonly enabled?: boolean | 'unset';
-			readonly acknowledgePresence?: () => Promise<void>;
+			/** The host runs a turn in the session's chat, or in these chats, when the window starts watching it. */
+			readonly running?: boolean | readonly string[];
 			/** The application storage, kept across a window's reloads. */
 			readonly storage?: IStorageService;
 			/** The chat session resource, as a reloaded window shows it again. */
@@ -123,32 +127,70 @@ suite('AgentHostNextActionPrediction', () => {
 
 		function createHost(store: DisposableStore, chat: string, options: ISetupOptions) {
 			const reports: IAgentHostNextActionPredictionReport[] = [];
+			// What the window said it shows, on each channel's update: the chat's, or none.
 			const presence: (readonly IAgentHostNextActionPredictionPresence[])[] = [];
-			const changes = store.add(new Emitter<IAgentHostNextActionPredictionChannelSnapshot>());
-			// What the host holds: the last snapshot it published, which opening a channel reads when it gets to it.
-			let last: IAgentHostNextActionPredictionSnapshot | undefined;
-			let channel = '';
-			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostNextActionPredictionCapabilityMetaKey]: true } }) as never;
+			const notificationsEmitter = store.add(new Emitter<INotification>());
+			// What the host holds: the last snapshot it published for each chat, which a subscription starts from.
+			const last = new Map<string, IAgentHostNextActionPredictionSnapshot>();
+			const channels = new Map<string, Emitter<IAgentHostCustomChannelAction>>();
+			const subscribed: string[] = [];
+			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostCustomChannelsMetaKey]: [NextActionPredictionChannelScheme] } }) as never;
 			const initializeResult = observableValue('init', initialized());
+			const state = ({ chat: _chat, ...snapshot }: IAgentHostNextActionPredictionSnapshot) => snapshot;
 			const connection = upcastPartial<IAgentConnection>({
 				clientId: 'window-1',
 				initializeResult,
 				resourceUris: identityAgentHostResourceUriMapper,
-				nextActionPrediction: {
-					onDidChange: changes.event,
-					open: async id => { channel = id; await Promise.resolve(); return options.list ? options.list(chat) : last ? [last] : []; },
-					update: async (_channel, p) => { presence.push(p); await options.acknowledgePresence?.(); },
-					report: async (_channel, _chat, r) => { reports.push(r); },
-					close: async () => { },
+				onDidNotification: notificationsEmitter.event,
+				listSessions: async () => options.running ? [upcastPartial<IAgentSessionMetadata>({
+					session: URI.parse('ahp-session:/s'), status: SessionStatus.InProgress,
+					chats: (options.running === true ? [chat] : options.running).map(running => ({ chat: URI.parse(running), kind: 'default' as const, status: SessionStatus.InProgress })),
+				})] : [],
+				subscribeCustomChannel: channel => {
+					const subscribedChat = parseNextActionPredictionChannel(channel)!;
+					const snapshot = new Emitter<unknown>();
+					const action = new Emitter<IAgentHostCustomChannelAction>();
+					channels.set(channel, action);
+					subscribed.push(subscribedChat);
+					// A host that answers at once: the snapshot comes as the window listens for it.
+					const subscription: IAgentHostCustomChannelSubscription = {
+						onDidSnapshot: (listener, thisArgs, disposables) => {
+							const listening = snapshot.event(listener, thisArgs, disposables);
+							const current = options.list ? options.list(subscribedChat).find(s => s.chat === subscribedChat) : last.get(subscribedChat);
+							snapshot.fire(current ? state(current) : { epoch: -1, revision: -1, suggestions: [], served: false });
+							return listening;
+						},
+						onDidAction: action.event,
+						dispatch: sent => {
+							if (sent.type === NextActionPredictionActionType.PresenceChanged) {
+								const p = sent.presence as Omit<IAgentHostNextActionPredictionPresence, 'chat'> | undefined;
+								presence.push(p ? [{ chat: subscribedChat, ...p }] : []);
+							} else if (sent.type === NextActionPredictionActionType.InteractionReported) {
+								reports.push(sent.report as IAgentHostNextActionPredictionReport);
+							}
+						},
+						dispose: () => {
+							if (channels.get(channel) === action) {
+								channels.delete(channel);
+							}
+							snapshot.dispose();
+							action.dispose();
+						},
+					};
+					return subscription;
 				},
 			});
 			let revision = 0;
-			const pushSnapshot = (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire({ ...(last = snapshot), channel });
+			const pushSnapshot = (snapshot: IAgentHostNextActionPredictionSnapshot) => {
+				last.set(snapshot.chat, snapshot);
+				channels.get(nextActionPredictionChannel(snapshot.chat))?.fire({ type: NextActionPredictionActionType.SuggestionsChanged, ...state(snapshot) });
+			};
 			const push = (suggestions: IAgentHostNextActionSuggestion[]) => pushSnapshot({
 				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions, served: true,
 			});
 			const reinitialize = () => initializeResult.set(initialized(), undefined);
-			return { connection, reports, presence, push, pushSnapshot, reinitialize };
+			const isSubscribed = (subscribedChat = chat) => channels.has(nextActionPredictionChannel(subscribedChat));
+			return { connection, reports, presence, push, pushSnapshot, reinitialize, notificationsEmitter, isSubscribed, subscribed };
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -479,7 +521,7 @@ suite('AgentHostNextActionPrediction', () => {
 
 		test('an unbound host session may only mark the resource resolving back to its connection', async () => {
 			const local = setup({ ambient: true, unbound: true });
-			const remote = local.addHost('remote');
+			const remote = local.addHost('remote', { running: ['opaque:/unbound'] });
 			const unbound = () => remote.pushSnapshot({ chat: 'opaque:/unbound', session: 'ahp-session:/s', epoch: 0, revision: 0, served: true, suggestions: [] });
 			const remoteCatalog = remote.resource.with({ path: '/catalog' });
 			local.connections.connections[1].resource = remoteCatalog;
@@ -535,15 +577,8 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(suggestions.set.map(x => x?.answer?.questionId), ['rt-1', 'ahp-1']);
 		});
 
-		test('a change that comes before its channel opened is newer than what the channel opens with', async () => {
-			const { chat, suggestions, pushSnapshot } = setup({ list: chat => [{ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [suggestion('old')], served: true }] });
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 2, suggestions: [suggestion('new')], served: true });
-			await timeout(0);
-			assert.deepStrictEqual(suggestions.set.map(x => x?.text), ['text new']);
-		});
-
 		test('a window opened after the host published reads a served session it doesn\'t show as served (A)', async () => {
-			const { resource, connection } = setup({ ambient: true, unbound: true, list: chat => [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true }] });
+			const { resource, connection } = setup({ ambient: true, unbound: true, running: true, list: chat => [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true }] });
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
 		});
@@ -560,7 +595,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
 			served = false;
 			reinitialize();
-			await timeout(0);
+			await timeout(80);
 			assert.deepStrictEqual([agentHostNextActionPredictionRegistry.isServed(resource, connection), presence.at(-1)], [false, []]);
 		});
 
@@ -587,7 +622,7 @@ suite('AgentHostNextActionPrediction', () => {
 		test('a chat that a new channel no longer lists loses what the window holds and the served flag (B)', async () => {
 			let served = true;
 			const { resource, connection, reinitialize } = setup({
-				ambient: true, unbound: true,
+				ambient: true, unbound: true, running: true,
 				list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true }] : [],
 			});
 			await timeout(0);
@@ -597,6 +632,42 @@ suite('AgentHostNextActionPrediction', () => {
 			reinitialize();
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), false);
+		});
+
+		test('each chat the window shows has a channel of its own on its host, until the window stops showing it', () => {
+			const { resource, chat, connection, subscribed, isSubscribed, push, suggestions } = setup();
+			push([suggestion('r')]);
+			const other = URI.parse('agent-host-copilot:/other');
+			const binding = agentHostNextActionPredictionRegistry.bind(other, 'ahp-chat:/other', connection);
+			const both = [isSubscribed(), isSubscribed('ahp-chat:/other')];
+			binding.dispose();
+			disposables.add(agentHostNextActionPredictionRegistry.bind(resource, 'ahp-chat:/replaced', connection));
+			assert.deepStrictEqual({ subscribed, both, after: [isSubscribed(), isSubscribed('ahp-chat:/other'), isSubscribed('ahp-chat:/replaced')], reply: suggestions.getSuggestion(resource) }, {
+				subscribed: [chat, 'ahp-chat:/other', 'ahp-chat:/replaced'], both: [true, true], after: [false, false, true], reply: undefined,
+			});
+		});
+
+		test('a running chat the window doesn\'t show gets a channel for its steer, which marks its session and notifies, until its turn ends', async () => {
+			const host = setup({ ambient: true, unbound: true, running: true });
+			await timeout(0);
+			host.push([suggestion('reply'), suggestion('steer', { kind: 'steer' })]);
+			await timeout(80);
+			const shown = { subscribed: host.isSubscribed(), mark: host.attention.getAttention(host.resource)?.tooltip, reply: host.suggestions.getSuggestion(host.resource), notifications: host.notifications.map(n => n.body), presence: host.presence.at(-1) };
+			host.notifications.length = 0;
+			host.notificationsEmitter.fire({ type: NotificationType.SessionSummaryChanged, channel: 'ahp-root://', session: 'ahp-session:/s', changes: { status: SessionStatus.Idle, chats: [{ resource: host.chat, title: '', status: SessionStatus.Idle }] } });
+			assert.deepStrictEqual({ shown, ended: { subscribed: host.isSubscribed(), mark: host.attention.getAttention(host.resource), drafts: host.drafts.getDrafts(host.resource) } }, {
+				shown: { subscribed: true, mark: 'text steer', reply: undefined, notifications: ['text steer'], presence: [] },
+				ended: { subscribed: false, mark: undefined, drafts: [] },
+			});
+		});
+
+		test('with Next Action Prediction off, the window subscribes only to the chats it shows', async () => {
+			const host = setup({ ambient: true, unbound: true, running: true, enabled: 'unset' });
+			await timeout(0);
+			const off = host.isSubscribed();
+			await host.setEnabled(true);
+			await timeout(0);
+			assert.deepStrictEqual([off, host.isSubscribed()], [false, true]);
 		});
 
 		test('what the runtime applied itself is never offered', () => {

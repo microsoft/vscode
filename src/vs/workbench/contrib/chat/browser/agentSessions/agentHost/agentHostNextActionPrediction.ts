@@ -8,15 +8,17 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../../base/common/objects.js';
-import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { isNextActionInteractionReason, NextActionPredictionChannelScheme, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { agentHostNextActionPredictionStateValidator, isNextActionInteractionReason, nextActionPredictionChannel, NextActionPredictionActionType, supportsAgentHostNextActionPrediction, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import type { IAgentHostCustomChannelSubscription } from '../../../../../../platform/agentHost/common/agentHostCustomChannel.js';
+import { NotificationType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { supportsAgentHostNextActionPrediction, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -118,10 +120,37 @@ class ChatEntry {
 	get steer() { return this.suggestions.find(s => s.kind === 'steer' && !s.applied); }
 }
 
-interface IChannel {
-	readonly id: string;
-	/** Until the channel opened: the chats whose changes came first, and are newer than what it opened with. */
-	pushed: Set<string> | undefined;
+/** A chat's `x-vscode-nap:` channel on the host that serves the chat. */
+interface IChatChannel {
+	readonly connection: IAgentConnection;
+	readonly chat: string;
+	readonly subscription: IAgentHostCustomChannelSubscription;
+	/** What the window last sent of what it shows of the chat, until the host forgets it. */
+	presenceKey: string | undefined;
+	dispose(): void;
+}
+
+/** What the window knows of a session's turns from the host's session list. */
+type SessionRun = Partial<Pick<SessionSummary, 'status' | 'defaultChat'>> & { chats?: readonly { readonly resource: string; readonly status?: SessionStatus }[] };
+
+function isRunning(status: SessionStatus | undefined): boolean {
+	return status !== undefined && (status & SessionStatus.InProgress) !== 0;
+}
+
+/** The chats of a session with a live turn, the only ones that can have a steer. */
+function runningChats(run: SessionRun): readonly string[] {
+	if (run.chats?.some(chat => chat.status !== undefined)) {
+		return run.chats.filter(chat => isRunning(chat.status)).map(chat => chat.resource);
+	}
+	return isRunning(run.status) && run.defaultChat ? [run.defaultChat] : [];
+}
+
+function sessionRun(summary: Pick<Partial<SessionSummary>, 'status' | 'defaultChat' | 'chats'>): SessionRun {
+	return {
+		...(summary.status !== undefined ? { status: summary.status } : {}),
+		...(summary.defaultChat ? { defaultChat: summary.defaultChat } : {}),
+		...(summary.chats ? { chats: summary.chats.map(({ resource, status }) => ({ resource, status })) } : {}),
+	};
 }
 
 interface ISubmission {
@@ -141,9 +170,10 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/** `shown` reports of suggestions that came while the window was in the background, until the user returns to it. */
 	private readonly _unseen = new Map<string, { readonly entry: ChatEntry; readonly report: IAgentHostNextActionPredictionReport }>();
 	private readonly _submissions: ISubmission[] = [];
-	private readonly _lastPresence = new Map<IAgentConnection, { readonly key: string; readonly sent: Promise<void> }>();
-	/** Each serving host's channel. */
-	private readonly _channels = new Map<IAgentConnection, IChannel>();
+	/** Each chat's channel, by chat key: while the window shows the chat or it runs. */
+	private readonly _channels = this._register(new DisposableMap<string, IChatChannel>());
+	/** By connection, what each session runs. */
+	private readonly _runs = new Map<IAgentConnection, Map<string, SessionRun>>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
 	private readonly _connectionsService: IAgentHostConnectionsService | undefined;
 
@@ -175,9 +205,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				entry.servedResource = undefined;
 				this._sendPresence();
 			}
+			this._syncChannels(connection);
 		}));
 		this._register(registry.onDidBind(binding => {
 			this._watchConnection(binding.connection);
+			this._syncChannels(binding.connection);
 			// Opening a chat can make an unchanged, previously unbound suggestion visible.
 			const entry = this._entries.get(this._registry.chatKey(binding.connection, binding.chat));
 			const resource = entry && this._resourceFor(entry);
@@ -191,6 +223,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const ambient = this._connectionsService?.ambientConnection;
 		if (ambient) {
 			this._watchConnection(ambient);
+		}
+		for (const { connection } of registry.bindings()) {
+			this._watchConnection(connection);
 		}
 
 		this._register(this._suggestions.onDidChangeSuggestionState(e => this._onSuggestionState(e)));
@@ -281,12 +316,20 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 					}
 				}
 				this._sendPresence();
+				for (const [connection, runs] of this._runs) {
+					this._listRuns(connection, runs);
+					this._syncChannels(connection);
+				}
 			}
 		}));
 	}
 
 	private _supports(connection: IAgentConnection): boolean {
-		return !!connection.nextActionPrediction && connection.connectionAvailable?.get() !== false && supportsAgentHostNextActionPrediction(connection.initializeResult.get());
+		return !!connection.subscribeCustomChannel && connection.connectionAvailable?.get() !== false && supportsAgentHostNextActionPrediction(connection.initializeResult.get());
+	}
+
+	private _enabled(): boolean {
+		return this._aiFeaturesEnabled() && this._configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true;
 	}
 
 	private _aiFeaturesEnabled(): boolean {
@@ -309,74 +352,152 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _watchConnection(connection: IAgentConnection): void {
-		if (this._connections.has(connection) || !connection.nextActionPrediction) {
+		if (this._connections.has(connection) || !connection.subscribeCustomChannel) {
 			return;
 		}
 		const store = new DisposableStore();
-		store.add(connection.nextActionPrediction.onDidChange(snapshot => {
-			const channel = this._channels.get(connection);
-			if (channel?.id === snapshot.channel) {
-				channel.pushed?.add(snapshot.chat);
-				this._onSnapshot(connection, snapshot, 'push');
+		const runs = new Map<string, SessionRun>();
+		store.add(connection.onDidNotification(notification => {
+			switch (notification.type) {
+				case NotificationType.SessionAdded:
+					runs.set(notification.summary.resource, sessionRun(notification.summary));
+					break;
+				case NotificationType.SessionSummaryChanged:
+					runs.set(notification.session, { ...runs.get(notification.session), ...sessionRun(notification.changes) });
+					break;
+				case NotificationType.SessionRemoved:
+					runs.delete(notification.session);
+					break;
+				default:
+					return;
 			}
+			this._syncChannels(connection);
 		}));
+		// The host closes the channels when the connection drops, then the window subscribes again and shares its drafts again.
 		store.add(autorun(reader => {
-			const initialized = connection.initializeResult.read(reader);
-			const available = connection.connectionAvailable?.read(reader) !== false;
-			for (const entry of this._entries.values()) {
-				if (entry.connection === connection) {
-					entry.served = false;
-					entry.resendDraft = true;
-					this._updateServed(entry, undefined);
+			if (connection.connectionAvailable?.read(reader) === false) {
+				for (const entry of this._entries.values()) {
+					if (entry.connection === connection) {
+						entry.served = false;
+						entry.resendDraft = true;
+						this._updateServed(entry, undefined);
+					}
 				}
 			}
-			this._lastPresence.delete(connection);
-			this._closeChannel(connection);
-			if (available && supportsAgentHostNextActionPrediction(initialized)) {
-				void this._openChannel(connection);
+		}));
+		// A new handshake, or a host that restarted, gets new channels.
+		store.add(autorun(reader => {
+			const initialized = connection.initializeResult.read(reader);
+			this._closeChannels(connection);
+			runs.clear();
+			if (supportsAgentHostNextActionPrediction(initialized)) {
+				this._runs.set(connection, runs);
+				this._listRuns(connection, runs);
+				this._syncChannels(connection);
+			} else {
+				this._runs.delete(connection);
 			}
 		}));
-		store.add(toDisposable(() => this._closeChannel(connection)));
+		store.add(toDisposable(() => {
+			this._runs.delete(connection);
+			this._closeChannels(connection);
+		}));
 		this._connections.set(connection, store);
 	}
 
-	/** Opens a one-off channel to the host's suggestions: every chat's so far, then each change in order. */
-	private async _openChannel(connection: IAgentConnection): Promise<void> {
-		const channel: IChannel = { id: `${NextActionPredictionChannelScheme}:/${generateUuid()}`, pushed: new Set() };
-		this._channels.set(connection, channel);
-		// The host takes requests in order, so the channel is open for what follows.
-		const opened = connection.nextActionPrediction!.open(channel.id);
-		this._sendPresence(connection);
-		let snapshots: readonly IAgentHostNextActionPredictionSnapshot[];
-		try {
-			snapshots = await opened;
-		} catch (error) {
-			this._logService.trace('[NAP] open failed', error);
+	/** What the host runs when the window starts watching it: sessions that run before then can have steers too. */
+	private _listRuns(connection: IAgentConnection, runs: Map<string, SessionRun>): void {
+		if (!this._enabled()) {
 			return;
 		}
-		if (this._channels.get(connection) !== channel) {
-			return;
-		}
-		const pushed = channel.pushed ?? new Set<string>();
-		channel.pushed = undefined;
-		const listed = new Set(snapshots.map(snapshot => snapshot.chat));
-		for (const entry of [...this._entries.values()]) {
-			if (entry.connection === connection && !listed.has(entry.chat) && !pushed.has(entry.chat)) {
-				this._forget(entry.chat, connection);
+		connection.listSessions().then(sessions => {
+			if (this._runs.get(connection) !== runs) {
+				return;
+			}
+			for (const session of sessions) {
+				const key = session.session.toString();
+				if (!runs.has(key)) {
+					const chats = session.chats?.map(chat => ({ resource: chat.chat.toString(), status: chat.status }));
+					const defaultChat = session.chats?.find(chat => chat.kind === 'default')?.chat.toString();
+					runs.set(key, { ...(session.status !== undefined ? { status: session.status } : {}), ...(defaultChat ? { defaultChat } : {}), ...(chats ? { chats } : {}) });
+				}
+			}
+			this._syncChannels(connection);
+		}, error => this._logService.trace('[NAP] listing sessions failed', error));
+	}
+
+	/**
+	 * Subscribes to the chats the window shows on `connection`, and with Next Action Prediction on, to those that run
+	 * there too, for their steers. Unsubscribes from all others.
+	 */
+	private _syncChannels(connection: IAgentConnection): void {
+		const runs = this._runs.get(connection);
+		const wanted = new Set<string>();
+		if (runs) {
+			for (const binding of this._registry.bindings()) {
+				if (binding.connection === connection) {
+					wanted.add(binding.chat);
+				}
+			}
+			for (const run of this._enabled() ? runs.values() : []) {
+				runningChats(run).forEach(chat => wanted.add(chat));
 			}
 		}
-		for (const snapshot of snapshots) {
-			if (!pushed.has(snapshot.chat)) {
-				this._onSnapshot(connection, snapshot, 'list');
+		for (const [key, channel] of [...this._channels]) {
+			if (channel.connection === connection && !wanted.has(channel.chat)) {
+				this._channels.deleteAndDispose(key);
+				this._forget(channel.chat, connection);
+			}
+		}
+		for (const chat of wanted) {
+			const key = this._registry.chatKey(connection, chat);
+			if (!this._channels.has(key)) {
+				this._openChannel(connection, chat, key);
 			}
 		}
 	}
 
-	private _closeChannel(connection: IAgentConnection): void {
-		const channel = this._channels.get(connection);
-		this._channels.delete(connection);
-		if (channel) {
-			connection.nextActionPrediction?.close(channel.id).catch(error => this._logService.trace('[NAP] close failed', error));
+	private _openChannel(connection: IAgentConnection, chat: string, key: string): void {
+		const subscription = connection.subscribeCustomChannel!(nextActionPredictionChannel(chat));
+		const store = new DisposableStore();
+		store.add(subscription);
+		const channel: IChatChannel = { connection, chat, subscription, presenceKey: undefined, dispose: () => store.dispose() };
+		this._channels.set(key, channel);
+		// Each snapshot starts afresh: the host forgot what the window sent before, drafts too.
+		store.add(subscription.onDidSnapshot(state => {
+			channel.presenceKey = undefined;
+			const entry = this._entries.get(key);
+			if (entry) {
+				entry.resendDraft = true;
+			}
+			this._onState(channel, key, state, 'list');
+			this._presenceScheduler.schedule();
+		}));
+		store.add(subscription.onDidAction(action => {
+			if (action.type === NextActionPredictionActionType.SuggestionsChanged) {
+				this._onState(channel, key, action, 'push');
+			}
+		}));
+	}
+
+	private _onState(channel: IChatChannel, key: string, value: unknown, source: 'push' | 'list'): void {
+		const { content, error } = agentHostNextActionPredictionStateValidator.validate(value);
+		const session = content?.session ?? this._entries.get(key)?.session;
+		if (!content || session === undefined) {
+			if (error) {
+				this._logService.warn(`[NAP] invalid suggestions for ${channel.chat}: ${error.message}`);
+			}
+			return;
+		}
+		this._onSnapshot(channel.connection, { ...content, session, chat: channel.chat }, source);
+	}
+
+	private _closeChannels(connection: IAgentConnection): void {
+		for (const [key, channel] of [...this._channels]) {
+			if (channel.connection === connection) {
+				this._channels.deleteAndDispose(key);
+				this._forget(channel.chat, connection);
+			}
 		}
 	}
 
@@ -399,7 +520,15 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	private _entryForResource(resource: URI): ChatEntry | undefined {
 		const binding = this._registry.forResource(resource);
-		return binding ? this._entries.get(this._registry.chatKey(binding.connection, binding.chat)) : undefined;
+		if (binding) {
+			return this._entries.get(this._registry.chatKey(binding.connection, binding.chat));
+		}
+		for (const entry of this._entries.values()) {
+			if (!this._registry.forChat(entry.connection, entry.chat) && isEqual(this._resourceFor(entry), resource)) {
+				return entry;
+			}
+		}
+		return undefined;
 	}
 
 	private _resourceFor(entry: ChatEntry): URI | undefined {
@@ -447,7 +576,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private _render(entry: ChatEntry, resource: URI): void {
 		const bound = this._aiFeaturesEnabled() && !!this._registry.forChat(entry.connection, entry.chat);
 		const reply = bound ? entry.reply : undefined;
-		const steer = bound ? entry.steer : undefined;
+		// A chat the window doesn't show has a channel only while it runs: its steer marks the session and notifies.
+		const steer = this._aiFeaturesEnabled() ? entry.steer : undefined;
 
 		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id) };
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
@@ -535,8 +665,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _report(entry: ChatEntry, report: IAgentHostNextActionPredictionReport, repeatable = false): void {
-		const channel = this._channels.get(entry.connection);
-		if (!this._aiFeaturesEnabled() || !entry.connection.nextActionPrediction || !channel) {
+		const channel = this._channels.get(entry.key);
+		if (!this._aiFeaturesEnabled() || !channel) {
 			return;
 		}
 		const key = JSON.stringify([entry.key, report.suggestionId, report.action]);
@@ -554,8 +684,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				this._reported.delete(this._reported.values().next().value!);
 			}
 		}
-		entry.connection.nextActionPrediction.report(channel.id, URI.parse(entry.chat), report)
-			.catch(error => this._logService.trace(`[NAP] report ${report.action} dropped`, error));
+		channel.subscription.dispatch({ type: NextActionPredictionActionType.InteractionReported, report });
 	}
 
 	attributionFor(resource: URI, text: string): INextActionSuggestionTake | undefined {
@@ -579,47 +708,34 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return id !== undefined ? { id } : undefined;
 	}
 
-	private _sendPresence(forceConnection?: IAgentConnection): void {
-		const byConnection = new Map<IAgentConnection, IAgentHostNextActionPredictionPresence[]>();
+	/** Tells each chat's host what the window shows of it, on the chat's channel, when that changed. */
+	private _sendPresence(): void {
 		const focused = this._hostService.hasFocus;
-		for (const entry of this._entries.values()) {
-			const resource = this._registry.forChat(entry.connection, entry.chat)?.resource;
-			if (!this._aiFeaturesEnabled() || !this._supports(entry.connection) || !resource) {
+		for (const [key, channel] of this._channels) {
+			const entry = this._entries.get(key);
+			const resource = this._registry.forChat(channel.connection, channel.chat)?.resource;
+			let presence: IAgentHostNextActionPredictionChatPresence | undefined;
+			if (entry && resource && this._aiFeaturesEnabled() && this._supports(channel.connection)) {
+				const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
+				const shareClientData = this._takesClientData(entry);
+				const draft = shareClientData && entry.resendDraft ? this._draftOf(resource) : undefined;
+				const focusedAnswer = shareClientData ? this._focusedAnswer(resource) : undefined;
+				presence = { clientFocused: active ? active.windowFocused : focused, sessionVisible: !!active, inputFocused: !!active?.inputFocused, ...(focusedAnswer ? { focusedAnswer } : {}), ...(shareClientData ? { shareClientData: true } : {}), ...(draft ? { draft } : {}) };
+			}
+			const presenceKey = JSON.stringify(presence ?? null);
+			// Before its snapshot, a channel drops what it is sent: the window sends it again with the snapshot.
+			if (presenceKey === channel.presenceKey) {
 				continue;
 			}
-			const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
-			const list = byConnection.get(entry.connection) ?? [];
-			const shareClientData = this._takesClientData(entry);
-			const draft = shareClientData && entry.resendDraft ? this._draftOf(resource) : undefined;
-			const focusedAnswer = shareClientData ? this._focusedAnswer(resource) : undefined;
-			if (shareClientData) {
+			channel.subscription.dispatch({ type: NextActionPredictionActionType.PresenceChanged, ...(presence ? { presence } : {}) });
+			channel.presenceKey = presenceKey;
+			if (entry && presence?.shareClientData) {
 				entry.resendDraft = false;
 			}
-			list.push({ chat: entry.chat, clientFocused: active ? active.windowFocused : focused, sessionVisible: !!active, inputFocused: !!active?.inputFocused, ...(focusedAnswer ? { focusedAnswer } : {}), ...(shareClientData ? { shareClientData: true } : {}), ...(draft ? { draft } : {}) });
-			byConnection.set(entry.connection, list);
-		}
-		for (const connection of this._lastPresence.keys()) {
-			if (!byConnection.has(connection)) {
-				byConnection.set(connection, []);
-			}
-		}
-		for (const [connection, presence] of byConnection) {
-			const channel = this._channels.get(connection);
-			const key = JSON.stringify(presence);
-			if (!channel || (connection !== forceConnection && this._lastPresence.get(connection)?.key === key)) {
-				continue;
-			}
-			const sent: Promise<void> = connection.nextActionPrediction!.update(channel.id, presence).catch(error => {
-				if (this._lastPresence.get(connection)?.sent === sent) {
-					this._lastPresence.delete(connection);
-				}
-				this._logService.trace('[NAP] presence dropped', error);
-			});
-			this._lastPresence.set(connection, { key, sent });
 		}
 	}
 
-	private _focusedAnswer(resource: URI): IAgentHostNextActionPredictionPresence['focusedAnswer'] {
+	private _focusedAnswer(resource: URI): IAgentHostNextActionPredictionChatPresence['focusedAnswer'] {
 		const uri = this._codeEditors.getFocusedCodeEditor()?.getModel()?.uri;
 		const question = uri && isEqual(getChatQuestionAnswerSessionResource(uri), resource) ? getChatQuestionAnswerQuestion(uri) : undefined;
 		return question?.requestId !== undefined ? { requestId: question.requestId, question: question.index } : undefined;
@@ -639,7 +755,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 		}
 		this._entries.clear();
-		this._sendPresence();
 		super.dispose();
 	}
 }

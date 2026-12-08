@@ -30,7 +30,7 @@ import { ClientForwardingDataNotification, ClientGitConfigExtensionMethod, Clien
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { WebPubSubRelayTransport, type IWebSocketLike } from '../../browser/webPubSubRelayTransport.js';
-import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, ListClientRecentFoldersExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, GitHubEnvironmentChangedNotification, NextActionPredictionSuggestionsNotification } from '../../common/agentHostExtensionProtocol.js';
+import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, ListClientRecentFoldersExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, GitHubEnvironmentChangedNotification } from '../../common/agentHostExtensionProtocol.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { McpAuthRequiredReason } from '../../common/state/protocol/channels-session/state.js';
 import { AgentPolicyError, AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
@@ -4911,18 +4911,6 @@ suite('AgentHostProtocolClient', () => {
 			received: [{ connection: 0 }, 'x-test/first', 'x-test/live', { connection: 1 }],
 			sent: [['subscribe x-test:/c', 'dispatchAction x-test/ping'], ['subscribe x-test:/c', 'unsubscribe x-test:/c']],
 		});
-	});
-
-	test('a Next Action Prediction channel keeps the valid snapshots it opens with, and its changes carry the channel', async () => {
-		const { client, transport } = createClient();
-		await connectClient(client, transport);
-		const snapshot = { session: 'agent-host-copilotcli:/session', chat: 'agent-host-copilotcli:/chat', epoch: 1, revision: 1, suggestions: [], served: true };
-		const opened = client.nextActionPrediction.open('vscode-nap:/c1');
-		transport.fireMessage({ jsonrpc: '2.0', id: 2, result: { snapshots: [snapshot, { chat: 'x', suggestions: 'invalid' }] } });
-		const changes: unknown[] = [];
-		disposables.add(client.nextActionPrediction.onDidChange(change => changes.push(change)));
-		transport.fireExtensionNotification({ jsonrpc: '2.0', method: NextActionPredictionSuggestionsNotification, params: { ...snapshot, revision: 2, channel: 'vscode-nap:/c1' } });
-		assert.deepStrictEqual({ opened: await opened, changes }, { opened: [snapshot], changes: [{ ...snapshot, revision: 2, channel: 'vscode-nap:/c1' }] });
 	});
 
 	test('routes all nine plugin management operations over the existing AHP connection', async () => {

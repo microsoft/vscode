@@ -32,6 +32,8 @@ export interface IAgentHostNextActionPredictionRegistry {
 	/** Shows `chat` in `resource`; disposing the result releases the binding unless another has replaced it since. */
 	bind(resource: URI, chat: string, connection: IAgentConnection): IDisposable;
 	forResource(resource: URI): IAgentHostNextActionPredictionBinding | undefined;
+	/** Every chat bound to a resource. */
+	bindings(): Iterable<IAgentHostNextActionPredictionBinding>;
 	forChat(connection: IAgentConnection, chat: string): IAgentHostNextActionPredictionBinding | undefined;
 	isServed(resource: URI, connection: IAgentConnection): boolean;
 	setServed(resource: URI, connection: IAgentConnection, chat: string, served: boolean): void;
@@ -104,6 +106,10 @@ export class AgentHostNextActionPredictionRegistry extends Disposable implements
 
 	forChat(connection: IAgentConnection, chat: string): IAgentHostNextActionPredictionBinding | undefined {
 		return this.byChat.get(this.chatKey(connection, chat));
+	}
+
+	bindings(): Iterable<IAgentHostNextActionPredictionBinding> {
+		return this.byChat.values();
 	}
 
 	isServed(resource: URI, connection: IAgentConnection): boolean {

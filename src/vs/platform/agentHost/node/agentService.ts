@@ -99,7 +99,9 @@ import { getFolderOnlyAgentMergeRoots, resolveAgentMergeOwningChat, resolveBranc
 import { IAgentHostSubscriptionService, resolveAgentHostSession } from '../common/agentHostSubscriptionService.js';
 import { deriveLegacyDefaultChat } from '../common/agentHostLegacyDefaultChat.js';
 import { IAgentHostChatOwnershipService, usesStandardSessionUris, type IChatOwnerResolution } from './agentHostChatOwnershipService.js';
-import { AgentServiceNextActionPrediction } from './agentServiceNextActionPrediction.js';
+import { AgentServiceNextActionPrediction, NextActionPredictionChannelProvider } from './agentServiceNextActionPrediction.js';
+import { NextActionPredictionChannelScheme } from '../common/agentHostNextActionPrediction.js';
+import type { IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
 import { AgentHostAttachmentMigration } from './agentHostAttachmentMigration.js';
 import { IAgentHostChatInputService } from './agentHostChatInputService.js';
 import { AgentHostModelSourceRegistry } from './agentHostModelSourceRegistry.js';
@@ -1059,6 +1061,7 @@ export class AgentService extends Disposable implements IAgentService {
 	/** Protocol: fires for MCP server-originated notifications routed over `mcp://` channels. */
 	readonly onMcpNotification: IAgentService['onMcpNotification'];
 	readonly nextActionPrediction: AgentServiceNextActionPrediction;
+	readonly customChannels: ReadonlyMap<string, IAgentHostCustomChannelProvider>;
 	/** Authoritative state manager for the sessions process protocol. */
 	private readonly _stateManager: AgentHostStateManager;
 
@@ -1343,6 +1346,7 @@ export class AgentService extends Disposable implements IAgentService {
 			list: () => this.listSessions(),
 			turns: session => this._stateManager.getDefaultChatState(session)?.turns,
 		}));
+		this.customChannels = new Map([[NextActionPredictionChannelScheme, new NextActionPredictionChannelProvider(this.nextActionPrediction)]]);
 		this._gitHubEndpointService = collaborators.gitHubEndpointService;
 		this._gitStateService = collaborators.gitStateService;
 		this._agentMergeController = collaborators.agentMergeController;

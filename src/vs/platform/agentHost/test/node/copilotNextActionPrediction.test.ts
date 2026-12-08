@@ -15,7 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { mock } from '../../../../base/test/common/mock.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgent, IAgentNextActionPrediction, IAgentNextActionPredictionChange, IAgentSessionMetadata } from '../../common/agent.js';
-import type { IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionReportedSession } from '../../common/agentHostNextActionPrediction.js';
+import { NextActionPredictionActionType, nextActionPredictionChannel, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession } from '../../common/agentHostNextActionPrediction.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMessageKind, ResponsePartKind, TurnState, withSessionGitState, type Turn } from '../../common/state/sessionState.js';
 import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
@@ -25,7 +25,7 @@ import { createUnknownAgentHostClientTelemetryContext } from '../../common/agent
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
-import { AgentServiceNextActionPrediction, type IAgentServiceNextActionPredictionSessions } from '../../node/agentServiceNextActionPrediction.js';
+import { AgentServiceNextActionPrediction, NextActionPredictionChannelProvider, type IAgentServiceNextActionPredictionSessions } from '../../node/agentServiceNextActionPrediction.js';
 import { answerText, NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
 import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, ATTRIBUTION_REPORT_TIMEOUT_MS } from '../../node/copilot/copilotNextActionPrediction.js';
 
@@ -703,5 +703,50 @@ suite('CopilotNextActionPrediction', () => {
 		const final = new FakeSession();
 		store.add(hub.register(createBridge(final, { chat }).bridge));
 		assert.deepStrictEqual(final.inputs, []);
+	});
+
+	test('serves each chat\'s suggestions on its x-vscode-nap: channel, and takes each client\'s presence and reports on it', () => {
+		const changed = disposables.add(new Emitter<IAgentHostNextActionPredictionSnapshot>());
+		const calls: unknown[] = [];
+		const chat = (id: string) => `ahp-chat:/${id}`;
+		const snapshot = (id: string, revision: number): IAgentHostNextActionPredictionSnapshot => ({ session: 'ahp-session:/s', chat: chat(id), epoch: 1, revision, suggestions: [], served: true, notifier: 'a' });
+		const provider = new NextActionPredictionChannelProvider({
+			onDidChange: changed.event,
+			snapshots: () => [snapshot('c', 1)],
+			report: (target, report) => calls.push(['report', target.toString(), report.action]),
+			updatePresence: (clientId, presence) => calls.push(['presence', clientId, presence.map(p => `${p.chat} ${p.sessionVisible}`)]),
+			updateInput: () => { },
+			clientDisconnected: clientId => calls.push(['disconnected', clientId]),
+		});
+		const actions: string[] = [];
+		const open = (id: string, clientId: string) => {
+			const opened = provider.open(nextActionPredictionChannel(chat(id)), clientId);
+			disposables.add(opened.onDidAction(action => actions.push(`${id} ${clientId} ${action.type} ${(action as { revision?: number }).revision}`)));
+			return opened;
+		};
+		const c = open('c', 'a');
+		const d = open('d', 'a');
+		const presence = { clientFocused: true, sessionVisible: true, inputFocused: false };
+		c.dispatch({ type: NextActionPredictionActionType.PresenceChanged, presence });
+		d.dispatch({ type: NextActionPredictionActionType.PresenceChanged, presence: { ...presence, sessionVisible: false } });
+		d.dispatch({ type: NextActionPredictionActionType.PresenceChanged, presence: 'invalid' });
+		c.dispatch({ type: NextActionPredictionActionType.InteractionReported, report: { suggestionId: 's', action: 'shown' } });
+		changed.fire(snapshot('c', 2));
+		d.dispose();
+		c.dispose();
+		c.dispatch({ type: NextActionPredictionActionType.InteractionReported, report: { suggestionId: 's', action: 'shown' } });
+		assert.throws(() => provider.open('x-vscode-nap:/not%20a%20chat', 'a'));
+		assert.deepStrictEqual({ states: [c.state, d.state], resources: [c.resource, d.resource], actions, calls }, {
+			states: [{ session: 'ahp-session:/s', epoch: 1, revision: 1, suggestions: [], served: true, notifier: 'a' }, { epoch: -1, revision: -1, suggestions: [], served: false }],
+			resources: [chat('c'), chat('d')],
+			actions: ['c a x-vscode-nap/suggestionsChanged 2'],
+			calls: [
+				['presence', 'a', [`${chat('c')} true`]],
+				['presence', 'a', [`${chat('c')} true`, `${chat('d')} false`]],
+				['report', chat('c'), 'shown'],
+				['presence', 'a', [`${chat('c')} true`]],
+				['disconnected', 'a'],
+			],
+		});
 	});
 });

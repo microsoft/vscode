@@ -3,16 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-export const AgentHostNextActionPredictionCapabilityMetaKey = 'vscode.nextActionPrediction';
-
 export const NextActionSuggestionIdMetaKey = 'copilot.nextActionSuggestionId';
 
 export interface INextActionSuggestionTake {
 	readonly id: string;
-}
-
-export function supportsAgentHostNextActionPrediction(result: { readonly _meta?: Readonly<Record<string, unknown>> } | undefined): boolean {
-	return result?._meta?.[AgentHostNextActionPredictionCapabilityMetaKey] === true;
 }
 
 export function readNextActionSuggestion(meta: Readonly<Record<string, unknown>> | undefined): INextActionSuggestionTake | undefined {

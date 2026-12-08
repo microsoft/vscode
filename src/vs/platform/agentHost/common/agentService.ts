@@ -36,7 +36,6 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionChannelSnapshot, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
@@ -1094,26 +1093,6 @@ export interface IAgentServiceCreateSessionConfig extends IAgentCreateSessionCon
 	readonly legacyChatUris: boolean | undefined;
 }
 
-export interface IAgentServiceNextActionPrediction {
-	readonly onDidChange: Event<IAgentHostNextActionPredictionSnapshot>;
-	snapshots(): readonly IAgentHostNextActionPredictionSnapshot[];
-	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
-	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
-	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
-	clientDisconnected(clientId: string): void;
-}
-
-/** A window's one-off `vscode-nap:` channels to the host's suggestions. */
-export interface IAgentConnectionNextActionPrediction {
-	/** A chat's suggestions changed, on an open channel. */
-	readonly onDidChange: Event<IAgentHostNextActionPredictionChannelSnapshot>;
-	/** Opens `channel` and resolves to every chat's suggestions so far; later changes come on it. */
-	open(channel: string): Promise<readonly IAgentHostNextActionPredictionSnapshot[]>;
-	update(channel: string, presence: readonly IAgentHostNextActionPredictionPresence[]): Promise<void>;
-	report(channel: string, chat: URI, report: IAgentHostNextActionPredictionReport): Promise<void>;
-	close(channel: string): Promise<void>;
-}
-
 export interface IAgentService {
 	readonly artifactIntegrations?: IArtifactIntegrationAccess;
 	/** Receives integrations that connected clients coordinate, so agents can use them alongside host integrations. */
@@ -1162,7 +1141,6 @@ export interface IAgentService {
 	removeSessionArtifact?(session: URI, artifactId: string): Promise<ISessionArtifact | undefined>;
 	/** Stops a chat's background work entry. Resolves false when it had already finished or is not tracked. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
-	readonly nextActionPrediction?: IAgentServiceNextActionPrediction;
 	/** Serves custom channels, by scheme, over `subscribe`, `dispatchAction` and `unsubscribe`. */
 	readonly customChannels?: ReadonlyMap<string, IAgentHostCustomChannelProvider>;
 	/**
@@ -1650,7 +1628,6 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	removeSessionArtifact?(session: URI, artifactId: string): Promise<void>;
 	/** Only for background work whose `_meta` the host marked stoppable. Resolves false when it had already finished. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
-	readonly nextActionPrediction?: IAgentConnectionNextActionPrediction;
 	/**
 	 * Detaches every session, loaded or stored, that records one of `workspaceFiles` (host URI space) as its multi-root
 	 * workspace, and resolves to those sessions. Rejects when any could not be detached, after detaching the others. A

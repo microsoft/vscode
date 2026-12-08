@@ -45,8 +45,6 @@ import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogMa
 import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
-import { AgentHostNextActionPredictionCapabilityMetaKey } from './meta/agentNextActionPredictionMeta.js';
-import type { agentHostNextActionPredictionChannelParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionUpdateParamsValidator, IAgentHostNextActionPredictionChannelSnapshot, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
@@ -181,14 +179,6 @@ export const UnregisterGitHubEnvironmentExtensionMethod = 'vscode/unregisterGitH
  * unregistered it. Sent before the response of the request that caused it; params are an `IAgentHostGitHubEnvironmentStatus`.
  */
 export const GitHubEnvironmentChangedNotification = 'vscode/githubEnvironment/changed';
-/** Opens a `vscode-nap:` channel and returns every chat's suggestions so far. */
-export const NextActionPredictionOpenExtensionMethod = 'vscode/nap/open';
-/** What the user sees and types, for every chat the window shows that the host serves. */
-export const NextActionPredictionUpdateExtensionMethod = 'vscode/nap/update';
-export const NextActionPredictionReportExtensionMethod = 'vscode/nap/report';
-export const NextActionPredictionCloseExtensionMethod = 'vscode/nap/close';
-/** A chat's suggestions changed, on each open `vscode-nap:` channel that may see the chat. */
-export const NextActionPredictionSuggestionsNotification = 'vscode/nap/suggestions';
 export const registerGitHubEnvironmentParamsValidator = vObj({ accountId: vString(), credential: vString(), name: vOptionalProp(vString()) });
 export const unregisterGitHubEnvironmentParamsValidator = vObj({ accountId: vString() });
 /**
@@ -272,7 +262,6 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostAutomationHistoryDeletionStateCapabilityMetaKey]?: true;
 	/** Present when scheduled chats can target an existing chat. */
 	readonly [AgentHostScheduledChatExistingConversationCapabilityMetaKey]?: true;
-	readonly [AgentHostNextActionPredictionCapabilityMetaKey]?: true;
 	/** Present when this direct client may ask the host's decision model with {@link AskDecisionsExtensionMethod}. */
 	readonly [AgentHostDecisionsCapabilityMetaKey]?: true;
 }
@@ -520,10 +509,6 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 		/** `stopped` is false when the work had already finished or the host no longer tracks it. */
 		result: { stopped: boolean };
 	};
-	[NextActionPredictionOpenExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionChannelParamsValidator>; result: { readonly snapshots: readonly IAgentHostNextActionPredictionSnapshot[] } };
-	[NextActionPredictionUpdateExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionUpdateParamsValidator>; result: void };
-	[NextActionPredictionReportExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionReportParamsValidator>; result: void };
-	[NextActionPredictionCloseExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionChannelParamsValidator>; result: void };
 	[AnswerShellAuthenticationExtensionMethod]: {
 		params: ValidatorType<typeof answerShellAuthenticationParamsValidator>;
 		/** `delivered` is false when the prompt had already ended, for example because its command finished. */
@@ -581,7 +566,6 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 export interface IAgentHostExtensionNotificationMap {
 	[ArtifactIntegrationUpdateNotification]: ArtifactIntegrationUpdate;
 	[GitHubEnvironmentChangedNotification]: IAgentHostGitHubEnvironmentStatus;
-	[NextActionPredictionSuggestionsNotification]: IAgentHostNextActionPredictionChannelSnapshot;
 	[DevContainerRelayMessageNotification]: ValidatorType<typeof devContainerRelayMessageValidator>;
 	[DevContainerRelayCloseNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;
 	[DevContainerCloseConnectionNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;
