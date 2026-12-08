@@ -144,7 +144,7 @@ suite('MissionControlTaskArchiveSync', () => {
 		});
 	});
 
-	test('keeps changes and the startup pass while sharing is disabled until it resumes', async () => {
+	test('keeps changes and the startup pass while sharing is disabled until it resumes, repairing the first publication after that', async () => {
 		const enabled = { value: false };
 		const tasks = new Map([['t1', { archived: false, sessionCount: 1 }], ['t2', { archived: false, sessionCount: 1 }]]);
 		const { sync, requests, setArchived } = fixture({
@@ -154,16 +154,22 @@ suite('MissionControlTaskArchiveSync', () => {
 			enabled,
 		});
 
+		// Archiving emits the session's envelope, which isn't published while sharing is disabled.
 		setArchived('ahp-session:/a', true);
+		sync.observeArchivedSession('ahp-session:/a');
 		await clock.tickAsync(200_000);
 		const whileDisabled = [...requests];
 		enabled.value = true;
 		sync.resume();
 		await clock.tickAsync(2_100);
+		// The session's first publication since sharing resumed unarchives its task.
+		tasks.get('t1')!.archived = false;
+		sync.observeArchivedSession('ahp-session:/a');
+		await clock.tickAsync(2_100);
 
 		assert.deepStrictEqual({ whileDisabled, requests, archived: [...tasks].filter(([, task]) => task.archived).map(([id]) => id) }, {
 			whileDisabled: [],
-			requests: [list, `GET ${api}/tasks/batch?task_ids=t2`, `POST ${api}/tasks/t2/archive`, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			requests: [list, `GET ${api}/tasks/batch?task_ids=t2`, `POST ${api}/tasks/t2/archive`, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
 			archived: ['t1', 't2'],
 		});
 	});

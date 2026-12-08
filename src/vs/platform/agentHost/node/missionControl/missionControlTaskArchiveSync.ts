@@ -114,10 +114,11 @@ export class MissionControlTaskArchiveSync extends Disposable {
 
 	/**
 	 * Archives the task of an archived session being published, since publication can create its task unarchived.
-	 * Only the first publication after the session is archived queues an archive.
+	 * Only the first publication after the session is archived queues an archive. A session observed while sharing is
+	 * disabled is not published, so it is ignored.
 	 */
 	observeArchivedSession(resource: string): void {
-		if (!this._repaired.has(resource) && !this._pending.has(resource) && !this._retries.has(resource)) {
+		if (this._isActive() && !this._repaired.has(resource) && !this._pending.has(resource) && !this._retries.has(resource)) {
 			this._repaired.add(resource);
 			this._enqueue(resource, { archived: true, attempt: 0 });
 		}
