@@ -555,10 +555,11 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 			}
 			const currentRequest = ++requestId;
 			quickPick.busy = true;
+			const sourceActionCommands = this._notebookKernelService.getSourceActions(notebook, editor.scopedContextKeyService);
 			const sourceActions = await this._notebookKernelService.getKernelSourceActions2(notebook);
 			let items: QuickPickInput<KernelQuickPickItem>[];
 			try {
-				items = await this._calculdateKernelSources(editor, sourceActions.actions);
+				items = await this._calculdateKernelSources(editor, sourceActionCommands, sourceActions.actions);
 			} catch (err) {
 				sourceActions.dispose();
 				throw err;
@@ -688,10 +689,9 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 		return false;
 	}
 
-	private async _calculdateKernelSources(editor: IActiveNotebookEditor, actions: readonly INotebookKernelSourceAction[]) {
+	private async _calculdateKernelSources(editor: IActiveNotebookEditor, sourceActionCommands: ISourceAction[], actions: readonly INotebookKernelSourceAction[]) {
 		const notebook: NotebookTextModel = editor.textModel;
 
-		const sourceActionCommands = this._notebookKernelService.getSourceActions(notebook, editor.scopedContextKeyService);
 		const matchResult = this._getMatchingResult(notebook);
 
 		if (sourceActionCommands.length === 0 && matchResult.all.length === 0 && actions.length === 0) {

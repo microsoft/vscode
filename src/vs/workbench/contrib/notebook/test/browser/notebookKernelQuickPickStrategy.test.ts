@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -66,7 +66,7 @@ class RecordingQuickPick<T extends IQuickPickItem> extends Disposable {
 suite('Notebook kernel source picker', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createPicker(trackReleases = false) {
+	function createPicker() {
 		const changes = store.add(new Emitter<void>());
 		const requests: DeferredPromise<INotebookKernelSourceActionList>[] = [];
 		const released: number[] = [];
@@ -99,12 +99,22 @@ suite('Notebook kernel source picker', () => {
 				return upcastPartial<IQuickPick<T, { useSeparators: true }>>(pick);
 			}
 		};
-		const executed: { id: string; args: unknown[]; released?: number[] }[] = [];
+		const executed: { id: string; args: unknown[] }[] = [];
+		let heldCommand: { readonly started: DeferredPromise<void>; readonly finish: DeferredPromise<void> } | undefined;
 		const strategy = new KernelPickerMRUStrategy(
 			kernelService, upcastPartial<IProductService>({}), quickInput, upcastPartial<ILabelService>({}), new NullLogService(),
 			upcastPartial<IExtensionsWorkbenchService>({}), upcastPartial<IExtensionService>({ extensions: [] }),
 			upcastPartial<IExtensionManagementServerService>({}),
-			upcastPartial<ICommandService>({ executeCommand: async <T>(id: string, ...args: unknown[]) => { executed.push(trackReleases ? { id, args, released: [...released] } : { id, args }); return 'selected-kernel' as T; } }),
+			upcastPartial<ICommandService>({
+				executeCommand: async <T>(id: string, ...args: unknown[]) => {
+					executed.push({ id, args });
+					if (heldCommand) {
+						heldCommand.started.complete();
+						await heldCommand.finish.p;
+					}
+					return 'selected-kernel' as T;
+				}
+			}),
 			upcastPartial<INotebookKernelHistoryService>({ getKernels: () => ({ selected: undefined, all: [] }) }), upcastPartial<IOpenerService>({}),
 		);
 		const editor = upcastPartial<IActiveNotebookEditor>({
@@ -121,8 +131,14 @@ suite('Notebook kernel source picker', () => {
 				}
 				return requests[index];
 			},
+			/** Keeps the next executed command pending until the returned `finish` completes */
+			holdCommand() {
+				heldCommand = { started: new DeferredPromise<void>(), finish: new DeferredPromise<void>() };
+				return heldCommand;
+			},
 			async complete(index: number, actions: INotebookKernelSourceAction[]) {
-				await requests[index].complete({ actions, dispose: () => released.push(index) });
+				const list = toDisposable(() => released.push(index));
+				await requests[index].complete({ actions, dispose: () => list.dispose() });
 				await timeout(0);
 			},
 		};
@@ -182,7 +198,8 @@ suite('Notebook kernel source picker', () => {
 	});
 
 	test('keeps the displayed source actions until the selected one has run', async () => {
-		const fixture = createPicker(true);
+		const fixture = createPicker();
+		const command = fixture.holdCommand();
 		const result = fixture.strategy.showQuickPick(fixture.editor);
 		await fixture.request(0);
 		const pick = fixture.picks[1];
@@ -194,14 +211,32 @@ suite('Notebook kernel source picker', () => {
 		await fixture.complete(1, [fixture.oldAction]);
 		const releasedWhileRefreshing = [...fixture.released];
 		pick.acceptFirst();
+		await command.started.p;
+		const releasedWhileRunning = [...fixture.released];
+		await command.finish.complete();
 		const selected = await result;
 		await fixture.complete(2, [fixture.oldAction]);
-		assert.deepStrictEqual({ releasedWhileRefreshing, selected, executed: fixture.executed, released: fixture.released }, {
+		assert.deepStrictEqual({ releasedWhileRefreshing, releasedWhileRunning, selected, executed: fixture.executed, released: fixture.released }, {
 			releasedWhileRefreshing: [1],
+			releasedWhileRunning: [1],
 			selected: true,
-			executed: [{ id: 'test.kernel', args: [{ label: 'current' }], released: [1] }],
+			executed: [{ id: 'test.kernel', args: [{ label: 'current' }] }],
 			released: [1, 0, 2],
 		});
+	});
+
+	test('releases the displayed source actions when a refresh replaces them', async () => {
+		const fixture = createPicker();
+		const result = fixture.strategy.showQuickPick(fixture.editor);
+		await fixture.request(0);
+		await fixture.complete(0, [fixture.action]);
+		fixture.changes.fire();
+		await fixture.request(1);
+		await fixture.complete(1, [fixture.action]);
+		const releasedWhileOpen = [...fixture.released];
+		fixture.picks[1].hide();
+		await result;
+		assert.deepStrictEqual({ releasedWhileOpen, released: fixture.released }, { releasedWhileOpen: [0], released: [0, 1] });
 	});
 
 	test('releases the displayed source actions when the picker closes', async () => {

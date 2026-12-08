@@ -10,7 +10,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
-import { ICellExecuteUpdateDto, ICellExecutionCompleteDto, INotebookKernelDto2, MainContext, MainThreadCommandsShape, MainThreadNotebookDocumentsShape, MainThreadNotebookKernelsShape, MainThreadNotebookShape } from '../../common/extHost.protocol.js';
+import { ExtHostContext, ICellExecuteUpdateDto, ICellExecutionCompleteDto, INotebookKernelDto2, MainContext, MainThreadCommandsShape, MainThreadNotebookDocumentsShape, MainThreadNotebookKernelsShape, MainThreadNotebookShape } from '../../common/extHost.protocol.js';
 import { ExtHostCommands } from '../../common/extHostCommands.js';
 import { ExtHostDocuments } from '../../common/extHostDocuments.js';
 import { ExtHostDocumentsAndEditors } from '../../common/extHostDocumentsAndEditors.js';
@@ -415,6 +415,27 @@ suite('NotebookKernel', function () {
 			registration.dispose();
 			await pending.complete([action('late')]);
 			assert.deepStrictEqual(await request, { actions: [] });
+		});
+
+		test('releases commands when the main thread disposes its source action lists', async () => {
+			const mainThreadKernels = disposables.add(new TestMainThreadNotebookKernels(rpcProtocol));
+			rpcProtocol.set(MainContext.MainThreadNotebookKernels, mainThreadKernels.instance);
+			rpcProtocol.set(ExtHostContext.ExtHostNotebookKernels, extHostNotebookKernels);
+			let count = 0;
+			disposables.add(extHostNotebookKernels.registerKernelSourceActionProvider(nullExtensionDescription, 'test', { provideNotebookKernelSourceActions: () => [action(`source ${count++}`)] }));
+			await rpcProtocol.sync();
+			const [provider] = mainThreadKernels.getKernelSourceActionProviders();
+			const lists = [await provider.provideKernelSourceActions(), await provider.provideKernelSourceActions()];
+			const commands = () => lists.map(list => resolve(list.actions[0])?.title);
+			const commandsBeforeRelease = commands();
+			for (const list of lists) {
+				list.dispose();
+			}
+			await rpcProtocol.sync();
+			assert.deepStrictEqual({ commandsBeforeRelease, commandsAfterRelease: commands() }, {
+				commandsBeforeRelease: ['source 0', 'source 1'],
+				commandsAfterRelease: [undefined, undefined],
+			});
 		});
 
 		test('releases the commands of a response that fails to convert', async () => {
