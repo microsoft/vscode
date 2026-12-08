@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { suite, test } from 'node:test';
 import { load } from 'js-yaml';
-import { checkBump, checkLockfileChange, checkManifestChange, checkRegistrySignature, checkRelease, chooseVersion, compareVersions, detect, findBumpPullRequest, parseIntegrities, PLATFORMS, publish, releaseNotesMarkdown, releasesInRange, saveReleaseNotes, SDK, SDK_PACKAGES, setRuntimeVersion, type IPackument, type IRegistryKey } from '../../../.github/actions/copilot-sdk-bump/copilotSdkBump.ts';
+import { checkBump, checkLockfileChange, checkManifestChange, checkRegistrySignature, checkRelease, compareVersions, detect, findBumpPullRequest, ISSUE_AUTHOR, ISSUE_LABEL, parseBumpPlan, parseIntegrities, PLATFORMS, publish, releaseNotesMarkdown, releasesInRange, saveBumpPlan, saveReleaseNotes, SDK, SDK_PACKAGES, setRuntimeVersion, type IBumpPlan, type IPackument, type IRegistryKey } from '../../../.github/actions/copilot-sdk-bump/copilotSdkBump.ts';
 
 const root = path.join(import.meta.dirname, '../../..');
 
@@ -145,15 +145,11 @@ function fakeGitHub(responses: Record<string, object | number>) {
 }
 
 suite('Copilot SDK bump', () => {
-	test('orders versions by semver precedence and never picks an older or equal version', () => {
+	test('orders versions by semver precedence', () => {
 		const ordered = ['2.0.5', '2.0.6-preview.0', '2.0.6-preview.2', '2.0.6-preview.10', '2.0.6', '2.0.7-preview.0', '2.1.0'];
 		for (let i = 1; i < ordered.length; i++) {
 			assert.ok(compareVersions(ordered[i - 1], ordered[i]) < 0, `${ordered[i - 1]} < ${ordered[i]}`);
 		}
-		assert.equal(chooseVersion('2.0.6-preview.0', { latest: '2.0.6', prerelease: '2.0.7-preview.0', unstable: '9.0.0-unstable.1' }), '2.0.7-preview.0');
-		assert.equal(chooseVersion('2.0.6-preview.0', { latest: '2.0.6', prerelease: '2.0.5-preview.1' }), '2.0.6');
-		assert.equal(chooseVersion('2.0.7-preview.0', { latest: '2.0.6', prerelease: '2.0.7-preview.0' }), undefined);
-		assert.equal(chooseVersion('2.0.5', { latest: '^2.0.6', prerelease: 'next' }), undefined);
 	});
 
 	test('accepts only a registry signature over the exact integrity, from a key valid at publish time', () => {
@@ -269,47 +265,109 @@ suite('Copilot SDK bump', () => {
 		mkdirSync(path.join(workspace, 'remote'));
 		writeFileSync(path.join(workspace, 'package.json'), packageJson('2.0.6-preview.0', '1.0.119-0'));
 		writeFileSync(path.join(workspace, 'remote/package.json'), packageJson('2.0.6-preview.0', '1.0.119-0'));
-		const env = { GITHUB_WORKSPACE: workspace };
+		const env = { GITHUB_WORKSPACE: workspace, ISSUE_NUMBER: '77' };
 		const context = { repo: { owner: 'microsoft', repo: 'vscode' } };
 		const registry = (packuments: Map<string, IPackument | undefined>) => async (url: string) => url.endsWith('/-/npm/v1/keys') ? { keys: [key] } : packuments.get(url.replace('https://registry.npmjs.org/', ''));
-		const noPullRequests = { 'GET /search/issues': { items: [] } };
-
-		test('proceeds with the newest signed release when nothing bumps to it yet', async () => {
-			const { core, outputs } = fakeCore();
-			await detect(fakeGitHub(noPullRequests), context, core, env, registry(release('2.0.7-preview.0')));
-			assert.deepEqual(outputs, { proceed: 'true', version: '2.0.7-preview.0', runtime_version: '1.0.120-0', previous_version: '2.0.6-preview.0', previous_runtime_version: '1.0.119-0', integrities: JSON.stringify(integrities('2.0.7-preview.0')) });
+		const plan: IBumpPlan = {
+			sdk: { from: '2.0.6-preview.0', to: '2.0.7-preview.0' },
+			runtime: { from: '1.0.119-0', to: '1.0.120-0' },
+			publication: 'succeeded',
+			areas: ['prompts', 'permissions'],
+			api: { removed: ['CopilotClient.getAccounts'], changed: [], added: ['PermissionRequestShell.readOnly'] },
+		};
+		const body = (value: object = plan) => `Bump the SDK.\n\n<!-- copilot-sdk-bump:v1 -->\n\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;
+		const issue = { number: 77, title: 'Bump Copilot SDK to 2.0.7-preview.0', state: 'open', body: body(), user: { login: ISSUE_AUTHOR, type: 'Bot' }, labels: [{ name: ISSUE_LABEL }] };
+		const github = (overrides: Record<string, object | number> = {}, changes: object = {}, lastEditedAt: string | null = null) => fakeGitHub({
+			'GET /search/issues': { items: [] },
+			'GET /repos/microsoft/vscode/issues/77': { ...issue, ...changes },
+			'POST /graphql': { data: { repository: { issue: { lastEditedAt } } } },
+			...overrides,
 		});
 
-		test('skips while a platform package is missing, or when a pull request or branch exists', async () => {
-			for (const [github, packuments] of [
-				[fakeGitHub(noPullRequests), release('2.0.7-preview.0', { missing: `${SDK}-linuxmusl-x64` })],
-				[fakeGitHub({ 'GET /search/issues': { items: [{ number: 5, title: 'agentHost: bump Copilot SDK to 2.0.7-preview.0' }] } }), release('2.0.7-preview.0')],
-				[fakeGitHub({ ...noPullRequests, 'GET /repos/microsoft/vscode/git/ref/heads/copilot-sdk-bump/2.0.7-preview.0': { object: { sha: 'commit1' } } }), release('2.0.7-preview.0')],
+		test('proceeds with the version of an unedited bump issue that the engineering automation filed', async () => {
+			const { core, outputs, failure } = fakeCore();
+			await detect(github(), context, core, env, registry(release('2.0.7-preview.0')));
+			assert.equal(failure, undefined);
+			assert.deepEqual(outputs, { proceed: 'true', version: '2.0.7-preview.0', runtime_version: '1.0.120-0', previous_version: '2.0.6-preview.0', previous_runtime_version: '1.0.119-0', integrities: JSON.stringify(integrities('2.0.7-preview.0')), issue_number: '77', plan: JSON.stringify(plan) });
+		});
+
+		test('refuses an issue that someone else filed or edited, a closed or unlabeled one, and a malformed plan', async () => {
+			for (const [client, reason] of [
+				[github({}, { user: { login: 'someone', type: 'User' } }), /wasn't filed by vs-code-issue-moderation\[bot\]/],
+				[github({}, { user: { login: ISSUE_AUTHOR, type: 'User' } }), /wasn't filed by/],
+				[github({}, {}, '2026-12-08T20:00:00Z'), /was edited after it was filed/],
+				[github({}, { state: 'closed' }), /is closed/],
+				[github({}, { labels: [] }), /doesn't have the copilot-sdk-bump label/],
+				[github({}, { pull_request: {} }), /is a pull request/],
+				[github({}, { title: 'Bump Copilot SDK to 9.9.9' }), /title doesn't match its plan/],
+				[github({}, { body: body({ ...plan, sdk: { from: '2.0.6-preview.0', to: '2.0.7; rm -rf /' } }) }), /no exact SDK and runtime versions/],
+				[github({}, { body: body({ ...plan, areas: ['everything'] }) }), /unknown areas/],
+				[github({}, { body: body({ ...plan, api: { removed: ['a b'], changed: [], added: [] } }) }), /malformed API changes/],
+				[github({}, { body: 'No plan here.' }), /no plan block/],
 			] as const) {
 				const state = fakeCore();
-				await detect(github, context, state.core, env, registry(packuments));
+				await detect(client, context, state.core, env, registry(release('2.0.7-preview.0')));
+				assert.equal(state.outputs.proceed, 'false');
+				assert.match(state.failure ?? '', reason);
+			}
+			const unnumbered = fakeCore();
+			await detect(github(), context, unnumbered.core, { ...env, ISSUE_NUMBER: '77; rm -rf /' }, registry(release('2.0.7-preview.0')));
+			assert.match(unnumbered.failure ?? '', /ISSUE_NUMBER must be the number/);
+		});
+
+		test('skips when main moved off the plan\'s starting version, a platform package is missing, or a pull request or branch exists', async () => {
+			for (const [client, packuments] of [
+				[github({}, { body: body({ ...plan, sdk: { from: '2.0.5', to: '2.0.7-preview.0' } }) }), release('2.0.7-preview.0')],
+				[github(), release('2.0.7-preview.0', { missing: `${SDK}-linuxmusl-x64` })],
+				[github({ 'GET /search/issues': { items: [{ number: 5, title: 'agentHost: bump Copilot SDK to 2.0.7-preview.0' }] } }), release('2.0.7-preview.0')],
+				[github({ 'GET /repos/microsoft/vscode/git/ref/heads/copilot-sdk-bump/2.0.7-preview.0': { object: { sha: 'commit1' } } }), release('2.0.7-preview.0')],
+			] as const) {
+				const state = fakeCore();
+				await detect(client, context, state.core, env, registry(packuments));
 				assert.equal(state.outputs.proceed, 'false');
 				assert.equal(state.failure, undefined);
 			}
 		});
 
-		test('fails on a release with a bad signature or a malformed requested version', async () => {
+		test('fails on a release with a bad signature, or a runtime other than the plan\'s', async () => {
 			const tampered = release('2.0.7-preview.0');
 			const linux = tampered.get(`${SDK}-linux-x64`)!;
 			const tamperedManifest = linux.versions!['2.0.7-preview.0'];
 			tampered.set(`${SDK}-linux-x64`, { ...linux, versions: { '2.0.7-preview.0': { ...tamperedManifest, dist: { ...tamperedManifest.dist, integrity: 'sha512-swapped' } } } });
 			const state = fakeCore();
-			await detect(fakeGitHub(noPullRequests), context, state.core, env, registry(tampered));
+			await detect(github(), context, state.core, env, registry(tampered));
 			assert.equal(state.outputs.proceed, 'false');
 			assert.match(state.failure ?? '', /linux-x64@2\.0\.7-preview\.0 has no valid npm registry signature/);
-			const requested = fakeCore();
-			await detect(fakeGitHub(noPullRequests), context, requested.core, { ...env, REQUESTED_VERSION: '2.0.7; rm -rf /' }, registry(release('2.0.7')));
-			assert.match(requested.failure ?? '', /isn't an exact version/);
+			const runtime = fakeCore();
+			await detect(github(), context, runtime.core, env, registry(release('2.0.7-preview.0', { runtime: '1.0.121' })));
+			assert.match(runtime.failure ?? '', /bundles runtime 1\.0\.121, not 1\.0\.120-0/);
+		});
+
+		test('plan saves the issue\'s plan for the agent, and refuses one that isn\'t valid', () => {
+			const folder = mkdtempSync(path.join(tmpdir(), 'copilot-sdk-bump-plan-'));
+			try {
+				const file = path.join(folder, 'bump-plan.md');
+				const saved = fakeCore();
+				saveBumpPlan(saved.core, { PLAN: JSON.stringify(plan), ISSUE_NUMBER: '77' }, file);
+				const content = readFileSync(file, 'utf8');
+				assert.match(content, /^# Bump plan from issue #77/);
+				assert.match(content, /Prompts or instructions changed[\s\S]*Permissions or approvals changed/);
+				assert.match(content, /- Removed: `CopilotClient\.getAccounts`\n- Changed: none\n- Added: `PermissionRequestShell\.readOnly`/);
+				const refused = fakeCore();
+				saveBumpPlan(refused.core, { PLAN: JSON.stringify({ ...plan, publication: 'maybe' }), ISSUE_NUMBER: '77' }, path.join(folder, 'other.md'));
+				assert.match(refused.failure ?? '', /no publication status/);
+				assert.equal(typeof parseBumpPlan(body()), 'object');
+				const quoted = fakeCore();
+				saveBumpPlan(quoted.core, { PLAN: JSON.stringify({ ...plan, api: { removed: [], changed: ['CopilotUserResponseEndpoints.[quoted]'], added: [] } }), ISSUE_NUMBER: '77' }, path.join(folder, 'quoted.md'));
+				assert.equal(quoted.failure, undefined);
+				assert.match(readFileSync(path.join(folder, 'quoted.md'), 'utf8'), /- Changed: `CopilotUserResponseEndpoints\.\[quoted\]`/);
+			} finally {
+				rmSync(folder, { recursive: true, force: true });
+			}
 		});
 
 		test.after(() => rmSync(workspace, { recursive: true, force: true }));
 	});
-
 	test('publish refuses other refs, deletes the branch when the pull request can\'t be opened, outputs the commit it opened and resumes on a rerun', async () => {
 		const workspace = mkdtempSync(path.join(tmpdir(), 'copilot-sdk-bump-'));
 		try {
@@ -321,11 +379,14 @@ suite('Copilot SDK bump', () => {
 			}
 			run('add', '.');
 			run('commit', '-q', '-m', 'base');
-			const env = { GITHUB_WORKSPACE: workspace, VERSION: '2.0.7', RUNTIME_VERSION: '1.0.120', PREVIOUS_VERSION: '2.0.6', GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '1' };
+			const env = { GITHUB_WORKSPACE: workspace, VERSION: '2.0.7', RUNTIME_VERSION: '1.0.120', PREVIOUS_VERSION: '2.0.6', ISSUE_NUMBER: '77', GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '1' };
 			const repo = { owner: 'microsoft', repo: 'vscode' };
 			const other = fakeCore();
 			await publish(fakeGitHub({}), { ref: 'refs/heads/feature', repo }, other.core, env);
 			assert.match(other.failure ?? '', /Run this workflow from main/);
+			const noIssue = fakeCore();
+			await publish(fakeGitHub({}), { ref: 'refs/heads/main', repo }, noIssue.core, { ...env, ISSUE_NUMBER: '' });
+			assert.match(noIssue.failure ?? '', /ISSUE_NUMBER must be the bump issue/);
 
 			const github = fakeGitHub({
 				'GET /repos/{owner}/{repo}/git/commits/{commit_sha}': { tree: { sha: 'tree0' } },
@@ -345,7 +406,7 @@ suite('Copilot SDK bump', () => {
 
 			// The agent job runs its host steps only when the branch is still at head_sha.
 			const opened = fakeCore();
-			await publish(fakeGitHub({
+			const openGitHub = fakeGitHub({
 				'GET /repos/{owner}/{repo}/git/commits/{commit_sha}': { tree: { sha: 'tree0' } },
 				'POST /repos/{owner}/{repo}/git/blobs': { sha: 'blob' },
 				'POST /repos/{owner}/{repo}/git/trees': { sha: 'tree1' },
@@ -353,7 +414,9 @@ suite('Copilot SDK bump', () => {
 				'POST /repos/{owner}/{repo}/git/refs': {},
 				'POST /repos/{owner}/{repo}/pulls': { number: 7, html_url: 'https://github.com/microsoft/vscode/pull/7' },
 				'POST /repos/{owner}/{repo}/issues/{issue_number}/labels': {},
-			}), { ref: 'refs/heads/main', repo }, opened.core, env);
+			});
+			await publish(openGitHub, { ref: 'refs/heads/main', repo }, opened.core, env);
+			assert.match(String(openGitHub.calls.find(call => call.route === 'POST /repos/microsoft/vscode/pulls')!.parameters.body), /Fixes #77\.[\s\S]*opened this draft from #77/);
 			assert.deepEqual(opened.outputs, { pr_number: '7', branch: 'copilot-sdk-bump/2.0.7', head_sha: 'commit1' });
 
 			// A rerun after the label request failed resumes this workflow's branch and pull request, and starts the agent.
@@ -464,6 +527,16 @@ suite('Copilot SDK bump', () => {
 		assert.ok(notesStep > guard);
 		assert.deepEqual(Object.keys(agentSteps[notesStep].env!).sort(), ['PREVIOUS_RUNTIME_VERSION', 'PREVIOUS_VERSION', 'RUNTIME_VERSION', 'VERSION']);
 		assert.ok(Object.values(agentSteps[notesStep].env!).every(value => value.startsWith('${{ needs.prepare.outputs.')));
+		// The plan reaches the agent only from detect's checked output, through prepare.
+		const planStep = agentSteps.findIndex(step => step.name === 'Save the bump plan');
+		assert.ok(planStep > guard);
+		assert.deepEqual(agentSteps[planStep].env, { ISSUE_NUMBER: '${{ needs.prepare.outputs.issue_number }}', PLAN: '${{ needs.prepare.outputs.plan }}' });
+		// Only the bump issue's label starts a run, and only the engineering automation's Issues App among bots.
+		const workflow = readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8');
+		assert.ok(!/^\s+schedule:/m.test(workflow));
+		assert.match(workflow, /github\.event\.label\.name == 'copilot-sdk-bump'/);
+		assert.ok([...workflow.matchAll(/GH_AW_ALLOWED_BOTS: "([^"]*)"/g)].every(match => match[1] === 'vs-code-issue-moderation[bot]'));
+		assert.deepEqual(lock.jobs.detect.permissions, { contents: 'read', issues: 'read' });
 		// The agent's logs and transcripts are public artifacts: they upload only after gh-aw redacted the token from them.
 		const redact = agentSteps.find(step => step.id === 'redact_secrets');
 		assert.ok(redact?.env!.GH_AW_SECRET_NAMES.split(',').includes('GITHUB_TOKEN'));
