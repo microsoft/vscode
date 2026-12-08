@@ -115,7 +115,7 @@ import { IRequestLogger } from '../../platform/requestLogger/common/requestLogge
 import { NullRequestLogger } from '../../platform/requestLogger/node/nullRequestLogger';
 import { ISimulationTestContext, NulSimulationTestContext } from '../../platform/simulationTestContext/common/simulationTestContext';
 import { ISnippyService, NullSnippyService } from '../../platform/snippy/common/snippyService';
-import { IExperimentationService, IExposureReportingExperimentationService, TreatmentsChangeEvent } from '../../platform/telemetry/common/nullExperimentationService';
+import { IExperimentationService, IExposureReportingExperimentationService, TreatmentExposureReporter, TreatmentsChangeEvent } from '../../platform/telemetry/common/nullExperimentationService';
 import { ITelemetryService, TelemetryDestination, TelemetryEventMeasurements, TelemetryEventProperties } from '../../platform/telemetry/common/telemetry';
 import { eventPropertiesToSimpleObject } from '../../platform/telemetry/common/telemetryData';
 import { unwrapEventNameFromPrefix } from '../../platform/telemetry/node/azureInsightsReporter';
@@ -739,6 +739,11 @@ interface IExposureValue {
 
 const UnsetExposure: IExposureValue = { value: 'null', valueType: 'null' };
 
+interface IExposureGeneration {
+	readonly includeUnset: boolean;
+	readonly reported: Set<string>;
+}
+
 function toExposureValue(value: unknown): IExposureValue | undefined {
 	switch (typeof value) {
 		case 'boolean':
@@ -767,7 +772,7 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 	private readonly waitFor: Promise<void>;
 	private readonly resolveWaitFor: () => void;
 
-	private _exposures: { readonly includeUnset: boolean; readonly reported: Set<string> } | undefined;
+	private _exposures: IExposureGeneration | undefined;
 
 	constructor(
 		waitForTreatmentVariables: boolean | undefined,
@@ -794,7 +799,7 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 
 	getTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
 		const value = this.peekTreatmentVariable<T>(name);
-		this.reportTreatmentExposure(name, value);
+		this._reportExposure(this._exposures, name, value);
 		return value;
 	}
 
@@ -802,8 +807,12 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 		return this.variables[name] as T | undefined;
 	}
 
-	reportTreatmentExposure(name: string, value: boolean | number | string | undefined): void {
+	createExposureReporter(): TreatmentExposureReporter {
 		const exposures = this._exposures;
+		return (name, value) => this._reportExposure(exposures, name, value);
+	}
+
+	private _reportExposure(exposures: IExposureGeneration | undefined, name: string, value: boolean | number | string | undefined): void {
 		if (!exposures || name === ExposureGate || name === NullExposureGate || exposures.reported.has(name)) {
 			return;
 		}

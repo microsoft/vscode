@@ -102,10 +102,11 @@ export class Features implements ICompletionsFeaturesService {
 	private createExpConfigAndFilters(token: CopilotToken) {
 
 		const experimentationService = this.experimentationService;
-		const exposureReporter = isExposureReportingExperimentationService(experimentationService) ? experimentationService : undefined;
+		const reportingService = isExposureReportingExperimentationService(experimentationService) ? experimentationService : undefined;
+		const reportExposure = reportingService?.createExposureReporter();
 		const exp2: Partial<Record<ExpTreatmentVariables, ExpTreatmentVariableValue>> = {};
 		for (const varName of Object.values<ExpTreatmentVariables>(ExpTreatmentVariables)) {
-			const value = exposureReporter ? exposureReporter.peekTreatmentVariable(varName) : experimentationService.getTreatmentVariable(varName);
+			const value = reportingService ? reportingService.peekTreatmentVariable(varName) : experimentationService.getTreatmentVariable(varName);
 			if (value !== undefined) {
 				exp2[varName] = value;
 			}
@@ -115,7 +116,7 @@ export class Features implements ICompletionsFeaturesService {
 			// Based on what tas-client does in https://github.com/microsoft/tas-client/blob/2bd24c976273b671892aad99139af2c7c7dc3b26/tas-client/src/tas-client/FeatureProvider/TasApiFeatureProvider.ts#L59
 			return name + (value ? '' : 'cf');
 		});
-		const exp = new ExpConfig(exp2, features.join(';'), exposureReporter && ((name, value) => exposureReporter.reportTreatmentExposure(name, value)));
+		const exp = new ExpConfig(exp2, features.join(';'), reportExposure);
 		const filterMap = this.instantiationService.invokeFunction(createCompletionsFilters, token);
 		const filterRecord: Partial<Record<Filter, string>> = {};
 		for (const [key, value] of filterMap.entries()) {

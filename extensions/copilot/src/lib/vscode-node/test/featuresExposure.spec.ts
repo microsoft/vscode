@@ -92,6 +92,37 @@ describe('Features exposure reporting', () => {
 		expect(exposures()).toEqual([['exp_exposure', 'CopilotSuffixPercent', '30', 'number']]);
 	});
 
+	it('should dedupe each snapshot against its own update, so a newer snapshot does not suppress an older one', async () => {
+		const { experimentation, features, exposures } = setup({ [ExpTreatmentVariables.SuffixPercent]: 30 });
+		const snapshotA = await features.updateExPValuesAndAssignments();
+
+		experimentation.updateTreatmentVariables({ copilotexpexposureevents: true, [ExpTreatmentVariables.SuffixPercent]: 50 });
+		const snapshotB = await features.updateExPValuesAndAssignments();
+
+		expect(features.suffixPercent(snapshotB)).toBe(50);
+		expect(features.suffixPercent(snapshotA)).toBe(30);
+		expect(features.suffixPercent(snapshotB)).toBe(50);
+		expect(features.suffixPercent(snapshotA)).toBe(30);
+
+		expect(exposures()).toEqual([
+			['exp_exposure', 'CopilotSuffixPercent', '50', 'number'],
+			['exp_exposure', 'CopilotSuffixPercent', '30', 'number'],
+		]);
+	});
+
+	it('should not expose reads from a snapshot taken while the gate was off', async () => {
+		const telemetry = new RecordingTelemetryService();
+		const experimentation = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService(), telemetry, new TestLogService());
+		experimentation.updateTreatmentVariables({ [ExpTreatmentVariables.SuffixPercent]: 30 });
+		const features = new Features(new InstantiationService(), experimentation, new FakeCopilotTokenManager());
+		const snapshot = await features.updateExPValuesAndAssignments();
+
+		experimentation.updateTreatmentVariables({ copilotexpexposureevents: true, [ExpTreatmentVariables.SuffixPercent]: 30 });
+		expect(features.suffixPercent(snapshot)).toBe(30);
+
+		expect(telemetry.events).toEqual([]);
+	});
+
 	it('should read every variable from a service that does not report exposures', async () => {
 		const experimentation = new ReadRecordingExperimentationService();
 		const features = new Features(new InstantiationService(), experimentation, new FakeCopilotTokenManager());

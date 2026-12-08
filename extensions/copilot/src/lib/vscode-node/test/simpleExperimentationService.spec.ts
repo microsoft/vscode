@@ -395,18 +395,23 @@ describe('SimpleExperimentationService', () => {
 			service.dispose();
 		});
 
-		it('should not emit when peeking, and report the given value when asked to', () => {
+		it('should not emit when peeking, and report through a reporter bound to its update', () => {
 			const { telemetry, service } = setup({ 'feature-a': 1 });
 
 			expect(service.peekTreatmentVariable<number>('feature-a')).toBe(1);
 			expect(service.peekTreatmentVariable('missing')).toBeUndefined();
 			expect(telemetry.events).toEqual([]);
 
+			const reportA = service.createExposureReporter();
 			service.updateTreatmentVariables({ ...enabled, 'feature-a': 2 });
-			service.reportTreatmentExposure('feature-a', 1);
-			service.reportTreatmentExposure('feature-a', 1);
+			const reportB = service.createExposureReporter();
+			reportB('feature-a', 2);
+			reportB('feature-a', 2);
+			service.getTreatmentVariable('feature-a');
+			reportA('feature-a', 1);
+			reportA('feature-a', 1);
 
-			expect(telemetry.events.map(e => [e.properties?.flag, e.properties?.value])).toEqual([['feature-a', '1']]);
+			expect(telemetry.events.map(e => [e.properties?.flag, e.properties?.value])).toEqual([['feature-a', '2'], ['feature-a', '1']]);
 			service.dispose();
 		});
 	});
