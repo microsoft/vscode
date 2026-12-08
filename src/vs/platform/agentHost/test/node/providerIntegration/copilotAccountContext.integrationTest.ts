@@ -8,6 +8,7 @@ import { once } from 'events';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { CopilotClient, CopilotRequestHandler, RuntimeConnection, type CopilotSession } from '@microsoft/copilot-sdk';
+import { timeout } from '../../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
 import { join } from '../../../../../base/common/path.js';
 import { isLinux } from '../../../../../base/common/platform.js';
@@ -20,6 +21,7 @@ import { ServiceCollection } from '../../../../instantiation/common/serviceColle
 import { ILogService, NullLogService } from '../../../../log/common/log.js';
 import type { AuthenticateParams, IAgent } from '../../../common/agent.js';
 import { copilotEntraDiscoveryResource, copilotEntraM365Audience, copilotEntraResources } from '../../../common/copilotEntraAuthentication.js';
+import { AuthRequiredReason } from '../../../common/state/sessionActions.js';
 import { waitForState } from '../../../../../base/common/observable.js';
 import { IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../../node/agentHostAuthenticationService.js';
@@ -63,7 +65,7 @@ suite('Copilot account context native SDK', () => {
 				response.end();
 				return;
 			}
-			const authenticated = request.headers.authorization === 'Bearer synthetic-m365-token';
+			const authenticated = ['Bearer synthetic-m365-token', 'Bearer synthetic-m365-replacement'].includes(request.headers.authorization ?? '');
 			requests.push({ path: request.url!, authenticated });
 			response.writeHead(authenticated ? 200 : 401, { 'content-type': 'application/json' });
 			response.end(JSON.stringify(request.url === '/quota' ? {} : {
@@ -228,6 +230,18 @@ suite('Copilot account context native SDK', () => {
 			});
 			// The runtime checks an Auto tier against the account's models, so the tier follows the sign-in. This account's models include no Auto.
 			await assert.rejects(launcher.launch({ ...plan, sessionId: 'account-auto', kind: 'create', model: { id: 'auto', config: { tier: 'balance' } } }, testRuntime), /Auto is unavailable for this account/);
+			// A conversation that starts after the service's credential has expired waits for a client to replace it, and is then signed in.
+			const serviceCredential = { resource: copilotEntraResources.get(copilotEntraM365Audience)!, scopes: [`${copilotEntraM365Audience}/.default`], accountId };
+			await authentication.authenticate({ ...serviceCredential, token: 'synthetic-m365-token', expiresIn: 1 }, [provider]);
+			await timeout(1_100);
+			const expired = waitForState(accounts.authentication!.authenticationRequired, requirement => requirement?.reason === AuthRequiredReason.Expired);
+			const renewing = launcher.launch({ ...plan, sessionId: 'account-expired', kind: 'create', model: { id: modelId } }, testRuntime);
+			await expired;
+			await authentication.authenticate({ ...serviceCredential, token: 'synthetic-m365-replacement' }, [provider]);
+			const renewed = store.add(await renewing);
+			assert.strictEqual(await activeAccount(renewed.session), 'microsoft365Copilot');
+			await renewed.session.disconnect();
+			await client.deleteSession('account-expired');
 			// A restarted runtime signs back in under a new registration, which names the Microsoft 365 account differently, and has no sign-in for the conversation it reopens.
 			await accounts.releaseSession();
 			assert.deepStrictEqual(await client.stop(), []);
