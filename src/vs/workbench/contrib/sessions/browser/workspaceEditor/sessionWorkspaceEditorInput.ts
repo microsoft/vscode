@@ -11,7 +11,6 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ConfirmResult } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
-import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { EditorInputCapabilities, GroupIdentifier, IRevertOptions, IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput, IEditorCloseHandler } from '../../../../common/editor/editorInput.js';
 import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
@@ -160,11 +159,6 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 			void Promise.resolve().then(() => this._pendingApply).finally(() => this._closed.complete(this.workspace));
 		}
 		super.dispose();
-	}
-
-	/** Whether the workspace is saved in a workspace file, rather than being a folder of its own, even one named like a file. */
-	static hasWorkspaceFile(extUri: IExtUri, workspace: IRecentSessionWorkspace): boolean {
-		return hasWorkspaceFileExtension(workspace.uri) && !workspace.folders.some(folder => extUri.isEqual(folder, workspace.uri));
 	}
 
 	override matches(otherInput: EditorInput | IUntypedEditorInput): boolean {

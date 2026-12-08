@@ -59,7 +59,6 @@ import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.j
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { DEFAULT_SESSION_WORKSPACE_ICON, getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionWorkspaceOptions, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
-import { SessionWorkspaceEditorInput } from '../workspaceEditor/sessionWorkspaceEditorInput.js';
 // eslint-disable-next-line local/code-import-patterns -- TODO: move remote host options out of providers
 import { getStatusHover, getStatusLabel, removeRemoteHost, showRemoteHostOptions } from '../../providers/remoteAgentHost/browser/remoteHostOptions.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -529,10 +528,10 @@ export class WorkspacePicker extends Disposable {
 		return this._workspacesEnabled.get() ? this.sessionWorkspacesService.getWorkspace(uri)?.folders[0] : undefined;
 	}
 
-	/** The workspace configuration to create the session in: that of the picked workspace's file, when it has one that could be read. */
+	/** The workspace configuration to create the session in: that of the picked workspace's file, when it could be read. */
 	get selectedWorkspaceConfig(): ISessionWorkspaceConfig | undefined {
 		const workspace = this.selectedSessionWorkspace;
-		return workspace && !workspace.missing && SessionWorkspaceEditorInput.hasWorkspaceFile(this.uriIdentityService.extUri, workspace)
+		return workspace && !workspace.missing
 			? { uri: workspace.uri, name: workspace.name, folders: workspace.folders }
 			: undefined;
 	}

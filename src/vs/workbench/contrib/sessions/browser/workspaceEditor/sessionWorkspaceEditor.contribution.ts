@@ -26,7 +26,6 @@ import { Schemas } from '../../../../../base/common/network.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { IWindowOpenable } from '../../../../../platform/window/common/window.js';
-import { IExtUri } from '../../../../../base/common/resources.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { Menus } from '../menus.js';
@@ -203,17 +202,16 @@ registerAction2(class OpenSessionWorkspaceInEditorAction extends SessionWorkspac
 	}
 
 	/**
-	 * Opens a new editor window on the workspace's `.code-workspace` file, or on the folder of a workspace that has no
-	 * file; a URI the workspaces service doesn't know, such as a folder's row, opens as itself. A workspace whose file is
-	 * missing can't be opened: it is there to repair or remove. An editor window opens only what is on this computer.
+	 * Opens a new editor window on the workspace's `.code-workspace` file; a URI the workspaces service doesn't know, such
+	 * as a folder's row, opens as itself. A workspace whose file is missing can't be opened: it is there to repair or
+	 * remove. An editor window opens only what is on this computer.
 	 */
 	override async run(accessor: ServicesAccessor, uri?: URI, source?: unknown): Promise<void> {
 		const hostService = accessor.get(IHostService);
 		const notificationService = accessor.get(INotificationService);
 		const telemetryService = accessor.get(ITelemetryService);
-		const extUri = accessor.get(IUriIdentityService).extUri;
 		const actionSource = getWorkspaceCommandSource(uri, source);
-		const workspace = await this.resolveWorkspace(uri, localize('openWorkspaceInEditor.pick', "Select a workspace to open in an editor window"), accessor.get(ISessionWorkspacesService), accessor.get(ILabelService), accessor.get(IQuickInputService), candidate => !candidate.missing && !!this._getWindowToOpen(extUri, candidate));
+		const workspace = await this.resolveWorkspace(uri, localize('openWorkspaceInEditor.pick', "Select a workspace to open in an editor window"), accessor.get(ISessionWorkspacesService), accessor.get(ILabelService), accessor.get(IQuickInputService), candidate => !candidate.missing && this._isOnThisComputer(candidate.uri));
 		// A URI the workspaces service doesn't know is a folder's row
 		const folderCount = workspace?.folders.length ?? (URI.isUri(uri) ? 1 : 0);
 		const log = (outcome: SessionWorkspaceActionOutcome, errorCode?: SessionWorkspaceActionError) => logSessionWorkspaceAction(telemetryService, { action: 'openInEditor', kind: 'workspace', source: actionSource, outcome, errorCode, folderCount });
@@ -226,7 +224,8 @@ registerAction2(class OpenSessionWorkspaceInEditorAction extends SessionWorkspac
 			notificationService.info(localize('openWorkspaceInEditor.missing', "The workspace file of '{0}' is missing. Edit the workspace to repair it, or remove it.", workspace.name));
 			return;
 		}
-		const toOpen = workspace ? this._getWindowToOpen(extUri, workspace) : URI.isUri(uri) ? this._getWindowToOpenOfUnknownUri(uri) : undefined;
+		const target = workspace?.uri ?? (URI.isUri(uri) ? uri : undefined);
+		const toOpen = target && this._getWindowToOpen(target);
 		if (!toOpen) {
 			log('failed', 'unavailable');
 			return;
@@ -240,23 +239,8 @@ registerAction2(class OpenSessionWorkspaceInEditorAction extends SessionWorkspac
 		log('done');
 	}
 
-	/**
-	 * The workspace file of the workspace, else its standalone folder, also one whose name ends in `.code-workspace`;
-	 * `undefined` when it is not on this computer.
-	 */
-	private _getWindowToOpen(extUri: IExtUri, workspace: IRecentSessionWorkspace): IWindowOpenable | undefined {
-		if (SessionWorkspaceEditorInput.hasWorkspaceFile(extUri, workspace)) {
-			return this._isOnThisComputer(workspace.uri) ? { workspaceUri: workspace.uri } : undefined;
-		}
-		const folder = workspace.folders[0];
-		return folder && this._isOnThisComputer(folder) ? { folderUri: folder } : undefined;
-	}
-
-	/**
-	 * What a URI that the workspaces service doesn't know is, such as a folder's row: a `.code-workspace` file is a
-	 * workspace, anything else a folder; `undefined` when it is not on this computer.
-	 */
-	private _getWindowToOpenOfUnknownUri(uri: URI): IWindowOpenable | undefined {
+	/** A `.code-workspace` file is a workspace, anything else a folder; `undefined` when it is not on this computer. */
+	private _getWindowToOpen(uri: URI): IWindowOpenable | undefined {
 		if (!this._isOnThisComputer(uri)) {
 			return undefined;
 		}
@@ -288,7 +272,6 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 		const logService = accessor.get(ILogService);
 		const labelService = accessor.get(ILabelService);
 		const telemetryService = accessor.get(ITelemetryService);
-		const extUri = accessor.get(IUriIdentityService).extUri;
 		const actionSource = getWorkspaceCommandSource(uri, source);
 		const log = (action: 'remove' | 'delete', outcome: SessionWorkspaceActionOutcome, folderCount: number, errorCode?: SessionWorkspaceActionError) => logSessionWorkspaceAction(telemetryService, { action, kind: 'workspace', source: actionSource, outcome, errorCode, folderCount });
 		const workspace = await this.resolveWorkspace(uri, localize('removeWorkspace.pick', "Select a workspace to remove"), workspacesService, labelService, accessor.get(IQuickInputService));
@@ -298,9 +281,8 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 			return;
 		}
 
-		// Only a workspace with a workspace file that still exists offers to delete it, never a folder; a file the user made
-		// says that it is theirs
-		const hasFile = SessionWorkspaceEditorInput.hasWorkspaceFile(extUri, workspace) && !workspace.missing;
+		// Only a workspace whose file still exists offers to delete it; a file the user made says that it is theirs
+		const hasFile = !workspace.missing;
 		const buttons: IPromptButton<boolean>[] = [{ label: localize({ key: 'removeWorkspace.remove', comment: ['&& denotes a mnemonic'] }, "&&Remove Workspace"), run: () => false }];
 		let detail = localize('removeWorkspace.detail', "Its sessions are kept and listed by their folders.");
 		if (hasFile && workspace.owned) {

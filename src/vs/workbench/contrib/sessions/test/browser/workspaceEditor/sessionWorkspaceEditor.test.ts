@@ -2033,16 +2033,11 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({
 			owned: await prompt(agents),
 			usersFile: await prompt({ ...agents, uri: URI.file('/work/agents.code-workspace'), owned: false }),
-			folder: await prompt({ ...agents, uri: vscode, folders: [vscode], owned: false }),
-			// A folder of its own, even named like a workspace file, has no file to delete
-			folderNamedLikeFile: await prompt({ ...agents, uri: URI.file('/work/x.code-workspace'), folders: [URI.file('/work/x.code-workspace')], owned: true }),
 			// A workspace whose file is gone has none to delete
 			missingFile: await prompt({ ...agents, missing: true }),
 		}, {
 			owned: { buttons: ['&&Remove Workspace', '&&Delete Workspace and File'], detail: 'Its sessions are kept and listed by their folders. Delete Workspace and File also moves its workspace file to the trash.' },
 			usersFile: { buttons: ['&&Remove Workspace', '&&Delete Workspace and Its File'], detail: `Its sessions are kept and listed by their folders. Delete Workspace and Its File also moves your workspace file ${home}/work/agents.code-workspace to the trash.` },
-			folder: { buttons: ['&&Remove Workspace'], detail: 'Its sessions are kept and listed by their folders.' },
-			folderNamedLikeFile: { buttons: ['&&Remove Workspace'], detail: 'Its sessions are kept and listed by their folders.' },
 			missingFile: { buttons: ['&&Remove Workspace'], detail: 'Its sessions are kept and listed by their folders.' },
 		});
 	});
@@ -2243,7 +2238,7 @@ suite('SessionWorkspaceEditor', () => {
 		]);
 	});
 
-	test('Open in Editor opens a new editor window on the workspace file or a standalone folder, and refuses a missing workspace', async () => {
+	test('Open in Editor opens a new editor window on the workspace file, and refuses a missing workspace', async () => {
 		const open = async (workspace: IRecentSessionWorkspace) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			const opened: (string | { toOpen: string[]; forceNewWindow: boolean | undefined })[] = [];
@@ -2265,17 +2260,12 @@ suite('SessionWorkspaceEditor', () => {
 		const remoteFolder = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/work/remote' });
 		assert.deepStrictEqual({
 			file: await open(agents),
-			folder: await open({ ...agents, uri: vscode, folders: [vscode], owned: false }),
-			// A standalone folder whose name looks like a workspace file is still a folder
-			folderNamedLikeWorkspaceFile: await open({ ...agents, uri: URI.file('/work/x.code-workspace'), folders: [URI.file('/work/x.code-workspace')], owned: false }),
 			missingFile: await open({ ...agents, missing: true }),
 			// An editor window opens only a workspace on this computer
 			remoteFile: await open({ ...agents, uri: URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/ws/remote.code-workspace' }), folders: [remoteFolder] }),
 			remoteFolder: await open({ ...agents, uri: remoteFolder, folders: [remoteFolder], owned: false }),
 		}, {
 			file: [{ toOpen: ['workspace /user/AgentsWorkspaces/Agents.code-workspace'], forceNewWindow: true }],
-			folder: [{ toOpen: ['folder /work/vscode'], forceNewWindow: true }],
-			folderNamedLikeWorkspaceFile: [{ toOpen: ['folder /work/x.code-workspace'], forceNewWindow: true }],
 			missingFile: ['info The workspace file of \'Agents\' is missing. Edit the workspace to repair it, or remove it.'],
 			remoteFile: [],
 			remoteFolder: [],

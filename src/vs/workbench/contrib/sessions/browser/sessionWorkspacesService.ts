@@ -44,7 +44,7 @@ interface IStoredWorkspace {
 	/** The icon and color shown, as last read from or written to the workspace file. */
 	readonly icon?: string;
 	readonly color?: string;
-	/** The icon and color kept on this computer: for a standalone folder, or when they could not be written to the file. */
+	/** The icon and color kept on this computer, when they could not be written to the file. */
 	readonly local?: ISessionWorkspaceAppearance;
 	readonly previousUris?: readonly UriComponents[];
 }
@@ -105,15 +105,15 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	private readonly _refreshes = new Sequencer();
 	/**
 	 * Creates and updates run one after another, since each one decides from the workspaces that the one before it left,
-	 * for example that a standalone folder still needs a workspace file. Removing is not queued behind them: an update in
+	 * for example the file that a rename moved a workspace to. Removing is not queued behind them: an update in
 	 * progress keeps a workspace that is removed meanwhile removed (see {@link _removals}), and an update still waiting
 	 * for a workspace that is removed meanwhile is dropped.
 	 */
 	private readonly _mutations = new Sequencer();
 	private _queuedMutations = 0;
 	/**
-	 * The URIs that workspaces had before a queued create or update moved them, for example a standalone folder that got a
-	 * workspace file, by their comparison keys, so that an update queued meanwhile with the URI it had follows it.
+	 * The URIs that workspaces had before a queued update moved them, for example an owned workspace file that a rename
+	 * moved, by their comparison keys, so that an update queued meanwhile with the URI it had follows it.
 	 * Cleared when no create or update is queued.
 	 */
 	private readonly _movedUris = new Map<string, URI>();
@@ -220,7 +220,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		});
 	}
 
-	/** The URI that a workspace has now, which a create or update queued before may have moved from `uri`. */
+	/** The URI that a workspace has now, which an update queued before may have moved from `uri`. */
 	private _currentUri(uri: URI): URI {
 		const extUri = this.uriIdentityService.extUri;
 		if (this._managedWorkspaces.get().some(workspace => extUri.isEqual(workspace.uri, uri))) {
@@ -229,17 +229,11 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		return this._movedUris.get(extUri.getComparisonKey(uri)) ?? uri;
 	}
 
-	private async _createWorkspace(name: string, folders: readonly URI[], appearance: ISessionWorkspaceAppearance | undefined): Promise<IRecentSessionWorkspace> {
-		const workspace = await this._create(name, folders, appearance);
-		this._upsert(workspace);
-		return workspace;
-	}
-
 	/**
 	 * Creates an owned workspace file of its own, with its icon and color, also for one folder: a workspace is never the
 	 * folder itself, so several workspaces can have the same folder.
 	 */
-	private async _create(name: string, folders: readonly URI[], appearance: ISessionWorkspaceAppearance | undefined): Promise<IRecentSessionWorkspace> {
+	private async _createWorkspace(name: string, folders: readonly URI[], appearance: ISessionWorkspaceAppearance | undefined): Promise<IRecentSessionWorkspace> {
 		if (!folders.length) {
 			throw new Error(localize('workspaceWithoutFolders', "A workspace needs at least one folder."));
 		}
@@ -247,13 +241,9 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const content = this._workspaceFile.stringify(uri, { name, folders, icon: appearance?.icon ?? null, color: appearance?.color ?? null }, { forceAbsolute: true });
 		await this.fileService.writeFile(uri, VSBuffer.fromString(content));
 		this._setLocalAppearance(uri, undefined);
-		return this._withAppearance({ uri, name, folders: [...folders], owned: true }, appearance);
-	}
-
-	/** A standalone folder, which keeps its icon and color on this computer. */
-	private _createFolderWorkspace(name: string, folder: URI, appearance: ISessionWorkspaceAppearance | undefined): IRecentSessionWorkspace {
-		this._setLocalAppearance(folder, appearance);
-		return this._withAppearance({ uri: folder, name, folders: [folder], owned: true }, appearance);
+		const workspace = this._withAppearance({ uri, name, folders: [...folders], owned: true }, appearance);
+		this._upsert(workspace);
+		return workspace;
 	}
 
 	updateWorkspace(uri: URI, update: ISessionWorkspaceUpdate): Promise<IRecentSessionWorkspace> {
@@ -278,9 +268,6 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			if (!existing || this._removedSince([uri, current], removals)) {
 				throw new CancellationError();
 			}
-			if (this._isFolderWorkspace(existing)) {
-				return existing;
-			}
 			const local = this._localAppearance.get(this.uriIdentityService.extUri.getComparisonKey(existing.uri));
 			// Only a file that is still missing is written; one that exists again, such as one restored elsewhere, is kept
 			let written = false;
@@ -304,32 +291,10 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	private async _updateWorkspace(uri: URI, update: ISessionWorkspaceUpdate, removals: number): Promise<IRecentSessionWorkspace> {
 		const extUri = this.uriIdentityService.extUri;
 		const existing = this._getManagedWorkspace(uri);
-		// What is shown for a standalone folder, which keeps its icon and color on this computer, or a new workspace file
-		const appearance: ISessionWorkspaceAppearance = {
-			icon: update.icon === undefined ? existing?.icon : update.icon ?? undefined,
-			color: update.color === undefined ? existing?.color : update.color ?? undefined,
-		};
 
-		// Only the icon or color changed: a standalone folder keeps them on this computer, a workspace file stores them
+		// Only the icon or color changed
 		if (existing && update.name === undefined && update.folders === undefined) {
-			let workspace: IRecentSessionWorkspace;
-			if (this._isFolderWorkspace(existing)) {
-				this._setLocalAppearance(existing.uri, appearance);
-				workspace = this._withAppearance(existing, appearance);
-			} else {
-				workspace = await this._writeFileAppearance(existing, update);
-			}
-			this._replace(existing.uri, workspace, removals);
-			return workspace;
-		}
-
-		// A standalone folder, which only a workspace created before workspaces always had a file can be, stays one while it
-		// has one folder and gets an owned workspace file once it has several. A workspace file keeps its file also with one
-		// folder.
-		if (existing && this._isFolderWorkspace(existing)) {
-			const name = update.name ?? existing.name;
-			const folders = update.folders ?? existing.folders;
-			const workspace = this._withHistory(existing, folders.length === 1 ? this._createFolderWorkspace(name, folders[0], appearance) : await this._create(name, folders, appearance));
+			const workspace = await this._writeFileAppearance(existing, update);
 			this._replace(existing.uri, workspace, removals);
 			return workspace;
 		}
@@ -371,10 +336,6 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const workspace = this._getManagedWorkspace(uri);
 		const file = workspace?.uri ?? uri;
 		const deleteFile = !!options?.deleteFile && hasWorkspaceFileExtension(file);
-		// A workspace of one folder has no file, whatever the folder's name
-		if (deleteFile && workspace && this._isFolderWorkspace(workspace)) {
-			throw this._folderNotWorkspaceFileError(file);
-		}
 		// A user's own workspace file is only ever moved to the trash, never deleted permanently
 		if (deleteFile && !this._isOwnedWorkspaceFile(file) && !this.fileService.hasCapability(file, FileSystemProviderCapabilities.Trash)) {
 			throw new SessionWorkspaceError(localize('workspaceFileNoTrash', "The workspace file '{0}' cannot be moved to the trash.", this.uriIdentityService.extUri.basename(file)), 'noTrash');
@@ -425,7 +386,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const extUri = this.uriIdentityService.extUri;
 		const reads = new Limiter<readonly [IRecentSessionWorkspace, IRecentSessionWorkspace]>(MAX_CONCURRENT_READS);
 		try {
-			const toRead = this._managedWorkspaces.get().filter(workspace => !this._isFolderWorkspace(workspace) && (!keys || keys.has(extUri.getComparisonKey(workspace.uri))));
+			const toRead = this._managedWorkspaces.get().filter(workspace => !keys || keys.has(extUri.getComparisonKey(workspace.uri)));
 			if (!toRead.length) {
 				return;
 			}
@@ -482,10 +443,6 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const workspaces = this._managedWorkspaces.get();
 		return workspaces.find(workspace => extUri.isEqual(workspace.uri, uri))
 			?? workspaces.find(workspace => workspace.previousUris?.some(previous => extUri.isEqual(previous, uri)));
-	}
-
-	private _isFolderWorkspace(workspace: IRecentSessionWorkspace): boolean {
-		return workspace.folders.length === 1 && this.uriIdentityService.extUri.isEqual(workspace.uri, workspace.folders[0]);
 	}
 
 	private _isOwnedWorkspaceFile(uri: URI): boolean {
@@ -671,7 +628,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	/** The workspace replacing `existing`, remembering the workspace files that `existing` had, which sessions may still reference. */
 	private _withHistory(existing: IRecentSessionWorkspace, workspace: IRecentSessionWorkspace): IRecentSessionWorkspace {
 		const extUri = this.uriIdentityService.extUri;
-		const previous = [...existing.previousUris ?? [], ...(hasWorkspaceFileExtension(existing.uri) ? [existing.uri] : [])].filter((candidate, index, all) =>
+		const previous = [...existing.previousUris ?? [], existing.uri].filter((candidate, index, all) =>
 			!extUri.isEqual(candidate, workspace.uri) && all.findIndex(other => extUri.isEqual(other, candidate)) === index);
 		const { previousUris: _previousUris, ...rest } = workspace;
 		return previous.length ? { ...rest, previousUris: previous } : rest;
@@ -716,7 +673,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	/** Watches each managed workspace file, rereading the files when one changes. */
 	private _watchWorkspaceFiles(workspaces: readonly IRecentSessionWorkspace[]): void {
 		const extUri = this.uriIdentityService.extUri;
-		const files = new Map(workspaces.filter(workspace => !this._isFolderWorkspace(workspace) && this.fileService.hasProvider(workspace.uri)).map(workspace => [extUri.getComparisonKey(workspace.uri), workspace.uri]));
+		const files = new Map(workspaces.filter(workspace => this.fileService.hasProvider(workspace.uri)).map(workspace => [extUri.getComparisonKey(workspace.uri), workspace.uri]));
 		for (const key of [...this._fileWatchers.keys()]) {
 			if (!files.has(key)) {
 				this._fileWatchers.deleteAndDispose(key);

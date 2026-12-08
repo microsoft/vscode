@@ -69,7 +69,7 @@ export class SessionWorkspaceError extends ErrorNoTelemetry {
 
 /** A workspace known to the sessions catalogue. File-backed names and folders come from the workspace file, never from session metadata. */
 export interface IRecentSessionWorkspace {
-	/** The workspace file, or the folder URI for a standalone folder, which only a workspace created before workspaces always had a file can be. */
+	/** The workspace file. */
 	readonly uri: URI;
 	readonly name: string;
 	/** The default folder is first. */
@@ -92,7 +92,7 @@ export interface IResolvedSessionWorkspaceFile extends IRecentSessionWorkspace {
 	readonly skippedFolders: boolean;
 }
 
-/** Appearance saved in a workspace file, or in application storage for a standalone folder. */
+/** Appearance saved in a workspace file, or in application storage when it cannot be written there. */
 export interface ISessionWorkspaceAppearance {
 	/** The ID of a registered icon. */
 	readonly icon?: string;
