@@ -10,6 +10,7 @@ import { Disposable, DisposableMap, MutableDisposable, toDisposable } from '../.
 import { derived, observableValue, runOnChange, waitForState } from '../../../../../base/common/observable.js';
 import { StopWatch } from '../../../../../base/common/stopwatch.js';
 import { localize } from '../../../../../nls.js';
+import { findRemoteAgentHostSessionTypeAuthority } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority, agentHostConnectionLabelFormatter } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { cloudSandboxAddress, cloudSandboxEnvironmentIdFromAuthority, CloudSandboxRequestError } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { GitHubEnvironmentsEnabledSettingId, IMissionControlEnvironmentService, MissionControlConnectBlockedError, MissionControlConnectBlockedReason } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
@@ -23,6 +24,7 @@ import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService, IPromptChoice, Severity } from '../../../../../platform/notification/common/notification.js';
 import { NotificationActionTelemetryId, NotificationTelemetryId } from '../../../../../platform/notification/common/notificationTelemetry.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { ErrorPlaceholderEditor } from '../../../../browser/parts/editor/editorPlaceholder.js';
@@ -32,6 +34,7 @@ import { IAgentHostFileSystemService } from '../../../../services/agentHost/comm
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
+import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry } from '../../common/chatSessionsService.js';
 
 /**
  * How long reads of a workspace folder on a GitHub Environment wait for its
@@ -100,12 +103,33 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 		}
 		this._update();
 		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._update()));
+
+		// Opening a chat of a workspace environment right after the window
+		// opens must wait for the connection that registers its chat sessions.
+		// Until then, the connection's own activators find no connection and
+		// let the open fail; afterwards, they finish the activation. Priority 2
+		// puts this before them: activators run in descending priority.
+		this._register(Registry.as<IAsyncChatSessionActivationRegistry>(ChatSessionsExtensions.AsyncActivation).register({
+			priority: 2,
+			matchSessionType: sessionType => this._authorityForSessionType(sessionType) !== undefined,
+			waitForActivation: async (_accessor, sessionType) => {
+				const authority = this._authorityForSessionType(sessionType);
+				if (authority !== undefined) {
+					await this.whenConnected(authority, CancellationToken.None);
+				}
+				return false;
+			},
+		}));
 	}
 
 	whenConnected(authority: string, token: CancellationToken): Promise<boolean> {
 		const environmentId = cloudSandboxEnvironmentIdFromAuthority(authority);
 		const environment = environmentId === undefined ? undefined : this._environments.get(environmentId);
 		return environment ? environment.whenConnected(token) : Promise.resolve(false);
+	}
+
+	private _authorityForSessionType(sessionType: string): string | undefined {
+		return findRemoteAgentHostSessionTypeAuthority(sessionType, [...this._environments.keys()].map(environmentId => agentHostAuthority(cloudSandboxAddress(environmentId))));
 	}
 
 	private _update(): void {

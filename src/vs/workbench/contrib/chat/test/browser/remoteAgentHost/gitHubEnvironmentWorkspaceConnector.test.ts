@@ -14,6 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { cloudSandboxAddress, CloudSandboxRequestError } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IMissionControlEnvironmentService, IMissionControlHost, MissionControlConnectBlockedError, MissionControlConnectBlockedReason } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
@@ -26,6 +27,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { ILabelService, ResourceLabelFormatter } from '../../../../../../platform/label/common/label.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationHandle, INotificationService, IPromptChoice, IPromptOptions, NotificationMessage, Severity } from '../../../../../../platform/notification/common/notification.js';
+import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
 import { ErrorPlaceholderEditor } from '../../../../../browser/parts/editor/editorPlaceholder.js';
@@ -37,6 +39,7 @@ import { IEditorService } from '../../../../../services/editor/common/editorServ
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IPreferencesService, ISettingsEditorOptions } from '../../../../../services/preferences/common/preferences.js';
 import { GitHubEnvironmentWorkspaceService } from '../../../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
+import { ChatSessionsExtensions, IAsyncChatSessionActivationContribution, IAsyncChatSessionActivationRegistry } from '../../../common/chatSessionsService.js';
 
 const environmentId = '8c27c272-c3b5-4bdb-8e6f-c7638669f52b';
 const address = cloudSandboxAddress(environmentId);
@@ -50,6 +53,16 @@ function folderUri(path: string, folderAuthority = authority): URI {
 
 function host(status: string): IMissionControlHost {
 	return { id: environmentId, name: 'DEVBOX 2 GH ENV', kind: 'user-local', status };
+}
+
+/** The chat session activators that `create` registers, by the session types they activate. */
+function withAddedActivators<T, K extends string>(create: () => T, sessionTypes: Record<K, string>): { context: T; added: Record<K, IAsyncChatSessionActivationContribution[]>; registry: IAsyncChatSessionActivationRegistry } {
+	const registry = Registry.as<IAsyncChatSessionActivationRegistry>(ChatSessionsExtensions.AsyncActivation);
+	const before = new Set(Object.values<string>(sessionTypes).flatMap(sessionType => registry.getActivators(sessionType)));
+	const context = create();
+	const added = Object.fromEntries(Object.entries<string>(sessionTypes).map(([kind, sessionType]) =>
+		[kind, registry.getActivators(sessionType).filter(activator => !before.has(activator))])) as Record<K, IAsyncChatSessionActivationContribution[]>;
+	return { context, added, registry };
 }
 
 suite('GitHubEnvironmentWorkspaceService', () => {
@@ -267,6 +280,57 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 	});
 
+	test('holds chat activation for the window\'s environment until its connection attempt ends, then defers to the connection\'s activators', async () => {
+		const sessionType = remoteAgentHostSessionTypeId(authority, 'copilotcli');
+		const asyncActivation = Registry.as<IAsyncChatSessionActivationRegistry>(ChatSessionsExtensions.AsyncActivation);
+		// Stand-ins for the connection's activators: the cloud sandbox history (priority 1) and the generic remote one.
+		for (const priority of [1, undefined]) {
+			store.add(asyncActivation.register({ priority, matchSessionType: type => type === sessionType, waitForActivation: async () => false }));
+		}
+		const { context, added, registry } = withAddedActivators(() => fixture(), {
+			environment: sessionType,
+			otherEnvironment: remoteAgentHostSessionTypeId(agentHostAuthority(cloudSandboxAddress('other-environment')), 'copilotcli'),
+			tunnel: remoteAgentHostSessionTypeId(agentHostAuthority('tunnel:abc'), 'copilotcli'),
+			local: 'agent-host-copilotcli',
+		});
+		const [activator] = added.environment;
+		let settled = false;
+		const activated = context.instantiation.invokeFunction(accessor => activator.waitForActivation(accessor, sessionType)).finally(() => settled = true);
+		await timeout(0);
+		const settledBeforeConnect = settled;
+		await context.succeed();
+		assert.deepStrictEqual({
+			matches: Object.fromEntries(Object.entries(added).map(([kind, activators]) => [kind, activators.length])),
+			consultedFirst: registry.getActivators(sessionType)[0] === activator,
+			settledBeforeConnect,
+			activated: await activated,
+		}, {
+			matches: { environment: 1, otherEnvironment: 0, tunnel: 0, local: 0 },
+			consultedFirst: true,
+			settledBeforeConnect: false,
+			activated: false,
+		});
+	});
+
+	test('a failed connection attempt releases chat activation, and none is held without the folder or in the Agents window', async () => {
+		const sessionType = remoteAgentHostSessionTypeId(authority, 'copilotcli');
+		const { context, added, registry } = withAddedActivators(() => fixture(), { environment: sessionType });
+		const [activator] = added.environment;
+		const activated = context.instantiation.invokeFunction(accessor => activator.waitForActivation(accessor, sessionType));
+		await context.fail(new Error('relay unreachable'));
+		const activatedAfterFailure = await activated;
+		context.setFolders([]);
+		assert.deepStrictEqual({
+			activatedAfterFailure,
+			matchesWithoutFolder: registry.getActivators(sessionType).includes(activator),
+			agentsWindow: withAddedActivators(() => fixture({ sessionsWindow: true }), { environment: sessionType }).added.environment.length,
+		}, {
+			activatedAfterFailure: false,
+			matchesWithoutFolder: false,
+			agentsWindow: 0,
+		});
+	});
+
 	function fixture(options: { folders?: URI[]; sessionsWindow?: boolean; hosts?: IMissionControlHost[] } = {}) {
 		const log: string[] = [];
 		const prompts: { severity: Severity; choices: IPromptChoice[] }[] = [];
@@ -277,6 +341,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		let folders = (options.folders ?? [folderUri('/C:/Users/me/repo')]).map(toWorkspaceFolder);
 		const instantiation = store.add(new TestInstantiationService());
 		const context = {
+			instantiation,
 			log,
 			prompts,
 			connects,

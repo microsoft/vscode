@@ -8,6 +8,7 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
 import { AgentHostProtocolClient } from '../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { GITHUB_COPILOT_PROTECTED_RESOURCE } from '../../../../../platform/agentHost/common/agentService.js';
+import { getEntryAddress, IRemoteAgentHostEntry, RemoteAgentHostEntryType } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AuthRequiredReason } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import {
 	CLOUD_SANDBOX_ADDRESS_PREFIX,
@@ -118,4 +119,13 @@ export function createCloudSandboxConnectionCustomization(
 /** Whether a remote-agent-host connection address identifies a cloud sandbox environment. */
 export function isCloudSandboxConnectionAddress(address: string): boolean {
 	return address.startsWith(CLOUD_SANDBOX_ADDRESS_PREFIX);
+}
+
+/**
+ * Whether a connection address identifies a user-local GitHub Environment, a machine of the user's
+ * that Mission Control relays to, rather than a managed sandbox.
+ */
+export function isUserLocalCloudSandboxConnectionAddress(entries: readonly IRemoteAgentHostEntry[], address: string): boolean {
+	const connection = isCloudSandboxConnectionAddress(address) ? entries.find(entry => getEntryAddress(entry) === address)?.connection : undefined;
+	return connection?.type === RemoteAgentHostEntryType.CloudSandbox && connection.environmentKind === 'user-local';
 }

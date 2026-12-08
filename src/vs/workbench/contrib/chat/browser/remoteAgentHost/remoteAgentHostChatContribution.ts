@@ -55,10 +55,11 @@ import { RemoteAgentHostLogForwarder } from './remoteAgentHostLogForwarder.js';
 import { authenticateWithConnectionCustomization, IRemoteAgentHostConnectionCustomizationService, RemoteAgentHostSessionPreparation } from './remoteAgentHostConnectionCustomization.js';
 import { IAgentHostTerminalService } from '../../../terminal/browser/agentHostTerminalService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { isCloudSandboxConnectionAddress } from './cloudSandboxConnectionCustomization.js';
+import { isCloudSandboxConnectionAddress, isUserLocalCloudSandboxConnectionAddress } from './cloudSandboxConnectionCustomization.js';
 import { IRemoteAgentHostAuthenticationService } from './remoteAgentHostAuthentication.js';
 import { CloudSandboxModels } from './cloudSandboxModels.js';
 import { CLOUD_SANDBOX_AGENT_PROVIDER } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
@@ -136,6 +137,8 @@ class ConnectionState extends Disposable {
 	prepareSession: RemoteAgentHostSessionPreparation | undefined;
 	/** Set for hosts whose sessions the editor window lists itself. */
 	sessionList: AgentHostSessionListStore | undefined;
+	/** Whether {@link sessionList} lists the sessions of a GitHub Environment the workspace is on. */
+	listsWorkspaceSessions = false;
 
 	constructor(
 		address: string,
@@ -193,6 +196,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@IEditorService editorService: IEditorService,
 		@IAgentHostModelRouterStatusService private readonly _modelRouterStatusService: IAgentHostModelRouterStatusService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 	) {
 		super();
 		this._enableSmokeTestDriver = !!environmentService.enableSmokeTestDriver;
@@ -322,6 +326,19 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		}
 	}
 
+	/**
+	 * Whether this editor window lists the sessions of the GitHub Environment at `address`
+	 * because one of its workspace folders is on that environment. Decided when the
+	 * connection is set up.
+	 */
+	private _listsGitHubEnvironmentWorkspaceSessions(address: string): boolean {
+		if (this._isSessionsWindow || !isUserLocalCloudSandboxConnectionAddress(this._remoteAgentHostService.configuredEntries, address)) {
+			return false;
+		}
+		const authority = agentHostAuthority(address);
+		return this._workspaceContextService.getWorkspace().folders.some(folder => folder.uri.scheme === AGENT_HOST_SCHEME && folder.uri.authority === authority);
+	}
+
 	private _setupConnection(connectionInfo: IRemoteAgentHostConnectionInfo): void {
 		const connection = this._remoteAgentHostService.getConnection(connectionInfo.address);
 		if (!connection) {
@@ -359,8 +376,12 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const authority = agentHostAuthority(address);
 		store.add(this._agentHostFileSystemService.registerAuthority(authority, connection));
 
-		// The Agents window and the cloud sandbox contribution list their own sessions.
-		if (!this._isSessionsWindow && !isCloudSandboxConnectionAddress(address)) {
+		// The Agents window and the cloud sandbox contribution list their own sessions. An editor
+		// window whose workspace is on a GitHub Environment lists that environment's sessions in it.
+		if (this._listsGitHubEnvironmentWorkspaceSessions(address)) {
+			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, { filterToWorkspace: true, connectionAuthority: authority }));
+			connState.listsWorkspaceSessions = true;
+		} else if (!this._isSessionsWindow && !isCloudSandboxConnectionAddress(address)) {
 			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, { filterToWorkspace: false, connectionAuthority: authority }));
 		}
 
@@ -464,8 +485,10 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			const listController = agentStore.add(this._instantiationService.createInstance(AgentHostSessionListController, sessionType, agent.provider, connState.sessionList, hostLabel, sanitized, false));
 			agentStore.add(this._chatSessionsService.registerChatSessionItemController(sessionType, listController));
 			agentStore.add(listController.onDidMoveChat(({ from, to }) => this._movedChatEditors.retarget(from.chat, to.chat).catch(onUnexpectedError)));
-			// Local workspace folders do not exist on the host, so let it choose the directory.
-			agentStore.add(this._workingDirectoryResolver.registerResolver(sessionType, () => null, sessionResource => listController.isNewSession(sessionResource)));
+			// Local workspace folders do not exist on other hosts, so let those choose the directory. A
+			// GitHub Environment the workspace is on owns its folders: `undefined` starts new sessions in them.
+			const requested: RequestedWorkingDirectory = connState.listsWorkspaceSessions ? undefined : null;
+			agentStore.add(this._workingDirectoryResolver.registerResolver(sessionType, () => requested, sessionResource => listController.isNewSession(sessionResource)));
 		}
 
 		// Chat session contribution
@@ -476,7 +499,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			description: agent.description,
 			inputPlaceholder: customization?.inputPlaceholder?.(agent.provider),
 			icon: isCopilotAgentHostProvider(agent.provider) ? Codicon.copilot.id : undefined,
-			hideFromSessionTypePicker: !this._isSessionsWindow && isCloudSandboxConnectionAddress(address),
+			// Editor windows leave cloud sandboxes to the Agents window, except a GitHub Environment the workspace is on.
+			hideFromSessionTypePicker: !this._isSessionsWindow && isCloudSandboxConnectionAddress(address) && !connState.listsWorkspaceSessions,
 			canDelegate: true,
 			requiresCustomModels: true,
 			supportsAutoModel: agentHostProviderSupportsAutoModel(agent.provider),
