@@ -98,6 +98,8 @@ interface RetainedFrame {
 	readonly json: string;
 	readonly bytes: number;
 	readonly journalEventId?: string;
+	/** The `serverSeq` of the AHP envelope whose last fragment this frame carries. */
+	readonly serverSeq?: number;
 }
 
 interface BackfillRange {
@@ -166,8 +168,8 @@ export class MissionControlSessionMirror extends Disposable {
 	private _backfillRequests = 0;
 	private _sdkAcknowledged: ((sessionId: string, journalEventId: string) => void) | undefined;
 	private readonly _sdkCapacityWaiters = new Map<string, DeferredPromise<void>>();
-	private readonly _onDidAcknowledge = this._register(new Emitter<string>());
-	/** Fires with each session whose frames Mission Control acknowledged ingesting further. */
+	private readonly _onDidAcknowledge = this._register(new Emitter<{ readonly sessionId: string; readonly serverSeq: number }>());
+	/** Fires with each session and the `serverSeq` of its latest AHP envelope Mission Control newly acknowledged ingesting in full. */
 	readonly onDidAcknowledge = this._onDidAcknowledge.event;
 
 	constructor(
@@ -267,7 +269,7 @@ export class MissionControlSessionMirror extends Disposable {
 				if (bytes + transportAckBytes > this._limits.maxEventBytes) {
 					throw new Error('Mirror event exceeds transport ceiling');
 				}
-				return { json, bytes };
+				return index === fragments.length - 1 ? { json, bytes, serverSeq: envelope.serverSeq } : { json, bytes };
 			});
 		} catch {
 			this._fail(session, { namespace: 'ahp', reason: 'framing_failed', server_seq: envelope.serverSeq });
@@ -521,15 +523,15 @@ export class MissionControlSessionMirror extends Disposable {
 				advances.push({ session, sequence, ns });
 			}
 		}
-		const acknowledged = new Set<string>();
+		const acknowledged = new Map<string, number>();
 		for (const { session, sequence, ns } of advances) {
 			const spool = ns === 'ahp' ? session : session.sdk!;
 			if (sequence <= spool.acknowledgedSeq) {
 				continue;
 			}
 			spool.acknowledgedSeq = sequence;
-			acknowledged.add(session.sessionId);
 			let journalEventId: string | undefined;
+			let serverSeq: number | undefined;
 			for (const [seq, frame] of spool.frames) {
 				if (seq > sequence) {
 					break;
@@ -539,6 +541,7 @@ export class MissionControlSessionMirror extends Disposable {
 				if (ns === 'ahp') {
 					this._retainedBytes -= frame.bytes;
 					this._retainedFrames--;
+					serverSeq = frame.serverSeq ?? serverSeq;
 				} else {
 					this._sdkRetainedBytes -= frame.bytes;
 					this._sdkRetainedFrames--;
@@ -546,6 +549,9 @@ export class MissionControlSessionMirror extends Disposable {
 				}
 			}
 			spool.nextToSend = Math.max(spool.nextToSend, sequence + 1);
+			if (serverSeq !== undefined) {
+				acknowledged.set(session.sessionId, serverSeq);
+			}
 			if (ns === 'sdk' && session.sdk?.droppedSequence !== undefined && session.sdk.droppedSequence <= sequence) {
 				session.sdk.droppedSequence = undefined;
 				if (session.sdk.droppedCount) {
@@ -573,8 +579,8 @@ export class MissionControlSessionMirror extends Disposable {
 				}
 			}
 		}
-		for (const sessionId of acknowledged) {
-			this._onDidAcknowledge.fire(sessionId);
+		for (const [sessionId, serverSeq] of acknowledged) {
+			this._onDidAcknowledge.fire({ sessionId, serverSeq });
 		}
 	}
 

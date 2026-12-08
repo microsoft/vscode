@@ -58,17 +58,19 @@ function parseTasks(data: unknown): Map<string, ITaskState> {
 /**
  * Keeps the archive state of this environment's Mission Control tasks in line with the local sessions they mirror, so
  * clients listing tasks, such as GitHub Mobile, show the sessions the Agents window shows. A local archive or unarchive
- * is applied to the session's task, a published archived session's task is archived, and once after startup the tasks
- * of locally archived sessions are archived. A task is only archived when it has no other session, and the startup
- * pass never unarchives, so an archive made in another client stands until the session is unarchived locally. A
- * change that no longer matches the session's local archive state when it is applied is dropped. Work that comes due
- * while sharing is disabled waits for {@link resume}.
+ * is applied to the session's task, the task of an archived session is archived once Mission Control ingests its
+ * publication, and once after startup the tasks of locally archived sessions are archived. A task is only archived when
+ * it has no other session, and the startup pass never unarchives, so an archive made in another client stands until
+ * the session is unarchived locally. A change that no longer matches the session's local archive state when it is
+ * applied is dropped. Work that comes due while sharing is disabled waits for {@link resume}.
  */
 export class MissionControlTaskArchiveSync extends Disposable {
 	private readonly _pending = new Map<string, IPendingChange>();
 	private readonly _retries = this._register(new DisposableMap<string>());
 	/** The archive state last applied, or given up on, per session, so the startup pass skips the session. */
 	private readonly _settled = new Map<string, boolean>();
+	/** Per archived session, the `serverSeq` of its first publication since it was archived, until it is acknowledged. */
+	private readonly _publications = new Map<string, number>();
 	/** Archived sessions whose acknowledged publication has queued an archive since they were last unarchived. */
 	private readonly _repaired = new Set<string>();
 	/** Task ID per session resource, as last listed. */
@@ -90,7 +92,7 @@ export class MissionControlTaskArchiveSync extends Disposable {
 			if (changes.status !== undefined && isSessionStatusArchived(changes.status) !== isSessionStatusArchived(previous.status) && !readSessionExternal(previous._meta)) {
 				const archived = isSessionStatusArchived(changes.status);
 				if (!archived) {
-					this._repaired.delete(session);
+					this._forgetRepair(session);
 				}
 				this._enqueue(session, { archived, attempt: 0 });
 			}
@@ -113,15 +115,33 @@ export class MissionControlTaskArchiveSync extends Disposable {
 	}
 
 	/**
-	 * Archives the task of an archived session whose publication Mission Control acknowledged ingesting, since ingesting
-	 * it can create or reactivate the task. Only the first acknowledgement after the session is archived queues an
-	 * archive. A session observed while sharing is disabled is ignored.
+	 * Records that an envelope of an archived session was published, so that its task is archived once Mission Control
+	 * acknowledges ingesting the envelope, since ingesting it can create or reactivate the task. Only the first
+	 * publication after the session is archived is tracked. A publication observed while sharing is disabled is ignored.
 	 */
-	observeArchivedSession(resource: string): void {
-		if (this._isActive() && !this._repaired.has(resource) && !this._pending.has(resource) && !this._retries.has(resource)) {
+	observeArchivedPublication(resource: string, serverSeq: number): void {
+		if (this._isActive() && !this._repaired.has(resource) && !this._publications.has(resource)) {
+			this._publications.set(resource, serverSeq);
+		}
+	}
+
+	/**
+	 * Takes the `serverSeq` of a session's latest envelope Mission Control acknowledged ingesting, and archives the
+	 * session's task if that covers the publication recorded by {@link observeArchivedPublication}. An acknowledgement
+	 * of earlier envelopes leaves the publication tracked.
+	 */
+	observeAcknowledgement(resource: string, serverSeq: number): void {
+		const publication = this._publications.get(resource);
+		if (publication !== undefined && serverSeq >= publication && this._isActive() && !this._pending.has(resource) && !this._retries.has(resource)) {
+			this._publications.delete(resource);
 			this._repaired.add(resource);
 			this._enqueue(resource, { archived: true, attempt: 0 });
 		}
+	}
+
+	private _forgetRepair(resource: string): void {
+		this._publications.delete(resource);
+		this._repaired.delete(resource);
 	}
 
 	private _enqueue(resource: string, change: IPendingChange): void {
@@ -148,7 +168,7 @@ export class MissionControlTaskArchiveSync extends Disposable {
 			return true;
 		}
 		if (archived) {
-			this._repaired.delete(resource);
+			this._forgetRepair(resource);
 		}
 		return false;
 	}
