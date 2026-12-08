@@ -44,6 +44,12 @@ export interface IAgentHostEntry {
 	readonly address: string;
 	/** Getter for the connection (may be lazily resolved). */
 	readonly getConnection: () => IAgentConnection | undefined;
+	/**
+	 * The working directory of this host's profile terminals when none is
+	 * given. Takes precedence over {@link IAgentHostTerminalService.setDefaultCwd},
+	 * which applies to every host.
+	 */
+	readonly getDefaultCwd?: () => URI | undefined;
 }
 
 /** A registered {@link IAgentHostEntry}. Dispose it to remove the entry. */
@@ -149,7 +155,8 @@ export interface IAgentHostTerminalService {
 
 	/**
 	 * Sets the default cwd used by profile providers when no explicit cwd
-	 * is provided. Call with `undefined` to clear.
+	 * is provided and the host has no {@link IAgentHostEntry.getDefaultCwd}.
+	 * Call with `undefined` to clear.
 	 */
 	setDefaultCwd(cwd: URI | undefined): void;
 
@@ -352,7 +359,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	private _registerProfile(key: string, entry: IAgentHostEntry, allEntries: IAgentHostEntry[]): IAgentHostProfileRegistration {
 		const provider: ITerminalProfileProvider = {
 			createContributedTerminalProfile: async (options) => {
-				let connection: IAgentConnection | undefined;
+				let target: IAgentHostEntry | undefined = entry;
 
 				if (key === '__quickpick__') {
 					const picks: (IQuickPickItem & { address: string })[] = allEntries.map(e => ({
@@ -367,17 +374,16 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					}
 					this._usedHosts.add(pick.address);
 					this._reconcile();
-					connection = allEntries.find(e => e.address === pick.address)?.getConnection();
-				} else {
-					connection = entry.getConnection();
+					target = allEntries.find(e => e.address === pick.address);
 				}
 
-				if (!connection) {
+				const connection = target?.getConnection();
+				if (!target || !connection) {
 					return;
 				}
 
 				await this.createTerminal(connection, {
-					cwd: options.cwd ? (typeof options.cwd === 'string' ? URI.file(options.cwd) : options.cwd) : this._defaultCwd,
+					cwd: options.cwd ? (typeof options.cwd === 'string' ? URI.file(options.cwd) : options.cwd) : (target.getDefaultCwd?.() ?? this._defaultCwd),
 					location: options.location,
 				});
 			},

@@ -22,6 +22,7 @@ import { EditorCloudSandboxContribution } from './editorCloudSandboxContribution
 import { EditorExtensionRemoteAgentHostsContribution } from './editorExtensionRemoteAgentHosts.js';
 import { GitHubEnvironmentWorkspaceContribution, GitHubEnvironmentWorkspaceService, IGitHubEnvironmentWorkspaceService } from './gitHubEnvironmentWorkspaceConnector.js';
 import { RemoteAgentHostContribution } from './remoteAgentHostChatContribution.js';
+import { RemoteAgentHostTerminalContribution } from './remoteAgentHostTerminalContribution.js';
 import './missionControlEnvironmentActions.js';
 import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IGitHubEnvironmentDevTunnelService, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService, MissionControlUseLocalCredentialsConfigKey, MissionControlUseLocalCredentialsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { MissionControlEnvironmentService } from './missionControlEnvironmentService.js';
@@ -60,6 +61,7 @@ registerWorkbenchContribution2(EditorCloudSandboxContribution.ID, EditorCloudSan
 registerWorkbenchContribution2(EditorExtensionRemoteAgentHostsContribution.ID, EditorExtensionRemoteAgentHostsContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(MissionControlContribution.ID, MissionControlContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(GitHubEnvironmentWorkspaceContribution.ID, GitHubEnvironmentWorkspaceContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(RemoteAgentHostTerminalContribution.ID, RemoteAgentHostTerminalContribution, WorkbenchPhase.AfterRestored);
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	properties: {

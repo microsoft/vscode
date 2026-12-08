@@ -9,6 +9,7 @@ import { isCancellationError, onUnexpectedError } from '../../../../../base/comm
 import { Disposable, DisposableMap, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, IReader, observableSignalFromEvent, observableValue, runOnChange, waitForState } from '../../../../../base/common/observable.js';
 import { StopWatch } from '../../../../../base/common/stopwatch.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { findRemoteAgentHostSessionTypeAuthority } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority, agentHostConnectionLabelFormatter } from '../../../../../platform/agentHost/common/agentHostUri.js';
@@ -65,6 +66,21 @@ export interface IGitHubEnvironmentWorkspaceService {
 	 * environment, or when `token` is cancelled.
 	 */
 	whenConnected(authority: string, token: CancellationToken): Promise<boolean>;
+}
+
+/**
+ * Returns the first workspace folder on each GitHub Environment, keyed by
+ * environment id, in workspace folder order.
+ */
+export function getGitHubEnvironmentWorkspaceFolders(workspaceContextService: IWorkspaceContextService): Map<string, URI> {
+	const folders = new Map<string, URI>();
+	for (const folder of workspaceContextService.getWorkspace().folders) {
+		const environmentId = folder.uri.scheme === AGENT_HOST_SCHEME ? cloudSandboxEnvironmentIdFromAuthority(folder.uri.authority) : undefined;
+		if (environmentId !== undefined && !folders.has(environmentId)) {
+			folders.set(environmentId, folder.uri);
+		}
+	}
+	return folders;
 }
 
 type ConnectTrigger = 'startup' | 'retry' | 'hostOnline';
@@ -135,13 +151,7 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 	}
 
 	private _update(): void {
-		const environmentIds = new Set<string>();
-		for (const folder of this._workspaceContextService.getWorkspace().folders) {
-			const environmentId = folder.uri.scheme === AGENT_HOST_SCHEME ? cloudSandboxEnvironmentIdFromAuthority(folder.uri.authority) : undefined;
-			if (environmentId !== undefined) {
-				environmentIds.add(environmentId);
-			}
-		}
+		const environmentIds = new Set(getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService).keys());
 		for (const environmentId of [...this._environments.keys()]) {
 			if (!environmentIds.has(environmentId)) {
 				this._environments.deleteAndDispose(environmentId);

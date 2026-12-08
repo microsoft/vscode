@@ -21,7 +21,7 @@ import type { CreateTerminalParams } from '../../../../../platform/agentHost/com
 import { TerminalClaimKind, type TerminalContentPart } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import type { ActionEnvelope, ClientAnnotationsAction, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IPickOptions, IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IExtensionTerminalProfile, IShellLaunchConfig, ITerminalChildProcess } from '../../../../../platform/terminal/common/terminal.js';
 import { AgentHostPty } from '../../browser/agentHostPty.js';
 import { AgentHostTerminalService } from '../../browser/agentHostTerminalService.js';
@@ -149,6 +149,7 @@ suite('AgentHostTerminalService', () => {
 	let profileProviders: Map<string, ITerminalProfileProvider>;
 	let contributedProfiles: IExtensionTerminalProfile[];
 	let remoteHosts: IRemoteAgentHostConnectionInfo[];
+	let pickedLabel: string | undefined;
 	let service: AgentHostTerminalService;
 
 	setup(() => {
@@ -158,6 +159,7 @@ suite('AgentHostTerminalService', () => {
 		profileProviders = new Map();
 		contributedProfiles = [];
 		remoteHosts = [];
+		pickedLabel = undefined;
 		service = store.add(new AgentHostTerminalService(
 			terminalService,
 			new class extends mock<ITerminalChatService>() {
@@ -175,7 +177,14 @@ suite('AgentHostTerminalService', () => {
 					return toDisposable(() => contributedProfiles.splice(contributedProfiles.indexOf(profile), 1));
 				}
 			},
-			new class extends mock<IQuickInputService>() { },
+			new class extends mock<IQuickInputService>() {
+				override pick<T extends IQuickPickItem>(picks: Promise<QuickPickInput<T>[]> | QuickPickInput<T>[], options?: IPickOptions<T> & { canPickMany: true }): Promise<T[] | undefined>;
+				override pick<T extends IQuickPickItem>(picks: Promise<QuickPickInput<T>[]> | QuickPickInput<T>[], options?: IPickOptions<T> & { canPickMany: false }): Promise<T | undefined>;
+				override pick<T extends IQuickPickItem>(picks: Promise<QuickPickInput<T>[]> | QuickPickInput<T>[], options?: Omit<IPickOptions<T>, 'canPickMany'>): Promise<T | undefined>;
+				override async pick<T extends IQuickPickItem>(picks: Promise<QuickPickInput<T>[]> | QuickPickInput<T>[]): Promise<T | T[] | undefined> {
+					return (await picks).find((item): item is T => item.type !== 'separator' && item.label === pickedLabel);
+				}
+			},
 			new class extends NullLogService { readonly _logBrand = undefined; },
 			new class extends mock<IRemoteAgentHostService>() { override readonly connections = remoteHosts; },
 		));
@@ -379,6 +388,27 @@ suite('AgentHostTerminalService', () => {
 		read(store.add(new TestTerminalInstance({ ...instance.shellLaunchConfig })));
 
 		assert.deepStrictEqual(known, [['ssh://devbox', cwd.fsPath], ['ssh://devbox', cwd.fsPath], [undefined, undefined]]);
+	});
+
+	test('a profile terminal opens in its host\'s own default folder, else in the shared default, unless a folder is given', async () => {
+		const devbox = new TestAgentConnection('devbox-client');
+		store.add({ dispose: () => devbox.disposeEmitters() });
+		// Removed before the service, which reconciles its profiles when an entry is removed.
+		const entries = new DisposableStore();
+		entries.add(service.registerEntry({ name: 'This Computer', address: '__local__', getConnection: () => connection }));
+		entries.add(service.registerEntry({ name: 'devbox', address: 'devbox', getConnection: () => devbox, getDefaultCwd: () => URI.from({ scheme: 'vscode-agent-host', authority: 'devbox', path: '/C:/Users/me/repo' }) }));
+		service.setDefaultCwd(URI.file('/local/repo'));
+		const created: string[] = [];
+		terminalService.onCreatingInstance = instance => created.push(`${service.getAgentHostAddress(instance)} ${service.getRequestedCwd(instance)?.path}`);
+
+		// With two hosts that have not opened a terminal yet, the profile asks which host to use.
+		pickedLabel = 'Agent Host (devbox)';
+		await profileProviders.get('__quickpick__')!.createContributedTerminalProfile({});
+		await profileProviders.get('__local__')!.createContributedTerminalProfile({});
+		await profileProviders.get('devbox')!.createContributedTerminalProfile({ cwd: URI.file('/given') });
+		entries.dispose();
+
+		assert.deepStrictEqual(created, ['devbox /C:/Users/me/repo', '__local__ /local/repo', 'devbox /given']);
 	});
 
 	test('a failed terminal creation disposes the PTY registration', async () => {
