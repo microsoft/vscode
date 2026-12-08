@@ -7,7 +7,7 @@ user-invocable: true
 
 Create a working canvas extension at the user's chosen scope. Do the implementation rather than only returning a sample.
 
-Any Copilot host may load the extension. Build only on the Copilot SDK contract described here; do not depend on environment variables, paths, APIs, or UI behavior specific to one host.
+Any Copilot host may load the extension. Build on the Copilot SDK contract described here; do not require environment variables, paths, APIs, or UI behavior specific to one host. Only use optional VS Code commands when the user asks for VS Code-specific actions, and degrade cleanly when absent; see [Optional VS Code commands](#optional-vs-code-commands).
 
 ## Choose the scope
 
@@ -119,6 +119,39 @@ const session = await joinSession({
 	})),
 });
 ```
+
+## Optional VS Code commands
+
+Use `@vscode/agent-host` only when the user explicitly asks for a VS Code-specific action (such as opening a workbench view, running a VS Code command, or revealing a Changes comment), never by default. The module is injected only into extension processes launched by VS Code's local desktop agent host; it is absent in non-VS Code hosts, servers, editor-remote, and Remote Agent Host placements, and subpath imports such as `@vscode/agent-host/*` are rejected.
+
+Feature-detect it with a guarded dynamic `import()` so the extension still loads and works without it:
+
+```js
+async function loadVsCodeHost() {
+	let mod;
+	try {
+		mod = await import('@vscode/agent-host');
+	} catch (error) {
+		if (error?.code === 'ERR_MODULE_NOT_FOUND' || error?.code === 'MODULE_NOT_FOUND') {
+			return undefined;
+		}
+		throw error;
+	}
+	try {
+		return mod.getHost();
+	} catch {
+		return undefined;
+	}
+}
+```
+
+`getHost()` returns a session-scoped facade with `owner: 'session'`, `commands.list()`, `commands.execute(commandId, ...jsonArgs)`, and `getSessionUri()`.
+
+- Re-probe `await host.commands.list()` on `open()` (rather than caching once for the process lifetime) and hide or disable VS Code-specific controls when the required command ID is absent. Regular editor windows and Agents windows register different commands, and a session may reopen in a different window.
+- Keep `@vscode/agent-host` strictly in the extension's Node process. Expose narrow, validated same-origin HTTP routes for the canvas's specific actions and never expose an arbitrary command-execution endpoint to the canvas HTML.
+- Pass `await host.getSessionUri()` when a VS Code command accepts a session resource instead of relying on window focus.
+- Treat arguments as JSON-serializable values; commands whose return values cannot be serialized to JSON resolve to `null`, while command errors reject with the command's error name and message.
+- If the extension is bundled, mark `@vscode/agent-host` as external alongside `@github/copilot-sdk/extension` and do not add it to `package.json`.
 
 ## Validate
 

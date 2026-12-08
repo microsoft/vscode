@@ -214,8 +214,6 @@ export interface ISessionGitRepository {
 	readonly baseBranchName: string | undefined;
 	/** Full ref of the base branch Branch Changes compares against (e.g. `refs/remotes/origin/main`), shown without its `refs/heads/` or `refs/remotes/` prefix. {@link baseBranchName} is the branch it names, without its remote. Absent when the host does not report it. */
 	readonly baseBranchRef?: string;
-	/** Whether the base branch is protected (drives PR vs merge workflow). */
-	readonly baseBranchProtected?: boolean;
 	/** Whether the repository has any Git remote. */
 	readonly hasGitRemote?: boolean;
 	/** Whether the repository has a github.com remote. */
@@ -1162,6 +1160,11 @@ export interface ISession {
 	readonly remoteConnectionStatus?: IObservable<SessionRemoteConnectionStatus>;
 	/** Session turn that created this session, when it was created by another agent session. */
 	readonly createdBySession?: IObservable<ISessionCreationReference | undefined>;
+	/**
+	 * A web page where the session can be followed and steered, such as its GitHub task page, which GitHub Mobile
+	 * also opens in the app. Absent or `undefined` when the session has none.
+	 */
+	readonly webUrl?: IObservable<URI | undefined>;
 
 	// Reactive properties
 
@@ -1571,7 +1574,6 @@ export function sessionGitRepositoryEqual(a: ISessionGitRepository | undefined, 
 		&& a.branchName === b.branchName
 		&& a.baseBranchName === b.baseBranchName
 		&& a.baseBranchRef === b.baseBranchRef
-		&& a.baseBranchProtected === b.baseBranchProtected
 		&& a.hasGitRemote === b.hasGitRemote
 		&& a.hasGitHubRemote === b.hasGitHubRemote
 		&& a.upstreamBranchName === b.upstreamBranchName

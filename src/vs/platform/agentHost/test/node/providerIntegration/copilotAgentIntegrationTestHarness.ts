@@ -138,7 +138,7 @@ export function createLocalEndpointCopilotAgent(store: DisposableStore, home: st
 	registerAgentHostHostServices(services, { userDataPath: URI.file(home), fetchFn: localFetch, byok: { kind: 'unavailable' } });
 	services.set(IAgentHostOTelService, NullAgentHostOTelService);
 	const instantiationService = store.add(new InstantiationService(services, true));
-	const agent = store.add(instantiationService.createInstance(LocalEndpointCopilotAgent));
+	const agent = store.add(instantiationService.createInstance(LocalEndpointCopilotAgent, false));
 	agent.home = home;
 	agent.endpoint = endpoint;
 	agent.configuration = foundation.configurationService;

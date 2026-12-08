@@ -30,7 +30,6 @@ import { ConfigurationCache } from '../../workbench/services/configuration/commo
 import { Schemas } from '../../base/common/network.js';
 import { createSessionsWorkbench, SessionsWorkbenchFactory } from './workbenchFactory.js';
 import { IWorkbenchConstructionOptions } from '../../workbench/browser/web.api.js';
-import { NullAgentsModeService } from '../../workbench/services/agentsMode/common/agentsMode.js';
 
 export class SessionsBrowserMain extends BrowserMain {
 
@@ -105,7 +104,7 @@ export class SessionsBrowserMain extends BrowserMain {
 		const workspaceTrustEnablementService = new WorkspaceTrustEnablementService(configurationService, environmentService);
 		serviceCollection.set(IWorkspaceTrustEnablementService, workspaceTrustEnablementService);
 
-		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, workspaceContextService, workspaceTrustEnablementService, fileService, canonicalUriService, logService, new NullAgentsModeService());
+		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, workspaceContextService, workspaceTrustEnablementService, fileService, canonicalUriService, logService);
 		serviceCollection.set(IWorkspaceTrustManagementService, workspaceTrustManagementService);
 
 		return { configurationService, storageService };

@@ -1680,13 +1680,14 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 	}
 
 	/** A Git service that counts its calls by method, whose Branch diff and fingerprint are controlled by the test. */
-	function createCountingBranchGitService(state: { fingerprint: string | undefined; failDiff?: boolean; /** Holds the first diff computation until it settles. */ holdFirstDiff?: Promise<void>; diffStarted?: DeferredPromise<void> }): { git: IAgentHostGitService; calls: string[] } {
+	function createCountingBranchGitService(state: { fingerprint: string | undefined; failDiff?: boolean; /** Holds the first diff computation until it settles. */ holdFirstDiff?: Promise<void>; diffStarted?: DeferredPromise<void>; /** Paths a diff returns, read when it starts; `/repo/a.ts` by default. */ files?: readonly string[] }): { git: IAgentHostGitService; calls: string[] } {
 		const calls: string[] = [];
 		const target = createNoopGitService();
 		target.getRepositoryRoot = async workingDirectory => workingDirectory;
 		target.getBranchDiffFingerprint = async () => state.fingerprint;
 		let diffs = 0;
 		target.computeSessionFileDiffs = async () => {
+			const files = state.files ?? ['/repo/a.ts'];
 			if (++diffs === 1) {
 				void state.diffStarted?.complete();
 				await state.holdFirstDiff;
@@ -1694,7 +1695,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 			if (state.failDiff) {
 				throw new Error('diff failed');
 			}
-			return [gitDiff('/repo/a.ts')];
+			return files.map(file => gitDiff(file));
 		};
 		const git = new Proxy(target, {
 			get: (instance, property: keyof IAgentHostGitService) => {
@@ -1705,7 +1706,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		return { git, calls };
 	}
 
-	async function refreshBranch(svc: TestAgentHostChangesetService, owner: string, options?: { force?: boolean; workingDirectories?: readonly string[] }): Promise<void> {
+	async function refreshBranch(svc: TestAgentHostChangesetService, owner: string, options?: { force?: boolean; baseBranchChanged?: boolean; workingDirectories?: readonly string[] }): Promise<void> {
 		svc.refreshBranchChangeset(owner, options);
 		await svc.whenStaticComputed(buildFolderChangesetOwnerUri(owner, getWorkingDirectoryScopeId(options?.workingDirectories ?? ['file:///repo'])), 'branch');
 	}
@@ -1806,6 +1807,69 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		const forced = diffs();
 
 		assert.deepStrictEqual({ unchanged, changed, settled, forced }, { unchanged: 1, changed: 2, settled: 2, forced: 3 });
+	});
+
+	/** Records the status and content changes of `changeset`, content as the paths of its files. */
+	function recordChangesetEvents(stateManager: AgentHostStateManager, changeset: string): string[] {
+		const events: string[] = [];
+		disposables.add(stateManager.onDidEmitEnvelope(envelope => {
+			if (envelope.channel !== changeset) {
+				return;
+			}
+			if (envelope.action.type === ActionType.ChangesetStatusChanged) {
+				events.push(`status:${envelope.action.status}`);
+			} else if (envelope.action.type === ActionType.ChangesetContentChanged) {
+				events.push(`content:${envelope.action.files.map(file => URI.parse(file.id).path).join(',')}`);
+			}
+		}));
+		return events;
+	}
+
+	test('a base branch change reports the branch changeset computing at once, keeping its files, until the files against the new base are computed', async () => {
+		const state = { fingerprint: 'main' as string | undefined, files: ['/repo/a.ts'] };
+		const { git } = createCountingBranchGitService(state);
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git, checkpoint: NULL_CHECKPOINT_SERVICE });
+		const changesetUri = buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])));
+		const filesOf = () => stateManager.getChangesetState(changesetUri)?.files.map(file => URI.parse(file.id).path);
+		await refreshBranch(svc, sessionStr);
+		const events = recordChangesetEvents(stateManager, changesetUri);
+
+		state.fingerprint = 'feature';
+		state.files = ['/repo/b.ts'];
+		svc.refreshBranchChangeset(sessionStr, { baseBranchChanged: true });
+		const atOnce = { status: stateManager.getChangesetState(changesetUri)?.status, files: filesOf() };
+		await svc.whenStaticComputed(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])), 'branch');
+
+		assert.deepStrictEqual({ atOnce, events, files: filesOf() }, {
+			atOnce: { status: ChangesetStatus.Computing, files: ['/repo/a.ts'] },
+			events: [`status:${ChangesetStatus.Computing}`, 'content:/repo/b.ts', `status:${ChangesetStatus.Ready}`],
+			files: ['/repo/b.ts'],
+		});
+	});
+
+	test('a branch diff in flight when the base branch changes publishes nothing before the files against the new base', async () => {
+		const release = new DeferredPromise<void>();
+		const diffStarted = new DeferredPromise<void>();
+		const state = { fingerprint: 'main' as string | undefined, holdFirstDiff: release.p, diffStarted, files: ['/repo/old-base.ts'] };
+		const { git, calls } = createCountingBranchGitService(state);
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git, checkpoint: NULL_CHECKPOINT_SERVICE });
+		const changesetUri = buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])));
+		svc.restoreStaticChangeset(sessionStr, 'branch', [gitDiff('/repo/a.ts')]);
+		const events = recordChangesetEvents(stateManager, changesetUri);
+
+		// E.g. a file change, whose diff against the old base is in flight when the user picks the new base.
+		svc.refreshBranchChangeset(sessionStr);
+		await diffStarted.p;
+		state.fingerprint = 'feature';
+		state.files = ['/repo/new-base.ts'];
+		svc.refreshBranchChangeset(sessionStr, { baseBranchChanged: true });
+		await release.complete();
+		await svc.whenStaticComputed(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])), 'branch');
+
+		assert.deepStrictEqual({ diffs: calls.filter(call => call === 'computeSessionFileDiffs').length, events }, {
+			diffs: 2,
+			events: [`status:${ChangesetStatus.Recomputing}`, `status:${ChangesetStatus.Computing}`, 'content:/repo/new-base.ts', `status:${ChangesetStatus.Ready}`],
+		});
 	});
 
 	test('a multi-folder branch refresh diffs only the repositories whose working tree changed, unless forced', async () => {

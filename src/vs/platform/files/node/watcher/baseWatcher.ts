@@ -101,14 +101,20 @@ export abstract class BaseWatcher extends Disposable implements IWatcher {
 	}
 
 	private updateWatchers(delayed: boolean): Promise<void> {
+		return this.updateWatchersDelayer.trigger(() => this.doWatch(this.getNonSuspendedRequests()), delayed ? this.getUpdateWatchersDelay() : 0).catch(onUnexpectedError);
+	}
+
+	private getNonSuspendedRequests(): IUniversalWatchRequest[] {
 		const nonSuspendedRequests: IUniversalWatchRequest[] = [];
-		for (const [id, request] of [...this.nonCorrelatedWatchRequests, ...this.correlatedWatchRequests]) {
-			if (!this.suspendedWatchRequests.has(id)) {
-				nonSuspendedRequests.push(request);
+		for (const requests of [this.nonCorrelatedWatchRequests, this.correlatedWatchRequests]) {
+			for (const [id, request] of requests) {
+				if (!this.suspendedWatchRequests.has(id)) {
+					nonSuspendedRequests.push(request);
+				}
 			}
 		}
 
-		return this.updateWatchersDelayer.trigger(() => this.doWatch(nonSuspendedRequests), delayed ? this.getUpdateWatchersDelay() : 0).catch(error => onUnexpectedError(error));
+		return nonSuspendedRequests;
 	}
 
 	protected getUpdateWatchersDelay(): number {
@@ -237,6 +243,8 @@ export abstract class BaseWatcher extends Disposable implements IWatcher {
 	}
 
 	async stop(): Promise<void> {
+		this.nonCorrelatedWatchRequests.clear();
+		this.correlatedWatchRequests.clear();
 		this.suspendedWatchRequests.clearAndDisposeAll();
 		this.suspendedWatchRequestsWithPolling.clear();
 	}

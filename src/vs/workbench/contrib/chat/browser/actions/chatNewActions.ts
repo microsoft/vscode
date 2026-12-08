@@ -15,7 +15,7 @@ import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contex
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { FocusedViewContext } from '../../../../common/contextkeys.js';
+import { FocusedViewContext, IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { ChatContextKeyExprs, ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatEditingSession } from '../../common/editing/chatEditingService.js';
@@ -175,12 +175,12 @@ export function newChatIconVariantAction(variant: typeof NEW_CHAT_ICON_VARIANTS[
 
 export function registerNewChatActions() {
 
-	// Add "New Chat" submenu to Chat view menu
+	// Add "New Chat" submenu to Chat view menu, unless an editor window's title shows the New menu of the shared sessions list
 	MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
 		submenu: MenuId.ChatNewMenu,
 		title: localize2('chat.newEdits.label', "New Chat"),
 		icon: Codicon.plus,
-		when: ContextKeyExpr.equals('view', ChatViewId),
+		when: ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ContextKeyExpr.and(ChatContextKeys.chatViewSessionsListTitle, IsSessionsWindowContext.negate())!.negate()),
 		group: 'navigation',
 		order: -1,
 		isSplitButton: true

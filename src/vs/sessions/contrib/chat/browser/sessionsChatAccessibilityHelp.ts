@@ -9,14 +9,15 @@ import { isMacintosh, isWeb } from '../../../../base/common/platform.js';
 import { AccessibleViewProviderId, AccessibleViewType, AccessibleContentProvider } from '../../../../platform/accessibility/browser/accessibleView.js';
 import { getModePickerAccessibilityHelp } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModePickerPresentation.js';
 import { getBackgroundShellsPillAccessibilityHelp } from '../../../../workbench/contrib/chat/browser/sessionBackgroundShellsControl.js';
-import { getAppWindowScreenshotAccessibilityHelp, getChatInputSessionLinkAccessibilityHelp, getChatResponseStatsAccessibilityHelp, getChatThinkingAccessibilityHelp, getChatViewModeAccessibilityHelp, getModelPickerConfigurationAccessibilityHelp, getSideChatsInSidePaneAccessibilityHelp } from '../../../../workbench/contrib/chat/browser/actions/chatAccessibilityHelp.js';
+import { getAppWindowScreenshotAccessibilityHelp, getChatInputSessionLinkAccessibilityHelp, getChatResponseStatsAccessibilityHelp, getChatThinkingAccessibilityHelp, getChatViewModeAccessibilityHelp, getModelPickerConfigurationAccessibilityHelp, getSessionFoldersAccessibilityHelp, getSideChatsInSidePaneAccessibilityHelp } from '../../../../workbench/contrib/chat/browser/actions/chatAccessibilityHelp.js';
 import { isResponseSelectionSupported } from '../../../../workbench/contrib/chat/browser/chat.js';
 import { IAccessibleViewImplementation } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { AccessibilityVerbositySettingId } from '../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
 import { IsSessionsWindowContext } from '../../../../workbench/common/contextkeys.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionWorkspaceEditorFocusedContext, SessionWorktreeCleanupEditorFocusedContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionWorkspaceEditorFocusedContext, SessionWorkspacesEnabledContext, SessionWorktreeCleanupEditorFocusedContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SESSION_WORKSPACE_EDITOR_WHEN } from '../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { CustomViewVisibleContext } from '../../../common/agentsWindowContextKeys.js';
 import { localize } from '../../../../nls.js';
 import { FOCUS_AI_CUSTOMIZATION_VIEW_ID } from '../../aiCustomizationTreeView/browser/aiCustomizationTreeView.js';
@@ -35,9 +36,8 @@ import { NAVIGATE_VIEW_COMMANDS } from '../../../../workbench/browser/actions/na
 import { isPhoneLayout } from '../../../../workbench/browser/parts/sessions/mobileLayout.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionComparisonService } from '../../../../workbench/contrib/sessions/common/sessionComparison.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../chatWindow/common/chatWindows.js';
 import { buildSessionComparisonAccessibleContent, isJudgeSession, SessionComparisonResultFocused } from '../../../../workbench/contrib/sessions/browser/chat/sessionComparisonResult.js';
-import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { AGENT_SESSIONS_RESPONSE_SELECTION_MENU_SETTING, AGENTS_PICKER_IN_ATTACH_CONTEXT_MENU_SETTING, COMPARE_AGENTS_ENABLED_SETTING, COMPARE_AGENTS_TOOLS_ENABLED_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { logSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
@@ -51,6 +51,7 @@ import { CustomizationMarketplaceConfiguration } from '../../../../platform/cust
 import { KEYBINDING_CONTEXT_WEBVIEW_FIND_WIDGET_FOCUSED } from '../../../../workbench/contrib/webview/browser/webview.js';
 import { ChatConfiguration } from '../../../../workbench/contrib/chat/common/constants.js';
 import { getChatNativeComponentsRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatNativeComponents.js';
+import { getChatWorkPresentationRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatWorkPresentation.js';
 import { readPaneSessions } from '../../../../workbench/services/sessions/browser/sessionGridPane.js';
 import { canShowApplicationMenu, SESSIONS_SHOW_APPLICATION_MENU_SETTING } from '../../../browser/parts/applicationMenu.js';
 export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementation {
@@ -95,6 +96,9 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			if (getChatNativeComponentsRenderer(configurationService)) {
 				content.push(localize('sessionsChat.nativeComponents', "Responses marked with a vscode-ui code fence can show tables, charts, and expandable details when {1} is enabled. A bar chart is read as a table of its labels and values. Press Enter or Space on expandable details to open or close them. Use Tab to focus a visual and press Shift+F10 to open its context menu. Choose Show Source to toggle the original markup. The chat Accessible View{0} presents each visual as text.", '<keybinding:editor.action.accessibleView>', ChatConfiguration.NativeComponentsEnabled));
 			}
+			if (getChatWorkPresentationRenderer(configurationService)) {
+				content.push(localize('sessionsChat.workPresentation', "An agent can end its work with a presentation: a summary with recordings, screenshots, or diagrams, and buttons for the next step, such as Create PR. Choosing a button sends its message to the agent, and the buttons stay available after you decide. Under Needs your call, each item has its own option buttons; pressing one selects it and pressing it again clears it, and Send Decisions sends every choice as one message. Use Tab to move through a presentation and arrow keys to switch between its visual tabs. Under a recording, Comment at the current time opens a field for a comment on that moment; Enter adds it with the frame to the chat input, and each comment's marker seeks back to it. The Annotate button of a screenshot or recording opens a dialog to draw on it and add a note; Add to Chat attaches the result to the chat input, and Escape closes the dialog. The chat Accessible View{0} presents each presentation as text.", '<keybinding:editor.action.accessibleView>'));
+			}
 			if (!isWeb && configurationService.getValue<boolean>(ChatConfiguration.AppWindowScreenshotsEnabled)) {
 				content.push(getAppWindowScreenshotAccessibilityHelp());
 			}
@@ -133,7 +137,7 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 		}
 		content.push(getModePickerAccessibilityHelp());
 		content.push(localize('sessionsChat.agentPicker.openFile', "In the Agent picker, use Up and Down Arrow to focus a custom agent, then Tab to reach its Edit or View action. Press Enter or Space to open the agent file without changing the selected agent. Shift+Tab returns to the agent list."));
-		if (configurationService.getValue<boolean>(CHAT_WINDOWS_ENABLED_SETTING)) {
+		if (!accessor.get(IChatEntitlementService).sentiment.hidden && configurationService.getValue<boolean>('chat.disableAIFeatures') !== true) {
 			content.push(localize('sessionsChat.chatWindow', "Use Open Chat in New Window, or New Window in a chat's Open in context submenu, to open a separate chat window. Its Layout menu arranges chat and editors{0}. Move to Main Window returns the chat to the main window.", '<keybinding:workbench.action.chatWindow.toggleArrangement>'));
 			content.push(localize('sessionsChat.chatWindowNewSession', "In a chat window, New Session{0} opens a composer in that window. Enter sends its prompt; Send in Background{1} starts a session without opening it. Use Open Session in the status to reach a background session.", '<keybinding:sessions.chatWindow.newSession>', `<keybinding:${SEND_IN_BACKGROUND_COMMAND_ID}>`));
 		}
@@ -181,10 +185,17 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 		content.push(localize('sessionsChat.sessionOrdering', "On desktop, the Filter Sessions menu offers Ordering and Grouping submenus. Grouping by Repository lists the sessions of each GitHub repository together, whether they run on This Computer, in Cloud, or on a remote host. Sessions without a GitHub repository stay in their workspace section. Grouping by Environment lists sessions together under This Computer, Cloud, or their remote host, across agents and workspaces. When grouping by Workspace, Repository, or Environment, Show switches between Recent and All sessions. Current choices are checked inside the submenus. Use the Right arrow key to open a submenu, the Left arrow key to return, and Enter or Space to choose an option."));
 		content.push(localize('sessionsChat.inboxDragAndDrop', "In Inbox Mode, open a session's context menu for Put on Hold, Return to Inbox, Pin, Unpin, Archive or Mark as Done, and Restore."));
 		content.push(localize('sessionsChat.inboxToggle', "Enable {0} to show Toggle Inbox beside the Sessions list filters, or beside Sort on phone. Use Tab to reach the toolbar, arrow keys to reach Toggle Inbox, and Enter or Space to activate it. Its pressed state indicates Inbox Mode. Activate it again to restore your previous grouping.", SESSIONS_LIST_INBOX_ENABLED_SETTING));
-		content.push(localize('sessionsChat.inboxMode', "Inbox Mode groups sessions in a single tree. Use Up and Down Arrow to navigate, Left Arrow to collapse categories, Right Arrow to expand them, and Tab to reach row actions."));
+		const inboxTabs = configurationService.getValue<boolean>(SESSIONS_LIST_INBOX_TABS_SETTING);
+		content.push(inboxTabs
+			? localize('sessionsChat.inboxTabs', "Inbox categories appear as a radio group above the list. Use Shift+Tab from the list to reach it, Left or Right Arrow to select a category, and Tab to return to its sessions. Use Up and Down Arrow to navigate sessions and Tab to reach row actions.")
+			: localize('sessionsChat.inboxMode', "Inbox Mode groups sessions in a single tree. Use Up and Down Arrow to navigate, Left Arrow to collapse categories, Right Arrow to expand them, and Tab to reach row actions."));
 		content.push(localize('sessionsChat.inboxSendNavigation', "The {0} setting controls navigation after replying or approving a request in Inbox. Its default, auto, keeps you in the current conversation when a screen reader is attached. Set it to off to always stay, on to always advance to another Inbox session, or newSession to open New Session and focus its input.", SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING));
-		content.push(localize('sessionsChat.inboxReadState', "In Inbox Mode, use Tab to reach Acknowledge in a session row and Enter or Space to clear its current activity. The action is also available in the session's context menu with Shift+F10. Left and Right Arrow collapse or expand Acknowledged."));
-		content.push(localize('sessionsChat.inboxScope', "In Inbox Mode, use Tab to reach the workspace and environment pickers above the list. Enter, Space, or Down Arrow opens a dropdown. Use Up and Down Arrow and Enter to choose, or Escape to return focus. Choose All Workspaces and All Environments to clear the scope."));
+		content.push(inboxTabs
+			? localize('sessionsChat.inboxReadStateTabs', "In Inbox Mode, use Tab to reach Acknowledge in a session row and Enter or Space to clear its current activity. The action is also available in the session's context menu with Shift+F10. Select Acknowledged above the list to find acknowledged sessions.")
+			: localize('sessionsChat.inboxReadState', "In Inbox Mode, use Tab to reach Acknowledge in a session row and Enter or Space to clear its current activity. The action is also available in the session's context menu with Shift+F10. Left and Right Arrow collapse or expand Acknowledged."));
+		content.push(configurationService.getValue<boolean>(SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING)
+			? localize('sessionsChat.inboxScope', "In Inbox Mode, use Tab to reach the workspace and environment pickers above the list. Enter, Space, or Down Arrow opens a dropdown. Use Up and Down Arrow and Enter to choose, or Escape to return focus. Choose All Workspaces and All Environments to clear the scope.")
+			: localize('sessionsChat.inboxScopeHidden', "Enable {0} to show workspace and environment pickers above the list in Inbox Mode.", SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING));
 		content.push(localize('sessionsChat.sessionFilters', "Open Filter Sessions for Environment, Created In, Harness, and Show options. Checked options are included. Reset Filters restores defaults; its Undo notice restores your previous filters. On desktop, More Actions offers Compact View and Collapse All Groups. On phone, use Sort and Find."));
 		content.push(localize('sessionsChat.sessionApplicationHover', "A session created outside VS Code names its application in the session hover. Focus the hover, then use Tab to reach Created in and Enter or Space to open Filter Sessions with Created In focused. Use Right Arrow to open that submenu. The application remains visible after the session becomes a regular session."));
 		content.push(localize('sessionsChat.nestedCustomGroups', "Focus a group's heading and open its context menu{0} for Pin, Unpin, Create Subgroup and other group actions. A pinned group is listed in the Pinned section. Each group's level is announced.", '<keybinding:editor.action.showContextMenu>'));
@@ -255,6 +266,17 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			content.push(localize('sessionsChat.customizationsMore', "Activate More with Enter or Space to show the other customization categories and focus the first one. Activate Less to hide them again and return focus to More. Set {0} to all to always show every category.", SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING));
 		}
 		content.push(localize('sessionsChat.removeWorkspace', "Use arrow keys to focus a workspace row, then Tab to reach Remove. This hides the workspace without deleting its sessions or files."));
+		if (!isWeb) {
+			content.push(getSessionFoldersAccessibilityHelp());
+		}
+		const contextKeyService = accessor.get(IContextKeyService);
+		if (!isWeb && SessionWorkspacesEnabledContext.getValue(contextKeyService) === true) {
+			content.push(localize('sessionsChat.sessionWorkspaces', "When This Computer is selected, the workspace picker lists your workspaces, named sets of folders, under Workspaces. Choosing one starts the session in its default folder, with its other folders when the harness can work in several. Press Tab from a workspace to move through its actions, such as Edit Workspace and Remove Workspace."));
+			content.push(localize('sessionsChat.worktreeForAllFolders', "When a new session's folders are in several Git repositories, the isolation picker also offers New Worktree for All Folders, which creates a worktree of each repository. New Worktree then creates a worktree of the default folder only."));
+		}
+		if (contextKeyService.contextMatchesRules(SESSION_WORKSPACE_EDITOR_WHEN)) {
+			content.push(localize('sessionsChat.newWorkspace', "To create a workspace, run New Workspace... from the Command Palette. When New Session in the Sessions header is a split button, you can also focus it, press Right Arrow to reach More Actions, and choose New Workspace... there. In the Workspace editor, open accessibility help{0} for its fields.", '<keybinding:editor.action.accessibilityHelp>'));
+		}
 		if (isWeb) {
 			content.push(localize('sessionsChat.repositorySelection', "When choosing a GitHub repository in the browser, search or enter a GitHub URL or owner/repository. Use the arrow keys to navigate results, Enter to select, and Escape to cancel. Sign in to GitHub if prompted."));
 		}
@@ -348,6 +370,9 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 		content.push(localize('sessionsChat.detachChat', "To create an independent sub-session pane without dragging, focus the sub-session and run Detach Chat into New Pane{0} from the Command Palette. The new pane stays open when its parent pane closes.", '<keybinding:sessions.detachChat>'));
 		content.push(localize('sessionsChat.positionalPaneFocus', "Focus Session 1 in Grid{0} and the other numbered focus commands follow visual pane order, including independent sub-session panes even when their parent is closed. Focus Last Session in Grid{1} selects the last pane.", '<keybinding:sessions.focusSessionInGrid1>', '<keybinding:sessions.focusSessionInGrid9>'));
 		content.push(localize('sessionsChat.closeChat', "Use a chat tab's Close button to close it without deleting it. Reopen it from the Chats menu."));
+		if (chatTabsMode !== SessionsChatTabsMode.Single) {
+			content.push(localize('sessionsChat.closeOtherChats', "To close every other chat tab in the tab row at once, focus a chat tab, open its context menu{0}, and choose Close Others. This includes the main chat. Chats closed this way are not offered by Reopen Closed Chat or Session; reopen them from the Chats menu, or open the main chat from its row in the Sessions list. A new chat that was never sent is deleted.", '<keybinding:editor.action.showContextMenu>'));
+		}
 		content.push(localize('sessionsChat.navigateChatTabs', "When a chat tab is focused, Left and Right Arrow activate adjacent tabs; Home and End activate the first and last tabs."));
 		content.push(localize('sessionsChat.deleteChat', "Before a new nested session is committed, its session header and Sessions list row offer Delete without confirmation. After it is committed, those controls offer Archive or Mark as Done instead. To permanently delete a committed nested session, open the chat tab's context menu and choose Delete. This is destructive and cannot be undone."));
 		content.push(localize('sessionsChat.promptTimeline', "When the prompt timeline is enabled, a handle on the left edge of the transcript lists your prompts. Activate it to expand the list, use the up and down arrows (or Home and End) to move between prompts, Enter or Space to jump to a prompt, and Escape to dismiss the list and return focus to the handle. When a prompt title is pinned above the transcript, activate its title to jump to that prompt."));

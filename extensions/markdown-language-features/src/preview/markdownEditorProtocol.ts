@@ -163,7 +163,7 @@ export const markdownEditorHost = defineInterface({ id: 'markdown.editor.host' }
 	ready: requestType(z.object({}), z.void()),
 	history: requestType(z.object({ command: z.enum(['undo', 'redo']) }), z.void()),
 	undoEditHint: notificationType(undoEditHint),
-	openLink: requestType(z.object({ href: z.string() }), z.void()),
+	openLink: requestType(z.object({ href: z.string(), openToSide: z.optional(z.boolean()) }), z.void()),
 	setReadonly: requestType(z.object({ readonly: z.boolean() }), z.void()),
 	editorFocusChanged: requestType(z.object({ focused: z.boolean() }), z.void()),
 	selectionChanged: requestType(z.object({ version, selection: z.optional(selection) }), z.void()),

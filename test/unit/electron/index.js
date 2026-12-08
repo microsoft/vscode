@@ -431,10 +431,6 @@ app.on('ready', async () => {
 		throw new Error('Remote resource test server did not bind to a TCP port');
 	}
 	protocol.handle('vscode-remote-resource', createRemoteResourceRequestHandler({ warn() { } }));
-	ipcMain.handle('vscode:test-open-empty-window-agents-mode', async (_event, agentsModeScope) => {
-		const { openEmptyWindowForAgentsModeTest } = await import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/platform/windows/test/electron-main/windowsMainServiceTestUtils.js`)).href);
-		return openEmptyWindowForAgentsModeTest(agentsModeScope);
-	});
 	ipcMain.handle('vscode:test-platform-request', async (_event, options, cancelOnRedirect = false, cancelOnBody = false) => {
 		const [{ nodeRequest }, { CancellationTokenSource }, { streamToBuffer }] = await Promise.all([
 			import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/platform/request/node/requestService.js`)).href),

@@ -58,6 +58,28 @@ suite('ToolBar', () => {
 		container.remove();
 	});
 
+	test('can opt in to skipping disabled actions during keyboard navigation', () => {
+		const results = [false, true].map(focusOnlyEnabledItems => {
+			const toolbar = store.add(new ToolBar(container, contextMenuProvider, { focusOnlyEnabledItems }));
+			const actions = [
+				store.add(new Action('first', 'First', undefined, false)),
+				store.add(new Action('second', 'Second')),
+				store.add(new Action('third', 'Third', undefined, false)),
+				store.add(new Action('fourth', 'Fourth')),
+			];
+			toolbar.setActions(actions);
+			const labels = [...toolbar.getElement().querySelectorAll<HTMLElement>('.action-label')];
+			const tabStops = labels.map(label => label.tabIndex);
+			toolbar.focus(1);
+			labels[1].dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+			return { tabStops, focused: labels.indexOf(mainWindow.document.activeElement as HTMLElement) };
+		});
+		assert.deepStrictEqual(results, [
+			{ tabStops: [0, -1, -1, -1], focused: 2 },
+			{ tabStops: [-1, 0, -1, -1], focused: 3 },
+		]);
+	});
+
 	test('only updates current dropdown contexts after repeated responsive overflow', () => {
 		let availableWidth = 400;
 		const actions = [

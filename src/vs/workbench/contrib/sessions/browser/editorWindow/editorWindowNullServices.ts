@@ -7,8 +7,6 @@ import { Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IAutomationDescriptor, IAutomationRun } from '../../../chat/common/automations/automation.js';
-import { AutomationCatalogueState, IAutomationProviderDescriptor, IAutomationRunRequestResult, IAutomationService, IGuardedAutomationUpdateResult } from '../../../chat/common/automations/automationService.js';
 import { ICustomViewDescriptor, ICustomViewOpenRequest, ICustomViewService } from '../customView.js';
 import { IPinnedCanvas, IPinnedCanvasService } from '../pinnedCanvases.js';
 import { IAgentFeedbackNavigationBearing, IAgentFeedbackService } from '../agentFeedback.js';
@@ -17,10 +15,6 @@ import { IAquariumService, IMountedToggleHandle } from '../aquarium.js';
 import { ICodeReviewService, IPRReviewCommentTarget, IPRReviewState, PRReviewStateKind } from '../codeReviewService.js';
 import { ISession, ISessionFileChange } from '../../../../services/sessions/common/session.js';
 import { ISideChatPlacementService } from '../sideChatPlacement.js';
-
-function notAvailable(): Promise<never> {
-	return Promise.reject(new Error('Automations are not available in this window'));
-}
 
 /**
  * The custom views of an editor window: it shows none, so the sessions list offers none of the
@@ -40,31 +34,6 @@ export class EditorWindowCustomViewService implements ICustomViewService {
 	showCustomView(): void { }
 
 	hideCustomView(): void { }
-}
-
-/** The automations of an editor window: it has none, so the sessions list shows no Automations entry. */
-export class EditorWindowAutomationService implements IAutomationService {
-
-	declare readonly _serviceBrand: undefined;
-
-	readonly unavailableProviders: IObservable<readonly IAutomationProviderDescriptor[]> = constObservable([]);
-	readonly availableProviders: IObservable<readonly IAutomationProviderDescriptor[]> = constObservable([]);
-	readonly catalogueState: IObservable<AutomationCatalogueState> = constObservable('unavailable');
-	readonly automations: IObservable<readonly IAutomationDescriptor[]> = constObservable([]);
-	readonly runs: IObservable<readonly IAutomationRun[]> = constObservable([]);
-
-	canCreateAutomation(): boolean { return false; }
-	getAutomation(): IAutomationDescriptor | undefined { return undefined; }
-	runsFor(): IObservable<readonly IAutomationRun[]> { return this.runs; }
-	createAutomation(): Promise<IAutomationDescriptor> { return notAvailable(); }
-	updateAutomation(): Promise<IAutomationDescriptor> { return notAvailable(); }
-	updateAutomationIfUnchanged(): Promise<IGuardedAutomationUpdateResult> { return notAvailable(); }
-	deleteAutomation(): Promise<void> { return notAvailable(); }
-	runAutomation(): Promise<IAutomationRunRequestResult> { return notAvailable(); }
-	getActiveRunFor(): IAutomationRun | undefined { return undefined; }
-	canRunAutomation(): boolean { return false; }
-	canUpdateAutomation(): boolean { return false; }
-	canDeleteAutomation(): boolean { return false; }
 }
 
 /** The pinned canvases of an editor window: it has none, so the sessions list shows none. */
@@ -185,6 +154,12 @@ export class EditorWindowCodeReviewService implements ICodeReviewService {
 	async getPRReviewCommentTargets(): Promise<readonly IPRReviewCommentTarget[]> {
 		return [];
 	}
+
+	peekPRReviewCommentTargets(): readonly [] {
+		return [];
+	}
+
+	prefetchPRReviewCommentTargets(): void { }
 
 	createPRReviewComment(): Promise<void> {
 		return Promise.reject(new Error('Pull request reviews are not available in this window'));

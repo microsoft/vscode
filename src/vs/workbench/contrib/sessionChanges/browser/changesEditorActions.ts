@@ -28,7 +28,7 @@ import { ContextKeyExpr, ContextKeyExpression, IContextKeyService, RawContextKey
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { DIFF_VIEW_MODE_INLINE_TEMPORARY, SET_DIFF_VIEW_MODE_AUTOMATIC, SET_DIFF_VIEW_MODE_INLINE, SET_DIFF_VIEW_MODE_SIDE_BY_SIDE, TOGGLE_DIFF_SIDE_BY_SIDE } from '../../../browser/parts/editor/diffEditorCommands.js';
-import { ActiveEditorContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext, TextCompareEditorActiveContext } from '../../../common/contextkeys.js';
+import { ActiveEditorContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext, TextCompareEditorActiveContext } from '../../../common/contextkeys.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IEditorCommandsContext, IEditorPane, isEditorCommandsContext } from '../../../common/editor.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
@@ -44,7 +44,7 @@ import { MultiDiffEditorFileListAvailableContext, MultiDiffEditorFileListEnabled
 import { Menus } from '../../sessions/browser/menus.js';
 import { resolveSessionCommandTarget } from '../../sessions/browser/sessionCommandTarget.js';
 import { getChangesOfSession, IChangesSessionObservables, IChangesViewService } from '../../sessions/common/changesViewService.js';
-import { DesktopDiffEditorInputActiveContext, DesktopLayoutContext, SessionChangesEditorDrawsHeaderContext, SessionIsCreatedContext } from '../../sessions/common/contextkeys.js';
+import { DesktopDiffEditorInputActiveContext, DesktopLayoutContext, SessionChangesEditorDrawsHeaderContext } from '../../sessions/common/contextkeys.js';
 import { findChangesEditorFileChange, getChangesEditorFileResource } from './changesEditorLabels.js';
 import { SessionChangesFileResourceContext } from './changesMultiDiffSourceResolver.js';
 import { getChangesFileUri, isChangesFileResource } from './changesViewRenderer.js';
@@ -745,13 +745,6 @@ const CHANGESET_OPERATION_ACTION_PREFIX = 'workbench.contrib.sessions.changesetO
 const CHANGES_HEADER_CHANGESET_OPERATION_ACTION_PREFIX = 'workbench.contrib.sessions.changesHeaderChangesetOperation.';
 const CHANGES_HEADER_COMMIT_ACTION_ID = `${CHANGES_HEADER_CHANGESET_OPERATION_ACTION_PREFIX}${AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID}`;
 
-/**
- * Whether the desktop main window shows the Commit of a new session's uncommitted changes in the header row of its
- * Changes editor, beside the changeset picker, instead of in its tab row. That row stays visible above the docked
- * Details, also while the editor content is hidden.
- */
-const commitInEditorHeader = ContextKeyExpr.and(DesktopLayoutContext, IsAuxiliaryWindowContext.toNegated(), SessionIsCreatedContext.negate())!;
-
 function registerChangesetOperationAction({ key, kind, operation, order }: IChangesetOperationEntry): IDisposable {
 	const shown = listHas(SessionChangesetOperationsContext, key);
 	const precondition = listHas(SessionEnabledChangesetOperationsContext, key);
@@ -803,16 +796,17 @@ function registerChangesetOperationAction({ key, kind, operation, order }: IChan
 				icon: operation.icon,
 				precondition,
 				f1: false,
+				// The desktop Agents window shows Commit in the header row of the Changes editor, beside the changeset picker.
 				menu: operation.id === AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID ? [{
 					id: Menus.SessionsEditorTitle,
 					group: 'navigation',
 					order,
-					when: ContextKeyExpr.and(shownInChangesEditor, commitInEditorHeader.negate()),
+					when: ContextKeyExpr.and(shownInChangesEditor, DesktopLayoutContext.negate()),
 				}, {
 					id: Menus.SessionsEditorHeaderSecondary,
 					group: 'navigation',
 					order,
-					when: ContextKeyExpr.and(shownInChangesEditor, commitInEditorHeader),
+					when: ContextKeyExpr.and(shownInChangesEditor, DesktopLayoutContext),
 				}] : {
 					id: Menus.SessionsEditorTitle,
 					group: 'navigation',
@@ -907,8 +901,8 @@ class CommitActionViewItem extends MenuEntryActionViewItem {
 }
 
 /**
- * Renders the Commit operation with its label in the title of the Changes editor, in every window, and in the header
- * row of the desktop main window's Changes editor that shows it on the new session page.
+ * Renders the Commit operation with its label in the header row of the Changes editor of the desktop Agents window, and
+ * in its title elsewhere.
  */
 export class ChangesHeaderChangesetOperationsActionContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.sessions.changesHeaderChangesetOperationsAction';

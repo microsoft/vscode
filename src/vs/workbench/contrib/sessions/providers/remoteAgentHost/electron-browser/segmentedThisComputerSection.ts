@@ -34,7 +34,7 @@ function getMethodLabel(method: Exclude<RemoteConnectionsMethod, 'off'>): string
 /**
  * Shows how this computer is shared for remote connections and lets the user change
  * the connection method or its sharing name, above the table of other remote environments.
- * This is the control arm of the `sessions.chat.remoteEnvironments.sharingSetup` experiment; choosing a method applies it immediately.
+ * This is the control arm of the `sessions.chat.remoteEnvironments.sharingMethodDescriptions` experiment; choosing a method applies it immediately.
  */
 export class SegmentedThisComputerSection extends Disposable {
 
