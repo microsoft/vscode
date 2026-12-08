@@ -214,17 +214,20 @@ suite('Comment thread floating widget', () => {
 
 	/**
 	 * Waits, a frame at a time, for the widget and its reply to stop moving and resizing, which they do as the browser
-	 * renders and the resize observers report the changes.
+	 * renders and the resize observers report the changes. The widget resizes to a change that a resize observer
+	 * reports at the next frame, so it has settled once it hasn't changed for two frames.
 	 * @returns Whether they settled within a few frames.
 	 */
 	async function waitForWidgetToSettle(card: HTMLElement): Promise<boolean> {
 		const measure = () => JSON.stringify([card.getBoundingClientRect(), card.querySelector('.comment-form .monaco-editor')?.getBoundingClientRect()]);
 		let previous = measure();
+		let unchangedFrames = 0;
 		for (let frame = 0; frame < 10; frame++) {
 			// The resize observers report the changes after the animation frame callbacks, so the widget is measured after the frame.
 			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.setTimeout(resolve, 0)));
 			const current = measure();
-			if (current === previous) {
+			unchangedFrames = current === previous ? unchangedFrames + 1 : 0;
+			if (unchangedFrames === 2) {
 				return true;
 			}
 			previous = current;
@@ -334,11 +337,14 @@ suite('Comment thread floating widget', () => {
 		/**
 		 * Expands the reply of the widget, writes a reply of the given number of lines in it, and measures how far the
 		 * widget is from the edges of the part of the editor that is in view, and the reply's comment editor, once they
-		 * settled.
+		 * settled. Like the user, it expands and writes the reply in frames after the widget is shown, once the browser
+		 * reported the size of the widget's content, so that the widget's growth is reported as a change of that size.
 		 */
 		async function writeReply(container: HTMLElement, editor: ICodeEditor, replyModel: ITextModel, lineCount: number) {
 			const card = container.querySelector<HTMLElement>('.comment-thread-floating-widget')!;
+			await waitForWidgetToSettle(card);
 			card.querySelector<HTMLElement>('.review-thread-reply-button')!.click();
+			await waitForWidgetToSettle(card);
 			replyModel.setValue(Array(lineCount).fill('Reply').join('\n'));
 			const settled = await waitForWidgetToSettle(card);
 			// The multi diff view that an editor is shown in shows part of the editor.
@@ -385,6 +391,20 @@ suite('Comment thread floating widget', () => {
 			const { settled, docked, bottomInView, replyInCard } = await writeReply(container, editor, replyModel, 8);
 
 			assert.deepStrictEqual({ settled, docked, bottomInView, replyInCard }, { settled: true, docked: true, bottomInView: true, replyInCard: true });
+		});
+	});
+
+	suite('content size', () => {
+		test('shrinks to its comments once a long comment is collapsed', async () => {
+			const comment: Comment = { uniqueIdInThread: 1, body: Array.from({ length: 20 }, (_, index) => `Paragraph ${index + 1}`).join('\n\n'), userName: 'Reviewer' };
+			const { container } = await createFloatingWidget([comment], {}, {}, { editorSize: { width: 1200, height: 900 }, text: 'example', range: new Range(1, 1, 1, 1) });
+			const card = container.querySelector<HTMLElement>('.comment-thread-floating-widget')!;
+			await waitForWidgetToSettle(card);
+			const expandedHeight = card.getBoundingClientRect().height;
+			card.querySelector<HTMLElement>('.comment-body-toggle')!.click();
+			const settled = await waitForWidgetToSettle(card);
+
+			assert.deepStrictEqual({ settled, shrunk: card.getBoundingClientRect().height < expandedHeight }, { settled: true, shrunk: true });
 		});
 	});
 

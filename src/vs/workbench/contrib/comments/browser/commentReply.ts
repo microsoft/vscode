@@ -10,6 +10,7 @@ import { MOUSE_CURSOR_TEXT_CSS_CLASS_NAME } from '../../../../base/browser/ui/mo
 import { ProgressBar } from '../../../../base/browser/ui/progressbar/progressbar.js';
 import { Action, IAction } from '../../../../base/common/actions.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, dispose } from '../../../../base/common/lifecycle.js';
 import { MarshalledId } from '../../../../base/common/marshallingIds.js';
 import { FileAccess, Schemas } from '../../../../base/common/network.js';
@@ -77,6 +78,15 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	private _isFocusPending = false;
 	/** The number of the comment editor's actions that are running, which can take focus from the reply, such as to show a file dialog. */
 	private _runningEditorActions = 0;
+
+	private readonly _onDidChangeHeight = this._register(new Emitter<void>());
+	/**
+	 * Fires when the reply changes its own height: when it's expanded or collapsed, or its comment editor grows or shrinks
+	 * with its content. It fires as soon as the reply is laid out, so that its thread can resize around it before the
+	 * browser renders, rather than a frame later, once a resize observer reports it. It doesn't fire when the reply is
+	 * laid out by its thread, such as by {@link layout} or {@link limitEditorHeight}.
+	 */
+	readonly onDidChangeHeight = this._onDidChangeHeight.event;
 
 	constructor(
 		readonly owner: string,
@@ -153,6 +163,7 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 			if (this.calculateEditorHeight()) {
 				this.commentEditor.layout({ height: this._editorHeight, width: this.commentEditor.getLayoutInfo().width });
 				this.commentEditor.render(true);
+				this._onDidChangeHeight.fire();
 			}
 		}));
 
@@ -229,7 +240,7 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 		// A thread that is created without comments expands its reply area for the first comment. Once its comments
 		// arrive, an untouched reply area collapses to the reply button, as it does when it loses focus.
 		if (commentThread.comments?.length && this.isReplyExpanded && !this.commentEditor.hasWidgetFocus() && !this.commentEditor.getModel()?.getValueLength()) {
-			this._container.classList.remove('expand');
+			this.collapseReplyArea();
 		}
 
 		if (isReplying) {
@@ -401,12 +412,12 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 
 				if (input.value === '') {
 					this._pendingComment = { body: '', cursor: new Position(1, 1) };
-					if (this.isReply) {
-						this._container.classList.remove('expand');
-					}
 					commentEditor.getDomNode()!.style.outline = '';
 					this._error.textContent = '';
 					this._error.classList.add('hidden');
+					if (this.isReply) {
+						this.collapseReplyArea();
+					}
 				}
 			}
 		}));
@@ -550,6 +561,17 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 				}
 			}
 			this.layoutCommentEditorInForm();
+			this._onDidChangeHeight.fire();
+		}
+	}
+
+	/**
+	 * Collapses the reply to its reply button.
+	 */
+	private collapseReplyArea(): void {
+		if (this.isReplyExpanded) {
+			this._container.classList.remove('expand');
+			this._onDidChangeHeight.fire();
 		}
 	}
 
@@ -578,9 +600,9 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 		}
 		this.commentEditor.setValue('');
 		this._pendingComment = { body: '', cursor: new Position(1, 1) };
-		this._container.classList.remove('expand');
 		this._error.textContent = '';
 		this._error.classList.add('hidden');
+		this.collapseReplyArea();
 	}
 
 	/**
@@ -616,7 +638,7 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 		const focusTracker = this._register(dom.trackFocus(this._container));
 		this._register(focusTracker.onDidBlur(() => {
 			if (this.isReply && !this._runningEditorActions && commentEditor.getModel()!.getValueLength() === 0 && this.isReplyExpanded) {
-				this._container.classList.remove('expand');
+				this.collapseReplyArea();
 			}
 		}));
 	}
