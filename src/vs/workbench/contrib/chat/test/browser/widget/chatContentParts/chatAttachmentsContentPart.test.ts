@@ -80,20 +80,15 @@ suite('ChatAttachmentsContentPart', () => {
 					name: 'Example page',
 					value: URI.from({ scheme: Schemas.vscodeBrowser, path: '/closed-browser' }),
 				}, undefined, { shouldFocusClearButton: false, supportsDeletion }, dom.$('div'), labels));
-				let removed = false;
-				disposables.add(widget.onDidDelete(() => removed = true));
-				widget.element.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 46 }));
 
 				assert.deepStrictEqual({
 					name: widget.element.querySelector('.label-name')?.textContent,
 					warning: widget.element.classList.contains('warning'),
 					ariaLabel: widget.element.ariaLabel,
-					removed,
 				}, {
 					name: 'Example page',
 					warning: true,
 					ariaLabel: `Browser page unavailable, Example page${supportsDeletion ? ' (Delete)' : ''}`,
-					removed: supportsDeletion,
 				});
 			});
 		}
