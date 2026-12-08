@@ -2625,6 +2625,74 @@ suite('AICustomizationDiscoveryPage', () => {
 		}, { cancelled: true, staleVisible: false, resultsVisible: true, requests: 2 });
 	});
 
+	test('resumes a cancelled Connector lookup when discovery is shown again', async () => {
+		const snapshots: { token: CancellationToken; result: DeferredPromise<{ connectors: readonly ICopilotConnector[]; cacheToken: CancellationToken }> }[] = [];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override getConnectorsSnapshot(token: CancellationToken) {
+				const result = new DeferredPromise<{ connectors: readonly ICopilotConnector[]; cacheToken: CancellationToken }>();
+				snapshots.push({ token, result });
+				return result.p;
+			}
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [resource('agenda', { connectorIds: ['calendar'] })] });
+		await timeout(0);
+		fixture.page.setVisible(false);
+		fixture.page.setVisible(true);
+		await timeout(0);
+		const connector = {
+			name: 'calendar', displayName: 'Fresh Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected' as const, scopes: [], mcpServers: [],
+		};
+		await snapshots[1]?.result.complete({ connectors: [connector], cacheToken: CancellationToken.None });
+		await snapshots[0].result.complete({ connectors: [{ ...connector, displayName: 'Stale Connector' }], cacheToken: CancellationToken.None });
+		await timeout(0);
+		assert.deepStrictEqual({
+			cancelled: snapshots[0].token.isCancellationRequested,
+			snapshotCalls: snapshots.length,
+			requests: fixture.requests.length,
+			content: fixture.page.getAccessibilityContent().match(/^(?:Fresh Connector|Stale Connector|agenda|\d alternative customizations?)$/gm),
+		}, { cancelled: true, snapshotCalls: 2, requests: 1, content: ['Fresh Connector', '1 alternative customization'] });
+	});
+
+	test('refreshes changed installation aliases after discovery is shown again', async () => {
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		let snapshotCalls = 0;
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() {
+				snapshotCalls++;
+				return { connectors, cacheToken: CancellationToken.None };
+			}
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		const first = resource('agenda-result', { displayName: 'Agenda result' });
+		const alias = resource('saved-alias', { connectorIds: ['calendar'] });
+		const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'shared-agenda-server' } };
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [first] });
+		await timeout(0);
+		fixture.page.setVisible(false);
+		fixture.setInstallState(first, state, false);
+		fixture.setInstallState(alias, state);
+		fixture.notifyInstallChange();
+		fixture.page.setVisible(true);
+		await timeout(0);
+		fixture.page.setVisible(false);
+		fixture.page.setVisible(true);
+		await timeout(0);
+		assert.deepStrictEqual({
+			snapshotCalls,
+			requests: fixture.requests.length,
+			content: fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|Agenda result|\d alternative customizations?)$/gm),
+		}, { snapshotCalls: 1, requests: 1, content: ['Calendar Connector', '1 alternative customization'] });
+	});
+
 	test('updates an expanded group when another alternative arrives', async () => {
 		const connector = resource('paging-connector', {
 			sourceId: 'copilotConnectors',

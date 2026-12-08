@@ -1226,12 +1226,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			if (!this.resultListContainer.hidden || [...this.browseInstallStates].some(([resource, state]) => !installationStatesEqual(state, this.getInstallState(resource)))) {
 				this.render();
 			}
-			if (this.loaded && !this.loading && !this.errorMessage && !this.query.isEmpty() && this.shouldQueryCatalog()) {
-				const linkedIds = this.getLinkedSearchIds();
-				if (!this.linkedSearchIds || !equalSets(this.linkedSearchIds, linkedIds) || this.connectorIndex?.cacheToken.isCancellationRequested) {
-					void this.loadLinkedSearchItems(this.requestSequence, true, linkedIds);
-				}
-			}
+			this.refreshLinkedSearchItemsIfNeeded();
 		}));
 		this._register(this.themeService.onDidColorThemeChange(() => this.render(false)));
 		if (this.marketplaceService.onDidChangeSources) {
@@ -1830,7 +1825,10 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		this.continuationScheduler.cancel();
 		this.request.value?.cancel();
 		this.request.clear();
-		this.linkedSearchRequest.value?.cancel();
+		if (this.linkedSearchRequest.value) {
+			this.linkedSearchRequest.value.cancel();
+			this.linkedSearchIds = undefined;
+		}
 		this.linkedSearchRequest.clear();
 		this.loading = false;
 		this.loadingMore = false;
@@ -2285,6 +2283,16 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		return new Set(this.getSearchMarketplaceCandidates(this.installService.installations.get())
 			.filter(item => !isCopilotConnectorResource(item))
 			.flatMap(item => (item.connectorIds ?? []).map(normalizedName)));
+	}
+
+	private refreshLinkedSearchItemsIfNeeded(): void {
+		if (!this.loaded || this.loading || this.errorMessage || this.query.isEmpty() || !this.shouldQueryCatalog()) {
+			return;
+		}
+		const linkedIds = this.getLinkedSearchIds();
+		if (!this.linkedSearchIds || !equalSets(this.linkedSearchIds, linkedIds) || this.connectorIndex?.cacheToken.isCancellationRequested) {
+			void this.loadLinkedSearchItems(this.requestSequence, true, linkedIds);
+		}
 	}
 
 	/** Resolve Connectors for returned alternatives without issuing additional marketplace searches. */
@@ -3251,6 +3259,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			this.render();
 		}
 		this.render();
+		this.refreshLinkedSearchItemsIfNeeded();
 		if (this.lastDimension) {
 			DOM.getWindow(this.container).requestAnimationFrame(() => this.layout(this.lastDimension));
 		}
