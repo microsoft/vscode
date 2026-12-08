@@ -379,28 +379,33 @@ suite('NotebookKernel', function () {
 			return extHostCommands.converter.fromInternal(action.command);
 		}
 
-		test('keeps the previous commands until a newer response replaces them', async () => {
+		test('keeps commands until the main thread releases them', async () => {
 			let next: vscode.NotebookKernelSourceAction;
 			disposables.add(extHostNotebookKernels.registerKernelSourceActionProvider(nullExtensionDescription, 'test', { provideNotebookKernelSourceActions: () => [next] }));
 			const provide = async (label: string) => {
 				next = action(label);
-				return (await extHostNotebookKernels.$provideKernelSourceActions(0, CancellationToken.None))[0];
+				return extHostNotebookKernels.$provideKernelSourceActions(0, CancellationToken.None);
 			};
 			const first = await provide('first');
 			const second = await provide('second');
-			const commandsAfterSecond = [resolve(first)?.title, resolve(second)?.title];
 			const third = await provide('third');
-			assert.deepStrictEqual({ commandsAfterSecond, commandsAfterThird: [resolve(first)?.title, resolve(second)?.title, resolve(third)?.title] }, {
-				commandsAfterSecond: ['first', 'second'],
-				commandsAfterThird: [undefined, 'second', 'third'],
+			const commandsBeforeRelease = [resolve(first.actions[0])?.title, resolve(second.actions[0])?.title, resolve(third.actions[0])?.title];
+			extHostNotebookKernels.$releaseKernelSourceActions(first.cacheId!);
+			extHostNotebookKernels.$releaseKernelSourceActions(third.cacheId!);
+			assert.deepStrictEqual({ commandsBeforeRelease, commandsAfterRelease: [resolve(first.actions[0])?.title, resolve(second.actions[0])?.title, resolve(third.actions[0])?.title] }, {
+				commandsBeforeRelease: ['first', 'second', 'third'],
+				commandsAfterRelease: [undefined, 'second', undefined],
 			});
+			extHostNotebookKernels.$releaseKernelSourceActions(second.cacheId!);
 		});
 
-		test('releases commands when the provider is unregistered', async () => {
+		test('keeps commands of an unregistered provider until the main thread releases them', async () => {
 			const registration = disposables.add(extHostNotebookKernels.registerKernelSourceActionProvider(nullExtensionDescription, 'test', { provideNotebookKernelSourceActions: () => [action('current')] }));
-			const actions = await extHostNotebookKernels.$provideKernelSourceActions(0, CancellationToken.None);
+			const { cacheId, actions } = await extHostNotebookKernels.$provideKernelSourceActions(0, CancellationToken.None);
 			registration.dispose();
-			assert.strictEqual(resolve(actions[0]), undefined);
+			const commandAfterUnregister = resolve(actions[0])?.title;
+			extHostNotebookKernels.$releaseKernelSourceActions(cacheId!);
+			assert.deepStrictEqual({ commandAfterUnregister, commandAfterRelease: resolve(actions[0])?.title }, { commandAfterUnregister: 'current', commandAfterRelease: undefined });
 		});
 
 		test('ignores results arriving after the provider is unregistered', async () => {
@@ -409,7 +414,12 @@ suite('NotebookKernel', function () {
 			const request = extHostNotebookKernels.$provideKernelSourceActions(0, CancellationToken.None);
 			registration.dispose();
 			await pending.complete([action('late')]);
-			assert.deepStrictEqual(await request, []);
+			assert.deepStrictEqual(await request, { actions: [] });
+		});
+
+		test('releases the commands of a response that fails to convert', async () => {
+			disposables.add(extHostNotebookKernels.registerKernelSourceActionProvider(nullExtensionDescription, 'test', { provideNotebookKernelSourceActions: () => [action('valid'), null!] }));
+			await assert.rejects(extHostNotebookKernels.$provideKernelSourceActions(0, CancellationToken.None));
 		});
 	});
 });

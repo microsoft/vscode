@@ -3832,12 +3832,19 @@ export interface ExtHostNotebookEditorsShape {
 	$acceptEditorViewColumns(data: INotebookEditorViewColumnInfo): void;
 }
 
+export interface INotebookKernelSourceActionsDto {
+	/** Identifies the cached commands of `actions`, if any; release it with `$releaseKernelSourceActions` */
+	readonly cacheId?: number;
+	readonly actions: notebookCommon.INotebookKernelSourceAction[];
+}
+
 export interface ExtHostNotebookKernelsShape {
 	$acceptNotebookAssociation(handle: number, uri: UriComponents, value: boolean): void;
 	$executeCells(handle: number, uri: UriComponents, handles: number[]): Promise<void>;
 	$cancelCells(handle: number, uri: UriComponents, handles: number[]): Promise<void>;
 	$acceptKernelMessageFromRenderer(handle: number, editorId: string, message: any): void;
-	$provideKernelSourceActions(handle: number, token: CancellationToken): Promise<notebookCommon.INotebookKernelSourceAction[]>;
+	$provideKernelSourceActions(handle: number, token: CancellationToken): Promise<INotebookKernelSourceActionsDto>;
+	$releaseKernelSourceActions(cacheId: number): void;
 	$provideVariables(handle: number, requestId: string, notebookUri: UriComponents, parentId: number | undefined, kind: 'named' | 'indexed', start: number, token: CancellationToken): Promise<void>;
 }
 

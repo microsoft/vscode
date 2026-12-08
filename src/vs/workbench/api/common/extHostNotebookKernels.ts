@@ -7,12 +7,12 @@ import { asArray } from '../../../base/common/arrays.js';
 import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { Emitter } from '../../../base/common/event.js';
-import { Disposable, DisposableStore, dispose, IDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../base/common/map.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { ExtensionIdentifier, IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { ILogService } from '../../../platform/log/common/log.js';
-import { ExtHostNotebookKernelsShape, ICellExecuteUpdateDto, IMainContext, INotebookKernelDto2, MainContext, MainThreadNotebookKernelsShape, NotebookOutputDto, VariablesResult } from './extHost.protocol.js';
+import { ExtHostNotebookKernelsShape, ICellExecuteUpdateDto, IMainContext, INotebookKernelDto2, INotebookKernelSourceActionsDto, MainContext, MainThreadNotebookKernelsShape, NotebookOutputDto, VariablesResult } from './extHost.protocol.js';
 import { ApiCommand, ApiCommandArgument, ApiCommandResult, ExtHostCommands } from './extHostCommands.js';
 import { IExtHostInitDataService } from './extHostInitDataService.js';
 import { ExtHostNotebookController } from './extHostNotebook.js';
@@ -20,7 +20,6 @@ import { ExtHostCell, ExtHostNotebookDocument } from './extHostNotebookDocument.
 import * as extHostTypeConverters from './extHostTypeConverters.js';
 import { NotebookCellOutput, NotebookControllerAffinity2, NotebookVariablesRequestKind } from './extHostTypes.js';
 import { asWebviewUri } from '../../contrib/webview/common/webview.js';
-import { INotebookKernelSourceAction } from '../../contrib/notebook/common/notebookCommon.js';
 import { CellExecutionUpdateType } from '../../contrib/notebook/common/notebookExecutionService.js';
 import { checkProposedApiEnabled } from '../../services/extensions/common/extensions.js';
 import { SerializableObjectWithBuffers } from '../../services/extensions/common/proxyIdentifier.js';
@@ -49,8 +48,10 @@ export class ExtHostNotebookKernels implements ExtHostNotebookKernelsShape {
 	private _kernelDetectionTask = new Map<number, vscode.NotebookControllerDetectionTask>();
 	private _kernelDetectionTaskHandlePool: number = 0;
 
-	private readonly _kernelSourceActionProviders = new Map<number, { readonly provider: vscode.NotebookKernelSourceActionProvider; readonly commands: DisposableStore[] }>();
+	private _kernelSourceActionProviders = new Map<number, vscode.NotebookKernelSourceActionProvider>();
 	private _kernelSourceActionProviderHandlePool: number = 0;
+	private readonly _kernelSourceActionCommands = new Map<number, DisposableStore>();
+	private _kernelSourceActionCacheIdPool: number = 0;
 
 	private readonly _kernelData = new Map<number, IKernelData>();
 	private _handlePool: number = 0;
@@ -339,8 +340,7 @@ export class ExtHostNotebookKernels implements ExtHostNotebookKernelsShape {
 		const eventHandle = typeof provider.onDidChangeNotebookKernelSourceActions === 'function' ? handle : undefined;
 		const that = this;
 
-		const commands: DisposableStore[] = [];
-		this._kernelSourceActionProviders.set(handle, { provider, commands });
+		this._kernelSourceActionProviders.set(handle, provider);
 		this._logService.trace(`NotebookKernelSourceActionProvider[${handle}], CREATED by ${extension.identifier.value}`);
 		this._proxy.$addKernelSourceActionProvider(handle, handle, viewType);
 
@@ -352,32 +352,37 @@ export class ExtHostNotebookKernels implements ExtHostNotebookKernelsShape {
 		return {
 			dispose: () => {
 				this._kernelSourceActionProviders.delete(handle);
-				dispose(commands.splice(0));
 				that._proxy.$removeKernelSourceActionProvider(handle, handle);
 				subscription?.dispose();
 			}
 		};
 	}
 
-	async $provideKernelSourceActions(handle: number, token: CancellationToken): Promise<INotebookKernelSourceAction[]> {
-		const entry = this._kernelSourceActionProviders.get(handle);
-		if (!entry) {
-			return [];
+	async $provideKernelSourceActions(handle: number, token: CancellationToken): Promise<INotebookKernelSourceActionsDto> {
+		const provider = this._kernelSourceActionProviders.get(handle);
+		if (!provider) {
+			return { actions: [] };
 		}
-		const ret = await entry.provider.provideNotebookKernelSourceActions(token);
-		if (this._kernelSourceActionProviders.get(handle) !== entry) {
+		const ret = await provider.provideNotebookKernelSourceActions(token);
+		if (this._kernelSourceActionProviders.get(handle) !== provider) {
 			// The provider was unregistered while providing
-			return [];
+			return { actions: [] };
 		}
 		const commands = new DisposableStore();
-		const actions = (ret ?? []).map(item => extHostTypeConverters.NotebookKernelSourceAction.from(item, this._commands.converter, commands));
-		// The kernel picker shows the previous actions until all providers have answered,
-		// so keep their commands until the next response replaces them
-		entry.commands.push(commands);
-		if (entry.commands.length > 2) {
-			entry.commands.shift()!.dispose();
+		try {
+			const actions = (ret ?? []).map(item => extHostTypeConverters.NotebookKernelSourceAction.from(item, this._commands.converter, commands));
+			const cacheId = this._kernelSourceActionCacheIdPool++;
+			this._kernelSourceActionCommands.set(cacheId, commands);
+			return { cacheId, actions };
+		} catch (err) {
+			commands.dispose();
+			throw err;
 		}
-		return actions;
+	}
+
+	$releaseKernelSourceActions(cacheId: number): void {
+		this._kernelSourceActionCommands.get(cacheId)?.dispose();
+		this._kernelSourceActionCommands.delete(cacheId);
 	}
 
 	$acceptNotebookAssociation(handle: number, uri: UriComponents, value: boolean): void {

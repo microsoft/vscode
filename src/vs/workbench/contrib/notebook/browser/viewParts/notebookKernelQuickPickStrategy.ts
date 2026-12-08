@@ -9,7 +9,7 @@ import { createCancelablePromise } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
 import { uppercaseFirstLetter } from '../../../../../base/common/strings.js';
 import { Command } from '../../../../../editor/common/languages.js';
@@ -27,11 +27,11 @@ import { IActiveNotebookEditor, INotebookExtensionRecommendation, JUPYTER_EXTENS
 import { NotebookEditorWidget } from '../notebookEditorWidget.js';
 import { executingStateIcon, selectKernelIcon } from '../notebookIcons.js';
 import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
-import { INotebookKernel, INotebookKernelHistoryService, INotebookKernelMatchResult, INotebookKernelService, ISourceAction } from '../../common/notebookKernelService.js';
+import { INotebookKernel, INotebookKernelHistoryService, INotebookKernelMatchResult, INotebookKernelService, INotebookKernelSourceActionList, ISourceAction } from '../../common/notebookKernelService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { INotebookTextModel } from '../../common/notebookCommon.js';
+import { INotebookKernelSourceAction, INotebookTextModel } from '../../common/notebookCommon.js';
 import { SELECT_KERNEL_ID } from '../controller/coreActions.js';
 import { EnablementState, IExtensionManagementServerService } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { areSameExtensions } from '../../../../../platform/extensionManagement/common/extensionManagementUtil.js';
@@ -540,6 +540,8 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 		const notebook: NotebookTextModel = editor.textModel;
 		const disposables = new DisposableStore();
 		const quickPick = disposables.add(this._quickInputService.createQuickPick<KernelQuickPickItem>({ useSeparators: true }));
+		// Keeps the commands of the displayed kernel source actions executable
+		const displayedSourceActions = new MutableDisposable<INotebookKernelSourceActionList>();
 		const { promise, resolve } = Promise.withResolvers<KernelQuickPickItem | IQuickInputButton | undefined>();
 		let requestId = 0;
 		let isClosed = false;
@@ -553,10 +555,19 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 			}
 			const currentRequest = ++requestId;
 			quickPick.busy = true;
-			const items = await this._calculdateKernelSources(editor);
+			const sourceActions = await this._notebookKernelService.getKernelSourceActions2(notebook);
+			let items: QuickPickInput<KernelQuickPickItem>[];
+			try {
+				items = await this._calculdateKernelSources(editor, sourceActions.actions);
+			} catch (err) {
+				sourceActions.dispose();
+				throw err;
+			}
 			if (isClosed || disposables.isDisposed || currentRequest !== requestId) {
+				sourceActions.dispose();
 				return;
 			}
+			displayedSourceActions.value = sourceActions;
 			quickPick.items = items;
 			if (!isInitial || items.length > 0) {
 				quickPick.busy = false;
@@ -606,6 +617,9 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 
 		quickPick.hide();
 		disposables.dispose();
+		if (!quickPickItem || quickPickItem === this._quickInputService.backButton || !isKernelSourceQuickPickItem(quickPickItem as KernelQuickPickItem)) {
+			displayedSourceActions.dispose();
+		}
 
 		if (quickPickItem === this._quickInputService.backButton) {
 			return this.showQuickPick(editor, undefined, true);
@@ -615,7 +629,12 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 			const selectedKernelPickItem = quickPickItem as KernelQuickPickItem;
 			if (isKernelSourceQuickPickItem(selectedKernelPickItem)) {
 				try {
-					const selectedKernelId = await this._executeCommand<string>(notebook, selectedKernelPickItem.command);
+					let selectedKernelId: string | undefined | void;
+					try {
+						selectedKernelId = await this._executeCommand<string>(notebook, selectedKernelPickItem.command);
+					} finally {
+						displayedSourceActions.dispose();
+					}
 					if (selectedKernelId) {
 						const { all } = await this._getMatchingResult(notebook);
 						const kernel = all.find(kernel => kernel.id === `ms-toolsai.jupyter/${selectedKernelId}`);
@@ -669,11 +688,10 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 		return false;
 	}
 
-	private async _calculdateKernelSources(editor: IActiveNotebookEditor) {
+	private async _calculdateKernelSources(editor: IActiveNotebookEditor, actions: readonly INotebookKernelSourceAction[]) {
 		const notebook: NotebookTextModel = editor.textModel;
 
 		const sourceActionCommands = this._notebookKernelService.getSourceActions(notebook, editor.scopedContextKeyService);
-		const actions = await this._notebookKernelService.getKernelSourceActions2(notebook);
 		const matchResult = this._getMatchingResult(notebook);
 
 		if (sourceActionCommands.length === 0 && matchResult.all.length === 0 && actions.length === 0) {
