@@ -10,16 +10,16 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { IVisibleEditorPane } from '../../../../common/editor.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { getAccessibleOutputProvider } from '../../browser/notebookAccessibleView.js';
-import { IActiveNotebookEditor, ICellViewModel } from '../../browser/notebookBrowser.js';
-import { CellEditType, CellKind, NOTEBOOK_EDITOR_ID, IOutputDto } from '../../common/notebookCommon.js';
-import { INotebookService } from '../../common/notebookService.js';
-import { setupInstantiationService, withTestNotebook } from './testNotebookEditor.js';
-import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IActiveNotebookEditor, ICellOutputViewModel, ICellViewModel, INotebookViewModel } from '../../browser/notebookBrowser.js';
+import { NotebookCellTextModel } from '../../common/model/notebookCellTextModel.js';
+import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
+import { ICellOutput, IOrderedMimeType, IOutputDto, NOTEBOOK_EDITOR_ID } from '../../common/notebookCommon.js';
+import { ICellRange } from '../../common/notebookRange.js';
 
-function textOutput(text: string): IOutputDto {
+function textOutput(text: string, mime = 'text/plain'): IOutputDto {
 	return {
-		outputId: `out-${text}`,
-		outputs: [{ mime: 'text/plain', data: VSBuffer.fromString(text) }],
+		outputId: `out-${mime}-${text}`,
+		outputs: [{ mime, data: VSBuffer.fromString(text) }],
 	};
 }
 
@@ -30,256 +30,277 @@ function emptyOutput(id: string): IOutputDto {
 	};
 }
 
-function createEditorService(editor: IActiveNotebookEditor): IEditorService {
+let nextCellHandle = 1;
+
+interface ITestCell {
+	readonly cell: ICellViewModel;
+	setOutputs(outputs: IOutputDto[]): void;
+}
+
+function createTestCell(initialOutputs: IOutputDto[]): ITestCell {
+	const handle = nextCellHandle++;
+	let outputModels: ICellOutput[] = [];
+	let outputsViewModels: ICellOutputViewModel[] = [];
+
+	const cellModel = new class extends mock<NotebookCellTextModel>() {
+		override get outputs(): ICellOutput[] { return outputModels; }
+	};
+
+	const cell = new class extends mock<ICellViewModel>() {
+		override readonly handle = handle;
+		override readonly model = cellModel;
+		override get outputsViewModels(): ICellOutputViewModel[] { return outputsViewModels; }
+	};
+
+	const setOutputs = (outputs: IOutputDto[]) => {
+		outputModels = outputs.map(output => new class extends mock<ICellOutput>() {
+			override readonly outputId = output.outputId;
+			override readonly outputs = output.outputs;
+		});
+		outputsViewModels = outputModels.map(outputModel => new class extends mock<ICellOutputViewModel>() {
+			override readonly cellViewModel = cell;
+			override readonly model = outputModel;
+			override resolveMimeTypes(): [readonly IOrderedMimeType[], number] {
+				const mimeTypes: IOrderedMimeType[] = outputModel.outputs.map(item => ({
+					rendererId: `${item.mime}-renderer`,
+					mimeType: item.mime,
+					isTrusted: true,
+				}));
+				return [mimeTypes, 0];
+			}
+		});
+	};
+
+	setOutputs(initialOutputs);
+	return { cell, setOutputs };
+}
+
+function createTestNotebookHarness(initialCells: ITestCell[], initialSelections: ICellRange[] = [{ start: 0, end: 1 }]) {
+	const viewCells: ICellViewModel[] = initialCells.map(c => c.cell);
+	const notebookDocument = new class extends mock<NotebookTextModel>() { };
+	let focus: ICellRange = initialSelections[0] ?? { start: 0, end: 1 };
+	let selections: ICellRange[] = initialSelections;
+	let revealedCell: ICellViewModel | undefined;
+	let focusedCount = 0;
+
+	const viewModel = new class extends mock<INotebookViewModel>() {
+		override readonly notebookDocument = notebookDocument;
+		override readonly viewCells = viewCells;
+		override getSelections(): ICellRange[] { return selections; }
+		override getCellIndex(cell: ICellViewModel): number { return viewCells.indexOf(cell); }
+	};
+
+	const editor = new class extends mock<IActiveNotebookEditor>() {
+		override readonly textModel = notebookDocument;
+		override hasModel(): this is IActiveNotebookEditor { return true; }
+		override getViewModel(): INotebookViewModel { return viewModel; }
+		override getFocus(): ICellRange { return focus; }
+		override setFocus(range: ICellRange): void { focus = range; }
+		override getSelections(): ICellRange[] { return selections; }
+		override setSelections(ranges: ICellRange[]): void { selections = ranges; }
+		override async revealInView(cell: ICellViewModel): Promise<void> { revealedCell = cell; }
+		override focus(): void { focusedCount++; }
+	};
+
 	const pane = new class extends mock<IVisibleEditorPane>() {
 		override getId() { return NOTEBOOK_EDITOR_ID; }
 		override getControl() { return editor; }
 	};
-	return new class extends mock<IEditorService>() {
+
+	const editorService = new class extends mock<IEditorService>() {
 		override activeEditorPane = pane;
+	};
+
+	return {
+		editor,
+		editorService,
+		viewCells,
+		get revealedCell() { return revealedCell; },
+		set revealedCell(value: ICellViewModel | undefined) { revealedCell = value; },
+		get focusedCount() { return focusedCount; },
 	};
 }
 
 suite('NotebookAccessibleView', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-	let instantiationService: TestInstantiationService;
 
-	setup(() => {
-		instantiationService = setupInstantiationService(store);
-		instantiationService.stub(INotebookService, new class extends mock<INotebookService>() {
-			override getOutputMimeTypeInfo(_textModel: unknown, _kernelProvides: readonly string[] | undefined, output: IOutputDto) {
-				return [{
-					rendererId: 'plainTextRendererId',
-					mimeType: 'text/plain',
-					isTrusted: true
-				}].filter(info => output.outputs.some(item => item.mime === info.mimeType));
+	test('includes 1-based cell index and navigates between cells with outputs', () => {
+		const cells = [
+			createTestCell([textOutput('first output')]),
+			createTestCell([]),
+			createTestCell([]),
+			createTestCell([textOutput('fourth output')]),
+		];
+		const harness = createTestNotebookHarness(cells);
+
+		const provider = getAccessibleOutputProvider(harness.editorService);
+		assert.ok(provider);
+		store.add(provider);
+
+		assert.deepStrictEqual(
+			{
+				initial: provider.provideContent(),
+				next: provider.provideNextContent?.(),
+				nextPastEnd: provider.provideNextContent?.(),
+				currentAfterEnd: provider.provideContent(),
+				prev: provider.providePreviousContent?.(),
+				prevPastStart: provider.providePreviousContent?.(),
+				nextAgain: provider.provideNextContent?.(),
+			},
+			{
+				initial: 'Cell 1 of 4\nfirst output',
+				next: 'Cell 4 of 4\nfourth output',
+				nextPastEnd: undefined,
+				currentAfterEnd: 'Cell 4 of 4\nfourth output',
+				prev: 'Cell 1 of 4\nfirst output',
+				prevPastStart: undefined,
+				nextAgain: 'Cell 4 of 4\nfourth output',
 			}
-		});
-	});
+		);
 
-	test('includes 1-based cell index and navigates between cells with outputs', async () => {
-		await withTestNotebook(
-			[
-				['a = 1', 'python', CellKind.Code, [textOutput('first output')], {}],
-				['# heading', 'markdown', CellKind.Markup, [], {}],
-				['b = 2', 'python', CellKind.Code, [], {}],
-				['c = 3', 'python', CellKind.Code, [textOutput('fourth output')], {}],
-			],
-			(editor) => {
-				editor.setSelections([{ start: 0, end: 1 }]);
-				let revealedCell: ICellViewModel | undefined;
-				let focusedCount = 0;
-				editor.revealInView = async (cell: ICellViewModel) => { revealedCell = cell; };
-				editor.focus = () => { focusedCount++; };
-
-				const provider = getAccessibleOutputProvider(createEditorService(editor));
-				assert.ok(provider);
-				store.add(provider);
-
-				assert.deepStrictEqual(
-					{
-						initial: provider.provideContent(),
-						next: provider.provideNextContent?.(),
-						nextPastEnd: provider.provideNextContent?.(),
-						currentAfterEnd: provider.provideContent(),
-						prev: provider.providePreviousContent?.(),
-						prevPastStart: provider.providePreviousContent?.(),
-						nextAgain: provider.provideNextContent?.(),
-					},
-					{
-						initial: 'Cell 1 of 4\nfirst output',
-						next: 'Cell 4 of 4\nfourth output',
-						nextPastEnd: undefined,
-						currentAfterEnd: 'Cell 4 of 4\nfourth output',
-						prev: 'Cell 1 of 4\nfirst output',
-						prevPastStart: undefined,
-						nextAgain: 'Cell 4 of 4\nfourth output',
-					}
-				);
-
-				provider.onClose();
-				assert.deepStrictEqual(
-					{
-						focus: editor.getFocus(),
-						selections: editor.getSelections(),
-						revealedHandle: revealedCell?.handle,
-						focusedCount,
-					},
-					{
-						focus: { start: 3, end: 4 },
-						selections: [{ start: 3, end: 4 }],
-						revealedHandle: editor.cellAt(3).handle,
-						focusedCount: 1,
-					}
-				);
+		provider.onClose();
+		assert.deepStrictEqual(
+			{
+				focus: harness.editor.getFocus(),
+				selections: harness.editor.getSelections(),
+				revealedHandle: harness.revealedCell?.handle,
+				focusedCount: harness.focusedCount,
 			},
-			instantiationService
+			{
+				focus: { start: 3, end: 4 },
+				selections: [{ start: 3, end: 4 }],
+				revealedHandle: cells[3].cell.handle,
+				focusedCount: 1,
+			}
 		);
 	});
 
-	test('preserves original focus and selections on close when user did not navigate', async () => {
-		await withTestNotebook(
-			[
-				['a = 1', 'python', CellKind.Code, [textOutput('first output')], {}],
-				['b = 2', 'python', CellKind.Code, [textOutput('second output')], {}],
-			],
-			(editor) => {
-				editor.setSelections([{ start: 0, end: 2 }]);
-				let focusedCount = 0;
-				editor.focus = () => { focusedCount++; };
+	test('preserves original focus and selections on close when user did not navigate', () => {
+		const cells = [
+			createTestCell([textOutput('first output')]),
+			createTestCell([textOutput('second output')]),
+		];
+		const harness = createTestNotebookHarness(cells, [{ start: 0, end: 2 }]);
 
-				const provider = getAccessibleOutputProvider(createEditorService(editor));
-				assert.ok(provider);
-				store.add(provider);
+		const provider = getAccessibleOutputProvider(harness.editorService);
+		assert.ok(provider);
+		store.add(provider);
 
-				assert.strictEqual(provider.provideContent(), 'Cell 1 of 2\nfirst output');
-				provider.onClose();
+		assert.strictEqual(provider.provideContent(), 'Cell 1 of 2\nfirst output');
+		provider.onClose();
 
-				assert.deepStrictEqual(
-					{
-						focus: editor.getFocus(),
-						selections: editor.getSelections(),
-						focusedCount,
-					},
-					{
-						focus: { start: 0, end: 2 },
-						selections: [{ start: 0, end: 2 }],
-						focusedCount: 1,
-					}
-				);
+		assert.deepStrictEqual(
+			{
+				focus: harness.editor.getFocus(),
+				selections: harness.editor.getSelections(),
+				focusedCount: harness.focusedCount,
 			},
-			instantiationService
+			{
+				focus: { start: 0, end: 2 },
+				selections: [{ start: 0, end: 2 }],
+				focusedCount: 1,
+			}
 		);
 	});
 
-	test('returns undefined when the active cell has no text output', async () => {
-		await withTestNotebook(
-			[
-				['a = 1', 'python', CellKind.Code, [], {}],
-				['b = 2', 'python', CellKind.Code, [textOutput('second output')], {}],
-			],
-			(editor) => {
-				editor.setSelections([{ start: 0, end: 1 }]);
-				const provider = getAccessibleOutputProvider(createEditorService(editor));
-				assert.strictEqual(provider, undefined);
+	test('returns undefined when the active cell has no text output', () => {
+		const cells = [
+			createTestCell([]),
+			createTestCell([textOutput('second output')]),
+		];
+		const harness = createTestNotebookHarness(cells);
+		const provider = getAccessibleOutputProvider(harness.editorService);
+		assert.strictEqual(provider, undefined);
+	});
+
+	test('skips cells with empty output item arrays and formats multi-output cells', () => {
+		const cells = [
+			createTestCell([textOutput('first')]),
+			createTestCell([emptyOutput('empty-only')]),
+			createTestCell([
+				emptyOutput('empty-first'),
+				textOutput('stdout ', 'application/vnd.code.notebook.stdout'),
+				textOutput('stderr', 'application/vnd.code.notebook.stderr'),
+				textOutput('plain output'),
+			]),
+		];
+		const harness = createTestNotebookHarness(cells);
+
+		const provider = getAccessibleOutputProvider(harness.editorService);
+		assert.ok(provider);
+		store.add(provider);
+
+		assert.deepStrictEqual(
+			{
+				initial: provider.provideContent(),
+				next: provider.provideNextContent?.(),
+				prev: provider.providePreviousContent?.(),
 			},
-			instantiationService
+			{
+				initial: 'Cell 1 of 3\nfirst',
+				next: 'Cell 3 of 3\nCell output 1 of 2\nstdout stderr\nCell output 2 of 2\nplain output',
+				prev: 'Cell 1 of 3\nfirst',
+			}
 		);
 	});
 
-	test('skips cells with empty output item arrays and reads remaining outputs in mixed cells', async () => {
-		await withTestNotebook(
-			[
-				['a = 1', 'python', CellKind.Code, [textOutput('first')], {}],
-				['b = 2', 'python', CellKind.Code, [emptyOutput('empty-only')], {}],
-				['c = 3', 'python', CellKind.Code, [emptyOutput('empty-first'), textOutput('mixed readable')], {}],
-			],
-			(editor) => {
-				editor.setSelections([{ start: 0, end: 1 }]);
-				const provider = getAccessibleOutputProvider(createEditorService(editor));
-				assert.ok(provider);
-				store.add(provider);
+	test('tracks current cell across insertions, deletions, and cleared outputs', () => {
+		const cells = [
+			createTestCell([textOutput('first')]),
+			createTestCell([textOutput('second')]),
+			createTestCell([textOutput('third')]),
+		];
+		const harness = createTestNotebookHarness(cells);
 
-				assert.deepStrictEqual(
-					{
-						initial: provider.provideContent(),
-						next: provider.provideNextContent?.(),
-						prev: provider.providePreviousContent?.(),
-					},
-					{
-						initial: 'Cell 1 of 3\nfirst',
-						next: 'Cell 3 of 3\nmixed readable',
-						prev: 'Cell 1 of 3\nfirst',
-					}
-				);
+		const provider = getAccessibleOutputProvider(harness.editorService);
+		assert.ok(provider);
+		store.add(provider);
+
+		assert.strictEqual(provider.provideNextContent?.(), 'Cell 2 of 3\nsecond');
+
+		// Insert a cell at index 0; "second" shifts from index 1 to index 2.
+		harness.viewCells.unshift(createTestCell([]).cell);
+		const contentAfterInsert = provider.provideContent();
+
+		// Clear outputs on "second"; provideContent keeps "second"'s last content, not "first".
+		cells[1].setOutputs([]);
+		const contentAfterClear = provider.provideContent();
+
+		// Close focuses and reveals the shifted cell.
+		provider.onClose();
+
+		assert.deepStrictEqual(
+			{
+				contentAfterInsert,
+				contentAfterClear,
+				focusAfterInsert: harness.editor.getFocus(),
+				revealedHandle: harness.revealedCell?.handle,
 			},
-			instantiationService
+			{
+				contentAfterInsert: 'Cell 3 of 4\nsecond',
+				contentAfterClear: 'Cell 3 of 4\nsecond',
+				focusAfterInsert: { start: 2, end: 3 },
+				revealedHandle: cells[1].cell.handle,
+			}
 		);
-	});
 
-	test('tracks current cell by handle across insertions, deletions, and cleared outputs', async () => {
-		await withTestNotebook(
-			[
-				['a = 1', 'python', CellKind.Code, [textOutput('first')], {}],
-				['b = 2', 'python', CellKind.Code, [textOutput('second')], {}],
-				['c = 3', 'python', CellKind.Code, [textOutput('third')], {}],
-			],
-			(editor) => {
-				editor.setSelections([{ start: 0, end: 1 }]);
-				let revealedCell: ICellViewModel | undefined;
-				editor.revealInView = async (cell: ICellViewModel) => { revealedCell = cell; };
-				editor.focus = () => { };
+		// Delete the tracked cell at index 2; navigation recovers cleanly and close does not jump to an unrelated cell.
+		harness.viewCells.splice(2, 1);
+		harness.editor.setFocus({ start: 0, end: 1 });
+		harness.revealedCell = undefined;
+		provider.onClose();
 
-				const provider = getAccessibleOutputProvider(createEditorService(editor));
-				assert.ok(provider);
-				store.add(provider);
-
-				const secondHandle = editor.cellAt(1).handle;
-				assert.strictEqual(provider.provideNextContent?.(), 'Cell 2 of 3\nsecond');
-
-				// Insert a cell at index 0; "second" shifts from index 1 to index 2.
-				editor.textModel.applyEdits([{
-					editType: CellEditType.Replace,
-					index: 0,
-					count: 0,
-					cells: [{ source: 'inserted = 0', language: 'python', mime: undefined, cellKind: CellKind.Code, outputs: [], metadata: {} }]
-				}], true, undefined, () => undefined, undefined, false);
-
-				const contentAfterInsert = provider.provideContent();
-
-				// Clear outputs on "second" (now at index 2); provideContent keeps "second"'s last content, not "first".
-				editor.textModel.applyEdits([{
-					editType: CellEditType.Output,
-					index: 2,
-					outputs: []
-				}], true, undefined, () => undefined, undefined, false);
-
-				const contentAfterClear = provider.provideContent();
-
-				// Close focuses and reveals the shifted cell by its stable handle.
-				provider.onClose();
-
-				assert.deepStrictEqual(
-					{
-						contentAfterInsert,
-						contentAfterClear,
-						focusAfterInsert: editor.getFocus(),
-						revealedHandle: revealedCell?.handle,
-					},
-					{
-						contentAfterInsert: 'Cell 3 of 4\nsecond',
-						contentAfterClear: 'Cell 3 of 4\nsecond',
-						focusAfterInsert: { start: 2, end: 3 },
-						revealedHandle: secondHandle,
-					}
-				);
-
-				// Delete the tracked cell at index 2; navigation recovers cleanly and close does not jump to an unrelated cell.
-				editor.textModel.applyEdits([{
-					editType: CellEditType.Replace,
-					index: 2,
-					count: 1,
-					cells: []
-				}], true, undefined, () => undefined, undefined, false);
-
-				editor.setFocus({ start: 0, end: 1 });
-				revealedCell = undefined;
-				provider.onClose();
-
-				assert.deepStrictEqual(
-					{
-						focusAfterDeleteClose: editor.getFocus(),
-						revealedAfterDeleteClose: revealedCell,
-						nextAfterDelete: provider.provideNextContent?.(),
-					},
-					{
-						focusAfterDeleteClose: { start: 0, end: 1 },
-						revealedAfterDeleteClose: undefined,
-						nextAfterDelete: 'Cell 3 of 3\nthird',
-					}
-				);
+		assert.deepStrictEqual(
+			{
+				focusAfterDeleteClose: harness.editor.getFocus(),
+				revealedAfterDeleteClose: harness.revealedCell,
+				nextAfterDelete: provider.provideNextContent?.(),
 			},
-			instantiationService
+			{
+				focusAfterDeleteClose: { start: 0, end: 1 },
+				revealedAfterDeleteClose: undefined,
+				nextAfterDelete: 'Cell 3 of 3\nthird',
+			}
 		);
 	});
 });

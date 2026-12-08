@@ -42,12 +42,12 @@ export function getAccessibleOutputProvider(editorService: IEditorService) {
 		return;
 	}
 
-	let currentCellHandle = initialCell.handle;
+	let currentCell = initialCell;
 	let lastKnownCellIndex = initialCellIndex;
 	let didNavigate = false;
 
-	const resolveCurrentCellIndex = (): number => {
-		const index = notebookViewModel.viewCells.findIndex(cell => cell.handle === currentCellHandle);
+	const getCurrentCellIndex = (): number => {
+		const index = notebookViewModel.getCellIndex(currentCell);
 		if (index >= 0) {
 			lastKnownCellIndex = index;
 		}
@@ -75,7 +75,7 @@ export function getAccessibleOutputProvider(editorService: IEditorService) {
 	let lastContent = initialContent;
 
 	const navigate = (step: 1 | -1): string | undefined => {
-		const currentIndex = resolveCurrentCellIndex();
+		const currentIndex = getCurrentCellIndex();
 		const startIndex = currentIndex >= 0
 			? currentIndex + step
 			: step > 0
@@ -85,7 +85,7 @@ export function getAccessibleOutputProvider(editorService: IEditorService) {
 		for (let i = startIndex; i >= 0 && i < notebookViewModel.viewCells.length; i += step) {
 			const content = formatCellOutput(i);
 			if (content) {
-				currentCellHandle = notebookViewModel.viewCells[i].handle;
+				currentCell = notebookViewModel.viewCells[i];
 				lastKnownCellIndex = i;
 				lastContent = content;
 				didNavigate = true;
@@ -99,7 +99,7 @@ export function getAccessibleOutputProvider(editorService: IEditorService) {
 		AccessibleViewProviderId.Notebook,
 		{ type: AccessibleViewType.View },
 		() => {
-			const cellIndex = resolveCurrentCellIndex();
+			const cellIndex = getCurrentCellIndex();
 			if (cellIndex >= 0) {
 				const content = formatCellOutput(cellIndex);
 				if (content) {
@@ -111,13 +111,13 @@ export function getAccessibleOutputProvider(editorService: IEditorService) {
 		},
 		() => {
 			if (notebookEditor.hasModel() && notebookEditor.getViewModel() === notebookViewModel) {
-				const cellIndex = resolveCurrentCellIndex();
+				const cellIndex = getCurrentCellIndex();
 				if (didNavigate) {
 					if (cellIndex >= 0) {
 						const range = { start: cellIndex, end: cellIndex + 1 };
 						notebookEditor.setFocus(range);
 						notebookEditor.setSelections([range]);
-						void notebookEditor.revealInView(notebookViewModel.viewCells[cellIndex]);
+						void notebookEditor.revealInView(currentCell);
 					}
 				} else if (cellIndex === initialCellIndex) {
 					notebookEditor.setFocus(selections[0]);
