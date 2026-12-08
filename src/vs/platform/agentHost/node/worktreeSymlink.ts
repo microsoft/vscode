@@ -8,15 +8,39 @@ import * as path from '../../../base/common/path.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 
+/**
+ * Validates that `folder` is a strict relative forward-slash path without traversal segments.
+ */
+function assertSafeRelativeWorktreeFolder(folder: string): string {
+	if (!folder || folder.includes('\0') || folder.includes('\\') || folder.startsWith('/') || /^[a-zA-Z]:/.test(folder)) {
+		throw new Error(`Cannot create worktree symlink for invalid relative folder '${folder}'.`);
+	}
+	const segments = folder.split('/');
+	if (segments.some(segment => segment.length === 0 || segment === '.' || segment === '..')) {
+		throw new Error(`Cannot create worktree symlink for traversing folder '${folder}'.`);
+	}
+	return segments.join(path.sep);
+}
+
 export async function createWorktreeSymlink(sourceRoot: URI, worktree: URI, folder: string): Promise<boolean> {
-	const relativeFolder = folder.split('/').join(path.sep);
+	const relativeFolder = assertSafeRelativeWorktreeFolder(folder);
 	const sourcePath = path.join(sourceRoot.fsPath, relativeFolder);
 	const targetPath = path.join(worktree.fsPath, relativeFolder);
-	const [sourceRealPath, worktreeRealPath] = await Promise.all([
+	const targetUri = URI.file(targetPath);
+	if (!extUriBiasedIgnorePathCase.isEqualOrParent(targetUri, worktree) || extUriBiasedIgnorePathCase.isEqual(targetUri, worktree)) {
+		throw new Error(`Cannot create worktree symlink outside worktree root: '${folder}'.`);
+	}
+	const [sourceRootRealPath, sourceRealPath, worktreeRealPath] = await Promise.all([
+		fs.realpath(sourceRoot.fsPath),
 		fs.realpath(sourcePath),
 		fs.realpath(worktree.fsPath),
 	]);
-	if (extUriBiasedIgnorePathCase.isEqualOrParent(URI.file(worktreeRealPath), URI.file(sourceRealPath))) {
+	const sourceRealUri = URI.file(sourceRealPath);
+	const sourceRootRealUri = URI.file(sourceRootRealPath);
+	if (!extUriBiasedIgnorePathCase.isEqualOrParent(sourceRealUri, sourceRootRealUri) || extUriBiasedIgnorePathCase.isEqual(sourceRealUri, sourceRootRealUri)) {
+		throw new Error(`Cannot create worktree symlink because source '${folder}' resolves outside repository root.`);
+	}
+	if (extUriBiasedIgnorePathCase.isEqualOrParent(URI.file(worktreeRealPath), sourceRealUri)) {
 		return false;
 	}
 
