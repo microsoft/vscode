@@ -168,6 +168,8 @@ import './contrib/userDataSync/electron-browser/userDataSync.contribution.js';
 // Tags
 import './contrib/tags/electron-browser/workspaceTagsService.js';
 import './contrib/tags/electron-browser/tags.contribution.js';
+// AI Tool Usage
+import './contrib/aiToolUsage/electron-browser/aiToolUsage.contribution.js';
 // Performance
 import './contrib/performance/electron-browser/performance.contribution.js';
 
@@ -202,6 +204,9 @@ import './contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 // Chat
 import './contrib/chat/electron-browser/chat.contribution.js';
 import './contrib/chat/electron-browser/tunnelHost.contribution.js';
+
+// Sessions
+import './contrib/sessions/electron-browser/shareThisComputer.contribution.js';
 
 // Encryption
 import './contrib/encryption/electron-browser/encryption.contribution.js';

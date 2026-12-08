@@ -8,6 +8,7 @@ import { cloneAndChange } from '../../../base/common/objects.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { DefaultURITransformer, IURITransformer, transformAndReviveIncomingURIs } from '../../../base/common/uriIpc.js';
 import { IChannel, IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
+import { FileOperationError, FileOperationResult } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
 import { RemoteAgentConnectionContext } from '../../remote/common/remoteAgentEnvironment.js';
 import { DidUninstallMcpServerEvent, IGalleryMcpServer, ILocalMcpServer, IMcpManagementService, IInstallableMcpServer, InstallMcpServerEvent, InstallMcpServerResult, InstallOptions, UninstallMcpServerEvent, UninstallOptions, IAllowedMcpServersService } from './mcpManagement.js';
@@ -24,6 +25,30 @@ function transformIncomingServer(mcpServer: ILocalMcpServer, transformer: IURITr
 	const manifest = mcpServer.manifest;
 	const transformed = transformAndReviveIncomingURIs({ ...mcpServer, ...{ manifest: undefined } }, transformer);
 	return { ...transformed, ...{ manifest } };
+}
+
+const fileOperationErrorNamePrefix = 'FileOperationError:';
+
+function toIpcError(error: unknown): unknown {
+	if (error instanceof FileOperationError) {
+		const serialized = new Error(error.message);
+		serialized.name = `${fileOperationErrorNamePrefix}${error.fileOperationResult}`;
+		serialized.stack = error.stack;
+		return serialized;
+	}
+	return error;
+}
+
+function fromIpcError(error: unknown): unknown {
+	if (error instanceof Error && error.name.startsWith(fileOperationErrorNamePrefix)) {
+		const result = Number(error.name.slice(fileOperationErrorNamePrefix.length));
+		if (Number.isInteger(result)) {
+			const revived = new FileOperationError(error.message, result as FileOperationResult);
+			revived.stack = error.stack;
+			return revived;
+		}
+	}
+	return error;
 }
 
 function transformIncomingOptions<O extends { mcpResource?: UriComponents }>(options: O | undefined, transformer: IURITransformer | null): O | undefined {
@@ -101,10 +126,18 @@ export class McpManagementChannel<TContext = RemoteAgentConnectionContext | stri
 				return mcpServers.map(e => transformOutgoingExtension(e, uriTransformer)) as T;
 			}
 			case 'install': {
-				return this.service.install(argsArray[0], transformIncomingOptions(argsArray[1], uriTransformer)) as T;
+				try {
+					return await this.service.install(argsArray[0], transformIncomingOptions(argsArray[1], uriTransformer)) as T;
+				} catch (error) {
+					throw toIpcError(error);
+				}
 			}
 			case 'installFromGallery': {
-				return this.service.installFromGallery(argsArray[0], transformIncomingOptions(argsArray[1], uriTransformer)) as T;
+				try {
+					return await this.service.installFromGallery(argsArray[0], transformIncomingOptions(argsArray[1], uriTransformer)) as T;
+				} catch (error) {
+					throw toIpcError(error);
+				}
 			}
 			case 'uninstall': {
 				return this.service.uninstall(transformIncomingServer(argsArray[0], uriTransformer), transformIncomingOptions(argsArray[1], uriTransformer)) as T;
@@ -150,12 +183,22 @@ export class McpManagementChannelClient extends AbstractMcpManagementService imp
 		this._register(this.channel.listen<DidUninstallMcpServerEvent>('onDidUninstallMcpServer')(e => this._onDidUninstallMcpServer.fire(({ ...e, mcpResource: transformIncomingURI(e.mcpResource, null) }))));
 	}
 
-	install(server: IInstallableMcpServer, options?: InstallOptions): Promise<ILocalMcpServer> {
-		return Promise.resolve(this.channel.call<ILocalMcpServer>('install', [server, options])).then(local => transformIncomingServer(local, null));
+	async install(server: IInstallableMcpServer, options?: InstallOptions): Promise<ILocalMcpServer> {
+		try {
+			const local = await this.channel.call<ILocalMcpServer>('install', [server, options]);
+			return transformIncomingServer(local, null);
+		} catch (error) {
+			throw fromIpcError(error);
+		}
 	}
 
-	installFromGallery(extension: IGalleryMcpServer, installOptions?: InstallOptions): Promise<ILocalMcpServer> {
-		return Promise.resolve(this.channel.call<ILocalMcpServer>('installFromGallery', [extension, installOptions])).then(local => transformIncomingServer(local, null));
+	async installFromGallery(extension: IGalleryMcpServer, installOptions?: InstallOptions): Promise<ILocalMcpServer> {
+		try {
+			const local = await this.channel.call<ILocalMcpServer>('installFromGallery', [extension, installOptions]);
+			return transformIncomingServer(local, null);
+		} catch (error) {
+			throw fromIpcError(error);
+		}
 	}
 
 	uninstall(extension: ILocalMcpServer, options?: UninstallOptions): Promise<void> {

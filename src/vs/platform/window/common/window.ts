@@ -228,6 +228,7 @@ export const enum AgentsWindowOpenSource {
 	ParallelWorkSameWindow = 'parallelWorkSameWindow',
 	ParallelWorkAllWindows = 'parallelWorkAllWindows',
 	WelcomeTryOut = 'welcomeTryOut',
+	ChatTip = 'chatTip',
 	CommandLine = 'commandLine',
 	Link = 'link',
 	AgentsLauncher = 'agentsLauncher',
@@ -260,6 +261,7 @@ export function isAgentsWindowOpenSource(value: unknown): value is AgentsWindowO
 		case AgentsWindowOpenSource.ParallelWorkSameWindow:
 		case AgentsWindowOpenSource.ParallelWorkAllWindows:
 		case AgentsWindowOpenSource.WelcomeTryOut:
+		case AgentsWindowOpenSource.ChatTip:
 		case AgentsWindowOpenSource.CommandLine:
 		case AgentsWindowOpenSource.Link:
 		case AgentsWindowOpenSource.AgentsLauncher:

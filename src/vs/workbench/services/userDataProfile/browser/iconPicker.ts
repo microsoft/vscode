@@ -4,20 +4,25 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Dimension, DisposableResizeObserver, getWindow } from '../../../../base/browser/dom.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { defaultInputBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.js';
 import { WorkbenchIconSelectBox } from './iconSelectBox.js';
+import './iconPicker.css';
+
+/** Marks the container whose quick input shows the icon picker. */
+const ICON_PICKER_VISIBLE_CLASS = 'icon-picker-visible';
 
 /**
  * The icons that can be picked: the registered icons with a glyph of their own, each glyph once. Read it each time a
  * picker opens, so that icons registered meanwhile are offered too.
  */
-function getPickableIcons(): ThemeIcon[] {
+export function getPickableIcons(): ThemeIcon[] {
 	const characters = new Set<string>();
 	return getIconRegistry().getIcons().filter(icon => {
 		if (icon.id === 'blank' || ThemeIcon.isThemeIcon(icon.defaults) || characters.has(icon.defaults.fontCharacter)) {
@@ -32,6 +37,7 @@ export class IconPicker extends Disposable {
 	constructor(
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
+		@ILayoutService private readonly layoutService: ILayoutService,
 	) {
 		super();
 	}
@@ -44,8 +50,7 @@ export class IconPicker extends Disposable {
 			const grid = disposables.add(this.instantiationService.createInstance(WorkbenchIconSelectBox, {
 				icons: getPickableIcons(),
 				inputBoxStyles: defaultInputBoxStyles,
-				showIconInfo: true,
-				showResetButton: true,
+				showResetAction: true,
 			}));
 			picker.title = title;
 			picker.widget = grid.domNode;
@@ -61,6 +66,9 @@ export class IconPicker extends Disposable {
 				disposables.add(grid.onDidSelect(icon => complete(icon)));
 				disposables.add(grid.onDidReset(() => complete(null)));
 				disposables.add(grid.onDidCancel(() => picker.hide()));
+				const host = this.layoutService.activeContainer;
+				host.classList.add(ICON_PICKER_VISIBLE_CLASS);
+				disposables.add(toDisposable(() => host.classList.remove(ICON_PICKER_VISIBLE_CLASS)));
 				picker.show();
 				const container = grid.domNode.parentElement;
 				if (!container) {

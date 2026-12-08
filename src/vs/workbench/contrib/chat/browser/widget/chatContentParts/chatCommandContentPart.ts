@@ -31,7 +31,7 @@ export class ChatCommandButtonContentPart extends Disposable implements IChatCon
 		const enabled = !isResponseVM(context.element) || !context.element.isStale;
 
 		// Render the primary button
-		this.renderButton(this.domNode, commandButton.command, enabled);
+		this.renderButton(this.domNode, commandButton.command, enabled, commandButton.secondary);
 
 		// Render additional buttons if any
 		if (commandButton.additionalCommands) {

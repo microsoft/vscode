@@ -42,6 +42,7 @@ import { IChatModelReference, IChatService, IChatSessionStartOptions } from '../
 import { ChatOpenDiagnosticsService, IChatOpenDiagnosticsService } from '../../../../common/chatOpenDiagnosticsService.js';
 import { IChatSessionsService, localChatSessionType, SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatAgentLocation, SessionTypeSelectionReason } from '../../../../common/constants.js';
+import { getSubagentEditorResource } from '../../../../browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { IChatEditingSession, IModifiedFileEntry, ModifiedFileEntryState } from '../../../../common/editing/chatEditingService.js';
 import { IChatModel, IInputModel } from '../../../../common/model/chatModel.js';
 import { getChatSessionType, isUntitledChatSession, LocalChatSessionUri } from '../../../../common/model/chatUri.js';
@@ -988,6 +989,28 @@ suite('ChatEditorInput', () => {
 			untitledRestored: 'Chat',
 			copied: 'Chat',
 		});
+	});
+
+	test('a chat opened from another chat is described by that chat', () => {
+		const store = disposables.add(new DisposableStore());
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.set(IManagedSettingsService, new NullManagedSettingsService());
+		instantiationService.set(IAccountPolicyGateService, settledPolicyGate);
+		const parent = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/session-1' });
+		instantiationService.stub(IChatService, { getSession: resource => isEqual(resource, parent) ? { title: 'Fix the login bug' } as Partial<IChatModel> as IChatModel : undefined, getSessionTitle: () => undefined });
+		instantiationService.stub(IDialogService, {});
+		instantiationService.set(IConfigurationService, new TestConfigurationService());
+		instantiationService.set(IChatSessionsService, new MockChatSessionsService());
+		instantiationService.set(IStorageService, store.add(new TestStorageService()));
+		instantiationService.set(ILogService, new NullLogService());
+		instantiationService.set(IWorkspaceContextService, new TestContextService());
+		instantiationService.set(IAgentHostEnablementService, { _serviceBrand: undefined, enabled: constObservable(true), managedSandboxEnforced: constObservable(false), managedSandboxAllowsBypass: constObservable(false) });
+		instantiationService.set(ILocalChatAvailabilityService, upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }));
+
+		const opened = getSubagentEditorResource({ chatResource: 'copilot:/session-1/decisions', parentSessionResource: parent.toString() });
+		assert.deepStrictEqual(
+			[parent, opened!].map(resource => store.add(instantiationService.createInstance(ChatEditorInput, resource, {})).getDescription()),
+			[undefined, 'Fix the login bug']);
 	});
 
 	test('copy preserves an agent host session type as a new untitled session', () => {

@@ -8,6 +8,15 @@ import { IObservable, observableFromEvent } from '../../../../../base/common/obs
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 
 const showSharedByOthersStorageKey = 'sessions.automations.showSharedByOthers';
+const showDisabledStorageKey = 'sessions.automations.showDisabled';
+
+export function getShowDisabledAutomations(storageService: IStorageService): boolean {
+	return storageService.getBoolean(showDisabledStorageKey, StorageScope.PROFILE, true);
+}
+
+export function setShowDisabledAutomations(storageService: IStorageService, value: boolean): void {
+	storageService.store(showDisabledStorageKey, value, StorageScope.PROFILE, StorageTarget.MACHINE);
+}
 
 export function getShowSharedAutomationsByOthers(storageService: IStorageService): boolean {
 	return storageService.getBoolean(showSharedByOthersStorageKey, StorageScope.PROFILE, false);

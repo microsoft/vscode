@@ -29,9 +29,9 @@ import { Link } from '../../../../../../platform/opener/browser/link.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { assignHostSandboxProfile, fromHostSandboxProfile, readHostSandboxProfile, readKnownHostSandboxProfile, rememberSandboxProfileAssignment, watchHostSandboxProfile, watchSandboxProfileAssignments } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { assignHostSandboxProfile, fromHostSandboxProfile, isSandboxProfileOutOfSync, readHostSandboxProfile, readKnownHostSandboxProfile, rememberSandboxProfileAssignment, shouldPushSandboxProfileToHost, watchHostSandboxProfile, watchSandboxProfileAssignments } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import type { ISandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
-import { ISandboxProfile, readSandboxProfiles, watchSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { ISandboxProfile, readSandboxProfiles, updateSandboxProfile, watchSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IContextViewService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { defaultButtonStyles, defaultCountBadgeStyles, defaultSelectBoxStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
@@ -87,7 +87,7 @@ type RemoteCellTemplate = {
 } & (
 		| { readonly column: 'name'; readonly content: HTMLElement; readonly chevron: HTMLElement; readonly nameRow: HTMLElement; readonly icon: HTMLElement; readonly label: HTMLElement; readonly detail: HTMLElement; readonly indicators: HTMLElement; readonly gitHubEnvironment: HTMLElement; readonly serverUpdate: HTMLElement; readonly pickerHidden: HTMLElement; readonly count: HTMLElement; readonly countBadge: CountBadge; readonly warning: HTMLElement; readonly description: HTMLElement; readonly links: HTMLElement; readonly actionContainer: HTMLElement; actionLink?: Link; actionProgress?: HTMLElement; link?: Link }
 		| { readonly column: 'type' | 'system' | 'status' | 'sessions' | 'activity'; readonly label: HTMLElement }
-		| { readonly column: 'sandboxProfile'; readonly select: SelectBox; readonly picker: HTMLElement; options: readonly SandboxProfileOption[] }
+		| { readonly column: 'sandboxProfile'; readonly select: SelectBox; readonly picker: HTMLElement; readonly sync: ButtonWithIcon; options: readonly SandboxProfileOption[]; syncProfile: ISandboxProfile | undefined; syncTooltip: string }
 		| { readonly column: 'actions'; readonly connect: ButtonWithIcon; readonly newSession: ButtonWithIcon; readonly newSessionAction: Action; readonly toolbar: WorkbenchToolBar; primary: IRemoteRowActionState | undefined; actionLayout: string }
 	);
 
@@ -109,6 +109,7 @@ const remoteKindIcons: Record<RemoteKind, ThemeIcon> = {
 	wsl: Codicon.terminalLinux,
 	tunnel: Codicon.globe,
 	environment: Codicon.github,
+	webSocket: Codicon.plug,
 	extension: Codicon.extensions,
 	devContainer: Codicon.vm,
 };
@@ -171,7 +172,7 @@ export function getRemoteTypeLabel(kind: RemoteKind): string {
 }
 
 export function getRemoteAddressLabel(remote: ICustomizationRemote): string {
-	return remote.kind === 'ssh' ? remote.detail : '';
+	return remote.kind === 'ssh' || remote.kind === 'webSocket' ? remote.detail : '';
 }
 
 export function getRemoteMetadataLabel(remote: ICustomizationRemote, column: 'system' | 'sessions' | 'activity'): string {
@@ -350,12 +351,13 @@ function getGroupPrimaryAction(entry: RemoteGroupEntry): IRemoteRowActionState |
 		// Stays enabled while a Dev Container starts, so more can be created in parallel.
 		return { id: 'remotes.createDevContainer', kind: 'createDevContainer', label: localize('remotes.createDevContainerInGroup', "Create Dev Container"), icon: Codicon.add, enabled: true };
 	}
-	if (entry.kind === 'ssh' || entry.kind === 'tunnel' || entry.kind === 'environment') {
+	if (entry.kind === 'ssh' || entry.kind === 'tunnel' || entry.kind === 'environment' || entry.kind === 'webSocket') {
 		return {
 			id: 'remotes.actions', kind: 'configure',
 			label: entry.kind === 'ssh' ? localize('remotes.openSSHConfig', "Open SSH Configuration")
 				: entry.kind === 'environment' ? localize('remotes.openEnvironmentSettings', "Open GitHub Environments Settings")
-					: localize('remotes.openTunnelSettings', "Open Dev Tunnels Settings"),
+					: entry.kind === 'webSocket' ? localize('remotes.openWebSocketSettings', "Open WebSocket Host Settings")
+						: localize('remotes.openTunnelSettings', "Open Dev Tunnels Settings"),
 			icon: Codicon.settingsGear, enabled: true,
 		};
 	}
@@ -416,7 +418,7 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 	const distributionStopped = showDistribution && getRemoteStatusGroup(remote) === 'stopped';
 	const share = remote.gitHubEnvironment;
 	const showGitHubEnvironment = (remote.kind === 'ssh' || remote.kind === 'wsl' || remote.kind === 'tunnel') && (!!remote.canShareAsGitHubEnvironment || !!share);
-	const showDelete = remote.kind === 'environment' && remote.canRemove || (remote.kind === 'tunnel' || remote.kind === 'ssh' || remote.kind === 'devContainer') && !!remote.canDelete;
+	const showDelete = (remote.kind === 'environment' || remote.kind === 'webSocket') && remote.canRemove || (remote.kind === 'tunnel' || remote.kind === 'ssh' || remote.kind === 'devContainer') && !!remote.canDelete;
 	const offerShowInPicker = !!remote.pickerUnavailableReason || !!remote.hidden;
 	// A folder's Dev Container is an option of its folder rather than an entry of its own in the environment picker.
 	const showVisibility = !remote.devContainerFolder;
@@ -456,7 +458,7 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 		remote.copyableAddress ? [item({ id: 'remotes.copyAddress', kind: 'copyAddress', label: localize('remotes.copyAddress', "Copy Address"), icon: Codicon.copy, enabled: true })] : [],
 		[
 			...(!remote.devContainerFolder ? [item({ id: 'remotes.rename', kind: 'rename', label: localize('remotes.rename', "Rename..."), icon: Codicon.edit, enabled: ready })] : []),
-			...(remote.kind === 'tunnel' || remote.kind === 'ssh' ? [item({
+			...((remote.kind === 'tunnel' && !remote.editorBound) || remote.kind === 'ssh' ? [item({
 				id: 'remotes.locationPreference', kind: 'locationPreference', label: localize('remotes.locationPreference', "Configure Agent Run Behavior..."),
 				tooltip: remoteAgentRunBehaviorDescription, icon: Codicon.serverProcess, enabled: ready && !changingConnection,
 			})] : []),
@@ -471,7 +473,8 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 				label: remote.kind === 'tunnel' ? localize('remotes.deleteTunnel', "Delete Dev Tunnel...")
 					: remote.kind === 'ssh' ? localize('remotes.forgetSSH', "Forget SSH Connection...")
 						: remote.kind === 'devContainer' ? localize('remotes.deleteDevContainer', "Delete Dev Container...")
-							: localize('remotes.removeEnvironment', "Remove Environment..."),
+							: remote.kind === 'webSocket' ? localize('remotes.removeWebSocket', "Remove Host...")
+								: localize('remotes.removeEnvironment', "Remove Environment..."),
 				icon: Codicon.trash, enabled: ready,
 			})] : []),
 		],
@@ -510,7 +513,26 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 				// The select box draws its chevron at the right edge of the element it renders into, so give it its own sized container.
 				const picker = dom.append(container, dom.$('.remotes-sandbox-profile-picker'));
 				select.render(picker);
-				template = { ...base, column: 'sandboxProfile', select, picker, options: [] };
+				const sync = disposables.add(new ButtonWithIcon(container, {
+					...defaultButtonStyles, secondary: true, hoverDelegate: this.actionHoverDelegate, title: false,
+				}));
+				sync.icon = Codicon.sync;
+				sync.element.classList.add('remotes-sandbox-profile-sync');
+				sync.element.hidden = true;
+				template = { ...base, column: 'sandboxProfile', select, picker, sync, options: [], syncProfile: undefined, syncTooltip: '' };
+				disposables.add(this.hoverService.setupDelayedHover(sync.element, () => ({
+					content: template.column === 'sandboxProfile' ? template.syncTooltip : '',
+					style: HoverStyle.Pointer,
+				}), { groupId: this.hoverGroupId }));
+				disposables.add(sync.onDidClick(event => {
+					event?.stopPropagation();
+					if (template.row?.entry.type === 'remote' && template.column === 'sandboxProfile' && template.syncProfile) {
+						const connection = this.connections.getConnectionByAddress(template.row.entry.remote.id);
+						if (connection && readHostSandboxProfile(connection) !== undefined) {
+							this.assignSandboxProfileByUser(connection, template.syncProfile);
+						}
+					}
+				}));
 				disposables.add(select.onDidSelect(({ index }) => {
 					if (template.row?.entry.type === 'remote' && template.column === 'sandboxProfile') {
 						this.onDidSelectSandboxProfile(template.row.entry.remote.id, template.options[index]);
@@ -648,15 +670,35 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 						template.select.setOptions(items, selected);
 						template.select.setEnabled(supported);
 						template.picker.classList.toggle('disabled', !supported);
+						const selectedOption = selected >= 0 ? options[selected] : undefined;
+						const localProfile = selectedOption?.kind === 'assign' ? selectedOption.profile : undefined;
+						const outOfSync = supported && !!assigned && !!localProfile && isSandboxProfileOutOfSync(assigned, localProfile);
+						const hostNewer = outOfSync && (assigned.updatedAt ?? 0) > (localProfile.updatedAt ?? 0);
+						const localNewer = outOfSync && shouldPushSandboxProfileToHost(assigned, localProfile);
+						// Offer Sync only when one copy is known to be newer; with equal or missing timestamps we can't tell which copy is right.
+						const showSync = hostNewer || localNewer;
+						template.syncProfile = showSync ? localProfile : undefined;
+						template.sync.element.hidden = !showSync;
+						template.syncTooltip = hostNewer
+							? localize('remotes.syncSandboxProfileHostNewerTooltip', "Sync sandbox profile \"{0}\" to {1}. This host has a newer version from another device; select to apply this machine's version instead.", localProfile.name, name)
+							: localNewer
+								? localize('remotes.syncSandboxProfileLocalNewerTooltip', "Sync sandbox profile \"{0}\" to {1}. This host does not have your latest local changes.", localProfile.name, name)
+								: '';
+						template.sync.element.setAttribute('aria-label', template.syncTooltip);
+						this.updateFocus(template);
 						tooltip = supported
-							? localize('remotes.sandboxProfileTooltip', "Sandbox profile for new sessions on {0}: {1}", name, items[selected]?.text ?? '')
+							? outOfSync
+								? localize('remotes.sandboxProfileOutOfSyncTooltip', "Sandbox profile for new sessions on {0}: {1} (out of sync)", name, localProfile.name)
+								: localize('remotes.sandboxProfileTooltip', "Sandbox profile for new sessions on {0}: {1}", name, items[selected]?.text ?? '')
 							: connection
 								? localize('remotes.sandboxProfileUnsupportedTooltip', "The server on {0} doesn't support sandbox profiles yet. It needs a newer server version.", name)
 								: assigned
 									? localize('remotes.sandboxProfileLastKnownTooltip', "Last known sandbox profile on {0}: {1}. Connect to {0} to refresh or change it.", name, assigned.name)
 									: localize('remotes.sandboxProfileUnavailableTooltip', "Connect to {0} to see or choose its sandbox profile.", name);
 						template.select.setAriaLabel(supported
-							? localize('remotes.selectSandboxProfile', "Sandbox profile for {0}", name)
+							? outOfSync
+								? localize('remotes.selectSandboxProfileOutOfSync', "Sandbox profile for {0}: {1}, out of sync", name, localProfile.name)
+								: localize('remotes.selectSandboxProfile', "Sandbox profile for {0}", name)
 							: connection
 								? localize('remotes.sandboxProfileUnsupported', "Sandbox profile for {0}. This host doesn't support sandbox profiles.", name)
 								: assigned
@@ -975,7 +1017,7 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 				assignHostSandboxProfile(connection, undefined);
 				break;
 			case 'assign':
-				assignHostSandboxProfile(connection, option.profile);
+				this.assignSandboxProfileByUser(connection, option.profile);
 				break;
 			case 'save': {
 				// Keeps the assignment; the dropdown then lists the profile with this machine's profiles.
@@ -992,10 +1034,20 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 		}
 	}
 
+	/**
+	 * Pushes this machine's copy of a profile to a host as the user's latest choice. Both copies get a new
+	 * `updatedAt`, so another device's older edit doesn't overwrite the choice when it next connects.
+	 */
+	private assignSandboxProfileByUser(connection: IAgentConnection, profile: ISandboxProfile): void {
+		assignHostSandboxProfile(connection, updateSandboxProfile(this.storage, profile.id) ?? { ...profile, updatedAt: Date.now() });
+	}
+
 	private updateFocus(template: RemoteCellTemplate): void {
 		const focused = template.row?.id === this.focusedId;
 		if (template.column === 'sandboxProfile') {
-			template.select.setFocusable(focused && !template.container.classList.contains('remotes-cell-action-hidden'));
+			const hidden = template.container.classList.contains('remotes-cell-action-hidden');
+			template.select.setFocusable(focused && !hidden);
+			template.sync.element.tabIndex = focused && !hidden && !template.sync.element.hidden ? 0 : -1;
 		} else if (template.column === 'actions') {
 			template.toolbar.setFocusable(focused && !template.container.classList.contains('remotes-cell-action-hidden'));
 			if (template.column === 'actions') {
@@ -1018,6 +1070,11 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 	disposeElement(_row: IRemoteTableRow, _index: number, template: RemoteCellTemplate): void {
 		template.elementDisposables.clear();
 		template.row = undefined;
+		if (template.column === 'sandboxProfile') {
+			template.syncProfile = undefined;
+			template.syncTooltip = '';
+			template.sync.element.hidden = true;
+		}
 	}
 
 	disposeTemplate(template: RemoteCellTemplate): void {

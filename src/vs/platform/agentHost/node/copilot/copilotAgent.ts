@@ -56,8 +56,8 @@ import { agentModelConfigurationReportKey, createContextSizeConfigSchemaProperty
 import { createAgentModelNoticesMeta } from '../../common/agentModelNotices.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { AgentHostConfigKey, agentHostCustomizationConfigSchema, toContainerCustomization } from '../../common/agentHostCustomizationConfig.js';
-import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, COPILOT_HYDRA_FUSION_MODEL_IDS, DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL, DEFAULT_COPILOT_RUBBER_DUCK_ENABLED, isCopilotHydraFusionModelId, normalizeCopilotPolicyHelperConfig, normalizeSkillCharBudget, type CopilotSdkLogLevelSetting } from '../../common/copilotCliConfig.js';
-import { agentModelCatalogStatusKey, type AgentModelCatalogStatus } from '../../common/agentModelCatalogStatus.js';
+import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, COPILOT_HYDRA_FUSION_MODEL_IDS, DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL, DEFAULT_COPILOT_RUBBER_DUCK_ENABLED, isCopilotHydraFusionModelId, normalizeCopilotPolicyHelperConfig, normalizeCopilotPolicyHelperFailureMode, normalizeSkillCharBudget, type CopilotSdkLogLevelSetting } from '../../common/copilotCliConfig.js';
+import { agentModelCatalogErrorKey, agentModelCatalogStatusKey, type AgentModelCatalogStatus } from '../../common/agentModelCatalogStatus.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostMcpGalleryServiceUrlConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostProxyConfigKey, agentHostProxyConfigSchema, AutoApproveLevel, SessionMode, migrateLegacyAutopilotConfig, AgentHostWorkspaceTrustConfigKey, platformRootSchema, platformSessionSchema, type AgentHostMcpServers } from '../../common/agentHostSchema.js';
 import { getCopilotApprovalConfig, getCopilotApprovalPolicy } from './copilotApprovalPolicy.js';
 import { CopilotEntraAuthentication, copilotEntraDiscoveryMetadata } from './copilotEntraAuthentication.js';
@@ -67,6 +67,7 @@ import { getRemainingTimeInSeconds } from '../../../../base/common/date.js';
 import { isMicrosoftCopilotAccountContext, type CopilotAccountContext } from '../../common/copilotAccountContext.js';
 import { copilotGitHubClientId } from '../../common/copilotEntraAuthentication.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
+import { toCopilotRuntimeOpenSslErrorInfo } from './copilotRuntimeOpenSsl.js';
 import { toCopilotMessageSource } from './copilotMessageSource.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
 import { hasCopilotManagedAutoPreference, omitCopilotManagedModelDefaults, projectCopilotManagedModelConfiguration } from './copilotManagedModelConfiguration.js';
@@ -77,16 +78,17 @@ import { AGENT_HOST_FILE_SCHEME, IAgentPluginManager, ISyncedCustomization } fro
 import { withCustomizationSourceUri } from '../../common/meta/agentCustomizationMeta.js';
 import type { IAgentChatInputResponseMeta } from '../../common/meta/agentChatInputResponseMeta.js';
 import { decodeProviderData, encodeProviderData, type IPersistedChat } from '../agentChatBackings.js';
-import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription } from '../../common/agent.js';
-import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, modelRouterModelId, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
+import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult } from '../../common/agent.js';
+import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
+import { UserModelRouterSource } from '../../common/modelRouterFiles.js';
 import { resolveModelRouterGuidance } from '../../common/modelRouterGuidance.js';
-import { AgentDecisionsUnavailableError, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
+import { AgentDecisionsUnavailableError, ClientDecisionsConfigKeys, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
 import { DecisionsGate } from '../../common/decisionsGate.js';
 import { DecisionsModelRouterPicker } from './copilotModelRouterPicker.js';
 import { ModelRouterDecisionModelConfigKey, ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
 import { CopilotModelRouter } from './copilotModelRouter.js';
 import { CopilotModelRouterGuidance } from './copilotModelRouterGuidance.js';
-import { CopilotModelRouterCatalog, describeSkippedModelRoutes, findModelRouter, firstModelRouterError, UserModelRouterSource } from './copilotModelRouterCatalog.js';
+import { CopilotModelRouterCatalog, describeSkippedModelRoutes, findModelRouter, firstModelRouterError, isRegisteredModelRouterModelId, modelRouterFileModelId, RegisteredModelRouterSource } from './copilotModelRouterCatalog.js';
 import { createCopilotModelRouterTools } from './copilotModelRouterTools.js';
 import { getReasoningEffortDescription, getReasoningEffortLabel, resolveDefaultReasoningEffort } from '../../common/reasoningEffort.js';
 import { createAutoModeTierSupport, DynamicAutoTiersFeatureFlag, getAdvertisedAutoModeTierSupport, getAutoModeTierLabel, getFusionAutoModeTierLabel, setAdvertisedAutoModeTiers, type IAutoModeTierSupport } from '../../common/autoModeTiers.js';
@@ -141,6 +143,7 @@ import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
 import { deferCopilotSdkExecution, getDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
+import { CopilotSessionSync } from './copilotSessionSync.js';
 import { mapSessionEvents } from './mapSessionEvents.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { addCopilotSandboxPath, createCopilotCliEnvironment, setLocalModelRequestHandlerEnvironment } from './copilotCliEnvironment.js';
@@ -151,6 +154,7 @@ import { reportComputerUsePluginInstall, type ComputerUsePluginInstallResult } f
 import { ILocalModelSetupService } from './localModelBridge/localModelSetupService.js';
 import { readLocalModelRootConfig, selectLocalModelProvider, type ILocalModelProvider, type ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 import { COPILOT_MODEL_SOURCE_FORMATS, describeCopilotModelSource, getCopilotModelSourceModels, type ICopilotModelSourceModel } from './copilotModelSources.js';
+import { CopilotCompletionSessions } from './copilotCompletionSessions.js';
 import { getLocalModelThinkingLevels, type LocalModelThinkingSupport } from './localModelBridge/localModelThinking.js';
 import { ICopilotSessionContext, projectFromCopilotContext } from './copilotGitProject.js';
 import { findRelocatedAgentName, parsedPluginsEqual, toChildCustomizations } from './copilotPluginConverters.js';
@@ -1347,6 +1351,7 @@ class BackgroundWorkWatch extends Disposable {
  * Agent provider backed by the Copilot SDK {@link CopilotClient}.
  */
 export class CopilotAgent extends Disposable implements IAgent {
+	private readonly _sessionSync: CopilotSessionSync;
 	readonly id = COPILOT_CLI_AGENT_PROVIDER_ID;
 	readonly agentHostCapabilities = { workspaceConversion: true } as const;
 	protected readonly _now = Date.now;
@@ -1398,10 +1403,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 	/** The user's model routers, while the setting is on. */
 	private readonly _modelRouterCatalog = this._register(new MutableDisposable<CopilotModelRouterCatalog>());
 	private readonly _modelRouterCatalogListener = this._register(new MutableDisposable());
+	/** The model routers clients registered as model sources. Those registered before routers were turned off are listed again when routers turn on. */
+	private _registeredModelRouters: readonly IAgentModelSource[] = [];
+	/** The catalog's source of {@link _registeredModelRouters}, which the catalog owns. */
+	private _registeredModelRouterSource: RegisteredModelRouterSource | undefined;
 	private _modelRouter: CopilotModelRouter | undefined;
 	/** Which model router agents each chat has. Routing never reads this; launches do. */
 	private readonly _modelRouterGuidance = new CopilotModelRouterGuidance();
-	/** One decisions gate per client and account, so a restarted client or a new account starts fresh. */
+	/** One decisions gate per runtime client, account and origin, so background client failures never pause model routing. */
 	private readonly _decisionsGates = new WeakMap<CopilotClient, LRUCache<string, DecisionsGate>>();
 	private readonly _scopedModelClients = this._register(new DisposableMap<IAgentHostCredentialSource, ScopedCopilotClient>());
 	/**
@@ -1428,6 +1437,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private readonly _modelSourceIdleWaiters = new Set<{ readonly id: string; readonly resolve: () => void }>();
 	private readonly _onDidRejectModelSourceCredential = this._register(new Emitter<{ readonly id: string; readonly turnStartedAt: number }>());
 	readonly onDidRejectModelSourceCredential = this._onDidRejectModelSourceCredential.event;
+	/** Completions outside any chat, on model sources' models or Copilot utility models, such as the host's utility requests. */
+	private readonly _completionSessions: CopilotCompletionSessions;
 	private _byokModels: readonly IAgentModelInfo[] = [];
 	private _lastByokModelsEnabledConfig: unknown = Symbol('uninitialized');
 
@@ -1450,6 +1461,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * endpoint whose catalog is authoritative.
 	 */
 	private _modelCatalogGeneration = 0;
+	/** Whether the last catalog status carried an error, so the next status clears it. */
+	private _modelCatalogErrorPublished = false;
 	/**
 	 * Forced refreshes are deferred to the next task so related lifecycle
 	 * changes (for example an auth update arriving with a startup-config
@@ -1681,6 +1694,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private readonly _localModelAccountSequencer = new Sequencer();
 
 	constructor(
+		requireSessionSyncWorkspace: boolean,
 		@ILogService private readonly _logService: ILogService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
@@ -1713,6 +1727,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		@IAgentHostClientCommandsRegistry private readonly _clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
 		super();
+		this._sessionSync = new CopilotSessionSync(this._configurationService, this._sessionDataService, this._gitService, this._logService, this._fileService, requireSessionSyncWorkspace);
 		this._managedSettingsResolver = this._register(new CopilotManagedSettingsResolver(this._logService));
 		this._entraAuthentication = this._accountService.authentication;
 		if (this._entraAuthentication) {
@@ -1909,6 +1924,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._register(byokLmProxyService.onDidCapTools(e => {
 			this._findSessionBySdkId(e.sessionId)?.reportByokToolsCapped(e.requestedToolCount, e.sentToolCount);
 		}));
+
+		// A completion already running may finish on a draining source, as a running turn does.
+		this._completionSessions = this._register(this._instantiationService.createInstance(CopilotCompletionSessions, () => this._ensureClient(), id => this._modelSourceModels.find(candidate => candidate.servable && candidate.id === id), this._copilotHomeService.home.fsPath));
+		// A completion holds off the removal of its model's source until its session is deleted. It doesn't hold off a
+		// client restart, which ends it: a restart can carry a managed policy change that the next turn must get.
+		this._register(this._completionSessions.onDidSettle(() => this._settleModelSourceIdleWaiters()));
 
 		// `COPILOT_GH_HOST` is a subprocess env var (applied in `_ensureClient`) the
 		// CLI reads only at spawn time. When the configured GitHub Enterprise host
@@ -2337,6 +2358,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._getPolicyHelper(),
 			this._isBrowserUseEnabled(),
 			this._isModelRouterEnabled(),
+			this._areClientDecisionsEnabled(),
+			normalizeCopilotPolicyHelperFailureMode(this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.PolicyHelperFailureMode)),
 		);
 	}
 
@@ -2923,7 +2946,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			capabilities: {
 				multipleChats: { fork: true, sideChat: true },
 				multipleWorkingDirectories: { immutablePrimary: true },
-				modelSourceRegistration: { formats: COPILOT_MODEL_SOURCE_FORMATS.map(format => ({ format })) },
+				// A client registers model routers only with a host that has them turned on.
+				modelSourceRegistration: { formats: [...COPILOT_MODEL_SOURCE_FORMATS, ...(this._isModelRouterEnabled() ? [MODEL_ROUTER_MODEL_SOURCE_FORMAT] : [])].map(format => ({ format })) },
 			},
 		};
 	}
@@ -3000,24 +3024,26 @@ export class CopilotAgent extends Disposable implements IAgent {
 		};
 	}
 
-	async getRemoteControlManagedSettings(): Promise<Record<string, unknown> | undefined> {
-		const result = await (await this._ensureClient()).rpc.managedSettings.read();
-		if (result.errorMessage) {
-			throw new Error('Unable to safely read device-managed settings');
+	async getRemoteControlManagedSettings(gitHubToken: string): Promise<Record<string, unknown> | undefined> {
+		const client = await this._ensureClient();
+		const result = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, gitHubToken);
+		// The runtime reports policy it could not determine, such as a required refresh that failed, as fail-closed.
+		if (result.resolved.failClosed) {
+			throw new Error('Unable to establish managed remote-control policy');
 		}
-		const settings = result.settingsJson;
-		if (settings === undefined) {
+		const settings = result.resolved.settings;
+		if (settings === undefined || settings === null) {
 			return undefined;
 		}
-		if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-			throw new Error('Invalid device-managed settings document');
+		if (typeof settings !== 'object' || Array.isArray(settings)) {
+			throw new Error('Invalid managed settings document');
 		}
 		const remoteControl = settings['remoteControl'];
 		if (remoteControl === undefined) {
 			return undefined;
 		}
 		if (!remoteControl || typeof remoteControl !== 'object' || Array.isArray(remoteControl)) {
-			throw new Error('Invalid device remote-control policy');
+			throw new Error('Invalid managed remote-control policy');
 		}
 		return remoteControl;
 	}
@@ -4802,6 +4828,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._configurationService.getRootValue(platformRootSchema, ModelRouterEnabledConfigKey) === true;
 	}
 
+	private _areClientDecisionsEnabled(): boolean {
+		return ClientDecisionsConfigKeys.some(key => this._configurationService.getRootValue(platformRootSchema, key) === true);
+	}
+
 	/** Reads the user's routers while the setting is on, and republishes the model list as they change. */
 	private _updateModelRouterCatalog(): void {
 		const enabled = this._isModelRouterEnabled();
@@ -4810,13 +4840,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		if (enabled) {
 			const source = this._instantiationService.createInstance(UserModelRouterSource, this._modelRouterFolders(), this._environmentService.userHome);
-			const catalog = this._instantiationService.createInstance(CopilotModelRouterCatalog, [source]);
+			const registered = this._registeredModelRouterSource = this._instantiationService.createInstance(RegisteredModelRouterSource, this._registeredModelRouters);
+			const catalog = this._instantiationService.createInstance(CopilotModelRouterCatalog, [source, registered]);
 			this._modelRouterCatalogListener.value = catalog.onDidChange(() => this._publishModels());
 			this._modelRouterCatalog.value = catalog;
 			this._modelRouter ??= this._instantiationService.createInstance(CopilotModelRouter);
 		} else {
 			this._modelRouterCatalogListener.clear();
 			this._modelRouterCatalog.clear();
+			this._registeredModelRouterSource = undefined;
 			this._publishModels();
 		}
 	}
@@ -4845,12 +4877,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// A row warns about a file with errors, and about routes that are left out, such as one whose models this account lacks.
 			const rowWarning = resolution
 				? describeSkippedModelRoutes(resolution.skipped)
-				: localize('modelRouter.rowWarning', "{0} has errors: {1}", resourceBasename(file.uri), firstModelRouterError(file) ?? '');
+				: localize('modelRouter.rowWarning', "{0} has errors: {1}", file.uri ? resourceBasename(file.uri) : file.name, firstModelRouterError(file) ?? '');
 			return {
 				provider: this.id,
-				id: modelRouterModelId(file.name),
+				id: modelRouterFileModelId(file),
 				name: file.router?.displayName ?? file.name,
 				supportsVision: true,
+				...(file.modelSourceId !== undefined ? { modelSourceId: file.modelSourceId } : {}),
 				// With fewer than two usable routes there is nothing to switch between.
 				_meta: withAgentModelRouterSwitchingMeta(withAgentModelRouterRoutesMeta({
 					...createModelRouterModelMeta(file.router?.description ?? localize('modelRouter.rowInvalid', "This router has errors, so chats using it keep their current model. Ask /model-router to fix it."), file.uri),
@@ -4880,14 +4913,40 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// Before any await: the host does not cancel this call, so a stopped turn's routing can finish after a later turn's.
 		this._modelRouterGuidance.enterTurn(chatKey, request.turnId);
 		const catalog = this._modelRouterCatalog.value;
+		// A turn that selected a registered model source's model never runs on another model, and a registered router is one.
+		const registered = isRegisteredModelRouterModelId(request.selection.id);
+		const unavailable = () => new AgentModelSourceUnavailableError(localize('modelRouter.sourceUnavailable', "This chat's model router is no longer available on this agent host. Choose another model, or reconnect the window that provides the router."));
 		if (!catalog || !this._modelRouter) {
+			if (registered) {
+				throw unavailable();
+			}
 			return { selection: undefined, notices: [localize('modelRouter.disabled', "Model routers are turned off, so this chat kept its current model.")] };
 		}
 		// The model a custom agent names is where the model picker starts. A router picked after it routes, as a model picked after it runs.
 		const customAgentName = request.agent && await this._readCustomAgentName(request.agent.uri);
 		const snapshot = await catalog.whenSettled(token);
-		const models = context.credentials ? await this._getTurnModels(chat, context.credentials, token) : await this._getHostTurnModels(token);
-		const file = findModelRouter(snapshot, chat, request.selection.id);
+		// Checked before the models are listed, so a listing that fails does not hide that the router is gone.
+		if (registered && !findModelRouter(snapshot, chat, request.selection.id)?.router) {
+			throw unavailable();
+		}
+		let models: readonly IAgentModelInfo[];
+		try {
+			models = context.credentials ? await this._getTurnModels(chat, context.credentials, token) : await this._getHostTurnModels(token);
+		} catch (error) {
+			// A listing this turn shares with another caller can be cancelled for that caller, which does not cancel the turn.
+			if (!registered || token.isCancellationRequested) {
+				throw error;
+			}
+			this._logService.warn(`[ModelRouter] The models that ${request.selection.id} routes between could not be listed`, error);
+			throw new AgentModelSourceUnavailableError(localize('modelRouter.sourceModelsUnavailable', "This chat's model router can't route right now, because the models of this agent host could not be listed. Try again, or choose another model."));
+		}
+		// A registered router can leave, or routers be turned off, while the models are listed.
+		const file = findModelRouter(registered ? await this._modelRouterCatalog.value?.whenSettled(token) : snapshot, chat, request.selection.id);
+		if (registered && !file?.router) {
+			throw unavailable();
+		}
+		// From here the turn has the router as it was read. A registered router that leaves meanwhile does not stop it:
+		// the pick and the guidance come from this file, and the turn runs on one of the agent's own models.
 		const resolution = await this._modelRouter.resolve({
 			chat: chatKey,
 			modelId: request.selection.id,
@@ -4896,7 +4955,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			models,
 			previousTurns: request.previousTurns,
 			situation: { ...request.situation, ...(customAgentName ? { agent: customAgentName } : {}) },
-			picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, context.credentials, token), this._configurationService.getRootValue(platformRootSchema, ModelRouterDecisionModelConfigKey)),
+			picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, 'modelRouter', context.credentials, token), this._configurationService.getRootValue(platformRootSchema, ModelRouterDecisionModelConfigKey)),
 		});
 		if (file?.router && resolution.routed) {
 			this._modelRouterGuidance.routeTurn(chatKey, request.turnId, resolveModelRouterGuidance(file.router, resolution.routed, models), request.previousTurns.length > 0);
@@ -4943,7 +5002,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._models.get();
 	}
 
-	async askDecisions(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult> {
+	async askDecisions(request: IAgentDecisionsRequest, origin: 'modelRouter' | 'client', credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult> {
 		let gitHubToken: string | undefined;
 		if (credentials) {
 			const resource = this._gitHubEndpointService.getCopilotResource();
@@ -4962,14 +5021,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const client = await raceCancellationError(this._ensureClient(), token);
 		let gates = this._decisionsGates.get(client);
 		if (!gates) {
-			gates = new LRUCache<string, DecisionsGate>(20);
+			gates = new LRUCache<string, DecisionsGate>(40);
 			this._decisionsGates.set(client, gates);
 		}
-		let gate = gates.get(gitHubToken);
+		const gateKey = `${origin}:${gitHubToken}`;
+		let gate = gates.get(gateKey);
 		if (!gate) {
 			const accountToken = gitHubToken;
 			gate = new DecisionsGate(decisionsRequest => client.rpc.decisions.ask({ ...decisionsRequest, gitHubToken: accountToken }));
-			gates.set(gitHubToken, gate);
+			gates.set(gateKey, gate);
 		}
 		return gate.ask(request, token);
 	}
@@ -5112,12 +5172,18 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// shows through.
 			this._logService.error(err, '[Copilot] Failed to refresh models');
 			this._publishModels();
-			this._publishModelCatalogStatus('error');
+			this._publishModelCatalogStatus('error', toCopilotRuntimeOpenSslErrorInfo(err));
 		}
 	}
 
-	private _publishModelCatalogStatus(status: AgentModelCatalogStatus): void {
-		this._configurationService.publishRootTransientValues?.({ [agentModelCatalogStatusKey(this.id)]: status });
+	/** Publishes the catalog status, and with an `error` status, what the user can do about it. */
+	private _publishModelCatalogStatus(status: AgentModelCatalogStatus, error?: ErrorInfo): void {
+		const values: Record<string, unknown> = { [agentModelCatalogStatusKey(this.id)]: status };
+		if (error || this._modelCatalogErrorPublished) {
+			values[agentModelCatalogErrorKey(this.id)] = status === 'error' && error ? error : null;
+			this._modelCatalogErrorPublished = status === 'error' && !!error;
+		}
+		this._configurationService.publishRootTransientValues?.(values);
 	}
 
 	/** Another account's catalog and policy never carry over to the context that replaced it. */
@@ -5304,7 +5370,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	setModelSources(sources: readonly IAgentModelSource[]): void {
 		const models: ICopilotModelSourceModel[] = [];
+		// A registered model router has no models of its own: it joins the router catalog, which lists it.
+		this._registeredModelRouters = sources.filter(source => source.format === MODEL_ROUTER_MODEL_SOURCE_FORMAT);
+		this._registeredModelRouterSource?.set(this._registeredModelRouters);
 		for (const source of sources) {
+			if (source.format === MODEL_ROUTER_MODEL_SOURCE_FORMAT) {
+				continue;
+			}
 			try {
 				models.push(...getCopilotModelSourceModels(source));
 			} catch (error) {
@@ -5340,10 +5412,30 @@ export class CopilotAgent extends Disposable implements IAgent {
 		});
 	}
 
-	/** Whether a running turn uses a model of the model source `id`. */
+	/**
+	 * Whether a running turn or completion uses a model of the model source `id`. A registered model router is
+	 * never in use: a turn it routed runs on one of the agent's own models, with the router as it was read.
+	 */
 	private _isModelSourceInUse(id: string): boolean {
 		const models = new Set(this._modelSourceModels.filter(model => model.modelSourceId === id).map(model => model.id));
-		return this._allLiveSessions().some(session => session.hasActiveTurn && session.requestedModelId !== undefined && models.has(session.requestedModelId));
+		return this._completionSessions.usesModel(models) || this._allLiveSessions().some(session => session.hasActiveTurn && session.requestedModelId !== undefined && models.has(session.requestedModelId));
+	}
+
+	async completeWithModelSource(model: string, request: IAgentCompletionRequest, token: CancellationToken): Promise<IAgentCompletionResult> {
+		const source = this._modelSourceModels.find(candidate => candidate.id === model);
+		if (!source?.servable || source.draining) {
+			throw new AgentModelSourceUnavailableError(localize('copilot.modelSourceCompletionUnavailable', "The model {0} isn't available.", source?.model.name ?? model));
+		}
+		const startedAt = Date.now();
+		this._logService.trace(`[Copilot] Running a completion on ${model}, a model of a registered model source`);
+		return this._completionSessions.completeWithModelSource(model, request, token, () => {
+			this._onDidRejectModelSourceCredential.fire({ id: source.modelSourceId, turnStartedAt: startedAt });
+		});
+	}
+
+	completeWithUtilityModel(request: IAgentCompletionRequest, githubToken: string, token: CancellationToken): Promise<IAgentUtilityModelCompletionResult> {
+		// As when listing models: an enterprise client authenticates with its own account.
+		return this._completionSessions.completeWithUtilityModel(this._getEnterpriseHost() ? undefined : githubToken, request, token);
 	}
 
 	private _settleModelSourceIdleWaiters(): void {
@@ -5384,6 +5476,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private _resolveModelSourceAlias<T extends ModelSelection | undefined>(model: T): T | ModelSelection {
 		const source = model && this._modelSourceModels.find(candidate => candidate.servable && !candidate.draining && candidate.model.aliases?.includes(model.id));
 		return source ? { ...model, id: source.id } : model;
+	}
+
+	/** Model source models serve every connection of the host's owner, including Mission Control ones. */
+	private _getPublishedModelSourceModels(): readonly IAgentModelInfo[] {
+		return this._models.get().filter(model => model.modelSourceId !== undefined);
 	}
 
 	private _getModelSourceRows(): IAgentModelInfo[] {
@@ -5613,6 +5710,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (startupConfig.policyHelper) {
 				addCopilotFeatureFlag(env, 'POLICY_HELPER');
 				env['COPILOT_CLI_POLICY_HELPER'] = startupConfig.policyHelper;
+			}
+			deleteEnvironmentVariable(env, 'COPILOT_CLI_POLICY_HELPER_FAILURE_MODE');
+			if (startupConfig.policyHelperFailureMode) {
+				env.COPILOT_CLI_POLICY_HELPER_FAILURE_MODE = startupConfig.policyHelperFailureMode;
 			}
 
 			// Identify VS Code's agent host traffic in CAPI
@@ -6806,7 +6907,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				timing?.complete('unavailable');
 				return undefined;
 			}
-			const sessions = listed.filter(session => !this._customizationInstallations.isPolicySessionId(session.sessionId) && !this._accountService.isAuthenticationSession(session.sessionId));
+			const sessions = listed.filter(session => !this._customizationInstallations.isPolicySessionId(session.sessionId) && !this._accountService.isAuthenticationSession(session.sessionId) && !this._completionSessions.isCompletionSession(session.sessionId));
 			timing?.complete('success', { scannedSessionCount: sessions.length });
 			this._logService.info(`[Copilot] Listed ${sessions.length} SDK session(s) for ${reason}`);
 			return sessions;
@@ -7560,12 +7661,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
+	prepareSessionForEnvironmentPublication(session: URI, token: CancellationToken): Promise<void> {
+		return this._sessionSync.prepareForPublication(session, token);
+	}
+
 	/** Reserves an SDK id now and defers real session creation to the first send. */
 	private async _reserveChatBacking(chat: URI, context: IAgentChatContext, options: IAgentCreateChatOptions): Promise<IAgentCreateChatResult> {
 		const session = context.owner.get();
 		const sessionId = AgentSession.id(session);
 		this._logService.info(`[Copilot] Creating chat ${chat.toString()} with a deferred backing... ${options.model ? `model=${options.model.id}` : ''}`);
-		const sdkSessionId = generateUuid();
 		// No working directory means a workspace-less chat that runs in a stable scratch dir.
 		const isWorkspaceless = !options.workingDirectories?.length;
 		const workingDirectory = await this._resolveCreateWorkingDirectory(options, sessionId, isWorkspaceless);
@@ -7636,6 +7740,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// reported relative to the user's chosen folder.
 		const project = await (workingDirectory.scheme === Schemas.file ? projectFromCopilotContext({ cwd: workingDirectory.fsPath }, this._gitService) : Promise.resolve(undefined));
 
+		const sdkSessionId = reserved?.sdkSessionId ?? (
+			sessionStorage && isEqual(sessionStorage, session)
+				&& (isWorkspaceless ? options.sessionSyncWorkspace?.kind === 'workspaceless' : options.workingDirectories?.length === 1)
+				&& workingDirectory.scheme === Schemas.file
+				&& !options.isEphemeral && !options.isInlineChatSurface && !options.hasScopedEditSurface
+				&& !context.credentials && !this._credentialSources.has(chat.toString()) && !this._gitHubEndpointService.getEnterpriseHost()
+				&& await this._sessionSync.reserve(session, options.sessionSyncWorkspace)
+				? sessionId : generateUuid()
+		);
 		if (!reserved) {
 			this._resetSessionLifetime(sessionId);
 			this._provisionalSessions.set(reservationKey, {
@@ -7661,7 +7774,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			resolvedWorkingDirectory: workingDirectory,
 			provisional: true,
 			...(project ? { project } : {}),
-			...this._chatBackingResult(sessionId, { sdkSessionId: reserved?.sdkSessionId ?? sdkSessionId }),
+			...this._chatBackingResult(sessionId, { sdkSessionId }),
 		};
 	}
 
@@ -11329,7 +11442,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (credentials) {
 			const catalog = this._getScopedModelCatalog(credentials);
 			const models = catalog?.models ?? [];
-			if (!catalog?.fallbackAuto && models.length && !models.some(candidate => candidate.id === model.id)) {
+			if (!catalog?.fallbackAuto && models.length && !models.some(candidate => candidate.id === model.id) && !this._getPublishedModelSourceModels().some(candidate => candidate.id === model.id)) {
 				throw new Error(localize('copilotAgent.modelNotAvailable', "Model '{0}' is not available.", model.id));
 			}
 			return;
@@ -11761,7 +11874,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const credentials = this._credentialSources.get(identity.chatChannelUri.toString());
 		const scopedEntry = credentials && this._scopedModelCatalogs.get(credentials);
 		const catalog = () => scopedEntry?.catalog;
-		const availableModels = () => credentials ? catalog()?.models ?? [] : this._models.get();
+		const availableModels = () => credentials ? [...catalog()?.models ?? [], ...this._getPublishedModelSourceModels()] : this._models.get();
 		const launchModel = launchPlan.kind === 'create' ? launchPlan.model : launchPlan.fallback.model;
 		const aliasedModel = this._resolveModelSourceAlias(launchModel);
 		if (aliasedModel !== launchModel) {
@@ -11782,7 +11895,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		launchPlan = {
 			...launchPlan,
 			availableModels,
-			modelPolicyModels: () => credentials ? availableModels() : this._capiModels.map(model => this._asPresented(model)),
+			modelPolicyModels: () => credentials ? catalog()?.models ?? [] : this._capiModels.map(model => this._asPresented(model)),
 			autoTierSupport: () => credentials ? getScopedAutoModeTierSupport(this._getScopedModelCatalog(credentials)) : getAdvertisedAutoModeTierSupport(),
 			managedSettingsResolver: this._managedSettingsResolver,
 			modelSources: (selectedModel, hasActiveTurn) => this._getModelSourceSessionConfig(selectedModel, hasActiveTurn),
@@ -11824,6 +11937,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 						}
 					}
 				},
+				startSessionSync: (sdk, lifetime) => this._sessionSync.start(
+					identity.resource ?? owner.get(), sdk, lifetime,
+					() => isEqual(identity.resource, owner.get()) && owner.isDefaultChat?.() !== false,
+					owner.onDidChange,
+					!launchPlan.isEphemeral && !launchPlan.accountContext && !credentials && workspace?.kind === 'local' && !this._gitHubEndpointService.getEnterpriseHost(),
+					launchPlan.workspaceless ? this._workspacelessScratchDir(launchPlan.sessionId) : undefined,
+				),
+				stopSessionSync: sdk => this._sessionSync.stop(sdk),
 				sessionLauncher: this._sessionLauncher,
 				sandboxCertificate: this._sandboxCertificate,
 				launchPlan: localModelProvider ? { ...launchPlan, localModelProvider } : launchPlan,

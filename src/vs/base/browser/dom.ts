@@ -1128,12 +1128,11 @@ export function getShadowRoot(domNode: Node): ShadowRoot | null {
 }
 
 /**
- * Returns the active element across all child windows
- * based on document focus. Falls back to the main
- * window if no window has focus.
+ * Returns the active element in the given document, including inside shadow roots.
+ * Without a document, uses the focused window or falls back to the main window.
  */
-export function getActiveElement(): Element | null {
-	let result = getActiveDocument().activeElement;
+export function getActiveElement(targetDocument = getActiveDocument()): Element | null {
+	let result = targetDocument.activeElement;
 
 	while (result?.shadowRoot) {
 		result = result.shadowRoot.activeElement;

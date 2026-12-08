@@ -13,6 +13,7 @@ import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { CHANGES_HEADER_ACTIONS_ID, ChangesActionsBarActionViewItem, SetChangesListViewModeAction, SetChangesTreeViewModeAction, VersionsPickerAction, ChangesDiffStatsAction, RevealCIChecksAction } from '../../../../workbench/contrib/sessionChanges/browser/changesView.js';
 // The changeset picker of the Changes editor's header, which the editor window registers too
 import { ChangesPickerActionViewItemContribution } from '../../../../workbench/contrib/sessionChanges/browser/changesPicker.js';
+import { CreatePullRequestFormOpeners } from '../../../../workbench/contrib/sessionChanges/browser/createPullRequestContextView.js';
 import { localize2 } from '../../../../nls.js';
 import { NEW_FILE_TAB_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { EmptyFileEditorInput } from '../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
@@ -30,12 +31,14 @@ class ChangesActionViewItemsContribution extends Disposable implements IWorkbenc
 		super();
 
 		const onDidRegister = this._register(new Emitter<void>());
+		// Outlives the title bar's items, which are rendered again whenever the title bar's menu changes.
+		const formOpeners = new CreatePullRequestFormOpeners();
 
 		this._register(actionViewItemService.register(AgentsWindowMenus.TitleBarSessionMenu, CHANGES_HEADER_ACTIONS_ID, (action, options, instantiationService) => {
 			if (!(action instanceof MenuItemAction)) {
 				return undefined;
 			}
-			return instantiationService.createInstance(ChangesActionsBarActionViewItem, action, options);
+			return instantiationService.createInstance(ChangesActionsBarActionViewItem, action, options, formOpeners);
 		}, onDidRegister.event));
 
 		onDidRegister.fire();

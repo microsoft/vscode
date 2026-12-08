@@ -732,6 +732,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 				case 'did-scroll-wheel': {
 					this.notebookEditor.triggerScroll({
 						...data.payload,
+						view: getWindow(this.element),
 						preventDefault: () => { },
 						stopPropagation: () => { }
 					});

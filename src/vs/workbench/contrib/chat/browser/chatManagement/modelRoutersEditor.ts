@@ -18,7 +18,8 @@ import { IEditorOpenContext } from '../../../../common/editor.js';
 import { IEditorGroup, IEditorGroupsService, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, MODAL_GROUP } from '../../../../services/editor/common/editorService.js';
 import { MODEL_ROUTERS_EDITOR_ID } from '../../common/constants.js';
-import { IModelRoutersEditorOptions, ModelRoutersEditorInput } from './modelRoutersEditorInput.js';
+import { IModelRouteAddition, IModelRoutersEditorOptions, ModelRouterOpenResult, ModelRoutersEditorInput } from './modelRoutersEditorInput.js';
+import type { IOpenedModelRouter } from './modelRoutersViewModel.js';
 import { ModelRoutersWidget } from './modelRoutersWidget.js';
 
 const $ = DOM.$;
@@ -64,8 +65,18 @@ export class ModelRoutersEditor extends EditorPane {
 
 	private openModelRouter(options: IModelRoutersEditorOptions | undefined): void {
 		if (options?.modelRouterFile) {
-			this.widget?.openRouterOfFile(options.modelRouterFile).catch(onUnexpectedError);
+			this.openRouter(options.modelRouterFile).catch(onUnexpectedError);
 		}
+	}
+
+	/** Opens the router that `file` defines to be changed, and says what came of it. The user is told when it can't be opened. */
+	async openRouter(file: URI): Promise<ModelRouterOpenResult | undefined> {
+		return this.widget?.openRouterOfFile(file);
+	}
+
+	/** Opens a router as it was read, with text added to one of its routes that is not saved yet. */
+	openRouterWithAddition(read: IOpenedModelRouter, addition: IModelRouteAddition): ModelRouterOpenResult | undefined {
+		return this.widget?.openRouterWithAddition(read, addition);
 	}
 
 	/** The modal editor that shows the editor, if one does. */
