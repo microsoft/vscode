@@ -452,14 +452,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	 * {@link SessionWorkspaceError} when those are unknown and the file has folder paths that may be on a remote.
 	 */
 	private async _readWorkspaceFile(uri: URI, remoteAuthorities: ReadonlyMap<string, string> | undefined): Promise<ISessionWorkspaceFileContent> {
-		return this._parseWorkspaceFile(await this._readWorkspaceFileContent(uri), uri, remoteAuthorities);
-	}
-
-	private async _readWorkspaceFileContent(uri: URI): Promise<string> {
-		return (await this.fileService.readFile(uri, { limits: { size: MAX_WORKSPACE_FILE_SIZE } })).value.toString();
-	}
-
-	private _parseWorkspaceFile(content: string, uri: URI, remoteAuthorities: ReadonlyMap<string, string> | undefined): ISessionWorkspaceFileContent {
+		const content = (await this.fileService.readFile(uri, { limits: { size: MAX_WORKSPACE_FILE_SIZE } })).value.toString();
 		if (!remoteAuthorities && this._workspaceFile.hasAmbiguousFolderPaths(content, uri)) {
 			throw this._foldersUnknownError(this.uriIdentityService.extUri.basename(uri));
 		}
