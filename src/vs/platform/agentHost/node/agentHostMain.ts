@@ -13,6 +13,7 @@ import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '.
 import { isWindows } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
+import { timingSafeTokenEqual } from '../../../base/node/crypto.js';
 import * as os from 'os';
 import { writeSync } from 'fs';
 import { getHeapStatistics } from 'node:v8';
@@ -665,7 +666,7 @@ async function startLocalAgentHostEndpoint(
 		server = await WebSocketProtocolServer.create(
 			{
 				socketPath: endpointMetadata.endpoint.path,
-				connectionTokenValidate: token => token === endpointMetadata.connectionToken,
+				connectionTokenValidate: token => timingSafeTokenEqual(endpointMetadata.connectionToken, token),
 			},
 			logService,
 		);
@@ -738,14 +739,14 @@ async function startWebSocketServer(
 			? {
 				socketPath,
 				connectionTokenValidate: connectionToken
-					? (token) => token === connectionToken
+					? (token) => timingSafeTokenEqual(connectionToken, token)
 					: undefined,
 			}
 			: {
 				port: parseInt(port!, 10),
 				host,
 				connectionTokenValidate: connectionToken
-					? (token) => token === connectionToken
+					? (token) => timingSafeTokenEqual(connectionToken, token)
 					: undefined,
 			},
 		logService,

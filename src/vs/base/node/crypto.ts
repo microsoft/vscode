@@ -37,3 +37,15 @@ export async function checksum(path: string, sha256hash: string | undefined): Pr
 		throw new Error('Hash mismatch');
 	}
 }
+
+/**
+ * Compares a secret token against a candidate value in constant time to prevent timing side-channels.
+ */
+export function timingSafeTokenEqual(expected: string, candidate: unknown): boolean {
+	if (typeof candidate !== 'string') {
+		return false;
+	}
+	const expectedBuf = Buffer.from(expected, 'utf8');
+	const candidateBuf = Buffer.from(candidate, 'utf8');
+	return expectedBuf.length === candidateBuf.length && crypto.timingSafeEqual(expectedBuf, candidateBuf);
+}

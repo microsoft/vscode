@@ -7,7 +7,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import { tmpdir } from 'os';
 import { join } from '../../common/path.js';
-import { checksum } from '../../node/crypto.js';
+import { checksum, timingSafeTokenEqual } from '../../node/crypto.js';
 import { Promises } from '../../node/pfs.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../common/utils.js';
 import { flakySuite, getRandomTestPath } from './testUtils.js';
@@ -43,5 +43,15 @@ flakySuite('Crypto', () => {
 			() => checksum(testFile, 'wrong-hash'),
 			/Hash mismatch/
 		);
+	});
+
+	test('timingSafeTokenEqual compares strings in constant time and rejects non-strings or wrong lengths', () => {
+		assert.deepStrictEqual([
+			timingSafeTokenEqual('secret-token-123', 'secret-token-123'),
+			timingSafeTokenEqual('secret-token-123', 'secret-token-124'),
+			timingSafeTokenEqual('secret-token-123', 'secret-token'),
+			timingSafeTokenEqual('secret-token-123', ['secret-token-123']),
+			timingSafeTokenEqual('secret-token-123', undefined),
+		], [true, false, false, false, false]);
 	});
 });
