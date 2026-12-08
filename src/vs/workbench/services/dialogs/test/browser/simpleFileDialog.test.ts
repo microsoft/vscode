@@ -71,7 +71,7 @@ suite('SimpleFileDialog', () => {
 			await timeout(0);
 			const picker = quickInputService.currentQuickInput as IQuickPick<ResourceItem>;
 			assert.ok(picker && !picker.busy);
-			return { picker, result };
+			return { picker, result, quickInputService };
 		}
 
 		suite('initial selection', () => {
@@ -235,6 +235,27 @@ suite('SimpleFileDialog', () => {
 
 			assert.deepStrictEqual({ canSelectMany, result: await result }, {
 				canSelectMany: false,
+				result: undefined,
+			});
+		});
+
+		test('editing the path in the create folder prompt continues the edit in the file picker', async () => {
+			const { picker, result, quickInputService } = await openDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
+			picker.value = '/root/missing';
+			await timeout(0);
+			picker.accept();
+			await timeout(10);
+			const prompt = quickInputService.currentQuickInput as IQuickPick<IQuickPickItem>;
+			const promptState = { isPrompt: prompt !== picker, title: prompt.title, value: prompt.value, selection: prompt.valueSelection };
+			// The user deletes the last character to change the folder name.
+			prompt.value = '/root/missin';
+			await timeout(0);
+			const pickerState = { isPicker: quickInputService.currentQuickInput === picker, value: picker.value, selection: picker.valueSelection };
+			picker.hide();
+
+			assert.deepStrictEqual({ promptState, pickerState, result: await result }, {
+				promptState: { isPrompt: true, title: 'The folder missing does not exist. Would you like to create it?', value: '/root/missing', selection: ['/root/missing'.length, '/root/missing'.length] },
+				pickerState: { isPicker: true, value: '/root/missin', selection: ['/root/missin'.length, '/root/missin'.length] },
 				result: undefined,
 			});
 		});
