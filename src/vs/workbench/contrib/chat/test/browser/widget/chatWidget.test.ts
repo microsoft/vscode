@@ -63,7 +63,7 @@ import { ChatRequestVariableSet, ChatSessionReferenceVariableId } from '../../..
 import { ChatOpenDiagnosticsService } from '../../../common/chatOpenDiagnosticsService.js';
 import { clearChatMarks } from '../../../common/chatPerf.js';
 import { CloudSandboxSessionTrace } from '../../../common/cloudSandboxSessionTrace.js';
-import { ChatRequestQueueKind, ChatSendResult, ChatSendResultSent, IChatQuestionCarousel, IChatSendRequestData, IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
+import { ChatRequestQueueKind, ChatSendResult, ChatSendResultSent, IChatSendRequestData, IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel } from '../../../common/constants.js';
 import { IChatMode } from '../../../common/chatModes.js';
 import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
@@ -80,7 +80,7 @@ import { PromptFileParser } from '../../../common/promptSyntax/promptFileParser.
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { ChatDynamicVariableModel } from '../../../browser/attachments/chatDynamicVariables.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
-import { ToolAndToolSetEnablementMap, ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
+import { ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
 import { observePromptTimelineHostWidth } from '../../../browser/promptTimeline/promptTimelineWidgetContrib.js';
 import { ChatContentMarkdownRenderer } from '../../../browser/widget/chatContentMarkdownRenderer.js';
 import { CHAT_READ_ONLY_BANNER_HEIGHT, ChatReadOnlyBanner, IChatReadOnlyBannerContent } from '../../../browser/widget/chatReadOnlyBanner.js';
@@ -910,6 +910,52 @@ suite('ChatWidget', () => {
 			result: () => ({ confirmationCount, finishedCount, focusCount }),
 		};
 	}
+
+	test('shows a request once the chat has it and a page of older history that was read for it has loaded, and holds auto-scroll until then', async () => {
+		const log: string[] = [];
+		const items = [upcastPartial<IChatRequestViewModel>({ id: 'turn-3', message: undefined })];
+		const cursor = observableValue<string | undefined>('cursor', 'page-2');
+		let listed = new Set<object>(items);
+		let holds = 0;
+		const viewModel = upcastPartial<ChatViewModel>({
+			getItems: () => items,
+			model: upcastPartial<IChatModel>({
+				olderHistoryCursor: cursor,
+				loadOlderHistory: async () => {
+					const page = cursor.get();
+					log.push(`load ${page}, holds ${holds}`);
+					items.unshift(upcastPartial<IChatRequestViewModel>({ id: page === 'page-2' ? 'turn-2' : 'turn-1', message: undefined }));
+					// A page arrives in steps, and the transcript refreshes after each.
+					batchHandler.revealPendingRequest();
+					cursor.set(page === 'page-2' ? 'page-1' : undefined, undefined);
+					log.push(`loaded ${page}`);
+				},
+			}),
+		});
+		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
+			_viewModel: viewModel,
+			_visible: observableValue('visible', true),
+			_requestReveal: store.add(new MutableDisposable()),
+			_revealedRequestAutoScrollHold: store.add(new MutableDisposable()),
+			logService: new NullLogService(),
+			listWidget: {
+				hasElement: (item: object) => listed.has(item),
+				refresh: () => { listed = new Set(items); log.push('refresh'); },
+				reveal: (item: IChatRequestViewModel, relativeTop: number) => log.push(`reveal ${item.id} at ${relativeTop}, holds ${holds}`),
+				acquireAutoScrollHold: () => { holds++; return toDisposable(() => holds--); },
+			},
+		});
+		const batchHandler = widget as unknown as { revealPendingRequest(): void };
+
+		widget.revealRequest('turn-1');
+		await timeout(0);
+		await timeout(0);
+
+		assert.deepStrictEqual({ log, holds }, {
+			log: ['load page-2, holds 1', 'loaded page-2', 'load page-1, holds 1', 'loaded page-1', 'refresh', 'reveal turn-1 at 0, holds 0'],
+			holds: 0,
+		});
+	});
 
 	test('forwards sticky scroll DOM state from the list widget', () => {
 		const stickyScrollDomNode = mainWindow.document.createElement('div');
@@ -3534,20 +3580,15 @@ suite('ChatWidget - acceptInput submission', () => {
 		});
 	}
 
-	for (const { name, questionAnswered, source, cancels } of [
-		{ name: 'is queued behind an unanswered question', questionAnswered: false, source: undefined, cancels: false },
-		{ name: 'cancels the request after its question was answered', questionAnswered: true, source: undefined, cancels: true },
-		{ name: 'cancels the request behind an unanswered MCP form', questionAnswered: false, source: { type: 'mcp', label: 'Server', serverLabel: undefined, instructions: undefined, collectionId: 'collection', definitionId: 'definition' } satisfies ToolDataSource, cancels: true },
+	for (const { name, queue, cancels } of [
+		{ name: 'cancels the request by default', queue: undefined, cancels: true },
+		{ name: 'keeps the request open when explicitly queued', queue: ChatRequestQueueKind.Queued, cancels: false },
 	]) {
 		test(`a message sent while the request needs input ${name}`, async () => {
 			const fixture = createSubmissionWidget();
 			fixture.original.hasActiveRequest.set(true, undefined);
 			fixture.original.requestNeedsInput.set({ title: 'Chat', detail: 'Answer questions to continue...' }, undefined);
-			const question: IChatQuestionCarousel = { kind: 'questionCarousel', questions: [{ id: 'name', type: 'text', title: 'Name?' }], allowSkip: true, isUsed: questionAnswered, source };
-			Object.defineProperty(fixture.original.model, 'lastRequest', {
-				value: upcastPartial<IChatRequestModel>({ response: upcastPartial<IChatResponseModel>({ response: upcastPartial<IChatResponseModel['response']>({ value: [question] }) }) }),
-			});
-			await fixture.widget.acceptInput('Also run the tests');
+			await fixture.widget.acceptInput('Also run the tests', queue !== undefined ? { queue } : undefined);
 			assert.deepStrictEqual({
 				cancellations: fixture.chatService.cancelCurrentRequestForSession.callCount,
 				queue: fixture.chatService.sendRequest.lastCall.args[2]?.queue,

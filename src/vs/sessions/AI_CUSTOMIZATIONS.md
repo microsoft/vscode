@@ -29,6 +29,10 @@ The host-owned troubleshooting Markdown is defined in code and loaded through th
 
 ## Service boundary
 
+### `IActiveChatSessionService`
+
+The shared read-only service derives the current chat context from the window's owning UI model: the focused chat widget in editor windows, or the focused session host and its composer in the Agents Window. A composer without a bound session exposes available target metadata with no session resource; missing or unknown explicit targets never resolve to a different focused chat. Harness-specific untitled lookup URIs do not establish that a session exists.
+
 ### `IAICustomizationWorkspaceService`
 
 This service supplies per-window policy to the shared editor:
@@ -52,6 +56,8 @@ The service owns:
 - the active harness;
 - dynamic external harness registration;
 - harness-specific item and enablement providers.
+
+Default harness selection follows the shared current-chat context rather than imperative synchronization by commands or contributions. The customization editor owns a disposable explicit-session binding for the lifetime of its input, keeping its harness and workspace target pinned while focus changes. Closing the input releases that binding; explicitly reopening for another session replaces it.
 
 Core workbench registrations may expose Local, Copilot CLI, and Claude harnesses when their backing agents are available. The Agents Window exposes harnesses backed by registered session content providers and does not assume a Local fallback.
 
@@ -97,6 +103,32 @@ Repository plugin intent has three states: inheritance, explicit enablement, and
 Local Copilot plugin discovery uses the runtime inventory for installation identities, content URIs, and activation, including when the runtime uses a non-default home. It does not read or watch the runtime's installation settings. Harness-published session customization changes and host restarts refresh inventory; the local management proxy does not synthesize installation notifications. The host supplies a shared content revision through inventory and customization metadata, stable across activation changes, so discovery retains loaded entries until content changes. The runtime resolves what an organization requires for each session, so a runtime-installed plugin's organization state comes from its harness-published session customization, not from this session-free inventory. Local file reads are limited to the reported plugin content. Session-free customization management remains a separate concern.
 
 When a new descriptor field is added, update every descriptor factory and both workbench registrations.
+
+### Harness operations
+
+`ICustomizationHarness` (under `vs/workbench/contrib/chat/common/customizationHarness/`) groups the operations a harness owns: marketplaces, plugins, MCP servers, and catalog installations. A descriptor exposes it through `operations`. `acquire(sessionResource)` returns the operation groups bound to one chat session, shared until the last reference is released. Each group is an observable whose value is `undefined` while the harness does not support it; a group can appear later, for example when an Agent Host advertises a capability after connecting. Inventories are observables. Enablement uses `global`, `workspace`, and `session` levels; `null` removes an override so the level inherits.
+
+The Local harness implements the operations with VS Code's own plugin, marketplace, and MCP services; catalog installation remains in `ICustomizationMarketplaceInstallService`. Agent Host harnesses implement them the same way for local and remote hosts, forwarding to the owning connection and offering only the groups the host advertises. These contracts will replace the descriptor's operation providers.
+
+`ICustomizationHarnessService.activeOperations` holds the operations of the active harness for the active session while it is observed. The Plugins section lists, counts, enables, updates, and uninstalls installed plugins through it, and shows what the harness reports for the session without merging in VS Code's plugins. An installed plugin's row summary and detail page, including what the plugin contains and its README, come from the harness's plugin and its plugin operations. A harness reports a plugin's contents with the plugin: the Local harness from VS Code's plugin discovery, and Agent Host harnesses from the plugins the host parsed and published for the session; contents stay unknown until the host publishes them. Hosts don't publish hook events or automations yet (microsoft/agent-host-protocol#753), so an Agent Host harness reads those from the plugin's content folder only while the plugin's detail page shows it (`resolveContentDetails`). It lists plugins that VS Code provides to an Agent Host session in a separate From VS Code group. VS Code owns their global enablement and sends it with every update; their switch changes the decision that decides their activation in the chat: VS Code's global decision (through `IAgentHostClientCustomizationsService`), or a host workspace or session decision that overrides it. Installing, marketplaces, MCP servers, and catalog installations still use the descriptor's operation providers until they move; an installed plugin's marketplace provenance, such as its repository, returns to its detail page with marketplaces.
+
+### Service ownership
+
+Customization services fall into three categories. A service belongs to the harness whose customizations it reads or changes, not to the UI that presents them.
+
+| Category | Used by | Services |
+|---|---|---|
+| Shared | Management UI and every harness | `ICustomizationHarnessService`, `IAICustomizationWorkspaceService`, `IAICustomizationItemsModel`, `ICustomizationMarketplaceService`, `ICustomizationMarketplaceInstallService`, `ICustomizationMigrationService`, `ICustomizationInstallationConfigurationService`, `ICustomizationsTelemetryService`, the contracts in `common/customizationHarness/`, and harness-neutral helpers and types in `vs/workbench/contrib/chat/common/` |
+| Local harness only | `LocalCustomizationHarness` | `IPromptsService`, `IChatExtensionCustomizationsService`, `IAgenticSkillsService`, `IAgentPluginService`, `IAgentPluginEnablementService`, `IPluginMarketplaceService`, `IPluginInstallService`, `IAgentPluginRepositoryService`, `IWorkspacePluginSettingsService`, `IPluginGitService`, `IMcpService`, `IMcpRegistry`, `IMcpWorkbenchService`, `IWorkbenchMcpManagementService`, `IMcpWorkspaceInstallTargetService` |
+| Agent Host harnesses | `AgentHostCustomizationHarness`, for local and remote hosts | The owning connection's AHP management requests (`IAgentHostService`, `IAgentConnection`), `IAgentHostCustomizationService`, `IAgentHostActiveClientService`, `IAgentHostClientCustomizationsService`, `IAgentHostToolSetEnablementService`, `IAgentHostMcpAppToolsService` |
+
+Copilot features that are not VS Code's own customizations, such as connectors, agent extensions, and the Copilot global MCP configuration, belong to the Copilot Agent Host harness.
+
+Shared code and Agent Host harness code do not use Local-only services. When an Agent Host component needs data the client discovers itself, the code that registers the harness passes it in through a harness-neutral type in `vs/workbench/contrib/chat/common/`. The shared harness contracts depend on neither Local nor Agent Host modules.
+
+Plugins that a harness's runtime installed, such as those of the Copilot runtime, belong to that harness. The Local plugin service also lists them, but they are never forwarded to another harness's sessions.
+
+`local/code-no-restricted-path-imports` in `eslint.config.js` enforces these rules for `agentSessions/agentHost/`, `remoteAgentHost/`, and `common/customizationHarness/`. Its `ignores` list the files that still violate them; remove an entry when its file is fixed.
 
 ### Customization sources
 

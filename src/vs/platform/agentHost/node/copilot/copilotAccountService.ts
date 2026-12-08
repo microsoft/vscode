@@ -16,7 +16,7 @@ import { createDecorator, IInstantiationService } from '../../../instantiation/c
 import { ILogService } from '../../../log/common/log.js';
 import type { AuthenticateParams } from '../../common/agent.js';
 import type { CopilotAccountContext, ICopilotServiceChoice } from '../../common/copilotAccountContext.js';
-import { copilotEntraAuthorizationServer, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources } from '../../common/copilotEntraAuthentication.js';
+import { copilotEntraAuthorizationServer, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources, copilotServiceForResource } from '../../common/copilotEntraAuthentication.js';
 import type { ProtectedResourceMetadata } from '../../common/state/protocol/state.js';
 import { AhpErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
@@ -321,6 +321,12 @@ export class CopilotAccountService extends Disposable implements ICopilotAccount
 		if (isCancelled()) {
 			return { kind: 'cancelled' };
 		}
+		// The runtime checks both services at every sign-in and cannot be told which one is wanted.
+		// A Microsoft 365 Copilot session uses the GitHub token for nothing, so that check is declined.
+		const selected = this.state.get();
+		if (selected.kind === 'ready' && selected.choice.service === 'm365' && resource && copilotServiceForResource(resource.resource) === 'github') {
+			return { kind: 'unavailable' };
+		}
 		if (!attempt || request.clientId !== this.authentication!.options.clientId || request.accountId && request.accountId !== attempt.entraAccountId) {
 			return this.authentication!.options.tokenProvider!(request, cancellation);
 		}
@@ -462,8 +468,8 @@ function resourceForChoice(choice: ICopilotServiceChoice): ProtectedResourceMeta
 }
 
 async function readActiveAccount(session: CopilotSession): Promise<ICopilotServiceChoice> {
-	const { account } = await session.rpc.accounts.getActive();
-	if (!account?.active || !account.derivedFrom) {
+	const account = await session.rpc.accounts.getActive();
+	if (!account?.derivedFrom) {
 		throw new ProtocolError(AhpErrorCodes.AuthRequired, 'The runtime did not confirm an active derived Copilot account.');
 	}
 	return toServiceChoice(account);

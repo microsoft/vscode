@@ -19,12 +19,13 @@ import { ISessionGroup, SessionGroupTree } from '../../../browser/sessionGroupsS
 import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
-import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
+import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, getSessionListItemId, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
 import { IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../../../common/sessionAttentionService.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../common/sessionComparison.js';
 import { InboxPriorityOrder } from '../../../common/sessionConfig.js';
 import { SessionInboxSection } from '../../../common/sessionInbox.js';
 import { IRecentSessionWorkspace } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID } from '../../../common/sessionInboxDecisions.js';
 
 suite('Sessions - SessionsListModel', () => {
 
@@ -209,6 +210,27 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	}
 
+	test('starts Inbox with the priorities hint, which runs its command and can be hidden', () => {
+		const ready = createSession('r1', { status: SessionStatus.NeedsInput, updatedAt: NOW - 500 });
+		const build = (inboxPrioritiesHint: boolean) => buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [ready], inboxPrioritiesHint })).children;
+		const hint = [...build(true)[0].children ?? []][0].element;
+		assert.deepStrictEqual({
+			withHint: describeNodes(build(true))[0],
+			withoutHint: describeNodes(build(false))[0],
+			commands: isSessionPlaceholder(hint) ? [hint.notification?.action.id, hint.notification?.dismiss.id] : undefined,
+		}, {
+			withHint: { section: SessionInboxSection.ReadyForYou, children: [{ placeholder: SessionInboxSection.ReadyForYou }, { session: 'r1' }] },
+			withoutHint: { section: SessionInboxSection.ReadyForYou, children: [{ session: 'r1' }] },
+			commands: [EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID],
+		});
+	});
+
+	test('the priorities hint in an empty Inbox has its own identity, apart from the empty state', () => {
+		const section = buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [], inboxPrioritiesHint: true })).children[0];
+		const ids = [...section.children ?? []].map(child => getSessionListItemId(child.element));
+		assert.deepStrictEqual({ rows: ids.length, unique: new Set(ids).size }, { rows: 2, unique: 2 });
+	});
+
 	test('caps older workspace sections into "+N more" and populates snapshot metadata without DOM', () => {
 		const recentA = createSession('a1', { workspaceLabel: 'Alpha', updatedAt: NOW - 10_000 });
 		const oldB = createSession('b1', { workspaceLabel: 'Beta', updatedAt: NOW - FOUR_DAYS_MS - 10_000 });
@@ -307,6 +329,56 @@ suite('Sessions - SessionsListModel', () => {
 			populatedHadInbox: true,
 			workingCollapsed: ObjectTreeElementCollapseState.Collapsed,
 			readySection: SessionInboxSection.ReadyForYou,
+		});
+	});
+
+	test('Inbox tabs show only the selected category without its header and retain pinned sessions', () => {
+		const ready = createSession('ready');
+		const working = createSession('working', { status: SessionStatus.InProgress });
+		const pinned = createSession('pinned');
+		const input = createInput({
+			grouping: SessionsGrouping.Inbox,
+			sessions: [ready, working, pinned],
+			isSessionPinned: session => session === pinned,
+			savedSectionCollapseState: new Map([[SessionInboxSection.Working, true]]),
+			activeSession: ready,
+		});
+		const build = (inboxSection: ISessionsListModelInput['inboxSection']) => describeNodes(buildSessionsListModel({ ...input, inboxSection }).children);
+		assert.deepStrictEqual({
+			inbox: build(SessionInboxSection.ReadyForYou),
+			working: build(SessionInboxSection.Working),
+			empty: build(SessionInboxSection.OnHold),
+		}, {
+			inbox: [{ section: 'pinned', children: [{ session: 'pinned' }] }, { session: 'ready' }],
+			working: [{ section: 'pinned', children: [{ session: 'pinned' }] }, { session: 'working' }],
+			empty: [{ section: 'pinned', children: [{ session: 'pinned' }] }, { placeholder: SessionInboxSection.OnHold }],
+		});
+	});
+
+	test('Inbox tabs retain comparison groups and apply search within the selected category', () => {
+		const working = createSession('working', { status: SessionStatus.InProgress });
+		const ready = createSession('ready');
+		const group: ISessionGroup = { id: 'comparison', name: 'Comparison', createdAt: NOW };
+		const comparison: ISessionComparison = {
+			id: 'comparison', groupId: group.id, title: 'Comparison', prompt: 'Compare', createdAt: NOW,
+			participants: [{
+				id: 'attempt', role: SessionComparisonParticipantRole.Attempt,
+				harness: { providerId: 'test', sessionTypeId: 'test', label: 'Test' }, sessionResource: working.resource,
+			}],
+		};
+		const input = createInput({
+			grouping: SessionsGrouping.Inbox,
+			inboxSection: SessionInboxSection.Working,
+			sessions: [working, ready],
+			groups: createGroups([group], new Map([[working.sessionId, group.id]])),
+			comparisons: [comparison],
+		});
+		assert.deepStrictEqual({
+			comparison: describeNodes(buildSessionsListModel(input).children),
+			search: describeNodes(buildSessionsListModel({ ...input, comparisons: [], groups: createGroups(), hasFindPattern: true, matchesSearch: () => false }).children),
+		}, {
+			comparison: [{ group: group.id, depth: 0, comparison: comparison.id, children: [{ session: working.sessionId }] }],
+			search: [{ placeholder: SessionInboxSection.Working }],
 		});
 	});
 
