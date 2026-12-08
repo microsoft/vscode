@@ -1380,4 +1380,31 @@ suite('SessionWorkspacesService', () => {
 			stored: [{ name: 'Docs', previousUris: undefined }, { name: 'Agents', previousUris: 1 }],
 		});
 	});
+
+	test('a workspace file is owned when it is in a folder of its own in the owned home, compared as the URI identity service compares files', async () => {
+		const fileService = await createFileService();
+		const files = {
+			owned: joinPath(ownedHome, '1', 'Agents.code-workspace'),
+			ownedOtherCase: localFile('/USER/agentsworkspaces/1/Agents.code-workspace'),
+			inHome: joinPath(ownedHome, 'Agents.code-workspace'),
+			nested: joinPath(ownedHome, '1', '2', 'Agents.code-workspace'),
+			user: localFile('/work/agents.code-workspace'),
+		};
+		for (const file of Object.values(files)) {
+			await fileService.writeFile(file, VSBuffer.fromString('{ "folders": [{ "path": "/work/vscode" }] }'));
+		}
+		const owned = async (comparer: IExtUri) => {
+			const { service } = await createService({ fileService, extUri: comparer });
+			const result: Record<string, boolean> = {};
+			for (const [key, file] of Object.entries(files)) {
+				result[key] = (await service.resolveWorkspaceFile(file)).owned;
+			}
+			return result;
+		};
+
+		assert.deepStrictEqual({ caseSensitive: await owned(extUri), ignorePathCase: await owned(extUriIgnorePathCase) }, {
+			caseSensitive: { owned: true, ownedOtherCase: false, inHome: false, nested: false, user: false },
+			ignorePathCase: { owned: true, ownedOtherCase: true, inHome: false, nested: false, user: false },
+		});
+	});
 });
