@@ -5,7 +5,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from '../../../base/common/path.js';
-import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
+import { extUri, extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 
 /**
@@ -37,7 +37,7 @@ export async function createWorktreeSymlink(sourceRoot: URI, worktree: URI, fold
 	]);
 	const sourceRealUri = URI.file(sourceRealPath);
 	const sourceRootRealUri = URI.file(sourceRootRealPath);
-	if (!extUriBiasedIgnorePathCase.isEqualOrParent(sourceRealUri, sourceRootRealUri) || extUriBiasedIgnorePathCase.isEqual(sourceRealUri, sourceRootRealUri)) {
+	if (!extUri.isEqualOrParent(sourceRealUri, sourceRootRealUri) || extUri.isEqual(sourceRealUri, sourceRootRealUri)) {
 		throw new Error(`Cannot create worktree symlink because source '${folder}' resolves outside repository root.`);
 	}
 	if (extUriBiasedIgnorePathCase.isEqualOrParent(URI.file(worktreeRealPath), sourceRealUri)) {

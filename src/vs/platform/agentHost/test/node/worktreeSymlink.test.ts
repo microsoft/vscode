@@ -52,6 +52,7 @@ suite('worktreeSymlink', () => {
 		for (const badFolder of ['', '.', '..', '../outside', 'a/../b', 'a//b', '/etc', 'C:\\temp', 'a\\b', 'a\0b']) {
 			await assert.rejects(
 				() => createWorktreeSymlink(URI.file(sourceRoot), URI.file(worktree), badFolder),
+				/(?:invalid relative|traversing) folder/,
 				`Expected '${badFolder}' to be rejected`,
 			);
 		}
@@ -60,6 +61,20 @@ suite('worktreeSymlink', () => {
 	test('rejects source symlinks whose realpath resolves outside sourceRoot', async () => {
 		await assert.rejects(
 			() => createWorktreeSymlink(URI.file(sourceRoot), URI.file(worktree), 'escape-link'),
+			/outside repository root/,
+		);
+	});
+
+	test('rejects case-distinct sibling targets on case-sensitive volumes', async () => {
+		const caseSibling = path.join(tempDir, 'Source');
+		await fs.mkdir(path.join(caseSibling, 'private'), { recursive: true });
+		if (await fs.realpath(caseSibling) === await fs.realpath(sourceRoot)) {
+			// Case-insensitive filesystem merges 'Source' and 'source'.
+			return;
+		}
+		await fs.symlink(path.join(caseSibling, 'private'), path.join(sourceRoot, 'case-escape'), process.platform === 'win32' ? 'junction' : 'dir');
+		await assert.rejects(
+			() => createWorktreeSymlink(URI.file(sourceRoot), URI.file(worktree), 'case-escape'),
 			/outside repository root/,
 		);
 	});
