@@ -1364,7 +1364,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	readonly onDidChangeChatHistory = this._onDidChangeChatHistory.event;
 
 	private readonly _managedSettingsResolver: CopilotManagedSettingsResolver;
-	private _cachedHarnessDenials: Promise<ReadonlySet<AgentProvider>> | undefined;
+	/** Bumped by every credential, account, endpoint or client change so a harness policy result from before it is not published. */
+	private _managedSettingsGeneration = 0;
 	/** Whether harness policy has been resolved, so a new client keeps the advertised agents current. */
 	private _harnessPolicyRequested = false;
 	private readonly _authenticationRequired = observableValueOpts<Omit<AuthRequiredParams, 'channel'> | undefined>(
@@ -4096,7 +4097,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _invalidateManagedSettings(): void {
-		this._cachedHarnessDenials = undefined;
+		this._managedSettingsGeneration++;
 		this._managedSettingsResolver.invalidate();
 	}
 
@@ -4112,21 +4113,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 			throw new CancellationError();
 		}
 		this._harnessPolicyRequested = true;
-		// Every credential, account, endpoint or client change clears the cache, so its identity tells whether a result is current.
-		// Client startup itself clears it, so cache only once the client is ready.
-		let request = this._cachedHarnessDenials;
-		if (!request) {
-			const client = await this._ensureClient();
-			request = this._cachedHarnessDenials ??= this._queryHarnessDenials(client);
-		}
-		try {
-			return { deniedHarnesses: await request, isCurrent: () => this._cachedHarnessDenials === request };
-		} catch (error) {
-			if (this._cachedHarnessDenials === request) {
-				this._cachedHarnessDenials = undefined;
-			}
-			throw error;
-		}
+		// Query the runtime for every request so policy that tightens without a credential change still applies; the resolver
+		// shares in-flight queries. Client startup itself invalidates policy, so capture the generation once the client is ready.
+		const client = await this._ensureClient();
+		const generation = this._managedSettingsGeneration;
+		const deniedHarnesses = await this._queryHarnessDenials(client);
+		return { deniedHarnesses, isCurrent: () => generation === this._managedSettingsGeneration };
 	}
 
 	private async _queryHarnessDenials(client: CopilotClient): Promise<ReadonlySet<AgentProvider>> {

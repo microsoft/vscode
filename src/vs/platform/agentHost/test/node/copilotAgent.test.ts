@@ -3980,26 +3980,43 @@ suite('CopilotAgent', () => {
 		await waitForState(agent.models, models => models.length > 0);
 		const requestsBeforeReapplyingToken = client.managedSettingsRequests.length;
 		await agent.authenticate('https://api.github.com', 'new-token');
-		const { deniedHarnesses: cached } = await managedSettingsService.resolve();
+		const requestsAfterReapplyingToken = client.managedSettingsRequests.length - requestsBeforeReapplyingToken;
+		const { deniedHarnesses: current } = await managedSettingsService.resolve();
 		assert.deepStrictEqual({
 			beforeCreation,
 			device: [...device],
 			refreshing: [...refreshing],
 			account: [...account],
-			cached: [...cached],
+			current: [...current],
 			stops: client.stopCallCount,
 			tokens: [...new Set(client.managedSettingsRequests.map(request => request.gitHubToken))],
-			requestsAfterReapplyingToken: client.managedSettingsRequests.length - requestsBeforeReapplyingToken,
+			requestsAfterReapplyingToken,
 		}, {
 			beforeCreation: { starts: 0, requests: 0 },
 			device: ['claude'],
 			refreshing: ['claude'],
 			account: ['codex'],
-			cached: ['codex'],
+			current: ['codex'],
 			stops: 0,
 			tokens: [undefined, 'new-token'],
 			requestsAfterReapplyingToken: 0,
 		});
+	});
+
+	test('host harness policy re-queries the runtime so tightened policy applies without a credential change', async () => {
+		const client = new TestCopilotClient([]);
+		const policy: { settings: ManagedSettingsResolveResult['layers'][number]['settings'] } = { settings: {} };
+		client.resolveManagedSettings = async () => ({
+			...client.managedSettingsResolution,
+			resolved: { ...client.managedSettingsResolution.resolved, settings: policy.settings },
+			layers: [{ source: 'device', settings: policy.settings }],
+		});
+		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const { deniedHarnesses: before } = await managedSettingsService.resolve();
+		policy.settings = { vscode: { allowedHarnesses: ['claude'] } };
+		const { deniedHarnesses: after } = await managedSettingsService.resolve();
+		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: [], after: ['codex'] });
 	});
 
 	test('host harness policy follows a restarted client once policy is in use', async () => {
