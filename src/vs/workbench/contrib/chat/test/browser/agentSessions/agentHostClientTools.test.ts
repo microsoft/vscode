@@ -61,6 +61,7 @@ import { AgentHostSessionHandler, toolDataToDefinition, toolResultToProtocol, UN
 import { COPILOT_AGENT_HOST_ONLY_TOOL_TAG } from '../../../browser/agentSessions/agentHost/agentHostToolUtils.js';
 import { AgentHostActiveClientService, IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { AgentHostMcpAppToolsService, IAgentHostMcpAppToolsService } from '../../../browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
+import { AgentHostNextActionPredictionRegistry, IAgentHostNextActionPredictionRegistry } from '../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { AGENT_HOST_COPILOT_CLI_SESSION_TYPE, IAgentHostToolSetEnablementService, IToolEnablementState } from '../../../browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
@@ -1329,6 +1330,7 @@ suite('AgentHostClientTools', () => {
 				getTool: (resource, name) => appToolsBySession.get(appToolsService.getToolSessionResource(resource))?.get(name),
 				getToolSessionResource: resource => appToolsService.getToolSessionResource(resource),
 			} satisfies IAgentHostMcpAppToolsService);
+			instantiationService.stub(IAgentHostNextActionPredictionRegistry, disposables.add(new AgentHostNextActionPredictionRegistry()));
 
 			const handler = disposables.add(instantiationService.createInstance(AgentHostSessionHandler, {
 				provider: 'copilot' as const,
