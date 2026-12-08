@@ -28,6 +28,7 @@ import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilo
 import type { ISessionDataService } from '../../common/sessionDataService.js';
 import type { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { parseGitHubOwnerRepoFromUrl } from '../agentHostGitService.js';
+import { getCopilotRuntimeWorkingDirectory } from './copilotSessionLauncher.js';
 
 // Forks can copy metadata, but they must not inherit the source session's export gate.
 function syncStateKey(resource: URI): string {
@@ -238,6 +239,7 @@ export class CopilotSessionSync {
 			const runtimeRepository = !metadata?.isRemote ? metadata?.workspace?.repository : undefined;
 			const directory = !metadata?.isRemote && metadata?.workingDirectory ? URI.file(metadata.workingDirectory) : undefined;
 			const repositories = directory && await this._readRepositories(directory, runtimeRepository);
+			const runtimeScratchPath = directory && scratchDirectory && await getCopilotRuntimeWorkingDirectory({ workingDirectory: scratchDirectory });
 			if (repositories !== undefined) {
 				setRepositories(repositories);
 			}
@@ -246,7 +248,7 @@ export class CopilotSessionSync {
 				const current = settings?.get();
 				if (current?.workspaceless) {
 					// The chat may have moved into a workspace since it was reserved.
-					return isEligible() && !!scratchDirectory && isEqual(directory, scratchDirectory) && repositories?.length === 0 && this._canExport(repositories, current);
+					return isEligible() && !!runtimeScratchPath && isEqual(directory, URI.file(runtimeScratchPath)) && repositories?.length === 0 && this._canExport(repositories, current);
 				}
 				return isEligible() && repositories !== undefined && this._canExport(repositories, current);
 			};
@@ -398,7 +400,7 @@ export class CopilotSessionSync {
 		}
 		const repositories = new Set(repository ? [repository] : []);
 		for (const remote of remotes) {
-			const parsed = parseGitHubOwnerRepoFromUrl(remote);
+			const parsed = parseGitHubOwnerRepoFromUrl(remote.replace(/\/$/, ''));
 			if (parsed) {
 				repositories.add(`${parsed.owner}/${parsed.repo}`);
 			} else if (/(?:^|[\/@])(?:ssh\.|www\.)?github\.com(?=[:/]|$)/i.test(remote)) {

@@ -5,6 +5,8 @@
 
 import assert from 'assert';
 import type { CopilotSession } from '@microsoft/copilot-sdk';
+import { promises as fs } from 'fs';
+import { tmpdir } from 'os';
 import sinon from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -12,7 +14,9 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../base/common/observable.js';
+import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
+import { Promises } from '../../../../base/node/pfs.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
@@ -44,8 +48,15 @@ function envelope(serverSeq = 1): ActionEnvelope & { readonly action: ChatDeltaA
 suite('MissionControlSessionPublisher', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let clock: sinon.SinonFakeTimers;
+	let scratchTestRoot: string | undefined;
 	setup(() => { clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
-	teardown(() => sinon.restore());
+	teardown(async () => {
+		sinon.restore();
+		if (scratchTestRoot) {
+			await fs.rm(scratchTestRoot, { recursive: true, force: true });
+			scratchTestRoot = undefined;
+		}
+	});
 
 	function fixture(options: {
 		remotes?: readonly IGitRemote[] | null;
@@ -100,7 +111,7 @@ suite('MissionControlSessionPublisher', () => {
 		};
 	}
 
-	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume', 'desktop resume without workspace metadata', 'folderless export', 'folderless policy opt-out', 'folderless chat moved before resume', 'folderless with repository exclusions', 'folderless exclusions added during export', 'folder-backed chat without a repository', 'folder-backed chat without a repository but with exclusions', 'local repository without remotes', 'non-GitHub remote', 'Git remote lookup failed', 'excluded GitHub remote without SDK repository metadata'] as const) {
+	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume', 'desktop resume without workspace metadata', 'folderless export', 'folderless export through a symlinked scratch ancestor', 'folderless policy opt-out', 'folderless chat moved before resume', 'folderless with repository exclusions', 'folderless exclusions added during export', 'folder-backed chat without a repository', 'folder-backed chat without a repository but with exclusions', 'local repository without remotes', 'non-GitHub remote', 'Git remote lookup failed', 'GitHub remote with a trailing slash', 'excluded GitHub remote without SDK repository metadata'] as const) {
 		test(`coordinates the SDK export and the existing environment mirror: ${scenario}`, async () => {
 			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
 			const resource = URI.parse(`ahp-session:/${sdkId}`);
@@ -110,8 +121,17 @@ suite('MissionControlSessionPublisher', () => {
 				const hasNoGitRoot = folderless || scenario.startsWith('folder-backed chat without a repository');
 				const missingSdkRepository = hasNoGitRoot || ['local repository without remotes', 'non-GitHub remote', 'Git remote lookup failed', 'excluded GitHub remote without SDK repository metadata'].includes(scenario);
 				const hasRepositoryExclusions = ['excluded repository', 'excluded GitHub remote without SDK repository metadata', 'folderless with repository exclusions', 'folder-backed chat without a repository but with exclusions'].includes(scenario);
-				const scratchDirectory = URI.file('/copilot/chats/test');
+				let scratchDirectory = URI.file('/copilot/chats/test');
 				let workingDirectory = folderless ? scratchDirectory : directory;
+				if (scenario === 'folderless export through a symlinked scratch ancestor') {
+					scratchTestRoot = await fs.mkdtemp(join(tmpdir(), 'copilot-sync-'));
+					const target = join(scratchTestRoot, 'real');
+					const link = join(scratchTestRoot, 'link');
+					await fs.mkdir(join(target, 'scratch'), { recursive: true });
+					await fs.symlink(target, link, 'junction');
+					scratchDirectory = URI.file(join(link, 'scratch'));
+					workingDirectory = URI.file(await Promises.realpath(scratchDirectory.fsPath, { strict: true }));
+				}
 				const metadata = new Map<string, string>();
 				const settings: Record<string, unknown> = {
 					[CopilotCliConfigKey.SessionSyncEnabled]: scenario !== 'workspace opt-in',
@@ -172,6 +192,7 @@ suite('MissionControlSessionPublisher', () => {
 								case 'Git remote lookup failed': return undefined;
 								case 'local repository without remotes': return [];
 								case 'non-GitHub remote': return ['git@gitlab.com:test-org/repository.git'];
+								case 'GitHub remote with a trailing slash': return ['https://github.com/test-org/repository.git/'];
 								case 'excluded GitHub remote without SDK repository metadata': return ['ssh://git@github.com:2222/test-org/repository.git'];
 								default: return ['https://github.com/test-org/repository'];
 							}
