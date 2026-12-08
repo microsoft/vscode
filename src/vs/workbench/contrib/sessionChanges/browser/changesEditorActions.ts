@@ -21,7 +21,7 @@ import { localize, localize2 } from '../../../../nls.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { MenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Action2, MenuId, MenuItemAction, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
-import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID, AGENT_HOST_SYNC_CHANGESET_OPERATION_ID } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
+import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID, AGENT_HOST_CREATE_BRANCH_CHANGESET_OPERATION_ID, AGENT_HOST_SYNC_CHANGESET_OPERATION_ID } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationNode, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
@@ -663,7 +663,7 @@ function isChangesetOperationBusy(operation: ISessionChangesetOperation): boolea
 /**
  * The changeset operations that the Changes of `session` show. Those on a file are the resource-scoped operations of its
  * changeset. Those in the title of its Changes editor are, for a new (untitled) session, the changeset-scoped operations
- * of its uncommitted changes (except Sync and Checkout), and for an existing session the Commit operation of the
+ * of its uncommitted changes (except Sync, Checkout, and Create Branch), and for an existing session the Commit operation of the
  * changeset selected in its Changes view; the title bar's button bar omits Commit, so that it always lives here.
  */
 export function getChangesetOperations(session: ISession | undefined, chat: IChat | undefined, changes: Pick<IChangesSessionObservables, 'changesetObs' | 'changesetOperationsObs'> & Partial<Pick<IChangesSessionObservables, 'operationsChangesetObs'>>, reader: IReader | undefined): IChangesetOperations {
@@ -687,6 +687,7 @@ export function getChangesetOperations(session: ISession | undefined, chat: ICha
 		operations = titleChangeset?.operations.read(reader)
 			.filter(operation => operation.id !== AGENT_HOST_SYNC_CHANGESET_OPERATION_ID)
 			.filter(operation => operation.id !== AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID)
+			.filter(operation => operation.id !== AGENT_HOST_CREATE_BRANCH_CHANGESET_OPERATION_ID)
 			.filter(operation => operation.scopes.includes(SessionChangesetOperationScope.Changeset)) ?? [];
 		hasUncommittedChanges = (session.workspace.read(reader)?.folders[0]?.gitRepository?.uncommittedChanges ?? 0) > 0;
 	} else {

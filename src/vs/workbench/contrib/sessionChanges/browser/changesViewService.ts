@@ -12,7 +12,7 @@ import { derived, derivedObservableWithCache, derivedOpts, IObservable, IReader,
 import { isEqual, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
-import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
+import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, AGENT_HOST_CREATE_BRANCH_CHANGESET_OPERATION_ID } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
 import { bindContextKey } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -529,7 +529,7 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 			const repositoryChangeset = repositoryChangesetObs.read(reader);
 			const changeset = repositoryChangeset ?? changesetObs.read(reader);
 			let operations = (changeset?.operations.read(reader) ?? [])
-				.filter(operation => operation.id !== AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID);
+				.filter(operation => operation.id !== AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID && operation.id !== AGENT_HOST_CREATE_BRANCH_CHANGESET_OPERATION_ID);
 			if (repository && !repositoryChangeset) {
 				// The changeset's own operations act on every repository, so one repository on its own offers those on its files only
 				operations = operations.filter(operation => !operation.scopes.includes(SessionChangesetOperationScope.Changeset));
