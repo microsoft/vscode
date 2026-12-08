@@ -13854,6 +13854,46 @@ suite('LocalAgentHostSessionsProvider', () => {
 			]);
 		});
 
+		test('a change of the check exclusions reads them only for the folders that run Agent Merge', async () => {
+			const agentMergeDirectory = URI.file('/workspace-agent-merge');
+			const otherDirectory = URI.file('/workspace-no-agent-merge');
+			const inspected: string[] = [];
+			const configurationService = new class extends TestConfigurationService {
+				override inspect<T>(key: string, overrides?: { resource?: URI | null }) {
+					if (key === gitHubPullRequestMarkReadyIgnoredChecksSetting && overrides?.resource) {
+						inspected.push(overrides.resource.path);
+						return { ...super.inspect<T>(key, overrides), workspaceFolderValue: ['new-check'] as T };
+					}
+					return super.inspect<T>(key, overrides);
+				}
+			}();
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+			setupMultiChatSession(provider, 'ignored-checks-agent-merge', [agentMergeDirectory]);
+			setupMultiChatSession(provider, 'ignored-checks-other', [otherDirectory]);
+			const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', 'ignored-checks-agent-merge').toString());
+			const meta = withWorkingDirectoryKey(undefined, agentMergeDirectory.toString(), agentMergeDirectory.toString());
+			agentHost.setSessionState('ignored-checks-agent-merge', 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [agentMergeDirectory.toString()])], { defaultChat, meta, workingDirectories: [agentMergeDirectory.toString()] }),
+				config: { schema: { type: 'object', properties: {} }, values: { [SessionConfigKey.AgentMergeFolders]: { [getWorkingDirectoryKey(agentMergeDirectory.toString())]: { enabled: true, chat: defaultChat } } } },
+			});
+			await timeout(0);
+			inspected.length = 0;
+			const dispatchCount = agentHost.dispatchedActions.length;
+
+			// Mounting or removing a folder whose settings define the key fires this for every cached session
+			fireConfigChange(configurationService, gitHubPullRequestMarkReadyIgnoredChecksSetting);
+			await timeout(0);
+
+			const readyIgnoredChecks = agentHost.dispatchedActions.slice(dispatchCount).map(({ action }) => {
+				const folders = (action as { config?: Record<string, Record<string, { readyIgnoredChecks?: readonly string[] }>> }).config?.[SessionConfigKey.AgentMergeFolders] ?? {};
+				return Object.values(folders).map(state => state.readyIgnoredChecks);
+			});
+			assert.deepStrictEqual({ inspected: [...new Set(inspected)], readyIgnoredChecks }, {
+				inspected: [agentMergeDirectory.path],
+				readyIgnoredChecks: [[['new-check']]],
+			});
+		});
+
 		test('a chat that moved away with its Agent Merge leaves its folder off for the chats that stay, at once', () => {
 			const provider = createProvider(disposables, agentHost);
 			const directory = URI.file('/workspace-moved-away');
