@@ -142,20 +142,21 @@ export interface INestedChatSessionWorkspace extends INestedChatFolderLabel {
 /**
  * The workspace `workspace`, a session's, was created in, while workspaces are enabled, named as the command center and
  * the sessions list name it. The session folder's choice then stands for it: a nested chat that keeps it works in all of
- * the session's folders, not only in the first.
+ * the session's current folders, not only in the first. Those folders describe it, not the workspace's saved ones, which
+ * can have changed since the session started.
  */
 export function getNestedChatSessionWorkspace(workspace: ISessionWorkspace | undefined, workspaces: Pick<ISessionWorkspacesService, 'enabled' | 'workspaces' | 'getWorkspace'>, reader: IReader | undefined): INestedChatSessionWorkspace | undefined {
 	const config = workspace?.workspaceConfig;
 	if (!config || !workspaces.enabled.read(reader)) {
 		return undefined;
 	}
-	// Follows a rename of the workspace, or a change of its folders or icon
+	// Follows a rename of the workspace, or a change of its icon
 	workspaces.workspaces.read(reader);
-	const known = workspaces.getWorkspace(config.uri);
+	const folderNames = workspace.folders.length > 0 ? workspace.folders.map(folder => folder.name) : config.folders.map(folder => basename(folder));
 	return {
 		label: getSessionWorkspaceFileName(workspace, workspaces) ?? config.name,
-		description: (known?.folders ?? config.folders).map(folder => basename(folder)).join(', '),
-		icon: getSessionWorkspaceIcon(known?.icon),
+		description: folderNames.join(', '),
+		icon: getSessionWorkspaceIcon(workspaces.getWorkspace(config.uri)?.icon),
 	};
 }
 
