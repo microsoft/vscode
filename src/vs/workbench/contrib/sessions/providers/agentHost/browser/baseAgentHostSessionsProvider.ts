@@ -3,8 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { readSessionNonRepositoryFolders } from '../../../../../../platform/agentHost/common/meta/agentSessionNonRepositoryFoldersMeta.js';
-import { readSessionRepositories } from '../../../../../../platform/agentHost/common/meta/agentSessionRepositoriesMeta.js';
 import { disposableTimeout, Limiter, raceCancellation, raceCancellationError, RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -16,7 +14,7 @@ import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference, Mu
 import { CounterSet, mapsStrictEqualIgnoreOrder, ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { deepClone, equals } from '../../../../../../base/common/objects.js';
 import { constObservable, derived, derivedOpts, IObservable, IReader, IReaderWithStore, ISettableObservable, ITransaction, mapObservableArrayCached, observableFromEvent, observableSignal, observableSignalFromEvent, observableValueOpts, recomputeInitiallyAndOnChange, runOnChange, subtransaction, transaction, waitForState, autorun, observableValue } from '../../../../../../base/common/observable.js';
-import { basename, dirname, extUriIgnorePathCase, getComparisonKey, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
+import { basename, dirname, extUri, extUriIgnorePathCase, getComparisonKey, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
 import { themeColorFromId, ThemeIcon } from '../../../../../../base/common/themables.js';
 import { isObject } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -78,7 +76,7 @@ import { SessionOriginKind, type SessionOrigin } from '../../../../../../platfor
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, ClientProtocolError, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
-import { AgentCapabilities, AgentInfo, buildChatUri, buildSubagentChatUri, DEFAULT_CHAT_ID, getSessionChatResource, getSessionRelatedPullRequestUrls, isChatInSessionReadAggregate, isSessionChatArchived, isSessionStatusArchived, isSessionStatusRead, readSessionCreationReference, readSessionEhcliAdoptable, readFolderGitHubState, readFolderScopeGitState, readSessionGitData, readSessionExternal, parseSessionGitHubData, readSessionGitHubData, readSessionGitState, readWorkingDirectoryKey, readWorkingDirectoryKeys, readWorkingDirectoryScopeId, readWorkingDirectoryScopeIds, withMigratedSessionGitHubState, withSessionGitHubData, readSessionMultiRootMetadata, readSessionScratchFolders, readSessionSourceControlState, readSessionWorkspaceless, ROOT_STATE_URI, SESSION_META_MULTI_ROOT_KEY, SessionMeta, SessionSourceControlOutcome, StateComponents, withSessionCreationReference, withSessionExternal, withSessionMultiRootMetadata, withSessionStatusFlag, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ChatState, type ChatSummary, type ISessionCreationReference as IProtocolSessionCreationReference, type ISessionGitHubState, type ISessionGitState, type ISessionMultiRootMetadata } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { AgentCapabilities, AgentInfo, buildChatUri, buildSubagentChatUri, DEFAULT_CHAT_ID, getSessionChatResource, getSessionRelatedPullRequestUrls, isChatInSessionReadAggregate, isSessionChatArchived, isSessionStatusArchived, isSessionStatusRead, readSessionCreationReference, readSessionEhcliAdoptable, readFolderGitHubState, readFolderScopeGitState, readSessionExternal, parseSessionGitHubData, readSessionGitHubData, readSessionGitState, readWorkingDirectoryKey, readWorkingDirectoryKeys, readWorkingDirectoryScopeId, readWorkingDirectoryScopeIds, withMigratedSessionGitHubState, withSessionGitHubData, readSessionMultiRootMetadata, readSessionScratchFolders, readSessionSourceControlState, readSessionWorkspaceless, ROOT_STATE_URI, SESSION_META_MULTI_ROOT_KEY, SessionMeta, SessionSourceControlOutcome, StateComponents, withSessionCreationReference, withSessionExternal, withSessionMultiRootMetadata, withSessionStatusFlag, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ChatState, type ChatSummary, type ISessionCreationReference as IProtocolSessionCreationReference, type ISessionGitHubState, type ISessionGitState, type ISessionMultiRootMetadata } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
@@ -113,7 +111,7 @@ import { buildMutableConfigSchema, IAgentHostMcpServer, IAgentHostSessionsProvid
 import { agentHostSessionWorkspaceKey, buildAgentHostChatWorkspaceWithScratchFolders, type IFolderGitHubInfoResolver, withoutScratchFolders } from '../../../common/agentHostSessionWorkspace.js';
 import { USE_WORKTREE_SETTING, isSessionConfigComplete } from '../../../common/sessionConfig.js';
 import { linkKey } from '../../../common/sessionLinks.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionRepositoryKind, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
 import { dedupeLinks, partitionSessionArtifacts, type IRecordedGitHubReference } from './agentHostSessionArtifacts.js';
 import { AgentHostArtifactIntegrations, mapArtifactModelChats } from './agentHostArtifactIntegrations.js';
 import { AgentHostOperationSignIn } from './agentHostOperationSignIn.js';
@@ -136,7 +134,7 @@ import { computePullRequestIcon, GitHubPullRequestState } from '../../../common/
 import { getSessionRecordedPullRequests } from '../../../common/github/sessionGitHubReferences.js';
 import { mapProtocolStatus } from './agentHostDiffs.js';
 import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
-import { getSessionWorkingDirectories, readSessionWorkspaceConfig, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
+import { getRepositoryScope, getSessionWorkingDirectories, readSessionWorkspaceConfig, recordsSessionFolderScopes, toHostUriString, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
 import { createSessionOutputObs, ISessionOutputObs } from './agentHostSessionFiles.js';
 import { AgentHostSessionSandbox } from './agentHostSessionSandbox.js';
 import { getAgentHostSessionPermissionConfig, getAgentHostSessionPermissionId, getAgentHostSessionPermissionOptions } from './agentHostSessionPermissions.js';
@@ -2023,35 +2021,17 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	}
 
 	/**
-	 * The host working directory of the scope of `repositoryRoot` when it is one of the repositories of a session of
-	 * several folders or repositories, each with its own scope; else `undefined`. A session of one folder and one repository
-	 * has no scope of its own for it: its changes are its chats'. The scope of a folder's own repository is the folder, which can be below the repository's
-	 * root; that of a repository found in a folder is its root. Only a host that serves folder scopes (see
-	 * {@link IAgentHostAdapterOptions.servesFolderScopes}) and records the session's folders on their own has them: with
-	 * any other, the session's changes are its chats' only.
+	 * The host working directory of the scope of `repositoryRoot` (see {@link getRepositoryScope}). Only a host that
+	 * serves folder scopes (see {@link IAgentHostAdapterOptions.servesFolderScopes}) and records the session's folders on
+	 * their own has them: with any other, the session's changes are its chats' only.
 	 */
 	private _getRepositoryScopeRoot(repositoryRoot: URI, reader?: IReader): string | undefined {
 		const meta = reader ? this._metaObs.read(reader) : this._metaObs.get();
-		if (!this._options.servesFolderScopes || !this._recordsFolderScopes(meta)) {
+		if (!this._options.servesFolderScopes || !recordsSessionFolderScopes(meta)) {
 			return undefined;
 		}
-		const workspace = reader ? this.workspace.read(reader) : this.workspace.get();
-		// Without repository records, which a host has only for repositories found in folders, each folder is its own repository
-		const scopes = workspace?.repositories?.map(repository => ({ root: repository.root, scope: repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder }))
-			?? workspace?.folders.map(folder => ({ root: folder.workingDirectory, scope: folder.workingDirectory }))
-			?? [];
-		// As the Changes list them: a session of several folders, also with one in no repository, or of several repositories
-		const isSeveral = scopes.length > 1 || (workspace?.folders.length ?? 0) > 1;
-		const scope = isSeveral ? scopes.find(candidate => this._uriIdentityService.extUri.isEqual(candidate.root, repositoryRoot))?.scope : undefined;
-		return scope ? (this._options.mapWorkingDirectoryToHost?.(scope) ?? scope).toString() : undefined;
-	}
-
-	/**
-	 * Whether the host records the folders of the session on their own: the Git state of a folder's scope, the
-	 * repositories found in its folders, or the folders in no repository. Such a host serves the scope of each.
-	 */
-	private _recordsFolderScopes(meta: SessionMeta | undefined): boolean {
-		return readSessionGitData(meta).size > 0 || readSessionRepositories(meta) !== undefined || readSessionNonRepositoryFolders(meta).length > 0;
+		const scope = getRepositoryScope(reader ? this.workspace.read(reader) : this.workspace.get(), repositoryRoot, this._uriIdentityService.extUri);
+		return scope ? toHostUriString(scope, this._options.mapWorkingDirectoryToHost) : undefined;
 	}
 
 	getRepositoryChangeset(repositoryRoot: URI, changesetId: string): ISessionChangeset | undefined {
@@ -3201,8 +3181,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 
 	/** Adds the host's per-folder Git state and repositories, and the workspace configuration the session was created in. */
 	private _withFolders(built: ISessionWorkspace | undefined): ISessionWorkspace | undefined {
-		const toHost = (uri: URI) => this._options.mapWorkingDirectoryToHost?.(uri) ?? uri;
-		const toClient = (uri: URI) => this._mapWorkingDirectory(uri);
+		const { mapWorkingDirectoryToHost: toHost, mapWorkingDirectoryUri: toClient } = this._options;
 		const workspace = withSessionFolderState(built, this._meta, toHost, toClient, this._uriIdentityService.extUri);
 		// A configuration without folders takes the session's: its default folder (the repository a worktree belongs to), then the others
 		const workspaceConfig = workspace && readSessionWorkspaceConfig(this._meta, toClient, workspace.folders.map((folder, index) => index === 0 ? folder.root : folder.workingDirectory));
@@ -3975,13 +3954,11 @@ class NewSession extends Disposable {
 		if (!buildEntry || !backendUri || !workspace) {
 			return undefined;
 		}
-		const scopes = workspace.repositories?.map(repository => ({ root: repository.root, scope: repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder }))
-			?? workspace.folders.map(folder => ({ root: folder.workingDirectory, scope: folder.workingDirectory }));
-		const scope = scopes.length > 1 || workspace.folders.length > 1 ? scopes.find(candidate => isEqual(candidate.root, repositoryRoot))?.scope : undefined;
+		const scope = getRepositoryScope(workspace, repositoryRoot, extUri);
 		if (!scope) {
 			return undefined;
 		}
-		const scopeId = getWorkingDirectoryScopeId([(this._options.mapWorkingDirectoryToHost?.(scope) ?? scope).toString()]);
+		const scopeId = getWorkingDirectoryScopeId([toHostUriString(scope, this._options.mapWorkingDirectoryToHost)]);
 		const key = `${backendUri.toString()}\0${changesetId}\0${scopeId}`;
 		let changeset = this._repositoryChangesets.get(key);
 		if (!changeset) {
