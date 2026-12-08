@@ -116,7 +116,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 
 	private _captureOwnerCompositionIfApplicable(): void {
 		if (this._changingVisibility || this._ctx.isRestoringSessionLayout || this._ctx.chatLayoutSuspended()
-			|| this._ctx.multipleChatsVisibleObs.get() || this._layoutService.isEditorMaximized()) {
+			|| (this._pendingEntryHideSessionKey ? this._ctx.multipleChatsShownObs : this._ctx.multipleChatsVisibleObs).get() || this._layoutService.isEditorMaximized()) {
 			return;
 		}
 		const ownerKey = this._activeOwnerKey();
@@ -575,7 +575,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		);
 		this._register(
 			this._layoutService.onDidToggleSidePane(({ before, after }) => {
-				const sessionKey = this._getActiveNewSessionKey();
+				const sessionKey = this._getActiveNewSessionKey(true);
 				if (!sessionKey) {
 					return;
 				}
