@@ -38,6 +38,8 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	readonly canCreateAutomation = derived(this, reader => this.currentStore.read(reader)?.canCreateAutomation.read(reader) ?? false);
 	readonly supportsOneTimeAutomation = derived(this, reader => this.currentStore.read(reader)?.supportsOneTimeAutomation.read(reader) ?? false);
 	readonly supportsExistingChatAutomation = derived(this, reader => this.currentStore.read(reader)?.supportsExistingChatAutomation.read(reader) ?? false);
+	/** A host that does not offer Automations is omitted from Automation surfaces rather than reported as unavailable. */
+	readonly enabled = derived(this, reader => this.connectionState.read(reader) !== 'unsupported');
 	readonly unavailableReasonCode = derived(this, reader => {
 		const state = this.connectionState.read(reader);
 		return state === 'connected' ? undefined : state;
