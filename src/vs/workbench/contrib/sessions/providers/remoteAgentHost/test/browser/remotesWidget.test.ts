@@ -978,6 +978,7 @@ suite('RemotesWidget', () => {
 			{ name: 'extension', metadata: ['Linux', 'Extensions'] },
 			{ name: 'ssh', metadata: ['Linux', 'SSH'] },
 			{ name: 'tunnel', metadata: ['Linux', 'Dev Tunnel'] },
+			{ name: 'webSocket', metadata: ['Linux', 'WebSocket'] },
 			{ name: 'wsl', metadata: ['Linux', 'WSL'] },
 		].map(row => ({ ...row, status: undefined, height: 28 }));
 		assert.deepStrictEqual({ offline, byType, restored, unknown, available, connected }, {
@@ -1091,10 +1092,10 @@ suite('RemotesWidget', () => {
 			commands, devContainerCreations: model.devContainerCreations, signIns: model.signInCalls, refreshes: model.refreshCalls, connections: model.connectionChanges,
 		}, {
 			headerButtons: 1,
-			initial: ['Add SSH Host...'],
-			available: ['Add SSH Host...', 'Create Dev Container...', '---', 'Sign In to Dev Tunnels...'],
-			afterSignIn: ['Add SSH Host...', 'Create Dev Container...'],
-			commands: ['workbench.action.sessions.addSSHHost'], devContainerCreations: [undefined], signIns: 1, refreshes: 1, connections: [],
+			initial: ['Add SSH Host...', 'Add WebSocket Host...'],
+			available: ['Add SSH Host...', 'Create Dev Container...', 'Add WebSocket Host...', '---', 'Sign In to Dev Tunnels...'],
+			afterSignIn: ['Add SSH Host...', 'Create Dev Container...', 'Add WebSocket Host...'],
+			commands: ['workbench.action.sessions.addSSHHost', 'sessions.remoteAgentHost.add'], devContainerCreations: [undefined], signIns: 1, refreshes: 1, connections: [],
 		});
 	});
 
@@ -4168,6 +4169,29 @@ suite('RemotesWidget', () => {
 		await timeout(0);
 		assert.deepStrictEqual({ settings, opened, configRequests: configRequests() }, {
 			settings: [{ query: 'chat.remoteAgentHosts' }], opened: [], configRequests: 0,
+		});
+	});
+
+	test('WebSocket hosts appear in their own group, which opens their settings, and connected rows offer Copy Address and Remove Host', async () => {
+		const { widget, parent, model, settings } = createWidget();
+		const groups = () => [...parent.querySelectorAll('.remotes-group-row .remotes-name')].map(node => node.textContent);
+		const hidden = groups();
+		model.remotes.set([...model.remotes.get(), {
+			id: 'desktop:8089', kind: 'webSocket', name: 'Kith', detail: 'desktop:8089', copyableAddress: 'desktop:8089', canRemove: true,
+			availability: 'unknown', connectionStatus: RemoteAgentHostConnectionStatus.connected,
+		}], undefined);
+		widget.setVisible(true);
+		await timeout(0);
+		const shown = groups();
+		const menu = menuLabels(getMenuActions(parent, 'desktop:8089'));
+		const accessible = widget.getAccessibilityContent().includes('Address: desktop:8089.');
+		parent.querySelector<HTMLElement>('[aria-label="Open WebSocket Host Settings"]')!.click();
+		runMenuAction(parent, 'desktop:8089', 'delete');
+		await timeout(0);
+		assert.deepStrictEqual({ hidden, shown, menu, accessible, settings, changes: model.managementChanges, removed: groups() }, {
+			hidden: ['Dev Tunnels', 'SSH'], shown: ['Dev Tunnels', 'SSH', 'WebSocket'],
+			menu: ['New Session', 'Disconnect', '---', 'Hide from Environment Picker', '---', 'Copy Address', '---', 'Rename...', 'Troubleshoot Connection...', 'Remove Host...'],
+			accessible: true, settings: [{ query: 'chat.remoteAgentHosts' }], changes: [{ id: 'desktop:8089', action: 'remove' }], removed: ['Dev Tunnels', 'SSH'],
 		});
 	});
 

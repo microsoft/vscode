@@ -18,7 +18,8 @@ import { IMenuService, MenuItemAction } from '../../../../../platform/actions/co
 import { cloudSandboxAddress } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IExtensionRemoteAgentHostsService, toExtensionRemoteAgentHostEntry } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, type RemoteAgentHostConnection } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { getEntryAddress, IRemoteAgentHostService, parseWebSocketRemoteAgentHostEntries, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, type RemoteAgentHostConnection } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { normalizeRemoteAgentHostAddress } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -366,6 +367,7 @@ export class SessionEnvironmentPicker extends Disposable {
 		switch (connection?.type) {
 			case RemoteAgentHostEntryType.SSH:
 			case RemoteAgentHostEntryType.Tunnel:
+			case RemoteAgentHostEntryType.WebSocket:
 			case RemoteAgentHostEntryType.Extension:
 				return true;
 			case RemoteAgentHostEntryType.WSL:
@@ -404,8 +406,13 @@ export class SessionEnvironmentPicker extends Disposable {
 		}
 		const remoteAddress = provider.remoteAddress;
 		const configured = this.remoteAgentHostService.configuredEntries.find(entry => getEntryAddress(entry) === remoteAddress)?.connection;
-		// An extension's host that the user disconnected is not dialed, so only its registration describes it.
-		const registered = configured ? undefined : this.extensionRemoteAgentHostsService.hosts.get().find(host => host.address === remoteAddress);
-		return configured ?? (registered && toExtensionRemoteAgentHostEntry(registered).connection);
+		if (configured) {
+			return configured;
+		}
+		// A host the user disconnected is not dialed, so only its registration or its settings entry describes it.
+		const registered = this.extensionRemoteAgentHostsService.hosts.get().find(host => host.address === remoteAddress);
+		return registered ? toExtensionRemoteAgentHostEntry(registered).connection
+			: parseWebSocketRemoteAgentHostEntries(this.configurationService.getValue(RemoteAgentHostsSettingId))
+				.find(entry => entry.connection.type === RemoteAgentHostEntryType.WebSocket && normalizeRemoteAgentHostAddress(entry.connection.address) === remoteAddress)?.connection;
 	}
 }
