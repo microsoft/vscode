@@ -10,7 +10,7 @@ import { IJSONSchema } from '../../../base/common/jsonSchema.js';
 import { ExtensionsRegistry, IExtensionPointUser } from '../../services/extensions/common/extensionsRegistry.js';
 import { IConfigurationNode, IConfigurationRegistry, Extensions, validateProperty, ConfigurationScope, OVERRIDE_PROPERTY_REGEX, IConfigurationDefaults, configurationDefaultsSchemaId, IConfigurationDelta, getDefaultValue, getAllConfigurationProperties, parseScope, EXTENSION_UNIFICATION_EXTENSION_IDS, overrideIdentifiersFromKey } from '../../../platform/configuration/common/configurationRegistry.js';
 import { IJSONContributionRegistry, Extensions as JSONExtensions } from '../../../platform/jsonschemas/common/jsonContributionRegistry.js';
-import { workspaceSettingsSchemaId, launchSchemaId, tasksSchemaId, mcpSchemaId } from '../../services/configuration/common/configuration.js';
+import { workspaceSettingsSchemaId, launchSchemaId, tasksSchemaId, MCP_CONFIGURATION_KEY, mcpSchemaId } from '../../services/configuration/common/configuration.js';
 import { hasKey, isObject, isUndefined } from '../../../base/common/types.js';
 import { ExtensionIdentifierMap, IExtensionManifest } from '../../../platform/extensions/common/extensions.js';
 import { IStringDictionary } from '../../../base/common/collections.js';
@@ -20,6 +20,8 @@ import { SyncDescriptor } from '../../../platform/instantiation/common/descripto
 import { MarkdownString } from '../../../base/common/htmlContent.js';
 import product from '../../../platform/product/common/product.js';
 import { isProposedApiEnabled } from '../../services/extensions/common/extensions.js';
+import { getIconRegistry, iconsSchemaId } from '../../../platform/theme/common/iconRegistry.js';
+import { getColorRegistry, workbenchColorsSchemaId } from '../../../platform/theme/common/colorUtils.js';
 
 const jsonRegistry = Registry.as<IJSONContributionRegistry>(JSONExtensions.JSONContribution);
 const configurationRegistry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
@@ -98,6 +100,16 @@ const configurationEntrySchema: IJSONSchema = {
 							markdownDeprecationMessage: {
 								type: 'string',
 								description: nls.localize('scope.markdownDeprecationMessage', 'If set, the property is marked as deprecated and the given message is shown as an explanation in the markdown format.')
+							},
+							deprecationMessageSeverity: {
+								type: 'string',
+								enum: ['warning', 'info'],
+								enumDescriptions: [
+									nls.localize('scope.deprecationMessageSeverity.warning', 'Shows the deprecation message using the standard warning treatment.'),
+									nls.localize('scope.deprecationMessageSeverity.info', 'Shows the deprecation message using an informational treatment.')
+								],
+								default: 'warning',
+								description: nls.localize('scope.deprecationMessageSeverity', 'Controls the severity used to display the deprecation message.')
 							},
 							editPresentation: {
 								type: 'string',
@@ -366,7 +378,9 @@ configurationExtPoint.setHandler((extensions, { added, removed }) => {
 });
 // END VSCode extension point `configuration`
 
-jsonRegistry.registerSchema('vscode://schemas/workspaceConfig', {
+export const workspaceConfigSchemaId = 'vscode://schemas/workspaceConfig';
+
+jsonRegistry.registerSchema(workspaceConfigSchemaId, {
 	allowComments: true,
 	allowTrailingCommas: true,
 	default: {
@@ -380,6 +394,21 @@ jsonRegistry.registerSchema('vscode://schemas/workspaceConfig', {
 	},
 	required: ['folders'],
 	properties: {
+		'name': {
+			type: 'string',
+			description: nls.localize('workspaceConfig.workspaceName.description', "The display name of the workspace."),
+		},
+		'icon': {
+			...getIconRegistry().getIconReferenceSchema(),
+			description: nls.localize('workspaceConfig.icon.description', "The icon of the workspace, as a product icon id, for example `rocket`."),
+		},
+		'color': {
+			description: nls.localize('workspaceConfig.color.description', "The color of the workspace's icon: a theme color id, or a color in the `#RRGGBB` format."),
+			anyOf: [
+				getColorRegistry().getColorReferenceSchema(),
+				{ type: 'string', pattern: '^#[0-9a-fA-F]{6}$', patternErrorMessage: nls.localize('workspaceConfig.color.format', "A theme color id, or a color in the #RRGGBB format.") },
+			],
+		},
 		'folders': {
 			minItems: 0,
 			uniqueItems: true,
@@ -418,7 +447,27 @@ jsonRegistry.registerSchema('vscode://schemas/workspaceConfig', {
 			type: 'object',
 			default: {},
 			description: nls.localize('workspaceConfig.settings.description', "Workspace settings"),
-			$ref: workspaceSettingsSchemaId
+			allOf: [
+				{ $ref: workspaceSettingsSchemaId },
+				{
+					properties: {
+						[MCP_CONFIGURATION_KEY]: {
+							type: 'object',
+							default: {
+								inputs: [],
+								servers: {
+									'mcp-server-time': {
+										command: 'uvx',
+										args: ['mcp_server_time', '--local-timezone=America/Los_Angeles']
+									}
+								}
+							},
+							description: nls.localize('workspaceConfig.mcp.description', "Model Context Protocol server configurations"),
+							$ref: mcpSchemaId
+						}
+					}
+				}
+			]
 		},
 		'launch': {
 			type: 'object',
@@ -431,20 +480,6 @@ jsonRegistry.registerSchema('vscode://schemas/workspaceConfig', {
 			default: { version: '2.0.0', tasks: [] },
 			description: nls.localize('workspaceConfig.tasks.description', "Workspace task configurations"),
 			$ref: tasksSchemaId
-		},
-		'mcp': {
-			type: 'object',
-			default: {
-				inputs: [],
-				servers: {
-					'mcp-server-time': {
-						command: 'uvx',
-						args: ['mcp_server_time', '--local-timezone=America/Los_Angeles']
-					}
-				}
-			},
-			description: nls.localize('workspaceConfig.mcp.description', "Model Context Protocol server configurations"),
-			$ref: mcpSchemaId
 		},
 		'extensions': {
 			type: 'object',
@@ -464,6 +499,13 @@ jsonRegistry.registerSchema('vscode://schemas/workspaceConfig', {
 		}
 	},
 	errorMessage: nls.localize('unknownWorkspaceProperty', "Unknown workspace configuration property")
+});
+
+// The schema embeds the icon and color ids of their registries: refresh it whenever their schemas change
+jsonRegistry.onDidChangeSchema(uri => {
+	if (uri === iconsSchemaId || uri === workbenchColorsSchemaId) {
+		jsonRegistry.notifySchemaChanged(workspaceConfigSchemaId);
+	}
 });
 
 

@@ -5,32 +5,52 @@
 
 // Renderer-side `IAgentHostService` that talks to the agent host running on
 // the connected remote, via the remote agent's existing IPC pipe. The
-// underlying `RemoteAgentHostProtocolClient` is created eagerly so callers
+// underlying `AgentHostProtocolClient` is created eagerly so callers
 // can subscribe to `rootState` etc. immediately; the actual transport
 // connection (and AHP handshake) happens asynchronously in the background.
 
+import type { CancellationToken } from '../../../../base/common/cancellation.js';
+import type { IAgentDecisionsRequest, IAgentDecisionsResult } from '../../../../platform/agentHost/common/agentDecisions.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { Disposable, IReference } from '../../../../base/common/lifecycle.js';
-import { IObservable, ISettableObservable, observableValue, constObservable } from '../../../../base/common/observable.js';
+import { Disposable, IReference, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { autorun, IObservable, ISettableObservable, observableValue, constObservable } from '../../../../base/common/observable.js';
+import { env } from '../../../../base/common/process.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILabelService } from '../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { AgentHostIpcChannels, IAgentCreateChatOptions, IAgentCreateSessionConfig, IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostService, IAgentHostSocketInfo, IAgentResolveSessionConfigParams, IAgentSessionConfigCompletionsParams, IAgentSessionMetadata, AuthenticateParams, AuthenticateResult, IMcpNotification } from '../../../../platform/agentHost/common/agentService.js';
+import { IRemoteAuthorityResolverService, type ResolverResult } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
+import type { IChatUserInteractionTiming } from '../../../../platform/otel/common/chatUserInteraction.js';
+import { AgentHostIpcChannels, IAgentCreateChatRequestOptions, IAgentCreateChatWorkspace, IAgentCreateSessionConfig, IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostService, IAgentHostSocketInfo, IAgentResolveSessionConfigParams, IAgentSessionConfigCompletionsParams, IAgentSessionMetadata, AuthenticateParams, AuthenticateResult, IMcpNotification, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk } from '../../../../platform/agentHost/common/agentService.js';
+import type { AgentProvider, IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../../../../platform/agentHost/common/agent.js';
+import type { AgentChatMoveDestination } from '../../../../platform/agentHost/common/agentHostChatMove.js';
 import { IAgentHostEnablementService } from '../../../../platform/agentHost/common/agentHostEnablementService.js';
+import { IRemoteAgentHostLocationPreferenceService } from '../../../../platform/agentHost/common/remoteAgentHostLocationPreference.js';
+import { getSSHRemoteAuthorityConnectionKey } from '../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { AgentHostIpcChannelTransport } from '../../../../platform/agentHost/browser/agentHostIpcChannelTransport.js';
 import { AgentHostClientConnectionKind } from '../../../../platform/agentHost/common/agentHostTelemetry.js';
-import { RemoteAgentHostProtocolClient } from '../../../../platform/agentHost/browser/remoteAgentHostProtocolClient.js';
+import { AgentHostClientState, AgentHostProtocolClient } from '../../../../platform/agentHost/browser/agentHostProtocolClient.js';
+import { AgentHostClientProxy } from '../../../../platform/agentHost/browser/agentHostClientProxy.js';
 import type { IActiveSubscriptionInfo, IAgentSubscription } from '../../../../platform/agentHost/common/state/agentSubscription.js';
-import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../../../platform/agentHost/common/state/protocol/commands.js';
+import type { CompletionsParams, CompletionsResult, ContentEncoding, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../../../platform/agentHost/common/state/protocol/commands.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
-import type { ActionEnvelope, INotification, IRootConfigChangedAction, SessionAction, TerminalAction, ClientAnnotationsAction } from '../../../../platform/agentHost/common/state/sessionActions.js';
+import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../../../../platform/agentHost/common/state/protocol/channels-automation/commands.js';
+import type { ActionEnvelope, ChatAction, ClientAnnotationsAction, ClientAutomationAction, ClientAutomationRunAction, ClientChangesetAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../platform/agentHost/common/state/sessionActions.js';
 import type { IRemoteWatchHandle } from '../../../../platform/agentHost/common/agentHostFileSystemProvider.js';
 import type { CreateResourceWatchParams, CreateResourceWatchResult, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWriteParams, ResourceWriteResult } from '../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { ComponentToState, RootState, StateComponents } from '../../../../platform/agentHost/common/state/sessionState.js';
+import type { OtlpExportLogsParams } from '../../../../platform/agentHost/common/state/protocol/channels-otlp/notifications.js';
 import type { InitializeResult } from '../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { agentsWindowAgentHostClientInfo, editorWindowAgentHostClientInfo } from '../../../../platform/agentHost/common/agentHostClientInfo.js';
+import { agentHostAuthority, agentHostLabelFormatter, createEditorRemoteAgentHostResourceUriMapper, identityAgentHostResourceUriMapper } from '../../../../platform/agentHost/common/agentHostUri.js';
+import { getAgentHostPathStyle } from '../../../../platform/agentHost/common/agentHostPathStyle.js';
+import { IAgentHostFileSystemService } from '../common/agentHostFileSystemService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IRequestService } from '../../../../platform/request/common/request.js';
+import { getRemoteName } from '../../../../platform/remote/common/remoteHosts.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 
 const REMOTE_NOT_SUPPORTED = (op: string) => new Error(`${op} is not supported when the agent host runs on a remote.`);
 const LOG_PREFIX = '[AgentHost:remote]';
@@ -46,6 +66,13 @@ const LOG_PREFIX = '[AgentHost:remote]';
 export class EditorRemoteAgentHostServiceClient extends Disposable implements IAgentHostService {
 	declare readonly _serviceBrand: undefined;
 
+	async reportUserInteraction(timing: IChatUserInteractionTiming): Promise<void> {
+		if (!this._protocolClient) {
+			throw new Error('Remote Agent Host is not connected; user interaction telemetry was not exported');
+		}
+		await this._protocolClient.reportUserInteraction(timing);
+	}
+
 	private readonly _onAgentHostExit = this._register(new Emitter<number>());
 	readonly onAgentHostExit: Event<number> = this._onAgentHostExit.event;
 
@@ -56,7 +83,11 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 	readonly authenticationPending: IObservable<boolean> = this._authenticationPending;
 	private _authenticationSettled = false;
 
-	private readonly _protocolClient: RemoteAgentHostProtocolClient | undefined;
+	private readonly _protocolClient: AgentHostProtocolClient | undefined;
+	private readonly _connectionAuthority: string | undefined;
+	get clientConnectionKind() { return this._protocolClient?.clientConnectionKind; }
+	get connectionAvailable(): IObservable<boolean> { return this._protocolClient?.connectionAvailable ?? constObservable(false); }
+	get resourceUris() { return this._protocolClient?.resourceUris ?? identityAgentHostResourceUriMapper; }
 	private readonly _noopRootState: IAgentSubscription<RootState> = {
 		value: undefined,
 		verifiedValue: undefined,
@@ -65,6 +96,8 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		onDidApplyAction: Event.None,
 	};
 	private _connectStarted = false;
+	private _useHostProxy = false;
+	private readonly _labelFormatter = this._register(new MutableDisposable());
 
 	constructor(
 		@IRemoteAgentService private readonly _remoteAgentService: IRemoteAgentService,
@@ -72,18 +105,20 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IAgentHostFileSystemService agentHostFileSystemService: IAgentHostFileSystemService,
+		@ILabelService private readonly _labelService: ILabelService,
+		@IRemoteAuthorityResolverService remoteAuthorityResolverService: IRemoteAuthorityResolverService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IRequestService requestService: IRequestService,
+		@IRemoteAgentHostLocationPreferenceService locationPreferenceService: IRemoteAgentHostLocationPreferenceService,
+		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 	) {
 		super();
 
-		const enabled = agentHostEnablementService.enabled.get();
 		const connection = this._remoteAgentService.getConnection();
-		this._logService.info(`${LOG_PREFIX} Initializing (enabled=${enabled}, remoteAuthority=${connection?.remoteAuthority ?? 'none'})`);
+		this._connectionAuthority = connection ? agentHostAuthority(`vscode-remote://${connection.remoteAuthority}`) : undefined;
+		this._logService.info(`${LOG_PREFIX} Initializing (remoteAuthority=${connection?.remoteAuthority ?? 'none'})`);
 
-		if (!enabled) {
-			this._logService.info(`${LOG_PREFIX} Disabled via configuration, policy, or runtime availability. Not connecting.`);
-			this.setAuthenticationPending(false);
-			return;
-		}
 		if (!connection) {
 			this._logService.warn(`${LOG_PREFIX} No remote agent connection available. Not connecting.`);
 			this.setAuthenticationPending(false);
@@ -93,19 +128,72 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		// Create the protocol client eagerly so consumers can subscribe to
 		// rootState etc. before the AHP handshake completes. The transport's
 		// `connect()` will be awaited by `_connect()` below.
-		const createTransport = () => new AgentHostIpcChannelTransport(connection.getChannel(AgentHostIpcChannels.RemoteProxy), undefined, AgentHostClientConnectionKind.RemoteExtensionHost);
+		const createTransport = () => new AgentHostIpcChannelTransport(
+			connection.getChannel(AgentHostIpcChannels.RemoteProxy),
+			undefined,
+			AgentHostClientConnectionKind.RemoteExtensionHost,
+			async () => {
+				const hostKey = getSSHRemoteAuthorityConnectionKey(connection.remoteAuthority);
+				const preferredAgentLocation = hostKey ? locationPreferenceService.getPreference(hostKey) : undefined;
+				// The Agents window's Dev Container connections may reuse the Agent Host this window's server starts.
+				const clientForwarding = ['dev-container', 'attached-container'].includes(getRemoteName(connection.remoteAuthority));
+				const options = preferredAgentLocation === undefined && !clientForwarding ? undefined : {
+					...preferredAgentLocation === undefined ? {} : { preferredAgentLocation },
+					...clientForwarding ? { clientForwarding } : {},
+				};
+				this._useHostProxy = (await this._remoteAgentService.getRawEnvironment())?.useHostProxy === true;
+				let resolverResult: ResolverResult;
+				try {
+					resolverResult = await remoteAuthorityResolverService.resolveAuthority(connection.remoteAuthority);
+				} catch {
+					this._logService.warn(`${LOG_PREFIX} Unable to resolve the remote environment; connecting without environment overrides.`);
+					return options;
+				}
+				return {
+					...options,
+					env: resolverResult.options?.extensionHostEnv ?? {},
+					debugEnv: environmentService.debugExtensionHost.env,
+				};
+			},
+		);
 		const address = `vscode-remote://${connection.remoteAuthority}`;
 		const clientInfo = environmentService.isSessionsWindow ? agentsWindowAgentHostClientInfo : editorWindowAgentHostClientInfo;
-		this._protocolClient = this._register(instantiationService.createInstance(RemoteAgentHostProtocolClient, address, createTransport, undefined, undefined, clientInfo));
+		// Like the remote extension host, a WSL or container remote with `useHostProxy` shares this client's network.
+		const sharesClientNetwork = () => this._useHostProxy && ['wsl', 'dev-container', 'attached-container'].includes(getRemoteName(connection.remoteAuthority));
+		this._protocolClient = this._register(instantiationService.createInstance(AgentHostProtocolClient, address, createTransport, {
+			clientInfo,
+			resourceUris: createEditorRemoteAgentHostResourceUriMapper(connection.remoteAuthority, agentHostAuthority(address)),
+			clientCertificates: {
+				isEnabled: () => sharesClientNetwork() && configurationService.getValue<boolean>('http.systemCertificates') === true,
+				loadCertificates: () => requestService.loadCertificates(),
+			},
+			clientProxy: instantiationService.createInstance(AgentHostClientProxy, sharesClientNetwork, env),
+			workspaceTrustCandidates: {
+				getUris: () => workspaceContextService.getWorkspace().folders.map(folder => folder.uri),
+				onDidChange: workspaceContextService.onDidChangeWorkspaceFolders,
+			},
+		}));
+		// Resources this client hands out (e.g. debug-log artifacts) are stamped with the
+		// address-derived authority, so register it for reads. The ambient `local` authority
+		// registered elsewhere covers a different URI namespace.
+		this._register(agentHostFileSystemService.registerAuthority(agentHostAuthority(address), this._protocolClient));
 		this._register(this._protocolClient.onDidClose(() => {
 			this._logService.info(`${LOG_PREFIX} Protocol client closed`);
 			this._onAgentHostExit.fire(0);
 		}));
+		this._register(this._protocolClient.onDidChangeConnectionState(state => {
+			if (state === AgentHostClientState.Connected) {
+				this._updateLabelFormatter();
+				this._logService.info(`${LOG_PREFIX} Connected; clientId=${this._protocolClient?.clientId}`);
+				this._onAgentHostStart.fire();
+			}
+		}));
 
-		// Kick off the connect in the background. Failures are logged; callers
-		// that need a connected client (e.g. session creation) will see the
-		// failure surface as a rejected promise from the protocol client.
-		this._connect().catch(err => this._logService.warn(`${LOG_PREFIX} Connect failed`, err));
+		this._register(autorun(reader => {
+			if (agentHostEnablementService.enabled.read(reader)) {
+				this.startAgentHost();
+			}
+		}));
 	}
 
 	private async _connect(): Promise<void> {
@@ -116,16 +204,37 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		this._logService.info(`${LOG_PREFIX} Connecting to remote agent host...`);
 		await this._remoteAgentService.getRawEnvironment();
 		await this._protocolClient.connect();
-		this._logService.info(`${LOG_PREFIX} Connected; clientId=${this._protocolClient.clientId}`);
-		this._onAgentHostStart.fire();
 	}
 
-	private _requireClient(): RemoteAgentHostProtocolClient {
+	private _updateLabelFormatter(): void {
+		const pathStyle = this._protocolClient ? getAgentHostPathStyle(this._protocolClient) : undefined;
+		this._labelFormatter.value = this._connectionAuthority && pathStyle
+			? this._labelService.registerFormatter(agentHostLabelFormatter(this._connectionAuthority, pathStyle))
+			: undefined;
+	}
+
+	private _requireClient(): AgentHostProtocolClient {
 		if (!this._protocolClient) {
 			throw new Error('Remote agent host is not enabled or no remote connection is available.');
 		}
 		return this._protocolClient;
 	}
+
+	get installPlugin() { return this._protocolClient?.installPlugin; }
+	get listPluginInstallations() { return this._protocolClient?.listPluginInstallations; }
+	get uninstallPlugin() { return this._protocolClient?.uninstallPlugin; }
+	get setPluginEnabled() { return this._protocolClient?.setPluginEnabled; }
+	get listPluginMarketplaces() { return this._protocolClient?.listPluginMarketplaces; }
+	get addPluginMarketplace() { return this._protocolClient?.addPluginMarketplace; }
+	get browsePluginMarketplace() { return this._protocolClient?.browsePluginMarketplace; }
+	get removePluginMarketplace() { return this._protocolClient?.removePluginMarketplace; }
+	get refreshPluginMarketplaces() { return this._protocolClient?.refreshPluginMarketplaces; }
+	get searchCustomizationMarketplace() { return this._protocolClient?.searchCustomizationMarketplace; }
+	get listCustomizationInstallations() { return this._protocolClient?.listCustomizationInstallations; }
+	get prepareCustomizationInstallation() { return this._protocolClient?.prepareCustomizationInstallation; }
+	get applyCustomizationInstallation() { return this._protocolClient?.applyCustomizationInstallation; }
+	get recoverCustomizationInstallations() { return this._protocolClient?.recoverCustomizationInstallations; }
+	get addMcpServerConfiguration() { return this._protocolClient?.addMcpServerConfiguration; }
 
 	// ---- IAgentHostService local-only surface (stubs) -----------------------
 
@@ -144,7 +253,10 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 	}
 
 	async restartAgentHost(): Promise<void> {
-		// The remote owns the agent host process lifecycle.
+		// The remote owns the agent host process lifecycle; a host that supports it restarts on request.
+		if (this._protocolClient?.agentHostRestartSupported.get()) {
+			await this._protocolClient.requestAgentHostRestart();
+		}
 	}
 
 	async startWebSocketServer(): Promise<IAgentHostSocketInfo> {
@@ -167,6 +279,30 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._protocolClient?.initializeResult ?? constObservable(undefined);
 	}
 
+	openTcpConnection(target: { host: string; port: number }) {
+		return this._requireClient().openTcpConnection(target);
+	}
+
+	get supportsConversationImport(): boolean {
+		return this._protocolClient?.supportsConversationImport ?? false;
+	}
+
+	get sandboxCertificateInstallationSupported(): IObservable<boolean> {
+		return this._protocolClient?.sandboxCertificateInstallationSupported ?? constObservable(false);
+	}
+
+	get sandboxCertificateRotationSupported(): IObservable<boolean> {
+		return this._protocolClient?.sandboxCertificateRotationSupported ?? constObservable(false);
+	}
+
+	get sandboxCertificateRemovalSupported(): IObservable<boolean> {
+		return this._protocolClient?.sandboxCertificateRemovalSupported ?? constObservable(false);
+	}
+
+	get sandboxCertificateRefreshSupported(): IObservable<boolean> {
+		return this._protocolClient?.sandboxCertificateRefreshSupported ?? constObservable(false);
+	}
+
 	get rootState(): IAgentSubscription<RootState> {
 		return this._protocolClient?.rootState ?? this._noopRootState;
 	}
@@ -177,6 +313,18 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 
 	get onDidAction(): Event<ActionEnvelope> {
 		return this._protocolClient?.onDidAction ?? Event.None;
+	}
+
+	get onDidReceiveOtlpLogs(): Event<OtlpExportLogsParams> {
+		return this._protocolClient?.onDidReceiveOtlpLogs ?? Event.None;
+	}
+
+	async subscribeStateless(resource: URI): Promise<void> {
+		await this._requireClient().subscribeStateless(resource);
+	}
+
+	unsubscribe(resource: URI): void {
+		this._protocolClient?.unsubscribe(resource);
 	}
 
 	get onMcpNotification(): Event<IMcpNotification> {
@@ -199,8 +347,15 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._protocolClient?.getActiveSubscriptions() ?? [];
 	}
 
-	dispatch(channel: string, action: SessionAction | TerminalAction | ClientAnnotationsAction | IRootConfigChangedAction): void {
+	dispatch(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction | ClientModelSourceAction): void {
 		this._protocolClient?.dispatch(channel, action);
+	}
+
+	async dispatchConfirmed<T>(channel: string, subscription: IAgentSubscription<T>, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction | ClientModelSourceAction, token: CancellationToken): Promise<ActionEnvelope> {
+		if (!this._protocolClient) {
+			throw new Error('Remote Agent Host is not connected');
+		}
+		return this._protocolClient.dispatchConfirmed(channel, subscription, action, token);
 	}
 
 	authenticate(params: AuthenticateParams): Promise<AuthenticateResult> {
@@ -219,12 +374,72 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._requireClient().diagnosticsFetch(url);
 	}
 
+	installSandboxCertificate(chat: string, scopeId: string): Promise<void> {
+		return this._requireClient().installSandboxCertificate(chat, scopeId);
+	}
+
+	rotateSandboxCertificate(chat: string, scopeId: string): Promise<void> {
+		return this._requireClient().rotateSandboxCertificate(chat, scopeId);
+	}
+
+	removeSandboxCertificate(chat: string, scopeId: string): Promise<void> {
+		return this._requireClient().removeSandboxCertificate(chat, scopeId);
+	}
+
+	refreshSandboxCertificate(chat: string, scopeId: string): Promise<void> {
+		return this._requireClient().refreshSandboxCertificate(chat, scopeId);
+	}
+
+	get sandboxRequirementsSupported(): IObservable<boolean> {
+		return this._protocolClient?.sandboxRequirementsSupported ?? constObservable(false);
+	}
+
+	checkSandboxRequirements(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport> {
+		return this._requireClient().checkSandboxRequirements(provider);
+	}
+
+	verifySandboxRequirements(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification> {
+		return this._requireClient().verifySandboxRequirements(provider);
+	}
+
+	get agentHostRestartSupported(): IObservable<boolean> {
+		return this._protocolClient?.agentHostRestartSupported ?? constObservable(false);
+	}
+
+	requestAgentHostRestart(): Promise<void> {
+		return this._requireClient().requestAgentHostRestart();
+	}
+
+	getSessionStateFile(session: URI, chat?: URI): Promise<URI | undefined> {
+		return this._requireClient().getSessionStateFile(session, chat);
+	}
+
+	collectDebugLogs(session: URI | undefined, kind: AgentHostDebugLogsArtifactKind, chat?: URI, progressToken?: string): Promise<IAgentHostDebugLogsArtifact> {
+		return this._requireClient().collectDebugLogs(session, kind, chat, progressToken);
+	}
+
+	cancelDebugLogs(progressToken: string): Promise<void> {
+		return this._requireClient().cancelDebugLogs(progressToken);
+	}
+
+	readDebugLogsChunk(resource: URI, position: number): Promise<IAgentHostDebugLogsChunk> {
+		return this._requireClient().readDebugLogsChunk(resource, position);
+	}
+
 	listSessions(): Promise<IAgentSessionMetadata[]> {
 		return this._requireClient().listSessions();
 	}
 
 	createSession(config?: IAgentCreateSessionConfig): Promise<URI> {
 		return this._requireClient().createSession(config);
+	}
+
+	moveSession(session: URI, destination: URI, after: URI | undefined): Promise<URI> {
+		return this._requireClient().moveSession(session, destination, after);
+	}
+
+	moveChat(chat: URI, destination: AgentChatMoveDestination): Promise<URI> {
+		return this._requireClient().moveChat(chat, destination);
 	}
 
 	resolveSessionConfig(params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult> {
@@ -239,6 +454,18 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._requireClient().completions(params);
 	}
 
+	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> {
+		return this._requireClient().listAutomationTriggerDefinitions(params);
+	}
+
+	runAutomation(params: RunAutomationParams): Promise<RunAutomationResult> {
+		return this._requireClient().runAutomation(params);
+	}
+
+	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult> {
+		return this._requireClient().fetchAutomationRuns(params);
+	}
+
 	getCompletionTriggerCharacters(): Promise<readonly string[]> {
 		return this._requireClient().getCompletionTriggerCharacters();
 	}
@@ -247,12 +474,28 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._requireClient().disposeSession(session);
 	}
 
-	createChat(session: URI, chat: URI, options?: IAgentCreateChatOptions): Promise<void> {
+	createChat(session: URI, chat: URI, options?: IAgentCreateChatRequestOptions): Promise<void> {
 		return this._requireClient().createChat(session, chat, options);
+	}
+
+	refreshSubscription(resource: URI): Promise<void> {
+		return this._requireClient().refreshSubscription(resource);
+	}
+
+	setChatWorkspace(chat: URI, workspace: IAgentCreateChatWorkspace): Promise<void> {
+		return this._requireClient().setChatWorkspace(chat, workspace);
 	}
 
 	disposeChat(chat: URI): Promise<void> {
 		return this._requireClient().disposeChat(chat);
+	}
+
+	answerShellAuthentication(chat: URI, requestId: string, answer: string | undefined): Promise<boolean> {
+		return this._requireClient().answerShellAuthentication(chat, requestId, answer);
+	}
+
+	askDecisions(request: IAgentDecisionsRequest, token: CancellationToken): Promise<IAgentDecisionsResult> {
+		return this._requireClient().askDecisions(request, token);
 	}
 
 	createTerminal(params: CreateTerminalParams): Promise<void> {
@@ -275,8 +518,28 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._requireClient().resourceList(uri);
 	}
 
-	resourceRead(uri: URI): Promise<ResourceReadResult> {
-		return this._requireClient().resourceRead(uri);
+	measureWorktreeDiskUsage(root: URI, token: CancellationToken, session?: URI): Promise<number | undefined> {
+		return this._requireClient().measureWorktreeDiskUsage(root, token, session);
+	}
+
+	prepareSessionWorktreeCleanup(session: URI): Promise<void> {
+		return this._requireClient().prepareSessionWorktreeCleanup(session);
+	}
+
+	sessionWorktreeCleanup(session: URI, retry: boolean, force?: boolean) {
+		return this._requireClient().sessionWorktreeCleanup(session, retry, force);
+	}
+
+	listManagedWorktrees(repositories: readonly URI[]) {
+		return this._requireClient().listManagedWorktrees(repositories);
+	}
+
+	cleanupManagedWorktree(repository: URI, worktree: URI, branch: string, force?: boolean) {
+		return this._requireClient().cleanupManagedWorktree(repository, worktree, branch, force);
+	}
+
+	resourceRead(uri: URI, encoding?: ContentEncoding): Promise<ResourceReadResult> {
+		return this._requireClient().resourceRead(uri, encoding);
 	}
 
 	resourceWrite(params: ResourceWriteParams): Promise<ResourceWriteResult> {

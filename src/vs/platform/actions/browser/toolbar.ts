@@ -44,6 +44,13 @@ export type IWorkbenchToolBarOptions = IToolBarOptions & {
 	hiddenItemStrategy?: HiddenItemStrategy;
 
 	/**
+	 * Items of the primary group that cannot be hidden, by command id or, for submenus, by submenu id. They always
+	 * show, are not listed among the items that can be shown or hidden, and do not count as the last item that
+	 * cannot be hidden. Right-clicking one of them lists the items that can be shown or hidden.
+	 */
+	alwaysShownItems?: readonly string[];
+
+	/**
 	 * Optional menu id which is used for a "Reset Menu" command. This should be the
 	 * menu id that defines the contents of this workbench menu
 	 */
@@ -111,11 +118,19 @@ export class WorkbenchToolBar extends ToolBar {
 		// telemetry logic
 		const telemetrySource = _options?.telemetrySource;
 		if (telemetrySource) {
-			this._store.add(this.actionBar.onDidRun(e => telemetryService.publicLog2<WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification>(
+			this._store.add(this.actionBar.onWillRun(e => telemetryService.publicLog2<WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification>(
 				'workbenchActionExecuted',
 				{ id: e.action.id, from: telemetrySource })
 			));
 		}
+	}
+
+	private _isAlwaysShown(action: IAction): boolean {
+		if (action instanceof SubmenuItemAction && action.item.isAlwaysShown) {
+			return true;
+		}
+		const id = action instanceof SubmenuItemAction ? action.item.submenu.id : action.id;
+		return !!this._options?.alwaysShownItems?.includes(id);
 	}
 
 	override setActions(_primary: readonly IAction[], _secondary: readonly IAction[] = [], menuIds?: readonly MenuId[]): void {
@@ -128,7 +143,8 @@ export class WorkbenchToolBar extends ToolBar {
 
 		const extraSecondary: Array<IAction | undefined> = [];
 
-		let someAreHidden = false;
+		let someAreModified = false;
+		let someAreAlwaysShown = false;
 		// unless disabled, move all hidden items to secondary group or ignore them
 		if (this._options?.hiddenItemStrategy !== HiddenItemStrategy.NoHide) {
 			for (let i = 0; i < primary.length; i++) {
@@ -138,6 +154,10 @@ export class WorkbenchToolBar extends ToolBar {
 					// their original groups in the overflow menu (relevant when
 					// all menu groups are treated as primary).
 					extraSecondary[i] = action;
+					continue;
+				}
+				if (action && this._isAlwaysShown(action)) {
+					someAreAlwaysShown = true;
 					continue;
 				}
 				if (!(action instanceof MenuItemAction) && !(action instanceof SubmenuItemAction)) {
@@ -154,9 +174,12 @@ export class WorkbenchToolBar extends ToolBar {
 					toggleActionsCheckedCount++;
 				}
 
+				if (action.hideActions.isModifiedFromDefault) {
+					someAreModified = true;
+				}
+
 				// hidden items move into overflow or ignore
 				if (action.hideActions.isHidden) {
-					someAreHidden = true;
 					primary[i] = undefined;
 					if (this._options?.hiddenItemStrategy !== HiddenItemStrategy.Ignore) {
 						extraSecondary[i] = action;
@@ -221,8 +244,8 @@ export class WorkbenchToolBar extends ToolBar {
 				if (toggleActions.length > 0) {
 					let noHide = false;
 
-					// last item cannot be hidden when using ignore strategy
-					if (toggleActionsCheckedCount === 1 && this._options?.hiddenItemStrategy === HiddenItemStrategy.Ignore) {
+					// last item cannot be hidden when using ignore strategy, unless items that cannot be hidden show
+					if (toggleActionsCheckedCount === 1 && this._options?.hiddenItemStrategy === HiddenItemStrategy.Ignore && !someAreAlwaysShown) {
 						noHide = true;
 						for (let i = 0; i < toggleActions.length; i++) {
 							if (toggleActions[i].checked) {
@@ -238,8 +261,9 @@ export class WorkbenchToolBar extends ToolBar {
 						}
 					}
 
-					// add "hide foo" actions
-					if (!noHide && (action instanceof MenuItemAction || action instanceof SubmenuItemAction)) {
+					// add "hide foo" actions; items that cannot be hidden list only the items that can be
+					const alwaysShown = this._isAlwaysShown(action);
+					if (!noHide && !alwaysShown && (action instanceof MenuItemAction || action instanceof SubmenuItemAction)) {
 						if (!action.hideActions) {
 							// no context menu for MenuItemAction instances that support no hiding
 							// those are fake actions and need to be cleaned up
@@ -247,7 +271,7 @@ export class WorkbenchToolBar extends ToolBar {
 						}
 						primaryActions.push(action.hideActions.hide);
 
-					} else {
+					} else if (!alwaysShown) {
 						primaryActions.push(toAction({
 							id: 'label',
 							label: localize('hide', "Hide"),
@@ -257,13 +281,14 @@ export class WorkbenchToolBar extends ToolBar {
 					}
 				}
 
-				const actions = Separator.join(primaryActions, toggleActions);
+				// a copy: join returns `toggleActions` itself when there are no primary actions, and the actions are added to
+				const actions = [...Separator.join(primaryActions, toggleActions)];
 
 				// add "Reset Menu" action
 				if (this._options?.resetMenu && !menuIds) {
 					menuIds = [this._options.resetMenu];
 				}
-				if (someAreHidden && menuIds) {
+				if (someAreModified && menuIds) {
 					actions.push(new Separator());
 					actions.push(toAction({
 						id: 'resetThisMenu',
@@ -344,6 +369,7 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 	private readonly _menuOptions: IMenuActionOptions | undefined;
 	private readonly _toolbarOptions: IToolBarRenderOptions | undefined;
 	private readonly _container: HTMLElement;
+	private readonly _resetMenu: MenuId | undefined;
 
 	constructor(
 		container: HTMLElement,
@@ -377,6 +403,7 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 		this._container = container;
 		this._menuOptions = options?.menuOptions;
 		this._toolbarOptions = options?.toolbarOptions;
+		this._resetMenu = { resetMenu: menuId, ...options }.resetMenu;
 
 		// update logic
 		this._menu = this._store.add(menuService.createMenu(menuId, contextKeyService, { emitEventsForSubmenuChanges: true, eventDebounceDelay: options?.eventDebounceDelay }));
@@ -395,14 +422,23 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 	}
 
 	private _updateToolbar(): void {
+		const inlinedMenuIds: MenuId[] = [];
+		const shouldInlineSubmenu = this._toolbarOptions?.shouldInlineSubmenu;
 		const { primary, secondary } = getActionBarActions(
 			this._menu.getActions(this._menuOptions),
 			this._toolbarOptions?.primaryGroup,
-			this._toolbarOptions?.shouldInlineSubmenu,
+			shouldInlineSubmenu && ((action, group, groupSize) => {
+				const inline = shouldInlineSubmenu(action, group, groupSize);
+				if (inline && action instanceof SubmenuItemAction) {
+					inlinedMenuIds.push(action.item.submenu);
+				}
+				return inline;
+			}),
 			this._toolbarOptions?.useSeparatorsInPrimaryActions
 		);
 		this._container.classList.toggle('has-no-actions', primary.length === 0 && secondary.length === 0);
-		super.setActions(primary, secondary);
+		// Inlined items store their hidden state under their submenu, so Reset Menu resets those submenus too
+		super.setActions(primary, secondary, this._resetMenu && inlinedMenuIds.length ? [this._resetMenu, ...inlinedMenuIds] : undefined);
 	}
 
 	/**

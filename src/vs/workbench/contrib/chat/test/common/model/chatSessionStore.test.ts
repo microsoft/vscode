@@ -13,7 +13,8 @@ import { IFileDeleteOptions, IFileService } from '../../../../../../platform/fil
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
-import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
+import { StorageValue } from '../../../../../../base/parts/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IUserDataProfilesService, toUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
@@ -65,6 +66,24 @@ class TestChatSessionFileService extends InMemoryTestFileService {
 	override async del(resource: URI, options?: IFileDeleteOptions): Promise<void> {
 		this.deleteOperations.push(resource);
 		await super.del(resource, options);
+	}
+}
+
+const chatIndexStorageKey = 'chat.ChatSessionStore.index';
+
+class IndexWriteCountingStorageService extends TestStorageService {
+	indexWrites = 0;
+
+	override store(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget, external = false): void {
+		if (key === chatIndexStorageKey && !external) {
+			this.indexWrites++;
+		}
+		super.store(key, value, scope, target, external);
+	}
+
+	getIndexTitles(scope: StorageScope): Record<string, string> {
+		const index: { entries: Record<string, { title: string }> } = JSON.parse(this.get(chatIndexStorageKey, scope, '{"entries":{}}'));
+		return Object.fromEntries(Object.entries(index.entries).map(([key, entry]) => [key, entry.title]));
 	}
 }
 
@@ -282,6 +301,67 @@ suite('ChatSessionStore', () => {
 
 		const index = await store.getIndex();
 		assert.strictEqual(index['non-existent'], undefined);
+	});
+
+	test('writes the index to storage only when it changed', async () => {
+		const storageService = testDisposables.add(new IndexWriteCountingStorageService());
+		instantiationService.stub(IStorageService, storageService);
+		const store = createChatSessionStore();
+		const localModel = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('local-1'), { customTitle: 'Local' }));
+		const externalModel = testDisposables.add(new MockChatModel(URI.parse('agent-host-copilot:/external-1')));
+		externalModel.sessionId = 'external-1';
+		externalModel.customTitle = 'External';
+		const external = externalModel as unknown as ChatModel;
+		const writes: number[] = [];
+
+		store.updateAndFlushIndexSync([], [external]);
+		writes.push(storageService.indexWrites);
+		store.updateAndFlushIndexSync([], [external]);
+		await store.storeSessions([]);
+		writes.push(storageService.indexWrites);
+
+		externalModel.customTitle = 'External renamed';
+		store.updateAndFlushIndexSync([], [external]);
+		writes.push(storageService.indexWrites);
+
+		await store.storeSessions([localModel]);
+		writes.push(storageService.indexWrites);
+		await store.storeSessions([localModel]);
+		writes.push(storageService.indexWrites);
+
+		await store.setSessionTitle('local-1', 'Local renamed');
+		await store.storeSessions([]);
+		writes.push(storageService.indexWrites);
+
+		assert.deepStrictEqual({
+			writes,
+			persistedTitles: storageService.getIndexTitles(StorageScope.WORKSPACE),
+		}, {
+			writes: [1, 1, 2, 3, 3, 4],
+			persistedTitles: {
+				'agent-host-copilot:/external-1': 'External renamed',
+				'local-1': 'Local renamed',
+			},
+		});
+	});
+
+	test('writes the index again after another window overwrote it', async () => {
+		const storageService = testDisposables.add(new IndexWriteCountingStorageService());
+		instantiationService.stub(IStorageService, storageService);
+		const store = createChatSessionStore(true);
+		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1'), { customTitle: 'Title' }));
+		await store.storeSessions([model]);
+
+		storageService.store(chatIndexStorageKey, { version: 1, entries: {} }, StorageScope.APPLICATION, StorageTarget.MACHINE, true);
+		await store.storeSessions([]);
+
+		assert.deepStrictEqual({
+			writes: storageService.indexWrites,
+			persistedTitles: storageService.getIndexTitles(StorageScope.APPLICATION),
+		}, {
+			writes: 2,
+			persistedTitles: { 'session-1': 'Title' },
+		});
 	});
 
 	test('multiple stores can be created with different workspaces', async () => {

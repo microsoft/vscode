@@ -14,14 +14,6 @@ parameters:
     values:
       - Product
       - CI
-  - name: NPM_REGISTRY
-    displayName: "Custom NPM Registry"
-    type: string
-    default: 'https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/npm/registry/'
-  - name: CARGO_REGISTRY
-    displayName: "Custom Cargo Registry"
-    type: string
-    default: 'sparse+https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/Cargo/index/'
   - name: VSCODE_BUILD_WIN32
     displayName: "🎯 Windows x64"
     type: boolean
@@ -70,6 +62,10 @@ parameters:
     displayName: "🎯 Web"
     type: boolean
     default: true
+  - name: VSCODE_BUILD_WEB_MOBILE
+    displayName: "🎯 Mobile"
+    type: boolean
+    default: true
   - name: VSCODE_PUBLISH
     displayName: "Publish to builds.code.visualstudio.com"
     type: boolean
@@ -78,10 +74,11 @@ parameters:
     displayName: "Release build if successful (ONLY FOR INSIDER)"
     type: boolean
     default: false
-  - name: VSCODE_STEP_ON_IT
-    displayName: "Skip tests"
+  # Whether to include the steps and jobs that need a privileged service
+  # connection (signing, publishing or release). Required: only builds of
+  # main and release/* branches pass true.
+  - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
-    default: false
   - name: VSCODE_USE_LEGACY_OSS_NOTICE
     displayName: "Use legacy OSS Notice"
     type: boolean
@@ -99,20 +96,12 @@ stages:
           os: linux
         jobs:
           - template: product-quality-checks.yml@self
-
-      - stage: Copilot
-        dependsOn: []
-        pool:
-          name: 1es-ubuntu-22.04-x64
-          os: linux
-        jobs:
-          - template: product-copilot.yml@self
             parameters:
-              VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
-              VSCODE_RELEASE: ${{ parameters.VSCODE_RELEASE }}
+              VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_WINDOWS'], true) }}:
         - stage: Windows
+          displayName: Windows X64
           dependsOn: []
           pool:
             name: 1es-windows-2022-x64
@@ -125,28 +114,70 @@ stages:
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                   VSCODE_CHECK_ONLY: ${{ variables.VSCODE_CIBUILD }}
 
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_WIN32_ARM64, true)) }}:
-              - template: win32/product-build-win32-cli.yml@self
-                parameters:
-                  VSCODE_ARCH: arm64
-                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-
             - ${{ if eq(variables['VSCODE_CIBUILD'], true) }}:
               - template: win32/product-build-win32-ci.yml@self
                 parameters:
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-                  VSCODE_TEST_SUITE: Electron
+                  VSCODE_JOB_NAME: UnitElectron
+                  VSCODE_JOB_DISPLAY_NAME: Unit Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - unit-electron
               - template: win32/product-build-win32-ci.yml@self
                 parameters:
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-                  VSCODE_TEST_SUITE: Browser
+                  VSCODE_JOB_NAME: Unit
+                  VSCODE_JOB_DISPLAY_NAME: Unit Tests (Node.js & Browser)
+                  VSCODE_TEST_IDS:
+                    - unit-node
+                    - unit-browser-chromium
               - template: win32/product-build-win32-ci.yml@self
                 parameters:
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-                  VSCODE_TEST_SUITE: Remote
+                  VSCODE_JOB_NAME: BrowserRemote
+                  VSCODE_JOB_DISPLAY_NAME: Browser & Remote Tests
+                  VSCODE_TEST_IDS:
+                    - integration-browser-firefox
+                    - integration-remote
+                    - smoke-browser-chromium
+                    - smoke-remote
+              - template: win32/product-build-win32-ci.yml@self
+                parameters:
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_JOB_NAME: Integration
+                  VSCODE_JOB_DISPLAY_NAME: Integration Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - integration-electron
+              - template: win32/product-build-win32-ci.yml@self
+                parameters:
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_JOB_NAME: AgentHostE2E
+                  VSCODE_JOB_DISPLAY_NAME: Agent Host E2E Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - integration-agent-host-e2e
+              - template: win32/product-build-win32-ci.yml@self
+                parameters:
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_JOB_NAME: Smoke
+                  VSCODE_JOB_DISPLAY_NAME: Smoke Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - smoke-electron
+                    - smoke-wsl-kerberos-proxy
+                    - smoke-wsl-basic-proxy
+                    - smoke-wsl-basic-pac-proxy
+              - template: win32/product-build-win32-ci.yml@self
+                parameters:
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_JOB_NAME: Copilot
+                  VSCODE_JOB_DISPLAY_NAME: Copilot Tests
+                  VSCODE_TEST_IDS:
+                    - copilot
 
             - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_WIN32, true)) }}:
               - template: win32/product-build-win32.yml@self
@@ -154,41 +185,230 @@ stages:
                   VSCODE_ARCH: x64
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-                  VSCODE_RUN_ELECTRON_TESTS: ${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}
-                  VSCODE_RUN_BROWSER_TESTS: ${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}
-                  VSCODE_RUN_REMOTE_TESTS: ${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}
-
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_WIN32_ARM64, true)) }}:
-              - template: win32/product-build-win32.yml@self
+                  VSCODE_RUN_TESTS: true
+                  VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+              # Same test jobs as the Windows CI jobs above
+              - template: win32/product-build-win32-test.yml@self
                 parameters:
-                  VSCODE_ARCH: arm64
+                  VSCODE_ARCH: x64
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
-                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_JOB_NAME: UnitElectron
+                  VSCODE_JOB_DISPLAY_NAME: Unit Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - unit-electron
+              - template: win32/product-build-win32-test.yml@self
+                parameters:
+                  VSCODE_ARCH: x64
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_JOB_NAME: Unit
+                  VSCODE_JOB_DISPLAY_NAME: Unit Tests (Node.js & Browser)
+                  VSCODE_TEST_IDS:
+                    - unit-node
+                    - unit-browser-chromium
+              - template: win32/product-build-win32-test.yml@self
+                parameters:
+                  VSCODE_ARCH: x64
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_JOB_NAME: BrowserRemote
+                  VSCODE_JOB_DISPLAY_NAME: Browser & Remote Tests
+                  VSCODE_TEST_IDS:
+                    - integration-browser-firefox
+                    - integration-remote
+                    - smoke-browser-chromium
+                    - smoke-remote
+              - template: win32/product-build-win32-test.yml@self
+                parameters:
+                  VSCODE_ARCH: x64
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_JOB_NAME: Integration
+                  VSCODE_JOB_DISPLAY_NAME: Integration Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - integration-electron
+              - template: win32/product-build-win32-test.yml@self
+                parameters:
+                  VSCODE_ARCH: x64
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_JOB_NAME: AgentHostE2E
+                  VSCODE_JOB_DISPLAY_NAME: Agent Host E2E Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - integration-agent-host-e2e
+              - template: win32/product-build-win32-test.yml@self
+                parameters:
+                  VSCODE_ARCH: x64
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_JOB_NAME: Smoke
+                  VSCODE_JOB_DISPLAY_NAME: Smoke Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - smoke-electron
+                    - smoke-wsl-kerberos-proxy
+                    - smoke-wsl-basic-proxy
+                    - smoke-wsl-basic-pac-proxy
+                  VSCODE_LINUX_X64_COMPILATION_ARTIFACT: ${{ eq(variables['VSCODE_BUILD_STAGE_LINUX_X64'], true) }}
+              - template: win32/product-build-win32-test.yml@self
+                parameters:
+                  VSCODE_ARCH: x64
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_JOB_NAME: Copilot
+                  VSCODE_JOB_DISPLAY_NAME: Copilot Tests
+                  VSCODE_TEST_IDS:
+                    - copilot
 
-      - ${{ if eq(variables['VSCODE_BUILD_STAGE_LINUX'], true) }}:
-        - stage: Linux
+      - ${{ if eq(variables['VSCODE_BUILD_STAGE_WINDOWS_ARM64'], true) }}:
+        - stage: WindowsARM64
+          displayName: Windows ARM64
+          dependsOn: []
+          pool:
+            name: 1es-windows-2022-x64
+            os: windows
+          jobs:
+            - template: win32/product-build-win32-cli.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+            - template: win32/product-build-win32.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+
+      - ${{ if eq(variables['VSCODE_BUILD_STAGE_LINUX_X64'], true) }}:
+        - stage: LinuxX64
+          displayName: Linux X64
           dependsOn: []
           pool:
             name: 1es-ubuntu-22.04-x64
             os: linux
           jobs:
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
+            - template: linux/product-build-linux-cli.yml@self
+              parameters:
+                VSCODE_ARCH: x64
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+
+            - template: linux/product-build-linux.yml@self
+              parameters:
+                NPM_ARCH: x64
+                VSCODE_ARCH: x64
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                VSCODE_RUN_TESTS: true
+                VSCODE_BUILD_LINUX_SNAP: ${{ parameters.VSCODE_BUILD_LINUX_SNAP }}
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+
+            # Same test jobs as the Linux CI jobs
+            - template: linux/product-build-linux-test.yml@self
+              parameters:
+                NPM_ARCH: x64
+                VSCODE_ARCH: x64
+                VSCODE_JOB_NAME: UnitElectron
+                VSCODE_JOB_DISPLAY_NAME: Unit Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - unit-electron
+            - template: linux/product-build-linux-test.yml@self
+              parameters:
+                NPM_ARCH: x64
+                VSCODE_ARCH: x64
+                VSCODE_JOB_NAME: Unit
+                VSCODE_JOB_DISPLAY_NAME: Unit Tests (Node.js & Browser)
+                VSCODE_TEST_IDS:
+                  - unit-node
+                  - unit-browser-chromium
+            - template: linux/product-build-linux-test.yml@self
+              parameters:
+                NPM_ARCH: x64
+                VSCODE_ARCH: x64
+                VSCODE_JOB_NAME: BrowserRemote
+                VSCODE_JOB_DISPLAY_NAME: Browser & Remote Tests
+                VSCODE_TEST_IDS:
+                  - integration-browser-chromium
+                  - integration-remote
+                  - smoke-browser-chromium
+                  - smoke-remote
+            - template: linux/product-build-linux-test.yml@self
+              parameters:
+                NPM_ARCH: x64
+                VSCODE_ARCH: x64
+                VSCODE_JOB_NAME: Integration
+                VSCODE_JOB_DISPLAY_NAME: Integration Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - integration-electron
+            - template: linux/product-build-linux-test.yml@self
+              parameters:
+                NPM_ARCH: x64
+                VSCODE_ARCH: x64
+                VSCODE_JOB_NAME: AgentHostE2E
+                VSCODE_JOB_DISPLAY_NAME: Agent Host E2E Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - integration-agent-host-e2e
+            - template: linux/product-build-linux-test.yml@self
+              parameters:
+                NPM_ARCH: x64
+                VSCODE_ARCH: x64
+                VSCODE_JOB_NAME: Smoke
+                VSCODE_JOB_DISPLAY_NAME: Smoke Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - smoke-electron
+            - template: linux/product-build-linux-test.yml@self
+              parameters:
+                NPM_ARCH: x64
+                VSCODE_ARCH: x64
+                VSCODE_JOB_NAME: Copilot
+                VSCODE_JOB_DISPLAY_NAME: Copilot Tests
+                VSCODE_TEST_IDS:
+                  - copilot
+
+      - ${{ if eq(variables['VSCODE_BUILD_STAGE_LINUX_ARM64'], true) }}:
+        - stage: LinuxARM64
+          displayName: Linux ARM64
+          dependsOn: []
+          pool:
+            name: 1es-ubuntu-22.04-x64
+            os: linux
+          jobs:
+            - template: linux/product-build-linux-cli.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+
+            - template: linux/product-build-linux.yml@self
+              parameters:
+                NPM_ARCH: arm64
+                VSCODE_ARCH: arm64
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+
+      - ${{ if eq(variables['VSCODE_BUILD_STAGE_LINUX_ARMHF'], true) }}:
+        - stage: LinuxARMHF
+          displayName: Linux ARMHF
+          dependsOn: []
+          pool:
+            name: 1es-ubuntu-22.04-x64
+            os: linux
+          jobs:
+            - template: linux/product-build-linux-cli.yml@self
+              parameters:
+                VSCODE_ARCH: armhf
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+
+            - template: linux/product-build-linux.yml@self
+              parameters:
+                NPM_ARCH: arm
+                VSCODE_ARCH: armhf
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+
+      - ${{ if and(eq(variables['VSCODE_BUILD_STAGE_LINUX'], true), eq(variables['VSCODE_CIBUILD'], true)) }}:
+        - stage: Linux
+          displayName: Linux X64
+          dependsOn: []
+          pool:
+            name: 1es-ubuntu-22.04-x64
+            os: linux
+          jobs:
+            - ${{ if and(eq(variables['VSCODE_CIBUILD'], true), eq(parameters.VSCODE_BUILD_LINUX, true)) }}:
               - template: linux/product-build-linux-cli.yml@self
                 parameters:
                   VSCODE_ARCH: x64
                   VSCODE_CHECK_ONLY: ${{ variables.VSCODE_CIBUILD }}
-                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_LINUX_ARM64, true)) }}:
-              - template: linux/product-build-linux-cli.yml@self
-                parameters:
-                  VSCODE_ARCH: arm64
-                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true)) }}:
-              - template: linux/product-build-linux-cli.yml@self
-                parameters:
-                  VSCODE_ARCH: armhf
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
 
             - ${{ if eq(variables['VSCODE_CIBUILD'], true) }}:
@@ -196,45 +416,62 @@ stages:
                 parameters:
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-                  VSCODE_TEST_SUITE: Electron
+                  VSCODE_JOB_NAME: UnitElectron
+                  VSCODE_JOB_DISPLAY_NAME: Unit Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - unit-electron
               - template: linux/product-build-linux-ci.yml@self
                 parameters:
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-                  VSCODE_TEST_SUITE: Browser
+                  VSCODE_JOB_NAME: Unit
+                  VSCODE_JOB_DISPLAY_NAME: Unit Tests (Node.js & Browser)
+                  VSCODE_TEST_IDS:
+                    - unit-node
+                    - unit-browser-chromium
               - template: linux/product-build-linux-ci.yml@self
                 parameters:
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-                  VSCODE_TEST_SUITE: Remote
-
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), or(eq(parameters.VSCODE_BUILD_LINUX, true), eq(parameters.VSCODE_BUILD_LINUX_SNAP, true))) }}:
-              - template: linux/product-build-linux.yml@self
+                  VSCODE_JOB_NAME: BrowserRemote
+                  VSCODE_JOB_DISPLAY_NAME: Browser & Remote Tests
+                  VSCODE_TEST_IDS:
+                    - integration-browser-chromium
+                    - integration-remote
+                    - smoke-browser-chromium
+                    - smoke-remote
+              - template: linux/product-build-linux-ci.yml@self
                 parameters:
-                  NPM_ARCH: x64
-                  VSCODE_ARCH: x64
-                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
-                  VSCODE_RUN_ELECTRON_TESTS: ${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}
-                  VSCODE_RUN_BROWSER_TESTS: ${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}
-                  VSCODE_RUN_REMOTE_TESTS: ${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}
-                  VSCODE_BUILD_LINUX_SNAP: ${{ parameters.VSCODE_BUILD_LINUX_SNAP }}
-
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true)) }}:
-              - template: linux/product-build-linux.yml@self
+                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_JOB_NAME: Integration
+                  VSCODE_JOB_DISPLAY_NAME: Integration Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - integration-electron
+              - template: linux/product-build-linux-ci.yml@self
                 parameters:
-                  NPM_ARCH: arm
-                  VSCODE_ARCH: armhf
-                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
-
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_LINUX_ARM64, true)) }}:
-              - template: linux/product-build-linux.yml@self
+                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_JOB_NAME: AgentHostE2E
+                  VSCODE_JOB_DISPLAY_NAME: Agent Host E2E Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - integration-agent-host-e2e
+              - template: linux/product-build-linux-ci.yml@self
                 parameters:
-                  NPM_ARCH: arm64
-                  VSCODE_ARCH: arm64
-                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                   VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_JOB_NAME: Smoke
+                  VSCODE_JOB_DISPLAY_NAME: Smoke Tests (Electron)
+                  VSCODE_TEST_IDS:
+                    - smoke-electron
+              - template: linux/product-build-linux-ci.yml@self
+                parameters:
+                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_JOB_NAME: Copilot
+                  VSCODE_JOB_DISPLAY_NAME: Copilot Tests
+                  VSCODE_TEST_IDS:
+                    - copilot
 
       - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(variables['VSCODE_BUILD_STAGE_ALPINE'], true)) }}:
         - stage: Alpine
@@ -244,6 +481,7 @@ stages:
               - template: alpine/product-build-alpine.yml@self
                 parameters:
                   VSCODE_ARCH: x64
+                  VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
               - template: alpine/product-build-alpine-cli.yml@self
                 parameters:
                   VSCODE_ARCH: x64
@@ -252,13 +490,15 @@ stages:
               - template: alpine/product-build-alpine.yml@self
                 parameters:
                   VSCODE_ARCH: arm64
+                  VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
               - template: alpine/product-build-alpine-cli.yml@self
                 parameters:
                   VSCODE_ARCH: arm64
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
 
-      - ${{ if eq(variables['VSCODE_BUILD_STAGE_MACOS'], true) }}:
+      - ${{ if and(eq(variables['VSCODE_BUILD_STAGE_MACOS'], true), eq(variables['VSCODE_CIBUILD'], true)) }}:
         - stage: macOS
+          displayName: macOS ARM64
           dependsOn: []
           pool:
             name: AcesShared
@@ -268,56 +508,209 @@ stages:
           variables:
             BUILDSECMON_OPT_IN: true
           jobs:
-            - ${{ if eq(parameters.VSCODE_BUILD_MACOS, true) }}:
+            - ${{ if eq(parameters.VSCODE_BUILD_MACOS_ARM64, true) }}:
               - template: darwin/product-build-darwin-cli.yml@self
                 parameters:
-                  VSCODE_ARCH: x64
+                  VSCODE_ARCH: arm64
                   VSCODE_CHECK_ONLY: ${{ variables.VSCODE_CIBUILD }}
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                  VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_MACOS_ARM64, true)) }}:
-              - template: darwin/product-build-darwin-cli.yml@self
-                parameters:
-                  VSCODE_ARCH: arm64
-                  VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+            - template: darwin/product-build-darwin-ci.yml@self
+              parameters:
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: UnitElectron
+                VSCODE_JOB_DISPLAY_NAME: Unit Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - unit-electron
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+            - template: darwin/product-build-darwin-ci.yml@self
+              parameters:
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: Unit
+                VSCODE_JOB_DISPLAY_NAME: Unit Tests (Node.js & Browser)
+                VSCODE_TEST_IDS:
+                  - unit-node
+                  - unit-browser-webkit
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+            - template: darwin/product-build-darwin-ci.yml@self
+              parameters:
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: BrowserRemote
+                VSCODE_JOB_DISPLAY_NAME: Browser & Remote Tests
+                VSCODE_TEST_IDS:
+                  - integration-browser-webkit
+                  - integration-remote
+                  - smoke-browser-chromium
+                  - smoke-remote
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+            - template: darwin/product-build-darwin-ci.yml@self
+              parameters:
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: Integration
+                VSCODE_JOB_DISPLAY_NAME: Integration Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - integration-electron
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+            - template: darwin/product-build-darwin-ci.yml@self
+              parameters:
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: AgentHostE2E
+                VSCODE_JOB_DISPLAY_NAME: Agent Host E2E Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - integration-agent-host-e2e
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+            - template: darwin/product-build-darwin-ci.yml@self
+              parameters:
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: Smoke
+                VSCODE_JOB_DISPLAY_NAME: Smoke Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - smoke-electron
+                  - smoke-agents-pac-proxy
+                  - smoke-agents-kerberos-pac-proxy
+                  - smoke-agents-basic-proxy
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
-            - ${{ if eq(variables['VSCODE_CIBUILD'], true) }}:
-              - template: darwin/product-build-darwin-ci.yml@self
-                parameters:
-                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
-                  VSCODE_TEST_SUITE: Electron
-              - template: darwin/product-build-darwin-ci.yml@self
-                parameters:
-                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
-                  VSCODE_TEST_SUITE: Browser
-              - template: darwin/product-build-darwin-ci.yml@self
-                parameters:
-                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
-                  VSCODE_TEST_SUITE: Remote
+      - ${{ if eq(variables['VSCODE_BUILD_STAGE_MACOS_X64'], true) }}:
+        - stage: macOSX64
+          displayName: macOS X64
+          dependsOn: []
+          pool:
+            name: AcesShared
+            os: macOS
+            demands:
+              - ImageOverride -equals ACES_VM_SharedPool_Sequoia
+          variables:
+            BUILDSECMON_OPT_IN: true
+          jobs:
+            - template: darwin/product-build-darwin-cli.yml@self
+              parameters:
+                VSCODE_ARCH: x64
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_MACOS, true)) }}:
-              - template: darwin/product-build-darwin.yml@self
-                parameters:
-                  VSCODE_ARCH: x64
-                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+            - template: darwin/product-build-darwin.yml@self
+              parameters:
+                VSCODE_ARCH: x64
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_MACOS_ARM64, true)) }}:
-              - template: darwin/product-build-darwin.yml@self
-                parameters:
-                  VSCODE_ARCH: arm64
-                  VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
-                  VSCODE_RUN_ELECTRON_TESTS: ${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}
-                  VSCODE_RUN_BROWSER_TESTS: ${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}
-                  VSCODE_RUN_REMOTE_TESTS: ${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}
+      - ${{ if eq(variables['VSCODE_BUILD_STAGE_MACOS_ARM64'], true) }}:
+        - stage: macOSARM64
+          displayName: macOS ARM64
+          dependsOn: []
+          pool:
+            name: AcesShared
+            os: macOS
+            demands:
+              - ImageOverride -equals ACES_VM_SharedPool_Sequoia
+          variables:
+            BUILDSECMON_OPT_IN: true
+          jobs:
+            - template: darwin/product-build-darwin-cli.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
-            - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(variables['VSCODE_BUILD_MACOS_UNIVERSAL'], true)) }}:
-              - template: darwin/product-build-darwin-universal.yml@self
+            - template: darwin/product-build-darwin.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_RUN_TESTS: true
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+
+            # Same test jobs as the macOS CI jobs
+            - template: darwin/product-build-darwin-test.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: UnitElectron
+                VSCODE_JOB_DISPLAY_NAME: Unit Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - unit-electron
+            - template: darwin/product-build-darwin-test.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: Unit
+                VSCODE_JOB_DISPLAY_NAME: Unit Tests (Node.js & Browser)
+                VSCODE_TEST_IDS:
+                  - unit-node
+                  - unit-browser-webkit
+            - template: darwin/product-build-darwin-test.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: BrowserRemote
+                VSCODE_JOB_DISPLAY_NAME: Browser & Remote Tests
+                VSCODE_TEST_IDS:
+                  - integration-browser-webkit
+                  - integration-remote
+                  - smoke-browser-chromium
+                  - smoke-remote
+            - template: darwin/product-build-darwin-test.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: Integration
+                VSCODE_JOB_DISPLAY_NAME: Integration Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - integration-electron
+            - template: darwin/product-build-darwin-test.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: AgentHostE2E
+                VSCODE_JOB_DISPLAY_NAME: Agent Host E2E Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - integration-agent-host-e2e
+            - template: darwin/product-build-darwin-test.yml@self
+              parameters:
+                VSCODE_ARCH: arm64
+                VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
+                VSCODE_JOB_NAME: Smoke
+                VSCODE_JOB_DISPLAY_NAME: Smoke Tests (Electron)
+                VSCODE_TEST_IDS:
+                  - smoke-electron
+                  - smoke-agents-pac-proxy
+                  - smoke-agents-kerberos-pac-proxy
+                  - smoke-agents-basic-proxy
+
+      # The universal job waits for the unsigned x64 and arm64 client artifacts
+      # instead of depending on their stages, so that it runs in parallel. It
+      # only merges and signs, so builds without the privileged connections skip it.
+      - ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(variables['VSCODE_BUILD_STAGE_MACOS_UNIVERSAL'], true)) }}:
+        - stage: macOSUniversal
+          displayName: macOS UNIVERSAL
+          dependsOn: []
+          pool:
+            name: AcesShared
+            os: macOS
+            demands:
+              - ImageOverride -equals ACES_VM_SharedPool_Sequoia
+          variables:
+            BUILDSECMON_OPT_IN: true
+          jobs:
+            - template: darwin/product-build-darwin-universal.yml@self
 
       - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(variables['VSCODE_BUILD_STAGE_WEB'], true)) }}:
         - stage: Web
           dependsOn: []
           jobs:
             - template: web/product-build-web.yml@self
+              parameters:
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+
+      - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_WEB_MOBILE, true)) }}:
+        - stage: Mobile
+          dependsOn: []
+          jobs:
+            - template: web/product-build-web.yml@self
+              parameters:
+                mobile: true
+                VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
       - ${{ if eq(variables['VSCODE_PUBLISH'], true) }}:
         - stage: Publish
@@ -327,8 +720,10 @@ stages:
               parameters:
                 VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                 VSCODE_SCHEDULEDBUILD: ${{ variables.VSCODE_SCHEDULEDBUILD }}
+                VSCODE_BUILD_WEB_MOBILE: ${{ parameters.VSCODE_BUILD_WEB_MOBILE }}
 
-      - ${{ if and(eq(variables['VSCODE_PUBLISH'], 'true'), eq(variables['VSCODE_STEP_ON_IT'], false)) }}:
+      # Azure rejects empty stages; Web and Mobile have no jobs in this native test matrix.
+      - ${{ if and(eq(variables['VSCODE_PUBLISH'], 'true'), or(parameters.VSCODE_BUILD_MACOS, parameters.VSCODE_BUILD_MACOS_ARM64, parameters.VSCODE_BUILD_WIN32, parameters.VSCODE_BUILD_WIN32_ARM64, parameters.VSCODE_BUILD_ALPINE, parameters.VSCODE_BUILD_ALPINE_ARM64, parameters.VSCODE_BUILD_LINUX, parameters.VSCODE_BUILD_LINUX_ARM64, parameters.VSCODE_BUILD_LINUX_ARMHF)) }}:
         - stage: SanityTests
           displayName: Sanity Tests
           dependsOn:
@@ -373,175 +768,6 @@ stages:
                   displayName: Windows arm64
                   poolName: 1es-windows-2022-arm64
                   os: windows
-
-            # Alpine 3.22
-            - ${{ if eq(parameters.VSCODE_BUILD_ALPINE, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: alpine_amd64
-                  displayName: Alpine 3.22 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: alpine
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_ALPINE_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: alpine_arm64
-                  displayName: Alpine 3.22 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: alpine
-                  arch: arm64
-
-            # CentOS Stream 9
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: centos_stream9_amd64
-                  displayName: CentOS Stream 9 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: centos
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: centos_stream9_arm64
-                  displayName: CentOS Stream 9 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: centos
-                  arch: arm64
-
-            # Debian 11
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: debian_11_amd64
-                  displayName: Debian 11 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: debian-11
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: debian_11_arm32
-                  displayName: Debian 11 arm32
-                  poolName: 1es-azure-linux-3-arm64
-                  container: debian-11
-                  arch: arm
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: debian_11_arm64
-                  displayName: Debian 11 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: debian-11
-                  arch: arm64
-
-            # Debian 12
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: debian_12_amd64
-                  displayName: Debian 12 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: debian-12
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: debian_12_arm32
-                  displayName: Debian 12 arm32
-                  poolName: 1es-azure-linux-3-arm64
-                  container: debian-12
-                  arch: arm
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: debian_12_arm64
-                  displayName: Debian 12 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: debian-12
-                  arch: arm64
-
-            # Fedora 42
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: fedora_42_amd64
-                  displayName: Fedora 42 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: fedora-42
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: fedora_42_arm64
-                  displayName: Fedora 42 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: fedora-42
-                  arch: arm64
-
-            # Fedora 43
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: fedora_43_amd64
-                  displayName: Fedora 43 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: fedora-43
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: fedora_43_arm64
-                  displayName: Fedora 43 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: fedora-43
-                  arch: arm64
-
-            # openSUSE Leap 16.0
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: opensuse_leap_amd64
-                  displayName: openSUSE Leap 16.0 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: opensuse
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: opensuse_leap_arm64
-                  displayName: openSUSE Leap 16.0 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: opensuse
-                  arch: arm64
-
-            # Red Hat UBI 9
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: redhat_ubi9_amd64
-                  displayName: Red Hat UBI 9 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: redhat
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: redhat_ubi9_arm64
-                  displayName: Red Hat UBI 9 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: redhat
                   arch: arm64
 
             # Ubuntu 22.04 Native (Snap coverage)
@@ -553,61 +779,122 @@ stages:
                   poolName: 1es-ubuntu-22.04-x64
                   os: linux
 
-            # Ubuntu 22.04
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
+            # Linux containers on amd64 hosts, one matrix job for all of them (see the containers parameter of sanity-tests.yml)
+            - ${{ if or(eq(parameters.VSCODE_BUILD_ALPINE, true), eq(parameters.VSCODE_BUILD_LINUX, true)) }}:
               - template: common/sanity-tests.yml@self
                 parameters:
-                  name: ubuntu_22_04_amd64
-                  displayName: Ubuntu 22.04 amd64
+                  name: linux_amd64_containers
+                  displayName: Linux
                   poolName: 1es-ubuntu-22.04-x64
-                  container: ubuntu-22
                   arch: amd64
+                  containers:
+                    - ${{ if eq(parameters.VSCODE_BUILD_ALPINE, true) }}:
+                      - name: alpine_amd64
+                        displayName: Alpine 3.22 amd64
+                        container: alpine
+                        arch: amd64
+                    - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
+                      - name: centos_stream9_amd64
+                        displayName: CentOS Stream 9 amd64
+                        container: centos
+                        arch: amd64
+                      - name: debian_13_amd64
+                        displayName: Debian 13 amd64
+                        container: debian-13
+                        arch: amd64
+                      - name: debian_12_amd64
+                        displayName: Debian 12 amd64
+                        container: debian-12
+                        arch: amd64
+                      - name: fedora_42_amd64
+                        displayName: Fedora 42 amd64
+                        container: fedora-42
+                        arch: amd64
+                      - name: fedora_43_amd64
+                        displayName: Fedora 43 amd64
+                        container: fedora-43
+                        arch: amd64
+                      - name: opensuse_leap_amd64
+                        displayName: openSUSE Leap 16.0 amd64
+                        container: opensuse
+                        arch: amd64
+                      - name: redhat_ubi9_amd64
+                        displayName: Red Hat UBI 9 amd64
+                        container: redhat
+                        arch: amd64
+                      - name: ubuntu_22_04_amd64
+                        displayName: Ubuntu 22.04 amd64
+                        container: ubuntu-22
+                        arch: amd64
+                      - name: ubuntu_24_04_amd64
+                        displayName: Ubuntu 24.04 amd64
+                        container: ubuntu-24
+                        arch: amd64
 
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true) }}:
+            # Linux containers on arm64 hosts, one matrix job for all of them (see the containers parameter of sanity-tests.yml)
+            - ${{ if or(eq(parameters.VSCODE_BUILD_ALPINE_ARM64, true), eq(parameters.VSCODE_BUILD_LINUX_ARM64, true), eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true)) }}:
               - template: common/sanity-tests.yml@self
                 parameters:
-                  name: ubuntu_22_04_arm32
-                  displayName: Ubuntu 22.04 arm32
+                  name: linux_arm64_containers
+                  displayName: Linux
                   poolName: 1es-azure-linux-3-arm64
-                  container: ubuntu-22
-                  arch: arm
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: ubuntu_22_04_arm64
-                  displayName: Ubuntu 22.04 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: ubuntu-22
                   arch: arm64
-
-            # Ubuntu 24.04
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: ubuntu_24_04_amd64
-                  displayName: Ubuntu 24.04 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: ubuntu-24
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: ubuntu_24_04_arm32
-                  displayName: Ubuntu 24.04 arm32
-                  poolName: 1es-azure-linux-3-arm64
-                  container: ubuntu-24
-                  arch: arm
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: common/sanity-tests.yml@self
-                parameters:
-                  name: ubuntu_24_04_arm64
-                  displayName: Ubuntu 24.04 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: ubuntu-24
-                  arch: arm64
+                  containers:
+                    - ${{ if eq(parameters.VSCODE_BUILD_ALPINE_ARM64, true) }}:
+                      - name: alpine_arm64
+                        displayName: Alpine 3.22 arm64
+                        container: alpine
+                        arch: arm64
+                    - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
+                      - name: centos_stream9_arm64
+                        displayName: CentOS Stream 9 arm64
+                        container: centos
+                        arch: arm64
+                      - name: debian_13_arm64
+                        displayName: Debian 13 arm64
+                        container: debian-13
+                        arch: arm64
+                      - name: debian_12_arm64
+                        displayName: Debian 12 arm64
+                        container: debian-12
+                        arch: arm64
+                      - name: fedora_42_arm64
+                        displayName: Fedora 42 arm64
+                        container: fedora-42
+                        arch: arm64
+                      - name: fedora_43_arm64
+                        displayName: Fedora 43 arm64
+                        container: fedora-43
+                        arch: arm64
+                      - name: opensuse_leap_arm64
+                        displayName: openSUSE Leap 16.0 arm64
+                        container: opensuse
+                        arch: arm64
+                      - name: redhat_ubi9_arm64
+                        displayName: Red Hat UBI 9 arm64
+                        container: redhat
+                        arch: arm64
+                      - name: ubuntu_22_04_arm64
+                        displayName: Ubuntu 22.04 arm64
+                        container: ubuntu-22
+                        arch: arm64
+                      - name: ubuntu_24_04_arm64
+                        displayName: Ubuntu 24.04 arm64
+                        container: ubuntu-24
+                        arch: arm64
+                    - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true) }}:
+                      - name: debian_12_arm32
+                        displayName: Debian 12 arm32
+                        container: debian-12
+                        arch: arm
+                      - name: ubuntu_22_04_arm32
+                        displayName: Ubuntu 22.04 arm32
+                        container: ubuntu-22
+                        arch: arm
+                      - name: ubuntu_24_04_arm32
+                        displayName: Ubuntu 24.04 arm32
+                        container: ubuntu-24
+                        arch: arm
 
         - ${{ if and(parameters.VSCODE_RELEASE, eq(variables['VSCODE_QUALITY'], 'insider'), eq(variables['VSCODE_PRIVATE_BUILD'], false), or(eq(variables['Build.SourceBranch'], 'refs/heads/main'), startsWith(variables['Build.SourceBranch'], 'refs/heads/release/'))) }}:
           - stage: ApproveRelease
@@ -638,33 +925,8 @@ stages:
                     parameters:
                       VSCODE_RELEASE: ${{ parameters.VSCODE_RELEASE }}
 
-      - ${{ if eq(variables['VSCODE_CIBUILD'], true) }}:
-        - stage: node_modules
-          dependsOn: []
-          jobs:
-            - template: win32/product-build-win32-node-modules.yml@self
-              parameters:
-                VSCODE_ARCH: arm64
-            - template: linux/product-build-linux-node-modules.yml@self
-              parameters:
-                NPM_ARCH: arm64
-                VSCODE_ARCH: arm64
-            - template: linux/product-build-linux-node-modules.yml@self
-              parameters:
-                NPM_ARCH: arm
-                VSCODE_ARCH: armhf
-            - template: alpine/product-build-alpine-node-modules.yml@self
-              parameters:
-                VSCODE_ARCH: x64
-            - template: alpine/product-build-alpine-node-modules.yml@self
-              parameters:
-                VSCODE_ARCH: arm64
-            - template: darwin/product-build-darwin-node-modules.yml@self
-              parameters:
-                VSCODE_ARCH: x64
-            - template: web/product-build-web-node-modules.yml@self
-
-      - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_RUN_APISCAN, true)) }}:
+      # APIScan authenticates through the vscode-apiscan connection, so builds without the privileged connections skip it.
+      - ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_RUN_APISCAN, true)) }}:
         - stage: APIScan
           dependsOn: []
           pool:

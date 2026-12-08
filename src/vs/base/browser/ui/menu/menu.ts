@@ -3,33 +3,35 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isFirefox } from '../../browser.js';
+import { getVisibleWCOTitlebarAreaRect, isFirefox } from '../../browser.js';
 import { EventType as TouchEventType, Gesture } from '../../touch.js';
-import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventLike, EventType, getActiveElement, getWindow, IDomNodePagePosition, isAncestor, isInShadowDOM } from '../../dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventLike, EventType, getActiveElement, getDomNodeZoomLevel, getWindow, IDomNodePagePosition, isAncestor, isHTMLElement, isInShadowDOM, ModifierKeyEmitter } from '../../dom.js';
 import { createStyleSheet } from '../../domStylesheets.js';
 import { StandardKeyboardEvent } from '../../keyboardEvent.js';
 import { StandardMouseEvent } from '../../mouseEvent.js';
 import { ActionBar, ActionsOrientation, IActionViewItemProvider } from '../actionbar/actionbar.js';
 import { ActionViewItem, BaseActionViewItem, IActionViewItemOptions } from '../actionbar/actionViewItems.js';
+import { avoidWindowControlsOverlay } from '../contextview/windowControlsOverlay.js';
 import { DomScrollableElement } from '../scrollbar/scrollableElement.js';
-import { EmptySubmenuAction, IAction, IActionRunner, Separator, SubmenuAction } from '../../../common/actions.js';
+import { Action, EmptySubmenuAction, getActionForAltMode, IAction, IActionRunner, Separator, SubmenuAction } from '../../../common/actions.js';
 import { RunOnceScheduler } from '../../../common/async.js';
 import { Codicon } from '../../../common/codicons.js';
 import { getCodiconFontCharacters } from '../../../common/codiconsUtil.js';
 import { ThemeIcon } from '../../../common/themables.js';
-import { Event } from '../../../common/event.js';
+import { Emitter, Event } from '../../../common/event.js';
 import { stripIcons } from '../../../common/iconLabels.js';
 import { KeyCode } from '../../../common/keyCodes.js';
 import { ResolvedKeybinding } from '../../../common/keybindings.js';
-import { DisposableStore } from '../../../common/lifecycle.js';
+import { DisposableStore, IDisposable, toDisposable } from '../../../common/lifecycle.js';
 import { isLinux, isMacintosh } from '../../../common/platform.js';
 import { ScrollbarVisibility, ScrollEvent } from '../../../common/scrollable.js';
 import * as strings from '../../../common/strings.js';
-import { AnchorAlignment, layout, LayoutAnchorPosition } from '../../../common/layout.js';
-import { CONTEXT_VIEW_MENU_MOTION_SHADOW_VARIABLE } from '../contextview/contextview.js';
+import { AnchorAlignment, layout, LayoutAnchorMode, LayoutAnchorPosition } from '../../../common/layout.js';
+import { CONTEXT_VIEW_CLOSE_ANIMATION_DURATION_VARIABLE, CONTEXT_VIEW_MENU_MOTION_BACKDROP_OPACITY_VARIABLE, CONTEXT_VIEW_MENU_MOTION_CLOSE_START_OPACITY_VARIABLE, CONTEXT_VIEW_MENU_MOTION_CLOSE_START_TRANSFORM_VARIABLE, CONTEXT_VIEW_MENU_MOTION_CLOSING_CLASS, CONTEXT_VIEW_MENU_MOTION_EASING, CONTEXT_VIEW_MENU_MOTION_OPEN_DURATION_MS, CONTEXT_VIEW_MENU_MOTION_SHADOW_VARIABLE } from '../contextview/contextview.js';
 
 export const MENU_MNEMONIC_REGEX = /\(&([^\s&])\)|(^|[^&])&([^\s&])/;
 export const MENU_ESCAPED_MNEMONIC_REGEX = /(&amp;)?(&amp;)([^\s&])/g;
+const FROSTED_GLASS_MENU_OPEN_ANIMATION = 'frosted-glass-menu-motion-open';
 
 
 
@@ -48,11 +50,88 @@ export interface IMenuDirection {
 	vertical: VerticalDirection;
 }
 
+/** Where to show the content of a {@link MenuContentAction}, and the most it may occupy when it does not fit whole. */
+export interface IMenuContentLayout {
+	readonly top: number;
+	readonly left: number;
+	readonly maxWidth?: number;
+	readonly maxHeight?: number;
+}
+
+/**
+ * Places menu content that cannot fit beside its {@link row} on either side. Unlike a text submenu, which may
+ * overlap its parent, the content opens below or above the row so the row and its trigger stay visible.
+ * When neither fits whole, the content scrolls in the larger space, or in the whole window when that space
+ * cannot show at least half of it.
+ */
+export function layoutMenuContentAround(windowDimensions: Dimension, content: Dimension, row: IDomNodePagePosition): IMenuContentLayout {
+	const maxWidth = content.width > windowDimensions.width ? windowDimensions.width : undefined;
+	const left = layout(windowDimensions.width, maxWidth ?? content.width, { position: LayoutAnchorPosition.Before, offset: row.left, size: row.width, mode: LayoutAnchorMode.ALIGN }).position;
+	const vertical = layout(windowDimensions.height, content.height, { position: LayoutAnchorPosition.Before, offset: row.top, size: row.height });
+	if (vertical.result !== 'overlap') {
+		return { top: vertical.position, left, maxWidth };
+	}
+	const below = windowDimensions.height - row.top - row.height;
+	const above = row.top;
+	const space = Math.max(below, above);
+	if (space < content.height / 2) {
+		return { top: 0, left, maxWidth, maxHeight: windowDimensions.height };
+	}
+	return below >= above
+		? { top: row.top + row.height, left, maxWidth, maxHeight: below }
+		: { top: 0, left, maxWidth, maxHeight: above };
+}
+
+/**
+ * Keeps open menu content that changed size at {@link position}, moving it only as far as it must to fit the window,
+ * so the part under the pointer stays under it. Content larger than the window scrolls in the whole window.
+ */
+function keepMenuContentInWindow(windowDimensions: Dimension, content: Dimension, position: { readonly top: number; readonly left: number }): IMenuContentLayout {
+	const maxWidth = content.width > windowDimensions.width ? windowDimensions.width : undefined;
+	const maxHeight = content.height > windowDimensions.height ? windowDimensions.height : undefined;
+	return {
+		top: Math.max(0, Math.min(position.top, windowDimensions.height - (maxHeight ?? content.height))),
+		left: Math.max(0, Math.min(position.left, windowDimensions.width - (maxWidth ?? content.width))),
+		maxWidth,
+		maxHeight,
+	};
+}
+
+/**
+ * Whether a pointer that moved from {@link from} to {@link to} is heading for {@link target}: `to` lies in the
+ * triangle between `from` and the edge of `target` that faces it.
+ */
+function isPointerMovingToward(from: { readonly x: number; readonly y: number }, to: { readonly x: number; readonly y: number }, target: DOMRect): boolean {
+	let edge: [number, number, number, number];
+	if (target.left >= from.x) {
+		edge = [target.left, target.top, target.left, target.bottom];
+	} else if (target.right <= from.x) {
+		edge = [target.right, target.top, target.right, target.bottom];
+	} else if (target.top >= from.y) {
+		edge = [target.left, target.top, target.right, target.top];
+	} else if (target.bottom <= from.y) {
+		edge = [target.left, target.bottom, target.right, target.bottom];
+	} else {
+		return false;
+	}
+	const [ax, ay, bx, by] = edge;
+	const side = (x1: number, y1: number, x2: number, y2: number) => (x2 - x1) * (to.y - y1) - (y2 - y1) * (to.x - x1);
+	const d1 = side(from.x, from.y, ax, ay);
+	const d2 = side(ax, ay, bx, by);
+	const d3 = side(bx, by, from.x, from.y);
+	return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+}
+
 export interface IMenuOptions {
 	context?: unknown;
 	actionViewItemProvider?: IActionViewItemProvider;
 	actionRunner?: IActionRunner;
 	getKeyBinding?: (action: IAction) => ResolvedKeybinding | undefined;
+	/**
+	 * Returns the title of the group an action belongs to. The menu shows the title of a group's
+	 * first action as a header above the group, unless a separator with a label introduces it.
+	 */
+	getGroupTitle?: (action: IAction) => string | undefined;
 	ariaLabel?: string;
 	enableMnemonics?: boolean;
 	anchorAlignment?: AnchorAlignment;
@@ -76,6 +155,38 @@ export interface IMenuStyles {
 	scrollbarSliderActiveBackground: string | undefined;
 }
 
+export interface IMenuContent extends IDisposable {
+	/**
+	 * @param selectFirst `true` when opened by click or keyboard, so the first control should take focus.
+	 * Pointer hover passes `false`, which keeps the pointer flow and only moves focus into the content.
+	 */
+	focus(selectFirst?: boolean): void;
+	layout?(): void;
+	/** Keeps the menu open while the window loses focus, for example while an operating system picker inserts text into the content. */
+	retainOnWindowBlur?(): boolean;
+}
+
+export interface IMenuContentDelegate {
+	close(): void;
+	closeAll(): void;
+	/** Positions the content again after its size changed. */
+	layout?(): void;
+}
+
+/** HTML menus host the content as a submenu; native menus use the ordinary label, or {@link nativeLabel}, and action. */
+export class MenuContentAction extends Action {
+	constructor(
+		id: string,
+		label: string,
+		readonly render: (container: HTMLElement, delegate: IMenuContentDelegate) => IMenuContent,
+		run: () => Promise<void>,
+		/** The label of a native menu, whose item opens the content on its own rather than as a submenu. */
+		readonly nativeLabel?: string,
+	) {
+		super(id, label, undefined, true, run);
+	}
+}
+
 export const unthemedMenuStyles: IMenuStyles = {
 	shadowColor: undefined,
 	borderColor: undefined,
@@ -93,7 +204,7 @@ export const unthemedMenuStyles: IMenuStyles = {
 
 interface ISubMenuData {
 	parent: Menu;
-	submenu?: Menu;
+	submenu?: Menu | IMenuContent;
 }
 
 export class Menu extends ActionBar {
@@ -102,8 +213,12 @@ export class Menu extends ActionBar {
 	private menuElement: HTMLElement;
 	static globalStyleSheet: HTMLStyleElement;
 	protected styleSheet: HTMLStyleElement | undefined;
+	private readonly _onDidRequestClose = this._register(new Emitter<void>());
+	private readonly parentData: ISubMenuData;
 
-	constructor(container: HTMLElement, actions: ReadonlyArray<IAction>, options: IMenuOptions, private readonly menuStyles: IMenuStyles) {
+	override get onDidCancel(): Event<void> { return Event.any(super.onDidCancel, this._onDidRequestClose.event); }
+
+	constructor(container: HTMLElement, actions: ReadonlyArray<IAction>, options: IMenuOptions, private readonly menuStyles: IMenuStyles, private readonly parentMenu?: Menu) {
 		container.classList.add('monaco-menu-container');
 		container.setAttribute('role', 'presentation');
 		const menuElement = document.createElement('div');
@@ -112,7 +227,7 @@ export class Menu extends ActionBar {
 
 		super(menuElement, {
 			orientation: ActionsOrientation.VERTICAL,
-			actionViewItemProvider: action => this.doGetActionViewItem(action, options, parentData),
+			actionViewItemProvider: action => this.doGetActionViewItem(action, options, this.parentData),
 			context: options.context,
 			actionRunner: options.actionRunner,
 			ariaLabel: options.ariaLabel,
@@ -130,13 +245,17 @@ export class Menu extends ActionBar {
 		this._register(Gesture.addTarget(menuElement));
 
 		this._register(addDisposableListener(menuElement, EventType.KEY_DOWN, (e) => {
+			if (isHTMLElement(e.target) && e.target.closest('.monaco-menu-content')) {
+				return;
+			}
+			this.setKeyboardNavigation(true);
 			const event = new StandardKeyboardEvent(e);
 
 			// Stop tab navigation of menus
 			if (event.equals(KeyCode.Tab)) {
 				e.preventDefault();
 			}
-		}));
+		}, true));
 
 		if (options.enableMnemonics) {
 			this._register(addDisposableListener(menuElement, EventType.KEY_DOWN, (e) => {
@@ -185,65 +304,129 @@ export class Menu extends ActionBar {
 		this._register(addDisposableListener(this.domNode, EventType.MOUSE_OUT, e => {
 			const relatedTarget = e.relatedTarget as HTMLElement;
 			if (!isAncestor(relatedTarget, this.domNode)) {
+				// A pointer leaving the window, as for an operating system emoji picker, leaves focus in open content
+				if (!relatedTarget && isAncestor(getActiveElement(this.domNode.ownerDocument), this.getOpenContentElement() ?? null)) {
+					e.stopPropagation();
+					return;
+				}
 				this.focusedItem = undefined;
 				this.updateFocus();
 				e.stopPropagation();
 			}
 		}));
 
+		const resolveActionItem = (eventTarget: EventTarget | null): HTMLElement | undefined => {
+			let target = eventTarget as HTMLElement | null;
+			if (!target || !isAncestor(target, this.actionsList) || target === this.actionsList || target.closest('.monaco-menu-content')) {
+				return undefined;
+			}
+
+			while (target.parentElement !== this.actionsList && target.parentElement !== null) {
+				target = target.parentElement;
+			}
+
+			return target.classList.contains('action-item') ? target : undefined;
+		};
+
+		// Hover intent: while the pointer travels from a row toward its open content, the rows it crosses on
+		// the way do not take the hover, so they neither focus nor close the content. A pause on a row hands it the hover.
+		// The triangle's apex stays where the travel began, because single pointer steps are too coarse to aim with.
+		let travelOrigin: { x: number; y: number } | undefined;
+		let pendingHover: { target: EventTarget; x: number; y: number } | undefined;
+		let replayingHover = false;
+		const hoverIntent = this._register(new RunOnceScheduler(() => {
+			const pending = pendingHover;
+			pendingHover = undefined;
+			if (pending) {
+				travelOrigin = { x: pending.x, y: pending.y };
+				// Replay even when the content closed meanwhile, since the pointer still rests on the row
+				replayingHover = true;
+				try {
+					pending.target.dispatchEvent(new MouseEvent(EventType.MOUSE_MOVE, { bubbles: true, clientX: pending.x, clientY: pending.y, movementX: 1 }));
+				} finally {
+					replayingHover = false;
+				}
+			}
+		}, 300));
+		const cancelHoverIntent = () => {
+			pendingHover = undefined;
+			hoverIntent.cancel();
+		};
+		this._register(addDisposableListener(this.actionsList, EventType.MOUSE_MOVE, e => {
+			if (replayingHover || (e.movementX === 0 && e.movementY === 0)) {
+				return;
+			}
+			const from = travelOrigin;
+			const to = { x: e.clientX, y: e.clientY };
+			const content = this.getOpenContentElement();
+			const target = resolveActionItem(e.target);
+			if (content && target && from && content.parentElement !== target && isPointerMovingToward(from, to, content.getBoundingClientRect())) {
+				// The row is crossed on the way to the content; it takes the hover only if the pointer rests on it
+				e.stopPropagation();
+				pendingHover = { target: e.target!, x: to.x, y: to.y };
+				hoverIntent.schedule();
+			} else {
+				travelOrigin = to;
+				cancelHoverIntent();
+			}
+		}, true));
+		this._register(addDisposableListener(menuElement, EventType.KEY_DOWN, cancelHoverIntent, true));
+		this._register(addDisposableListener(this.domNode, EventType.MOUSE_OUT, e => {
+			if (!isAncestor(e.relatedTarget as HTMLElement | null, this.domNode)) {
+				travelOrigin = undefined;
+				cancelHoverIntent();
+			}
+		}, true));
+
 		this._register(addDisposableListener(this.actionsList, EventType.MOUSE_MOVE, e => {
 			if (e.movementX === 0 && e.movementY === 0) {
 				return;
 			}
+			const target = resolveActionItem(e.target);
+			if (!target) {
+				return;
+			}
+			this.setKeyboardNavigation(false);
 
-			let target = e.target as HTMLElement;
-			if (!target || !isAncestor(target, this.actionsList) || target === this.actionsList) {
+			const lastFocusedItem = this.focusedItem;
+			const withinFocusedItem = lastFocusedItem !== undefined && this.actionsList.children[lastFocusedItem] === target;
+			// Moving within the focused item is the common case; skip the item lookup for it
+			if (withinFocusedItem) {
 				return;
 			}
 
-			while (target.parentElement !== this.actionsList && target.parentElement !== null) {
-				target = target.parentElement;
-			}
+			this.setFocusedItem(target);
 
-			if (target.classList.contains('action-item')) {
-				const lastFocusedItem = this.focusedItem;
-				// Moving within the focused item is the common case; skip the item lookup for it
-				if (lastFocusedItem !== undefined && this.actionsList.children[lastFocusedItem] === target) {
-					return;
-				}
-
-				this.setFocusedItem(target);
-
-				if (lastFocusedItem !== this.focusedItem) {
-					this.updateFocus();
-				}
+			if (lastFocusedItem !== this.focusedItem) {
+				this.updateFocus();
 			}
 		}));
+
+		this._register(addDisposableListener(this.actionsList, EventType.MOUSE_DOWN, e => {
+			if (resolveActionItem(e.target)) {
+				this.setKeyboardNavigation(false);
+			}
+		}, true));
 
 		// Support touch on actions list to focus items (needed for submenus)
 		this._register(Gesture.addTarget(this.actionsList));
 		this._register(addDisposableListener(this.actionsList, TouchEventType.Tap, e => {
-			let target = e.initialTarget as HTMLElement;
-			if (!target || !isAncestor(target, this.actionsList) || target === this.actionsList) {
+			const target = resolveActionItem(e.initialTarget);
+			if (!target) {
 				return;
 			}
+			this.setKeyboardNavigation(false);
 
-			while (target.parentElement !== this.actionsList && target.parentElement !== null) {
-				target = target.parentElement;
-			}
+			const lastFocusedItem = this.focusedItem;
+			this.setFocusedItem(target);
 
-			if (target.classList.contains('action-item')) {
-				const lastFocusedItem = this.focusedItem;
-				this.setFocusedItem(target);
-
-				if (lastFocusedItem !== this.focusedItem) {
-					this.updateFocus();
-				}
+			if (lastFocusedItem !== this.focusedItem) {
+				this.updateFocus();
 			}
 		}));
 
 
-		const parentData: ISubMenuData = {
+		this.parentData = {
 			parent: this
 		};
 
@@ -279,30 +462,10 @@ export class Menu extends ActionBar {
 		}));
 
 		const window = getWindow(container);
-		menuElement.style.maxHeight = `${Math.max(10, window.innerHeight - container.getBoundingClientRect().top - 35)}px`;
+		const containerZoom = getDomNodeZoomLevel(container);
+		menuElement.style.maxHeight = `${Math.max(10, (window.innerHeight - container.getBoundingClientRect().top - 35) / containerZoom)}px`;
 
-		actions = actions.filter((a, idx) => {
-			if (options.submenuIds?.has(a.id)) {
-				console.warn(`Found submenu cycle: ${a.id}`);
-				return false;
-			}
-
-			// Filter out consecutive or useless separators
-			if (a instanceof Separator) {
-				if (idx === actions.length - 1 || idx === 0) {
-					return false;
-				}
-
-				const prevAction = actions[idx - 1];
-				if (prevAction instanceof Separator) {
-					return false;
-				}
-			}
-
-			return true;
-		});
-
-		this.push(actions, { icon: true, label: true, isMenu: true });
+		this.push(cleanMenuActions(actions, options.submenuIds, options.getGroupTitle), { icon: true, label: true, isMenu: true });
 
 		container.appendChild(this.scrollableElement.getDomNode());
 		this.scrollableElement.scanDomNode();
@@ -310,6 +473,34 @@ export class Menu extends ActionBar {
 		this.viewItems.filter(item => !(item instanceof MenuSeparatorActionViewItem)).forEach((item, index, array) => {
 			(item as BaseMenuActionViewItem).updatePositionInSet(index + 1, array.length);
 		});
+
+		// Describe the items of a group by the group's header
+		let headerId: string | undefined;
+		for (const item of this.viewItems) {
+			if (item instanceof MenuSeparatorActionViewItem) {
+				headerId = item.headerId;
+			} else if (headerId && item instanceof BaseMenuActionViewItem) {
+				item.setDescribedBy(headerId);
+			}
+		}
+
+		this._register(ModifierKeyEmitter.getInstance().event(() => {
+			this.mnemonics.clear();
+			for (const item of this.viewItems) {
+				if (item instanceof BaseMenuActionViewItem) {
+					item.updateAlternativeAction();
+					if (options.enableMnemonics) {
+						this._registerMnemonic(item);
+					}
+				}
+			}
+			this.scrollableElement.scanDomNode();
+		}));
+	}
+
+	private setKeyboardNavigation(keyboardNavigation: boolean): void {
+		this.menuElement.classList.toggle('keyboard-navigation', keyboardNavigation);
+		this.menuElement.classList.toggle('mouse-navigation', !keyboardNavigation);
 	}
 
 	private initializeOrUpdateStyleSheet(container: HTMLElement, style: IMenuStyles): void {
@@ -317,13 +508,24 @@ export class Menu extends ActionBar {
 			if (isInShadowDOM(container)) {
 				this.styleSheet = createStyleSheet(container);
 			} else {
-				if (!Menu.globalStyleSheet) {
-					Menu.globalStyleSheet = createStyleSheet();
-				}
+				Menu.ensureGlobalStyleSheet();
 				this.styleSheet = Menu.globalStyleSheet;
 			}
 		}
 		this.styleSheet.textContent = getMenuWidgetCSS(style, isInShadowDOM(container));
+	}
+
+	/**
+	 * Ensures the shared menu stylesheet exists, for content such as {@link MenuContentAction} panels shown without a menu.
+	 * {@link style} fills it only when no menu has styled it yet.
+	 */
+	static ensureGlobalStyleSheet(style?: IMenuStyles): void {
+		if (!Menu.globalStyleSheet) {
+			Menu.globalStyleSheet = createStyleSheet();
+			if (style) {
+				Menu.globalStyleSheet.textContent = getMenuWidgetCSS(style, false);
+			}
+		}
 	}
 
 	private styleScrollElement(scrollElement: HTMLElement, style: IMenuStyles): void {
@@ -349,6 +551,38 @@ export class Menu extends ActionBar {
 		return this.menuElement.scrollTop;
 	}
 
+	/** Whether an open submenu or content asks to stay open while the window loses focus. */
+	retainOnWindowBlur(): boolean {
+		const submenu = this.parentData.submenu;
+		if (!submenu) {
+			return false;
+		}
+		return submenu instanceof Menu ? submenu.retainOnWindowBlur() : !!submenu.retainOnWindowBlur?.();
+	}
+
+	/** The element of the open {@link MenuContentAction} content, if any. */
+	private getOpenContentElement(): HTMLElement | undefined {
+		const submenu = this.parentData.submenu;
+		if (!submenu || submenu instanceof Menu) {
+			return undefined;
+		}
+		for (const item of this.viewItems) {
+			const element = item instanceof SubmenuMenuActionViewItem ? item.getOpenContentElement() : undefined;
+			if (element) {
+				return element;
+			}
+		}
+		return undefined;
+	}
+
+	close(): void {
+		if (this.parentMenu) {
+			this.parentMenu.close();
+		} else {
+			this._onDidRequestClose.fire();
+		}
+	}
+
 	trigger(index: number): void {
 		if (index <= this.viewItems.length && index >= 0) {
 			const item = this.viewItems[index];
@@ -361,6 +595,15 @@ export class Menu extends ActionBar {
 				return;
 			}
 		}
+	}
+
+	/**
+	 * Returns the index of the item that shows the given action, or -1. It can differ from the action's
+	 * index in the actions the menu was created with, since the menu adds group headers and removes
+	 * redundant separators.
+	 */
+	indexOfAction(action: IAction): number {
+		return this.viewItems.findIndex(item => (item instanceof BaseActionViewItem ? item._action : item.action) === action);
 	}
 
 	private focusItemByElement(element: HTMLElement) {
@@ -398,51 +641,47 @@ export class Menu extends ActionBar {
 	private doGetActionViewItem(action: IAction, options: IMenuOptions, parentData: ISubMenuData): BaseActionViewItem {
 		if (action instanceof Separator) {
 			return new MenuSeparatorActionViewItem(options.context, action, { icon: true }, this.menuStyles);
-		} else if (action instanceof SubmenuAction) {
-			const menuActionViewItem = new SubmenuMenuActionViewItem(action, action.actions, parentData, { ...options, submenuIds: new Set([...(options.submenuIds || []), action.id]) }, this.menuStyles);
+		} else if (action instanceof SubmenuAction || action instanceof MenuContentAction) {
+			const menuActionViewItem = new SubmenuMenuActionViewItem(action, action instanceof SubmenuAction ? action.actions : [], parentData, { ...options, submenuIds: new Set([...(options.submenuIds || []), action.id]) }, this.menuStyles, action instanceof MenuContentAction ? action : undefined);
 
 			if (options.enableMnemonics) {
-				const mnemonic = menuActionViewItem.getMnemonic();
-				if (mnemonic && menuActionViewItem.isEnabled()) {
-					const actionViewItems = this.mnemonics.get(mnemonic);
-					if (actionViewItems !== undefined) {
-						actionViewItems.push(menuActionViewItem);
-					} else {
-						this.mnemonics.set(mnemonic, [menuActionViewItem]);
-					}
-				}
+				this._registerMnemonic(menuActionViewItem);
 			}
 
 			return menuActionViewItem;
 		} else {
-			const keybindingLabel = options.getKeyBinding?.(action)?.getLabel();
 			const menuItemOptions: IMenuItemOptions = {
 				enableMnemonics: options.enableMnemonics,
 				useEventAsContext: options.useEventAsContext,
-				keybinding: keybindingLabel,
+				getKeyBinding: options.getKeyBinding,
 			};
 
 			const menuActionViewItem = new BaseMenuActionViewItem(options.context, action, menuItemOptions, this.menuStyles);
 
 			if (options.enableMnemonics) {
-				const mnemonic = menuActionViewItem.getMnemonic();
-				if (mnemonic && menuActionViewItem.isEnabled()) {
-					const actionViewItems = this.mnemonics.get(mnemonic);
-					if (actionViewItems !== undefined) {
-						actionViewItems.push(menuActionViewItem);
-					} else {
-						this.mnemonics.set(mnemonic, [menuActionViewItem]);
-					}
-				}
+				this._registerMnemonic(menuActionViewItem);
 			}
 
 			return menuActionViewItem;
+		}
+	}
+
+	private _registerMnemonic(item: BaseMenuActionViewItem): void {
+		const mnemonic = item.getMnemonic();
+		if (mnemonic && item.isEnabled()) {
+			const items = this.mnemonics.get(mnemonic);
+			if (items) {
+				items.push(item);
+			} else {
+				this.mnemonics.set(mnemonic, [item]);
+			}
 		}
 	}
 }
 
 interface IMenuItemOptions extends IActionViewItemOptions {
 	readonly enableMnemonics?: boolean;
+	readonly getKeyBinding?: IMenuOptions['getKeyBinding'];
 }
 
 class BaseMenuActionViewItem extends BaseActionViewItem {
@@ -457,6 +696,12 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 	private check: HTMLElement | undefined;
 	private mnemonic: string | undefined;
 	private cssClass: string;
+	private _displayedAction: IAction;
+	private _keybinding: HTMLElement | undefined;
+
+	override get action(): IAction {
+		return this._displayedAction;
+	}
 
 	constructor(ctx: unknown, action: IAction, options: IMenuItemOptions, protected readonly menuStyle: IMenuStyles) {
 		options = {
@@ -467,6 +712,7 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 		};
 		super(action, action, options);
 
+		this._displayedAction = getActionForAltMode(action, ModifierKeyEmitter.getInstance().keyStatus);
 		this.options = options;
 		this.cssClass = '';
 
@@ -556,8 +802,8 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 
 		this.label = append(this.item, $('span.action-label'));
 
-		if (this.options.label && this.options.keybinding) {
-			append(this.item, $('span.keybinding')).textContent = this.options.keybinding;
+		if (this.options.label && (this.options.getKeyBinding || this.options.keybinding)) {
+			this._keybinding = append(this.item, $('span.keybinding'));
 		}
 
 		// Adds mouse up listener to actually run the action
@@ -570,6 +816,17 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 		this.updateChecked();
 
 		this.applyStyle();
+	}
+
+	updateAlternativeAction(): void {
+		const action = getActionForAltMode(this._action, ModifierKeyEmitter.getInstance().keyStatus);
+		if (action !== this._displayedAction) {
+			this._displayedAction = action;
+			this.updateLabel();
+			this.updateClass();
+			this.updateEnabled();
+			this.updateChecked();
+		}
 	}
 
 	override blur(): void {
@@ -592,6 +849,10 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 		}
 	}
 
+	setDescribedBy(id: string): void {
+		this.item?.setAttribute('aria-describedby', id);
+	}
+
 	protected override updateLabel(): void {
 		if (!this.label) {
 			return;
@@ -599,6 +860,14 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 
 		if (this.options.label) {
 			clearNode(this.label);
+			this.mnemonic = undefined;
+			this.item?.removeAttribute('aria-keyshortcuts');
+			this.label.removeAttribute('aria-label');
+			if (this._keybinding) {
+				const keybinding = this.options.getKeyBinding?.(this.action)?.getLabel() ?? this.options.keybinding;
+				this._keybinding.textContent = keybinding ?? '';
+				this._keybinding.hidden = !keybinding;
+			}
 
 			let label = stripIcons(this.action.label);
 			if (label) {
@@ -635,7 +904,8 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 						this.label.textContent = replaceDoubleEscapes(label).trim();
 					}
 
-					this.item?.setAttribute('aria-keyshortcuts', (!!matches[1] ? matches[1] : matches[3]).toLocaleLowerCase());
+					this.mnemonic = (!!matches[1] ? matches[1] : matches[3]).toLocaleLowerCase();
+					this.item?.setAttribute('aria-keyshortcuts', this.mnemonic);
 				} else {
 					this.label.textContent = label.replace(/&&/g, '&').trim();
 				}
@@ -648,8 +918,8 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 	}
 
 	protected override updateClass(): void {
-		if (this.cssClass && this.item) {
-			this.item.classList.remove(...this.cssClass.split(' '));
+		if (this.cssClass && this.label) {
+			this.label.classList.remove(...this.cssClass.split(' '));
 		}
 		if (this.options.icon && this.label) {
 			this.cssClass = this.action.class || '';
@@ -729,8 +999,10 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 }
 
 class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
-	private mysubmenu: Menu | null = null;
+	private mysubmenu: Menu | IMenuContent | null = null;
 	private submenuContainer: HTMLElement | undefined;
+	/** Where the open content was placed, so it stays there when its size changes. */
+	private contentPosition: { top: number; left: number } | undefined;
 	private submenuIndicator: HTMLElement | undefined;
 	private readonly submenuDisposables = this._register(new DisposableStore());
 	private mouseOver: boolean = false;
@@ -743,25 +1015,26 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 		private submenuActions: ReadonlyArray<IAction>,
 		private parentData: ISubMenuData,
 		private submenuOptions: IMenuOptions,
-		menuStyles: IMenuStyles
+		menuStyles: IMenuStyles,
+		private readonly contentAction?: MenuContentAction,
 	) {
 		super(action, action, submenuOptions, menuStyles);
 
 		this.expandDirection = submenuOptions && submenuOptions.expandDirection !== undefined ? submenuOptions.expandDirection : { horizontal: HorizontalDirection.Right, vertical: VerticalDirection.Below };
 
-		this.showScheduler = new RunOnceScheduler(() => {
+		this.showScheduler = this._register(new RunOnceScheduler(() => {
 			if (this.mouseOver) {
 				this.cleanupExistingSubmenu(false);
 				this.createSubmenu(false);
 			}
-		}, 250);
+		}, 250));
 
-		this.hideScheduler = new RunOnceScheduler(() => {
-			if (this.element && (!isAncestor(getActiveElement(), this.element) && this.parentData.submenu === this.mysubmenu)) {
+		this.hideScheduler = this._register(new RunOnceScheduler(() => {
+			if (this.element && (!isAncestor(getActiveElement(this.element.ownerDocument), this.element) && this.parentData.submenu === this.mysubmenu)) {
 				this.parentData.parent.focus(false);
 				this.cleanupExistingSubmenu(true);
 			}
-		}, 750);
+		}, 750));
 	}
 
 	override render(container: HTMLElement): void {
@@ -774,7 +1047,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 		if (this.item) {
 			this.item.classList.add('monaco-submenu-item');
 			this.item.tabIndex = 0;
-			this.item.setAttribute('aria-haspopup', 'true');
+			this.item.setAttribute('aria-haspopup', this.contentAction ? 'dialog' : 'true');
 			this.updateAriaExpanded('false');
 			this.submenuIndicator = append(this.item, $('span.submenu-indicator' + ThemeIcon.asCSSSelector(Codicon.menuSubmenu)));
 			this.submenuIndicator.setAttribute('aria-hidden', 'true');
@@ -782,7 +1055,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 
 		this._register(addDisposableListener(this.element, EventType.KEY_UP, e => {
 			const event = new StandardKeyboardEvent(e);
-			if (event.equals(KeyCode.RightArrow) || event.equals(KeyCode.Enter)) {
+			if (this.isOpenKey(event)) {
 				EventHelper.stop(e, true);
 
 				this.createSubmenu(true);
@@ -793,7 +1066,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 			const event = new StandardKeyboardEvent(e);
 
 			if (getActiveElement() === this.item) {
-				if (event.equals(KeyCode.RightArrow) || event.equals(KeyCode.Enter)) {
+				if (this.isOpenKey(event)) {
 					EventHelper.stop(e, true);
 				}
 			}
@@ -816,20 +1089,32 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 		}));
 
 		this._register(addDisposableListener(this.element, EventType.FOCUS_OUT, e => {
-			if (this.element && !isAncestor(getActiveElement(), this.element)) {
+			if (this.element && !isAncestor(getActiveElement(this.element.ownerDocument), this.element)) {
 				this.hideScheduler.schedule();
 			}
 		}));
 
-		this._register(this.parentData.parent.onScroll(() => {
+		this._register(this.parentData.parent.onScroll(e => {
 			if (this.parentData.submenu === this.mysubmenu) {
-				this.parentData.parent.focus(false);
-				this.cleanupExistingSubmenu(true);
+				if (e.scrollTopChanged || e.scrollLeftChanged) {
+					this.parentData.parent.focus(false);
+					this.cleanupExistingSubmenu(true);
+				} else {
+					this._layoutSubmenu();
+				}
 			}
 		}));
 	}
 
+	private isOpenKey(event: StandardKeyboardEvent): boolean {
+		return event.equals(KeyCode.RightArrow) || event.equals(KeyCode.Enter)
+			|| (!!this.contentAction && (isMacintosh || isLinux) && event.equals(KeyCode.Space));
+	}
+
 	protected override updateEnabled(): void {
+		if (this.contentAction || this.action instanceof MenuContentAction) {
+			super.updateEnabled();
+		}
 		// override on submenu entry
 		// native menus do not observe enablement on sumbenus
 		// we mimic that behavior
@@ -838,6 +1123,11 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 	open(selectFirst?: boolean): void {
 		this.cleanupExistingSubmenu(false);
 		this.createSubmenu(selectFirst);
+	}
+
+	/** The element of this item's content while it is open. */
+	getOpenContentElement(): HTMLElement | undefined {
+		return this.contentAction && this.mysubmenu && this.parentData.submenu === this.mysubmenu ? this.submenuContainer : undefined;
 	}
 
 	override onClick(e: EventLike): void {
@@ -862,6 +1152,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 				this.submenuDisposables.clear();
 				this.submenuContainer = undefined;
 			}
+			this.contentPosition = undefined;
 		}
 	}
 
@@ -893,43 +1184,121 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 	}
 
 	private createSubmenu(selectFirstItem = true): void {
-		if (!this.element) {
+		if (!this.element || (this.contentAction && !this.action.enabled)) {
 			return;
 		}
 
 		if (!this.parentData.submenu) {
+			// Finish scale motion before computing viewport-relative submenu coordinates.
+			const parentContainer = this.parentData.parent.getContainer();
+			const animationRoot = parentContainer.parentElement ?? parentContainer;
+			for (const animation of animationRoot.getAnimations({ subtree: true })) {
+				if (animation instanceof getWindow(parentContainer).CSSAnimation && animation.animationName === FROSTED_GLASS_MENU_OPEN_ANIMATION) {
+					animation.finish();
+				}
+			}
 			this.updateAriaExpanded('true');
 			this.submenuContainer = append(this.element, $('div.monaco-submenu'));
 			this.submenuContainer.classList.add('menubar-menu-items-holder', 'context-view');
 
 			// Set the top value of the menu container before construction
 			// This allows the menu constructor to calculate the proper max height
-			const computedStyles = getWindow(this.parentData.parent.domNode).getComputedStyle(this.parentData.parent.domNode);
-			const paddingTop = parseFloat(computedStyles.paddingTop || '0') || 0;
 			this.submenuContainer.style.position = 'fixed';
 			this.submenuContainer.style.top = '0';
 			this.submenuContainer.style.left = '0';
 			// Fix to #263546, for submenu of treeView view/item/context z-index issue - ensure submenu appears above other elements
 			this.submenuContainer.style.zIndex = '1';
 
-			this.parentData.submenu = new Menu(this.submenuContainer, this.submenuActions.length ? this.submenuActions : [new EmptySubmenuAction()], this.submenuOptions, this.menuStyle);
+			if (this.contentAction) {
+				const container = this.submenuContainer;
+				container.classList.add('monaco-menu-content');
+				this.submenuDisposables.add(toDisposable(() => container.remove()));
+				const close = () => {
+					const parent = this.parentData.parent;
+					const index = parent.indexOfAction(this._action);
+					parent.focus(index >= 0 ? index : undefined);
+					this.cleanupExistingSubmenu(true);
+				};
+				const content = this.contentAction.render(container, { close, closeAll: () => this.parentData.parent.close(), layout: () => this._layoutSubmenu() });
+				const contentLifetime = this.submenuDisposables.add(toDisposable(() => content.dispose()));
+				this.parentData.submenu = {
+					focus: (selectFirst?: boolean) => content.focus(selectFirst),
+					layout: () => content.layout?.(),
+					retainOnWindowBlur: () => !!content.retainOnWindowBlur?.(),
+					dispose: () => {
+						contentLifetime.dispose();
+						this.submenuDisposables.clear();
+						this.submenuContainer = undefined;
+						this.mysubmenu = null;
+						this.updateAriaExpanded('false');
+					},
+				};
+				for (const type of [EventType.KEY_DOWN, EventType.KEY_UP, EventType.KEY_PRESS, EventType.MOUSE_DOWN, EventType.MOUSE_UP, EventType.CLICK, EventType.MOUSE_MOVE, EventType.MOUSE_OVER, EventType.MOUSE_OUT, EventType.WHEEL, TouchEventType.Tap]) {
+					this.submenuDisposables.add(addDisposableListener(container, type, e => e.stopPropagation()));
+				}
+				this.submenuDisposables.add(addDisposableListener(container, EventType.KEY_DOWN, e => {
+					if (new StandardKeyboardEvent(e).equals(KeyCode.Escape)) {
+						EventHelper.stop(e, true);
+						close();
+					}
+				}));
+				// A pointer that leaves the content closes it after a grace period, unless it comes back or rests on the
+				// row's trigger. Content opened from the keyboard stays open until the pointer has moved inside it. A pointer
+				// outside the window, as over an operating system emoji picker, keeps the content open until it comes back.
+				let pointerInside = false;
+				let pointerOutsideWindow = false;
+				const leaveDismissal = this.submenuDisposables.add(new RunOnceScheduler(() => {
+					if (this.parentData.submenu !== this.mysubmenu || pointerOutsideWindow) {
+						return;
+					}
+					if (this.mouseOver) {
+						// Check again once the pointer has left the trigger
+						leaveDismissal.schedule();
+					} else if (isAncestor(getActiveElement(), container)) {
+						close();
+					} else {
+						this.cleanupExistingSubmenu(true);
+					}
+				}, 300));
+				this.submenuDisposables.add(addDisposableListener(container, EventType.MOUSE_MOVE, e => {
+					if (e.movementX !== 0 || e.movementY !== 0) {
+						pointerInside = true;
+						leaveDismissal.cancel();
+					}
+				}));
+				this.submenuDisposables.add(addDisposableListener(container, EventType.MOUSE_ENTER, () => leaveDismissal.cancel()));
+				this.submenuDisposables.add(addDisposableListener(container, EventType.MOUSE_LEAVE, () => {
+					if (pointerInside) {
+						leaveDismissal.schedule();
+					}
+				}));
+				// The window sees the pointer cross its edge before the content stops these events
+				const targetWindow = getWindow(container);
+				this.submenuDisposables.add(addDisposableListener(targetWindow, EventType.MOUSE_OUT, e => {
+					if (!e.relatedTarget) {
+						pointerOutsideWindow = true;
+					}
+				}, true));
+				this.submenuDisposables.add(addDisposableListener(targetWindow, EventType.MOUSE_OVER, e => {
+					if (!pointerOutsideWindow) {
+						return;
+					}
+					pointerOutsideWindow = false;
+					if (pointerInside && !isAncestor(e.target as Node | null, container)) {
+						leaveDismissal.schedule();
+					}
+				}, true));
+				this.mysubmenu = this.parentData.submenu;
+				this.contentPosition = undefined;
+				this._layoutSubmenu();
+				this.mysubmenu.focus(selectFirstItem);
+				return;
+			}
 
-			// layout submenu
-			const entryBox = this.element.getBoundingClientRect();
-			const entryBoxUpdated = {
-				top: entryBox.top - paddingTop,
-				left: entryBox.left,
-				height: entryBox.height + 2 * paddingTop,
-				width: entryBox.width
-			};
+			const submenu = new Menu(this.submenuContainer, this.submenuActions.length ? this.submenuActions : [new EmptySubmenuAction()], this.submenuOptions, this.menuStyle, this.parentData.parent);
+			this.parentData.submenu = submenu;
 
-			const viewBox = this.submenuContainer.getBoundingClientRect();
-
-			const window = getWindow(this.element);
-			const { top, left } = this.calculateSubmenuMenuLayout(new Dimension(window.innerWidth, window.innerHeight), Dimension.lift(viewBox), entryBoxUpdated, this.expandDirection);
-			// subtract offsets caused by transform parent
-			this.submenuContainer.style.left = `${left - viewBox.left}px`;
-			this.submenuContainer.style.top = `${top - viewBox.top}px`;
+			this._layoutSubmenu();
 
 			this.submenuDisposables.add(addDisposableListener(this.submenuContainer, EventType.KEY_UP, e => {
 				const event = new StandardKeyboardEvent(e);
@@ -950,17 +1319,82 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 			}));
 
 
-			this.submenuDisposables.add(this.parentData.submenu.onDidCancel(() => {
+			this.submenuDisposables.add(submenu.onDidCancel(() => {
 				this.parentData.parent.focus();
 
 				this.cleanupExistingSubmenu(true);
 			}));
 
-			this.parentData.submenu.focus(selectFirstItem);
+			submenu.focus(selectFirstItem);
 
 			this.mysubmenu = this.parentData.submenu;
 		} else {
-			this.parentData.submenu.focus(false);
+			if (this.parentData.submenu instanceof Menu) {
+				this.parentData.submenu.focus(false);
+			} else {
+				this.parentData.submenu.focus();
+			}
+		}
+	}
+
+	private _layoutSubmenu(): void {
+		if (!this.element || !this.submenuContainer) {
+			return;
+		}
+		this.submenuContainer.style.top = '0';
+		this.submenuContainer.style.left = '0';
+		if (this.contentAction) {
+			this.submenuContainer.style.maxWidth = '';
+			this.submenuContainer.style.maxHeight = '';
+			this.submenuContainer.style.overflow = '';
+			// Content such as an icon grid only takes its size in layout; measuring it before would place it for a size it never has
+			if (this.mysubmenu && !(this.mysubmenu instanceof Menu)) {
+				this.mysubmenu.layout?.();
+			}
+		}
+		const window = getWindow(this.element);
+		const computedStyles = window.getComputedStyle(this.parentData.parent.domNode);
+		const submenuZoom = getDomNodeZoomLevel(this.submenuContainer);
+		const paddingTop = (parseFloat(computedStyles.paddingTop || '0') || 0) * submenuZoom;
+		const entryBox = this.element.getBoundingClientRect();
+		const entryBoxUpdated = {
+			top: entryBox.top - paddingTop,
+			left: entryBox.left,
+			height: entryBox.height + 2 * paddingTop,
+			width: entryBox.width
+		};
+		const viewBox = this.submenuContainer.getBoundingClientRect();
+		const windowDimensions = new Dimension(window.innerWidth, window.innerHeight);
+		let layoutResult: IMenuContentLayout;
+		if (this.contentAction && this.contentPosition) {
+			layoutResult = keepMenuContentInWindow(windowDimensions, Dimension.lift(viewBox), this.contentPosition);
+		} else if (this.contentAction && layout(windowDimensions.width, viewBox.width, { position: this.expandDirection.horizontal === HorizontalDirection.Right ? LayoutAnchorPosition.Before : LayoutAnchorPosition.After, offset: entryBoxUpdated.left, size: entryBoxUpdated.width }).result === 'overlap') {
+			// Content has no room beside its row; overlapping like a text submenu would cover the row that opened it
+			layoutResult = layoutMenuContentAround(windowDimensions, Dimension.lift(viewBox), entryBox);
+		} else {
+			layoutResult = this.calculateSubmenuMenuLayout(windowDimensions, Dimension.lift(viewBox), entryBoxUpdated, this.expandDirection);
+			if (this.contentAction && viewBox.height > windowDimensions.height) {
+				layoutResult = { ...layoutResult, maxHeight: windowDimensions.height };
+			}
+		}
+		const size = { width: Math.min(viewBox.width, layoutResult.maxWidth ?? Infinity), height: Math.min(viewBox.height, layoutResult.maxHeight ?? Infinity) };
+		const { top, left } = avoidWindowControlsOverlay(
+			getVisibleWCOTitlebarAreaRect(window),
+			{ top: 0, left: 0, width: window.innerWidth, height: window.innerHeight },
+			size,
+			layoutResult
+		);
+		if (layoutResult.maxWidth !== undefined || layoutResult.maxHeight !== undefined) {
+			// The content does not fit whole, so it scrolls within the space it has
+			this.submenuContainer.style.maxWidth = layoutResult.maxWidth !== undefined ? `${layoutResult.maxWidth / submenuZoom}px` : '';
+			this.submenuContainer.style.maxHeight = layoutResult.maxHeight !== undefined ? `${layoutResult.maxHeight / submenuZoom}px` : '';
+			this.submenuContainer.style.overflow = 'auto';
+		}
+		this.submenuContainer.style.left = `${(left - viewBox.left) / submenuZoom}px`;
+		this.submenuContainer.style.top = `${(top - viewBox.top) / submenuZoom}px`;
+		if (this.contentAction && this.mysubmenu && !(this.mysubmenu instanceof Menu)) {
+			this.contentPosition = { top, left };
+			this.mysubmenu.layout?.();
 		}
 	}
 
@@ -998,8 +1432,15 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 }
 
 class MenuSeparatorActionViewItem extends ActionViewItem {
+
+	private static headerIdPool = 0;
+
+	/** The id of the element that labels the group after a separator with a label. */
+	readonly headerId: string | undefined;
+
 	constructor(context: unknown, action: IAction, options: IActionViewItemOptions, private readonly menuStyles: IMenuStyles) {
 		super(context, action, options);
+		this.headerId = action.label ? `monaco-menu-header-${MenuSeparatorActionViewItem.headerIdPool++}` : undefined;
 	}
 
 	override render(container: HTMLElement): void {
@@ -1007,7 +1448,48 @@ class MenuSeparatorActionViewItem extends ActionViewItem {
 		if (this.label) {
 			this.label.style.borderBottomColor = this.menuStyles.separatorColor ? `${this.menuStyles.separatorColor}` : '';
 		}
+		if (this.headerId && this.element) {
+			// Items of the group reference the header with `aria-describedby`
+			this.element.classList.add('menu-header');
+			append(this.element, $('div.menu-header-title', undefined, $('span', { id: this.headerId }, this.action.label)));
+		}
 	}
+
+	protected override updateAriaLabel(): void {
+		// A separator and its header are presentational
+	}
+}
+
+/**
+ * Removes submenu cycles and leading, trailing, and consecutive separators, and introduces each
+ * group with a separator labeled with its title: the label of the separator before the group, or
+ * else the group title of its first action. A separator with a label is kept at the start, and of
+ * consecutive separators where one has a label, the last is kept since it introduces the actions
+ * that follow.
+ */
+function cleanMenuActions(actions: ReadonlyArray<IAction>, submenuIds: ReadonlySet<string> | undefined, getGroupTitle: IMenuOptions['getGroupTitle']): IAction[] {
+	const result: IAction[] = [];
+	let separator: Separator | undefined;
+	for (const action of actions) {
+		if (submenuIds?.has(action.id)) {
+			console.warn(`Found submenu cycle: ${action.id}`);
+		} else if (action instanceof Separator) {
+			if (!separator || separator.label || action.label) {
+				separator = action;
+			}
+		} else {
+			const isGroupStart = !!separator || result.length === 0;
+			const title = separator?.label || (isGroupStart ? getGroupTitle?.(action) : undefined);
+			if (title) {
+				result.push(separator?.label ? separator : new Separator(title));
+			} else if (separator && result.length > 0) {
+				result.push(separator);
+			}
+			separator = undefined;
+			result.push(action);
+		}
+	}
+	return result;
 }
 
 export function cleanMnemonic(label: string): string {
@@ -1031,6 +1513,10 @@ export function formatRule(c: ThemeIcon) {
 export function getMenuWidgetCSS(style: IMenuStyles, isForShadowDom: boolean): string {
 	const borderColor = style.borderColor ?? 'var(--vscode-menu-border)';
 	const menuShadow = `var(--vscode-shadow-lg${style.shadowColor ? `, 0 0 12px ${style.shadowColor}` : ''})`;
+	const frostedGlassWorkbenchSelector = '.monaco-workbench.modern-ui-frosted-glass:not(.hc-black):not(.hc-light)';
+	const frostedGlassMenuSelector = `${isForShadowDom ? `:host-context(${frostedGlassWorkbenchSelector})` : frostedGlassWorkbenchSelector} .monaco-menu-container`;
+	const frostedGlassMotionWorkbenchSelector = `${frostedGlassWorkbenchSelector}.monaco-enable-motion`;
+	const frostedGlassMotionMenuSelector = `${isForShadowDom ? `:host-context(${frostedGlassMotionWorkbenchSelector})` : frostedGlassMotionWorkbenchSelector} .monaco-menu-container:not(.monaco-submenu)`;
 	let result = /* css */`
 .monaco-menu {
 	font-size: 13px;
@@ -1150,10 +1636,8 @@ ${formatRule(Codicon.menuSubmenu)}
 .monaco-menu .monaco-action-bar.vertical .action-menu-item {
 	flex: 1 1 auto;
 	display: flex;
-	height: 24px;
 	align-items: center;
 	position: relative;
-	margin: 0 4px;
 	border-radius: var(--vscode-cornerRadius-medium);
 }
 
@@ -1247,17 +1731,100 @@ ${formatRule(Codicon.menuSubmenu)}
 	justify-content: center;
 }
 
+.monaco-menu-container {
+	border-radius: var(--vscode-cornerRadius-large);
+}
+
 /* Context Menu */
 
 .context-view.monaco-menu-container {
 	${CONTEXT_VIEW_MENU_MOTION_SHADOW_VARIABLE}: ${menuShadow};
 	outline: 0;
 	border: none;
-	animation: fadeIn 0.083s linear;
 	-webkit-app-region: no-drag;
 	box-shadow: var(${CONTEXT_VIEW_MENU_MOTION_SHADOW_VARIABLE});
-	border-radius: var(--vscode-cornerRadius-large);
 	overflow: hidden;
+}
+
+.context-view.monaco-menu-container:not(.monaco-submenu) {
+	animation: fadeIn 0.083s linear;
+}
+
+@supports (backdrop-filter: blur(12px)) and (background-color: color-mix(in srgb, black 92%, transparent)) {
+	@media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+		${frostedGlassMenuSelector} {
+			--vscode-menu-background: transparent;
+			isolation: isolate;
+			animation: none;
+			box-shadow: none;
+			overflow: visible;
+			transform-origin: top left;
+		}
+
+		${frostedGlassMenuSelector}.right {
+			transform-origin: top right;
+		}
+
+		${frostedGlassMenuSelector}.top {
+			transform-origin: bottom left;
+		}
+
+		${frostedGlassMenuSelector}.top.right {
+			transform-origin: bottom right;
+		}
+
+		${frostedGlassMenuSelector} > .monaco-scrollable-element {
+			will-change: auto;
+			box-shadow: var(${CONTEXT_VIEW_MENU_MOTION_SHADOW_VARIABLE});
+			transform-origin: inherit;
+		}
+
+		${frostedGlassMotionMenuSelector}:not(.${CONTEXT_VIEW_MENU_MOTION_CLOSING_CLASS}) > .monaco-scrollable-element,
+		${frostedGlassMotionMenuSelector}:not(.${CONTEXT_VIEW_MENU_MOTION_CLOSING_CLASS})::before {
+			animation: ${FROSTED_GLASS_MENU_OPEN_ANIMATION} ${CONTEXT_VIEW_MENU_MOTION_OPEN_DURATION_MS}ms ${CONTEXT_VIEW_MENU_MOTION_EASING} backwards;
+		}
+
+		${frostedGlassMotionMenuSelector}.${CONTEXT_VIEW_MENU_MOTION_CLOSING_CLASS}::before {
+			animation: frosted-glass-menu-motion-close var(${CONTEXT_VIEW_CLOSE_ANIMATION_DURATION_VARIABLE}) ${CONTEXT_VIEW_MENU_MOTION_EASING} both;
+		}
+
+		${frostedGlassMotionMenuSelector}.${CONTEXT_VIEW_MENU_MOTION_CLOSING_CLASS} > .monaco-scrollable-element {
+			animation: context-view-menu-motion-close var(${CONTEXT_VIEW_CLOSE_ANIMATION_DURATION_VARIABLE}) ${CONTEXT_VIEW_MENU_MOTION_EASING} both;
+			pointer-events: none;
+		}
+
+		@keyframes ${FROSTED_GLASS_MENU_OPEN_ANIMATION} {
+			from {
+				transform: scale(0.97);
+			}
+			to {
+				transform: scale(1);
+			}
+		}
+
+		@keyframes frosted-glass-menu-motion-close {
+			from {
+				opacity: var(${CONTEXT_VIEW_MENU_MOTION_CLOSE_START_OPACITY_VARIABLE}, 1);
+				transform: var(${CONTEXT_VIEW_MENU_MOTION_CLOSE_START_TRANSFORM_VARIABLE}, scale(1));
+			}
+			to {
+				opacity: 0;
+				transform: scale(0.99);
+			}
+		}
+
+		${frostedGlassMenuSelector}::before {
+			content: '';
+			position: absolute;
+			inset: 0;
+			z-index: -1;
+			border-radius: inherit;
+			pointer-events: none;
+			transform-origin: inherit;
+			background-color: color-mix(in srgb, var(--modern-ui-solid-menu-background) var(${CONTEXT_VIEW_MENU_MOTION_BACKDROP_OPACITY_VARIABLE}, 0%), var(--modern-ui-glass-menu-background));
+			backdrop-filter: blur(12px);
+		}
+	}
 }
 
 .context-view.monaco-menu-container :focus,
@@ -1287,18 +1854,40 @@ ${formatRule(Codicon.menuSubmenu)}
 	outline-offset: 0 !important;
 }
 
-/* High contrast themes always show the selection border to indicate the focused item, regardless of input modality. The duplicated .monaco-menu raises specificity above the keyboard-only suppression rule above so this wins independent of declaration order. */
+/* High contrast themes show a solid selection border for keyboard focus. Pointer navigation overrides it with the dashed hover boundary below. The duplicated .monaco-menu raises specificity above the keyboard-only suppression rule above so this wins independent of declaration order. */
 .hc-black .monaco-menu.monaco-menu .monaco-action-bar.vertical .action-item.focused > .action-menu-item,
 .hc-light .monaco-menu.monaco-menu .monaco-action-bar.vertical .action-item.focused > .action-menu-item {
-	outline: 1px solid var(--vscode-menu-selectionBorder) !important;
-	outline-offset: -1px !important;
+	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-menu-selectionBorder) !important;
+	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px)) !important;
+}
+
+.hc-black .monaco-menu.monaco-menu.mouse-navigation .monaco-action-bar.vertical .action-item.focused:is(:hover, .hovered) > .action-menu-item,
+.hc-light .monaco-menu.monaco-menu.mouse-navigation .monaco-action-bar.vertical .action-item.focused:is(:hover, .hovered) > .action-menu-item {
+	outline-style: dashed !important;
+	outline-color: var(--vscode-contrastActiveBorder, var(--vscode-menu-selectionBorder)) !important;
+}
+
+.hc-black .monaco-menu.monaco-menu.mouse-navigation .monaco-action-bar.vertical .action-item.focused > .action-menu-item:is([aria-expanded='true'], [aria-pressed='true']),
+.hc-light .monaco-menu.monaco-menu.mouse-navigation .monaco-action-bar.vertical .action-item.focused > .action-menu-item:is([aria-expanded='true'], [aria-pressed='true']) {
+	outline-style: solid !important;
 }
 
 /* Keep :host-context separate because WebKit otherwise rejects the valid selectors above. */
 :host-context(.hc-black) .monaco-menu.monaco-menu .monaco-action-bar.vertical .action-item.focused > .action-menu-item,
 :host-context(.hc-light) .monaco-menu.monaco-menu .monaco-action-bar.vertical .action-item.focused > .action-menu-item {
-	outline: 1px solid var(--vscode-menu-selectionBorder) !important;
-	outline-offset: -1px !important;
+	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-menu-selectionBorder) !important;
+	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px)) !important;
+}
+
+:host-context(.hc-black) .monaco-menu.monaco-menu.mouse-navigation .monaco-action-bar.vertical .action-item.focused:is(:hover, .hovered) > .action-menu-item,
+:host-context(.hc-light) .monaco-menu.monaco-menu.mouse-navigation .monaco-action-bar.vertical .action-item.focused:is(:hover, .hovered) > .action-menu-item {
+	outline-style: dashed !important;
+	outline-color: var(--vscode-contrastActiveBorder, var(--vscode-menu-selectionBorder)) !important;
+}
+
+:host-context(.hc-black) .monaco-menu.monaco-menu.mouse-navigation .monaco-action-bar.vertical .action-item.focused > .action-menu-item:is([aria-expanded='true'], [aria-pressed='true']),
+:host-context(.hc-light) .monaco-menu.monaco-menu.mouse-navigation .monaco-action-bar.vertical .action-item.focused > .action-menu-item:is([aria-expanded='true'], [aria-pressed='true']) {
+	outline-style: solid !important;
 }
 
 /* Vertical Action Bar Styles */
@@ -1308,7 +1897,8 @@ ${formatRule(Codicon.menuSubmenu)}
 }
 
 .monaco-menu .monaco-action-bar.vertical .action-menu-item {
-	height: 24px;
+	height: var(--vscode-spacing-size240, 24px);
+	margin: 0 var(--vscode-spacing-size40, 4px);
 }
 
 .monaco-menu .monaco-action-bar.vertical .action-label:not(.separator),
@@ -1334,6 +1924,30 @@ ${formatRule(Codicon.menuSubmenu)}
 :host-context(.linux) .monaco-menu .monaco-action-bar.vertical .action-label.separator {
 	margin-left: 0;
 	margin-right: 0;
+}
+
+/* Group headers: a separator with a label. The title aligns with the labels of the menu items. */
+.monaco-menu .monaco-action-bar.vertical .action-item.menu-header {
+	flex-direction: column;
+	align-items: stretch;
+}
+
+.monaco-menu .monaco-action-bar.vertical .action-item.menu-header:first-child > .action-label.separator {
+	display: none;
+}
+
+.monaco-menu .monaco-action-bar.vertical .menu-header-title {
+	display: flex;
+	align-items: center;
+	height: 20px;
+	margin: 0 4px;
+	padding: 0 2em;
+	color: var(--vscode-descriptionForeground);
+}
+
+.monaco-menu .monaco-action-bar.vertical .menu-header-title > span {
+	font-size: var(--vscode-fontSize-label2);
+	font-weight: var(--vscode-fontWeight-regular);
 }
 
 .monaco-menu .monaco-action-bar.vertical .submenu-indicator {

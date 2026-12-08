@@ -3,16 +3,30 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { AsyncClipboardStrategy, CommentModeController, CommentsModel, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, VsCodeV2CommentsView, commands, findNodeOffsetById, taskCheckboxRange, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode } from '@vscode/markdown-editor';
-import { Disposable, autorun, observableValue } from '@vscode/markdown-editor/observables';
-import { VirtualizedIframeEmbeddedEditorFactory, type IframeEmbeddedEditorProvider, type IframeEmbeddedEditorProviderSelector, type ResolvedIframeEmbeddedEditor } from '@vscode/markdown-editor/web-editors';
+import { CommentModeController, CommentsModel, CommentsView, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, commands, findNodeOffsetById, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode, type LinkPresentationKind } from '@vscode/markdown-editor';
+import type { IframeEmbeddedEditorHostTransport, IframeEmbeddedEditorProvider, ResolvedIframeEmbeddedEditor } from '@vscode/markdown-editor/web-editors';
+import { Disposable, autorun, observableValue, transaction } from '@vscode/observables';
+import { HubRpcConnection } from '@vscode/hubrpc';
 import 'katex/dist/katex.min.css';
 import '@vscode/markdown-editor/editor.css';
 import '@vscode/markdown-editor/themes/vscode-default.css';
 import '@vscode/markdown-editor/commentInput.css';
-import '@vscode/markdown-editor/vscodeCommentWidgetV2.css';
+import '@vscode/markdown-editor/commentWidget.css';
 import './markdownEditor.css';
 import { WebviewSyntaxHighlighter } from './syntaxHighlighter';
+import { WebviewLinkPresentationProvider } from './linkPresentationProvider';
+import { markdownEditorHost, markdownEditorRenderer, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type MarkdownEditorHost, type MarkdownEditorVersion } from '../src/preview/markdownEditorProtocol';
+import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from '../src/preview/markdownEditorRpc';
+import { LazyCodeBlockEditorFactory } from '../src/preview/lazyCodeBlockEditorFactory';
+import { TextOperation, WebEditorClient, diffText, type ContentEdit } from '@vscode/web-editors';
+import type { EditorTextVersions } from './editorTextVersions';
+import { RenameController } from './renameController';
+import { CompletionController } from './completionController';
+import { DiagnosticsController } from './diagnosticsController';
+import { ImagePasteController } from './imagePasteController';
+import { createTaskProgressProvider, isTaskProgressLabels } from './taskProgress/taskProgressProvider';
+import { codeBlockEditorTheme } from './codeBlockEditorTheme';
+import type { MarkdownEditorInitialState } from '../src/preview/webviewInitialState';
 
 interface VsCodeApi {
 	postMessage(message: unknown): void;
@@ -32,145 +46,504 @@ interface PersistedViewState {
 	selection?: { anchor: number; active: number };
 }
 
-interface CodeBlockEditorProviderDefinition {
-	readonly id: string;
-	readonly selector: IframeEmbeddedEditorProviderSelector;
-	readonly source: { readonly kind: 'static'; readonly descriptor: ResolvedIframeEmbeddedEditor } | { readonly kind: 'exportApi' };
+interface InitialState extends MarkdownEditorInitialState {
+	readonly linkPresentationRules: readonly { id: string; source: string; flags: string; kind: LinkPresentationKind }[];
 }
 
-interface InitialState {
-	readonly content: string;
-	readonly documentVersion: number;
-	readonly readonly: boolean;
+class CodeBlockEditorHostTransport implements IframeEmbeddedEditorHostTransport {
+	readonly #listeners = new Set<(message: unknown) => void>();
+	readonly #pendingMessages: unknown[] = [];
+	readonly #postMessage: (message: unknown) => void;
+	readonly #onDispose: () => void;
+	#activated = false;
+	#disposed = false;
+
+	readonly onMessage: IframeEmbeddedEditorHostTransport['onMessage'] = (listener: (message: unknown) => void) => {
+		if (this.#disposed) {
+			throw new Error('Code block editor host transport is disposed');
+		}
+		this.#listeners.add(listener);
+		if (!this.#activated) {
+			this.#activated = true;
+			for (const message of this.#pendingMessages.splice(0)) {
+				listener(message);
+			}
+		}
+		return { dispose: () => this.#listeners.delete(listener) };
+	};
+
+	constructor(
+		readonly runtimeId: string,
+		postMessage: (message: unknown) => void,
+		onDispose: () => void,
+	) {
+		this.#postMessage = postMessage;
+		this.#onDispose = onDispose;
+	}
+
+	sendMessage(message: unknown): void {
+		if (this.#disposed) {
+			throw new Error('Code block editor host transport is disposed');
+		}
+		this.#postMessage(message);
+	}
+
+	acceptMessage(message: unknown): void {
+		if (this.#disposed) {
+			return;
+		}
+		if (!this.#activated) {
+			this.#pendingMessages.push(message);
+			return;
+		}
+		for (const listener of this.#listeners) {
+			listener(message);
+		}
+	}
+
+	dispose(): void {
+		if (this.#disposed) {
+			return;
+		}
+		this.#disposed = true;
+		this.#pendingMessages.length = 0;
+		this.#listeners.clear();
+		this.#onDispose();
+	}
 }
 
 class Editor extends Disposable {
 	readonly model = new EditorModel();
+	readonly #taskProgressProvider: IframeEmbeddedEditorProvider;
 	isUpdatingFromExtension = false;
 	#isUpdatingComments = false;
-	#mermaidCounter = 0;
 	#codeBlockEditorProviders: readonly CodeBlockEditorProviderDefinition[] = [];
-	#nextCodeBlockEditorRequestId = 1;
-	readonly #codeBlockEditorRequests = new Map<number, (descriptor: ResolvedIframeEmbeddedEditor | undefined) => void>();
+	#nextCodeBlockEditorRuntimeId = 1;
+	readonly #codeBlockEditorHostTransports = new Map<string, CodeBlockEditorHostTransport>();
 	#controller: EditorController | undefined;
+	#rename: RenameController | undefined;
+	#completion: CompletionController | undefined;
+	#diagnostics: DiagnosticsController | undefined;
+	#imagePaste: ImagePasteController | undefined;
 	#view: EditorView | undefined;
-	#embeddedCodeEditorFactory: VirtualizedIframeEmbeddedEditorFactory | undefined;
+	#embeddedCodeEditorFactory: LazyCodeBlockEditorFactory | undefined;
+	/** Syncs the editor text with the extension host, merging changes both make at the same time. */
+	readonly #content: WebEditorClient;
+	readonly #versions: EditorTextVersions;
+	/** The text the editor started with, until the host's content arrives. */
+	#initialText: string | undefined;
+	#navigationRevision = 0;
+	#navigationReady = false;
+	#navigationReportScheduled = false;
+	#pendingPaste = false;
+	readonly #scrollHost: HTMLElement;
 
 	readonly #comments = new CommentsModel();
-	#commentsView: VsCodeV2CommentsView | undefined;
+	#commentsView: CommentsView | undefined;
 	/** Whether the workbench feedback store currently accepts new comments for this resource. */
 	readonly #acceptsComments = observableValue<boolean>('acceptsComments', false);
-	// the message secret allows to distinguish vscode sending us a message vs a nested iframe
-	readonly #messageSecret: string;
 	readonly #vscode = acquireVsCodeApi();
-	readonly #syntaxHighlighter = new WebviewSyntaxHighlighter((message) => this.#vscode.postMessage(message));
+	readonly #connection: HubRpcConnection;
+	readonly #transport: MarkdownEditorRpcTransport;
+	readonly #host: MarkdownEditorHost;
+	readonly #syntaxHighlighter: WebviewSyntaxHighlighter;
+	readonly #linkPresentationProvider: WebviewLinkPresentationProvider | undefined;
+	#disposed = false;
+	#documentReadonly: boolean;
+	#userReadonly: boolean;
+	readonly #readonlyMessage: string;
+	#syncingReadonly = false;
+	#readonlyFeedbackElement: HTMLElement | undefined;
+	#readonlyFeedbackTimeout: ReturnType<typeof setTimeout> | undefined;
+	#readonlyAriaContainer: HTMLElement | undefined;
+	#readonlyAriaRegions: readonly [HTMLElement, HTMLElement] | undefined;
+	#readonlyAriaIndex = 0;
 
 	constructor(host: HTMLElement, initialState: InitialState) {
 		super();
+		this.#scrollHost = host;
+		this.#documentReadonly = initialState.documentReadonly;
+		this.#userReadonly = initialState.readonly;
+		this.#readonlyMessage = initialState.readonlyMessage;
+		this.#mountReadonlyLiveRegion();
+		this.#taskProgressProvider = createTaskProgressProvider(this.model, initialState.taskProgressLabels);
 
 		const messageSecret = document.querySelector<HTMLMetaElement>('meta[name="vscode-markdown-editor-message-secret"]')?.content;
 		if (!messageSecret) {
 			throw new Error('Missing Markdown editor message secret');
 		}
-		this.#messageSecret = messageSecret;
+		this.#transport = new MarkdownEditorRpcTransport(
+			messageSecret,
+			message => this.#vscode.postMessage(message),
+			listener => {
+				const onMessage = (event: MessageEvent): void => listener(event.data);
+				window.addEventListener('message', onMessage);
+				return { dispose: () => window.removeEventListener('message', onMessage) };
+			},
+		);
+		this.#connection = createMarkdownEditorRpcConnection(this.#transport, (operation, error) => {
+			if (!this.#disposed) {
+				console.error(`Markdown editor ${operation} failed`, error);
+			}
+		});
+		this.#host = this.#connection.get(markdownEditorHost);
+		this.#syntaxHighlighter = new WebviewSyntaxHighlighter(this.#host);
+		const content = this.#content = new WebEditorClient({
+			connection: this.#connection,
+			onError: (message, detail) => console.error(`Markdown editor content sync: ${message}`, detail),
+		});
+		this.#versions = {
+			get current() { return content.version; },
+			isCurrent: version => version?.serverRevision === content.version.serverRevision && version.clientRevision === content.version.clientRevision,
+			fromHost: (version, offset) => version && content.mapOffset(version, [], offset),
+		};
+		this.#initialText = initialState.content;
+		this.#linkPresentationProvider = initialState.richLinksEnabled
+			? this._register(new WebviewLinkPresentationProvider(
+				initialState.linkPresentationRules,
+				this.#host,
+			))
+			: undefined;
 
 		this.model.sourceText.set(new StringValue(initialState.content), undefined);
-		this.model.readonlyMode.set(initialState.readonly, undefined);
+		this.model.readonlyMode.set(this.#documentReadonly || this.#userReadonly, undefined);
+		this.model.lineBreak.set(initialState.lineBreak, undefined);
+		this.model.renderWhitespace.set(initialState.renderWhitespace, undefined);
 
-		window.addEventListener('message', (event) => {
-			const message = event.data;
-			if (!message || typeof message !== 'object' || message.messageSecret !== this.#messageSecret) {
-				return;
-			}
-			if (this.#syntaxHighlighter.handleMessage(message)) {
-				return;
-			}
-			switch (message.type) {
-				case 'update': {
-					// `replaceSourceText` (not `sourceText.set`) applies authoritative host
-					// text: it maps the selection through the change and clears stale
-					// pending-paragraph state, so the caret stays valid after an undo shrinks
-					// the document. The guard stops this echoing back as a user edit.
-					this.isUpdatingFromExtension = true;
-					this.model.replaceSourceText(new StringValue(message.content));
-					this.isUpdatingFromExtension = false;
-					break;
-				}
-				case 'codeBlockEditorProviders': {
-					const providers = readCodeBlockEditorProviderDefinitions(message.codeBlockEditorProviders);
-					this.#codeBlockEditorProviders = providers;
-					this.#embeddedCodeEditorFactory?.updateProviders(this.#createIframeProviders(providers));
-					break;
-				}
-				case 'resolvedCodeBlockEditor': {
-					if (typeof message.requestId !== 'number') {
-						break;
-					}
-					const resolve = this.#codeBlockEditorRequests.get(message.requestId);
-					if (resolve) {
-						this.#codeBlockEditorRequests.delete(message.requestId);
-						resolve(readResolvedCodeBlockEditor(message.descriptor));
-					}
-					break;
-				}
-				case 'gutterMarkers': {
-					const markers: GutterMarker[] = message.markers.map((marker: { start: number; endExclusive: number; type: GutterMarker['type'] }) => ({
-						range: OffsetRange.fromTo(marker.start, marker.endExclusive),
-						type: marker.type,
-					}));
-					this.model.gutterMarkers.set(markers, undefined);
-					break;
-				}
-				case 'comments': {
-					this.#isUpdatingComments = true;
-					this.#comments.set(message.comments.map((comment: { id: string; start: number; endExclusive: number; body: string; author?: string }) => ({
+		this._register(this.#connection.register(markdownEditorRenderer, {
+			readClipboardMedia: (request, _context, { signal }) => {
+				if (!this.#imagePaste) { throw new Error('The Markdown editor is not ready to paste media.'); }
+				return this.#imagePaste.readClipboardMedia(request, signal);
+			},
+			diagnosticsChanged: () => this.#diagnostics?.refresh(),
+			codeBlockEditorProviders: ({ codeBlockEditorProviders }) => {
+				this.#codeBlockEditorProviders = codeBlockEditorProviders;
+				this.#embeddedCodeEditorFactory?.updateProviders(this.#createIframeProviders(codeBlockEditorProviders));
+			},
+			codeBlockEditorHostTransportMessage: ({ runtimeId, message }) => {
+				this.#codeBlockEditorHostTransports.get(runtimeId)?.acceptMessage(message);
+			},
+			gutterMarkers: ({ version, markers }) => {
+				const converted: GutterMarker[] = markers.map(marker => ({
+					range: this.#rangeFromHost(version, marker.start, marker.endExclusive),
+					type: marker.type,
+				}));
+				this.model.gutterMarkers.set(converted, undefined);
+			},
+			comments: ({ version, comments, acceptsComments }) => {
+				this.#isUpdatingComments = true;
+				try {
+					this.#comments.set(comments.map(comment => ({
 						id: comment.id,
-						range: OffsetRange.fromTo(comment.start, comment.endExclusive),
+						range: this.#rangeFromHost(version, comment.start, comment.endExclusive),
 						body: comment.body,
 						author: comment.author,
 					})));
+				} finally {
 					this.#isUpdatingComments = false;
-					this.#acceptsComments.set(!!message.acceptsComments, undefined);
-					break;
 				}
-				case 'revealComment': {
-					this.#commentsView?.revealComment(message.id);
-					break;
-				}
-				case 'command': {
-					const command = commands.find(command => command.id === message.command);
-					if (command) {
-						this.#controller?.executeCommand(command);
-					}
-					break;
-				}
-			}
-		});
-
-		this.#createView(host, initialState.content);
-		this.#vscode.postMessage({ type: 'ready', documentVersion: initialState.documentVersion });
-		this._register({
-			dispose: () => {
-				for (const resolve of this.#codeBlockEditorRequests.values()) {
-					resolve(undefined);
-				}
-				this.#codeBlockEditorRequests.clear();
+				this.#acceptsComments.set(acceptsComments, undefined);
 			},
+			revealComment: ({ id }) => {
+				this.#commentsView?.revealComment(id);
+			},
+			revealLinkTarget: ({ version, start, endExclusive, selectionStart }) => {
+				const range = this.#rangeFromHost(version, start, endExclusive, true);
+				const caret = this.#versions.fromHost(version, selectionStart);
+				if (caret === undefined) {
+					throw new Error('The Markdown document changed during navigation. Try again.');
+				}
+				this.#revealRange(range.start, range.endExclusive, { anchor: caret, active: caret }, false);
+			},
+			captureNavigationState: async (_message, _context, { signal }) => {
+				signal.throwIfAborted();
+				const selection = this.model.selection.get();
+				return {
+					version: this.#versions.current, revision: this.#navigationRevision,
+					selection: selection ? { anchor: selection.anchor, active: selection.active } : undefined,
+					scrollTop: this.#scrollHost.scrollTop,
+				};
+			},
+			revealRange: (message, _context, { signal }) => {
+				signal.throwIfAborted();
+				this.#checkNavigationState(message);
+				this.#revealRange(message.start, message.endExclusive, message.selection, message.preserveFocus);
+			},
+			restoreNavigationState: (state, _context, { signal }) => {
+				signal.throwIfAborted();
+				this.#checkNavigationState(state);
+				if (state.selection) {
+					this.#revealRange(state.selection.active, state.selection.active, state.selection, true);
+				} else {
+					this.model.selection.set(undefined, undefined);
+				}
+				this.#scrollHost.scrollTop = state.scrollTop;
+			},
+			command: async ({ command: commandId }) => {
+				if (commandId === 'markdown.editor.triggerSuggest') {
+					if (this.#documentReadonly) {
+						this.#showReadonlyFeedback();
+						return;
+					}
+					await this.#completion?.start();
+					return;
+				}
+				if (commandId === 'markdown.editor.rename') {
+					if (this.#documentReadonly) {
+						this.#showReadonlyFeedback();
+						return;
+					}
+					await this.#rename?.start();
+					return;
+				}
+				const command = commands.find(command => command.id === commandId);
+				if (command) {
+					this.#controller?.executeCommand(command);
+				}
+			},
+			highlightThemeChanged: () => {
+				this.#syntaxHighlighter.themeChanged();
+			},
+			configurationChanged: configuration => {
+				applyTypography(configuration);
+				this.#view?.highlightActiveBlock.set(configuration.highlightActiveBlock, undefined);
+				this.#view?.zoomPercent.set(configuration.zoomPercent, undefined);
+				this.model.renderWhitespace.set(configuration.renderWhitespace, undefined);
+				this.model.lineBreak.set(configuration.lineBreak, undefined);
+				this.#setDocumentReadonly(configuration.documentReadonly);
+			},
+			richLinkPresentations: ({ presentations }) => {
+				this.#linkPresentationProvider?.updatePresentations(presentations);
+			},
+		}));
+		applyTypography(initialState);
+		this.#createView(host, initialState.content, initialState.highlightActiveBlock, initialState.zoomPercent);
+		// The host's edits map the selection precisely; comparing texts would move it past all text between separate changes.
+		this._register(content.onDidApplyHostEdits(({ edits, content: text }) => {
+			if (typeof text === 'string' && this.#initialText === undefined && text !== this.model.sourceText.get().value) {
+				this.#setTextFromHost(text, toStringEdit(edits));
+			}
+		}));
+		this._register(content.onDidChangeContent(({ content: text }) => {
+			if (typeof text !== 'string') {
+				return;
+			}
+			if (this.#initialText !== undefined) {
+				this.#acceptInitialContent(this.#initialText, text);
+			} else if (text !== this.model.sourceText.get().value) {
+				this.#setTextFromHost(text);
+			}
+		}));
+		// The client applies the host's content only once connected; until then, the version it reports for navigation is stale.
+		this.#send('ready', content.onDidConnect.then(() => this.#host.ready({})).then(() => {
+			this.#navigationReady = true;
+			this.#scheduleSelectionReport();
+		}));
+		window.addEventListener('pagehide', this.#onPageHide);
+	}
+
+	readonly #onPageHide = (): void => this.dispose();
+
+	/**
+	 * The host's text arrived. Typing that happened before is kept: it is
+	 * merged with the host's changes since the initial text and sent.
+	 */
+	#acceptInitialContent(initialText: string, hostText: string): void {
+		this.#initialText = undefined;
+		const current = this.model.sourceText.get().value;
+		const [hostChange, typed] = TextOperation.transform(diffText(initialText, hostText), diffText(initialText, current));
+		this.#setTextFromHost(hostChange.apply(current));
+		if (!typed.isIdentity) {
+			this.#content.applyEdits([{ kind: 'stringEdits', path: [], stringEdits: typed.toTextEdits() }]);
+		}
+	}
+
+	#setTextFromHost(text: string, edit?: StringEdit): void {
+		// Maps the selection and clears stale pending-paragraph state.
+		this.isUpdatingFromExtension = true;
+		try {
+			this.model.replaceSourceText(new StringValue(text), edit);
+		} finally {
+			this.isUpdatingFromExtension = false;
+		}
+		this.#scheduleSelectionReport();
+	}
+
+	/** Maps a range the host sent into the editor text; offsets that cannot be mapped are kept, or rejected if `strict`. */
+	#rangeFromHost(version: MarkdownEditorVersion, start: number, endExclusive: number, strict = false): OffsetRange {
+		const mappedStart = this.#versions.fromHost(version, start);
+		const mappedEnd = this.#versions.fromHost(version, endExclusive);
+		if (mappedStart === undefined || mappedEnd === undefined) {
+			if (strict) {
+				throw new Error('The Markdown document changed during navigation. Try again.');
+			}
+			const length = this.model.sourceText.get().value.length;
+			return OffsetRange.fromTo(Math.min(start, length), Math.min(Math.max(start, endExclusive), length));
+		}
+		return OffsetRange.fromTo(mappedStart, Math.max(mappedStart, mappedEnd));
+	}
+
+	#checkNavigationState(state: { version: MarkdownEditorVersion; revision: number }): void {
+		if (this.#disposed || !this.#versions.isCurrent(state.version) || state.revision !== this.#navigationRevision) {
+			throw new Error('The Markdown document changed during navigation. Try again.');
+		}
+	}
+
+	#revealRange(start: number, endExclusive: number, selection: { anchor: number; active: number } | undefined, preserveFocus: boolean): void {
+		const length = this.model.sourceText.get().value.length;
+		if (start > endExclusive || endExclusive > length || selection && Math.max(selection.anchor, selection.active) > length) {
+			throw new Error('Invalid Markdown editor navigation range');
+		}
+		if (selection) {
+			transaction(tx => {
+				this.model.pendingParagraph.set(undefined, tx);
+				this.model.selectionSource.set('user', tx);
+				this.model.selection.set(new Selection(selection.anchor, selection.active), tx);
+			});
+		}
+		if (!preserveFocus) { this.#view?.focus(); }
+		this.#view?.revealRangeAtTop(OffsetRange.fromTo(start, endExclusive));
+	}
+
+	#scheduleSelectionReport(): void {
+		if (!this.#navigationReady || this.#navigationReportScheduled || this.#disposed) { return; }
+		this.#navigationReportScheduled = true;
+		queueMicrotask(() => {
+			this.#navigationReportScheduled = false;
+			if (this.#disposed) { return; }
+			const selection = this.model.selection.get();
+			// Sent after the edits it depends on; the host maps it into its text.
+			this.#send('selectionChanged', this.#host.selectionChanged({
+				version: this.#versions.current,
+				selection: selection ? { anchor: selection.anchor, active: selection.active } : undefined,
+			}));
 		});
 	}
 
-	#createView(host: HTMLElement, content: string): void {
+	#send(operation: string, request: Promise<void> | void): void {
+		void request?.catch(error => {
+			if (!this.#disposed) {
+				console.error(`Markdown editor ${operation} failed`, error);
+			}
+		});
+	}
+
+	override dispose(): void {
+		if (this.#disposed) {
+			return;
+		}
+		this.#hideReadonlyFeedback();
+		this.#readonlyFeedbackElement?.remove();
+		this.#readonlyFeedbackElement = undefined;
+		this.#readonlyAriaContainer?.remove();
+		this.#readonlyAriaContainer = undefined;
+		this.#readonlyAriaRegions = undefined;
+		window.removeEventListener('pagehide', this.#onPageHide);
+		for (const transport of Array.from(this.#codeBlockEditorHostTransports.values())) {
+			transport.dispose();
+		}
+		this.#disposed = true;
+		this.#syntaxHighlighter.dispose();
+		super.dispose();
+		this.#content.dispose();
+	}
+
+	#setDocumentReadonly(documentReadonly: boolean): void {
+		if (this.#documentReadonly === documentReadonly) {
+			return;
+		}
+		this.#documentReadonly = documentReadonly;
+		this.#view?.showReadonlyToggle.set(!documentReadonly, undefined);
+		if (!documentReadonly) {
+			this.#hideReadonlyFeedback();
+		}
+		this.#syncingReadonly = true;
+		try {
+			this.model.readonlyMode.set(documentReadonly || this.#userReadonly, undefined);
+		} finally {
+			this.#syncingReadonly = false;
+		}
+	}
+
+	#mountReadonlyLiveRegion(): void {
+		const container = document.createElement('div');
+		container.className = 'md-sr-only';
+		const createRegion = (): HTMLElement => {
+			const region = document.createElement('div');
+			region.setAttribute('role', 'status');
+			region.setAttribute('aria-live', 'polite');
+			region.setAttribute('aria-atomic', 'true');
+			return region;
+		};
+		const first = createRegion();
+		const second = createRegion();
+		container.append(first, second);
+		document.body.appendChild(container);
+		this.#readonlyAriaContainer = container;
+		this.#readonlyAriaRegions = [first, second];
+	}
+
+	#showReadonlyFeedback(): void {
+		if (!this.#documentReadonly || this.#disposed) {
+			return;
+		}
+		if (!this.#readonlyFeedbackElement) {
+			const banner = document.createElement('div');
+			banner.className = 'md-document-readonly-toast';
+			banner.setAttribute('aria-hidden', 'true');
+			banner.textContent = this.#readonlyMessage;
+			document.body.appendChild(banner);
+			this.#readonlyFeedbackElement = banner;
+		}
+		if (this.#readonlyAriaRegions) {
+			const [active, inactive] = this.#readonlyAriaIndex === 0
+				? this.#readonlyAriaRegions
+				: [this.#readonlyAriaRegions[1], this.#readonlyAriaRegions[0]];
+			this.#readonlyAriaIndex = 1 - this.#readonlyAriaIndex;
+			inactive.textContent = '';
+			active.textContent = this.#readonlyMessage;
+		}
+		this.#readonlyFeedbackElement.classList.add('visible');
+		if (this.#readonlyFeedbackTimeout !== undefined) {
+			clearTimeout(this.#readonlyFeedbackTimeout);
+		}
+		this.#readonlyFeedbackTimeout = setTimeout(() => {
+			this.#readonlyFeedbackTimeout = undefined;
+			this.#readonlyFeedbackElement?.classList.remove('visible');
+		}, 2500);
+	}
+
+	#hideReadonlyFeedback(): void {
+		if (this.#readonlyFeedbackTimeout !== undefined) {
+			clearTimeout(this.#readonlyFeedbackTimeout);
+			this.#readonlyFeedbackTimeout = undefined;
+		}
+		this.#readonlyFeedbackElement?.classList.remove('visible');
+	}
+
+	#createView(host: HTMLElement, content: string, highlightActiveBlock: boolean, zoomPercent: number): void {
 		const model = this.model;
 		const scriptNonce = document.querySelector<HTMLMetaElement>('meta[name="vscode-markdown-editor-script-nonce"]')?.content;
-		const embeddedCodeEditorFactory = this._register(new VirtualizedIframeEmbeddedEditorFactory({
+		const iframeBootstrapUrl = new URL(location.href);
+		// Nested frames must use the empty webview bootstrap, not the restricted index.html entrypoint.
+		iframeBootstrapUrl.pathname = '/fake.html';
+		const embeddedCodeEditorFactory = this._register(new LazyCodeBlockEditorFactory({
 			providers: this.#createIframeProviders(this.#codeBlockEditorProviders),
 			scriptNonce,
-			themeCss: () => `:root { ${document.documentElement.getAttribute('style') ?? ''} }`,
-			onAmbiguous: (language, providers) => this.#vscode.postMessage({
-				type: 'codeBlockEditorDiagnostic',
+			...codeBlockEditorTheme(document),
+			iframeBootstrapUrl: iframeBootstrapUrl.href,
+			onAmbiguous: (language, providers) => this.#send('codeBlockEditorDiagnostic', this.#host.codeBlockEditorDiagnostic({
 				message: `Ambiguous providers for ${language}: ${providers.map(provider => provider.id).join(', ')}`,
-			}),
+			})),
 			onDidChange: () => this.#view?.refreshEmbeddedCodeEditors(),
+		}, async () => {
+			const { VirtualizedIframeEmbeddedEditorFactory } = await import('@vscode/markdown-editor/web-editors');
+			return options => new VirtualizedIframeEmbeddedEditorFactory(options);
+		}, error => {
+			console.error('Markdown editor loading embedded editors failed', error);
+			this.#send('codeBlockEditorDiagnostic', this.#host.codeBlockEditorDiagnostic({
+				message: `Failed to load embedded editors: ${error instanceof Error ? error.message : String(error)}. Reopen the editor to retry.`,
+			}));
 		}));
 		this.#embeddedCodeEditorFactory = embeddedCodeEditorFactory;
 		// The scroll + cursor position last persisted for this document, captured
@@ -180,9 +553,18 @@ class Editor extends Disposable {
 
 		const view = this._register(new EditorView(model, {
 			classNames: ['md-theme-vscode-default'],
+			highlightActiveBlock,
+			zoomPercent,
+			showReadonlyToggle: !this.#documentReadonly,
+			presentation: model.readonlyMode.get() ? 'reading' : 'editing',
 			syntaxHighlighter: this.#syntaxHighlighter,
+			linkPresentationProvider: this.#linkPresentationProvider,
 			embeddedCodeEditorFactory,
 			onEmbeddedCodeEditorEdit: (block: CodeBlockAstNode, contentEdit: StringEdit) => {
+				if (this.#documentReadonly) {
+					this.#showReadonlyFeedback();
+					return;
+				}
 				const doc = model.document.get();
 				const blockOffset = findNodeOffsetById(doc, block);
 				if (blockOffset === undefined) { return; }
@@ -194,71 +576,73 @@ class Editor extends Disposable {
 					)),
 				));
 			},
-			onOpenLink: (url) => {
-				const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1].toLowerCase();
-				if (scheme && scheme !== 'file') {
-					return false;
-				}
-				this.#vscode.postMessage({ type: 'openLink', href: url });
-				return undefined;
+			onOpenLink: (url, event) => {
+				this.#send('openLink', this.#host.openLink({ href: url, openToSide: event.altKey }));
 			},
 			onToggleCheckbox: (item, newChecked) => {
-				if (model.readonlyMode.get()) {
+				if (this.#documentReadonly) {
+					this.#showReadonlyFeedback();
 					return;
 				}
-				const doc = model.document.get();
-				const itemOffset = findNodeOffsetById(doc, item);
-				if (itemOffset === undefined) { return; }
-				const range = taskCheckboxRange(item);
-				if (!range) { return; }
-				model.applyEdit(
-					StringEdit.replace(
-						range.delta(itemOffset),
-						newChecked ? '[x]' : '[ ]'
-					)
-				);
-			},
-			renderCustomCodeBlock: (language, content) => {
-				if (language !== 'mermaid') {
-					return undefined;
-				}
-				const div = document.createElement('div');
-				div.className = 'md-mermaid';
-				div.textContent = content;
-				div.setAttribute('aria-busy', 'true');
-				const id = `mermaid-${this.#mermaidCounter++}`;
-				loadMermaid()
-					.then(mermaid => mermaid.render(id, content))
-					.then(({ svg }) => {
-						div.innerHTML = svg;
-						div.setAttribute('aria-busy', 'false');
-					})
-					.catch(error => {
-						div.textContent = content;
-						div.setAttribute('aria-busy', 'false');
-						this.#vscode.postMessage({
-							type: 'codeBlockEditorDiagnostic',
-							message: `Failed to render Mermaid diagram: ${error instanceof Error ? error.message : String(error)}`,
-						});
-					});
-				return div;
+				model.setTaskCheckboxChecked(item, newChecked);
 			},
 		}));
 		this.#view = view;
+		const onReadonlyKeyDown = (event: KeyboardEvent): void => {
+			if (this.#documentReadonly && !isNestedEditableTarget(event.target, view.element) && isEditingKeyEvent(event)) {
+				this.#showReadonlyFeedback();
+			}
+		};
+		const onReadonlyClipboardEdit = (event: ClipboardEvent): void => {
+			if (this.#documentReadonly && !isNestedEditableTarget(event.target, view.element)) {
+				event.preventDefault();
+				this.#showReadonlyFeedback();
+			}
+		};
+		view.element.addEventListener('keydown', onReadonlyKeyDown, true);
+		view.element.addEventListener('paste', onReadonlyClipboardEdit, true);
+		view.element.addEventListener('cut', onReadonlyClipboardEdit, true);
+		this._register({
+			dispose: () => {
+				view.element.removeEventListener('keydown', onReadonlyKeyDown, true);
+				view.element.removeEventListener('paste', onReadonlyClipboardEdit, true);
+				view.element.removeEventListener('cut', onReadonlyClipboardEdit, true);
+			},
+		});
+		this.#rename = this._register(new RenameController(model, view, this.#host, this.#versions));
+		this.#completion = this._register(new CompletionController(model, view, this.#host, this.#versions));
+		this.#diagnostics = this._register(new DiagnosticsController(model, view, this.#host, this.#versions));
 
 		// Wire history chords (undo/redo) to the extension so they run against the
 		// backing TextDocument's own undo stack. `record` is deliberately omitted:
 		// the TextDocument owns the history, and a second local stack would drift
 		// from the Edit menu, dirty state and hot exit.
 		this.#controller = this._register(new EditorController(model, view, {
-			clipboardStrategy: new AsyncClipboardStrategy(),
+			clipboardStrategy: this.#imagePaste = this._register(new ImagePasteController(model, view, this.#host, this.#versions, navigator.clipboard, insert => {
+				this.#pendingPaste = true;
+				try {
+					insert();
+				} finally {
+					this.#pendingPaste = false;
+				}
+			})),
 			keyboardProfile: vscodeLocalKeyboardProfile,
 			forwardedKeyboardProfile: vscodeHostKeyboardProfile,
 			historyStrategy: {
-				undo: () => this.#vscode.postMessage({ type: 'history', command: 'undo' }),
-				redo: () => this.#vscode.postMessage({ type: 'history', command: 'redo' }),
+				undo: () => this.#send('history undo', this.#host.history({ command: 'undo' })),
+				redo: () => this.#send('history redo', this.#host.history({ command: 'redo' })),
 			},
 		}));
+		const onPointerDown = (): void => {
+			const sel = this.model.selection.read(undefined);
+			this.#send('undoEditHint', this.#host.undoEditHint({
+				kind: 'break',
+				version: this.#versions.current,
+				offset: sel?.active,
+			}));
+		};
+		view.element.addEventListener('pointerdown', onPointerDown);
+		this._register({ dispose: () => view.element.removeEventListener('pointerdown', onPointerDown) });
 		let lastEditorFocus: boolean | undefined;
 		const postEditorFocus = (): void => {
 			const focused = document.hasFocus() && document.activeElement === view.element;
@@ -266,7 +650,7 @@ class Editor extends Disposable {
 				return;
 			}
 			lastEditorFocus = focused;
-			this.#vscode.postMessage({ type: 'editorFocusChanged', focused });
+			this.#send('editorFocusChanged', this.#host.editorFocusChanged({ focused }));
 		};
 		const onFocusOut = (): void => queueMicrotask(postEditorFocus);
 		document.addEventListener('focusin', postEditorFocus);
@@ -281,18 +665,24 @@ class Editor extends Disposable {
 				window.removeEventListener('blur', postEditorFocus);
 			},
 		});
+		// When the webview gets focus, for example right after the editor opens, and nothing in it
+		// has focus yet, put the caret into the document so typing works right away.
+		const focusEditorOnWindowFocus = (): void => {
+			const active = document.activeElement;
+			if (!this.model.readonlyMode.get() && (!active || active === document.body || active === document.documentElement)) {
+				view.focus();
+			}
+		};
+		window.addEventListener('focus', focusEditorOnWindowFocus);
+		this._register({ dispose: () => window.removeEventListener('focus', focusEditorOnWindowFocus) });
 		host.appendChild(view.element);
+		if (document.hasFocus()) {
+			focusEditorOnWindowFocus();
+		}
 		postEditorFocus();
 
 		// Render comments as the VS Code V2 markdown cards. The card colours come
-		// from the webview's own `--vscode-*` theme variables; `theme` only picks
-		// the light/dark token wrapper. `resolveLine` maps a comment's start offset
-		// to a 1-based line for the card header.
-		const isLight = document.body.classList.contains('vscode-light');
-		this.#commentsView = this._register(new VsCodeV2CommentsView(this.#comments, view, {
-			theme: isLight ? 'light' : 'dark',
-			resolveLine: (offset) => model.sourceText.get().value.slice(0, offset).split('\n').length,
-		}));
+		this.#commentsView = this._register(new CommentsView(this.#comments, view));
 		// The comment input (the gdocs-style "add a comment" affordance) is only
 		// useful when the workbench feedback store will actually accept the comment;
 		// otherwise submitting is a no-op. Mount the controller only while the
@@ -303,7 +693,7 @@ class Editor extends Disposable {
 			if (accepts && !commentController) {
 				commentController = new CommentModeController(model, view, {
 					onSubmit: ({ text, range }) => {
-						this.#vscode.postMessage({ type: 'addComment', start: range.start, endExclusive: range.endExclusive, text });
+						this.#send('addComment', this.#host.addComment({ start: range.start, endExclusive: range.endExclusive, text, version: this.#versions.current }));
 					},
 				});
 			} else if (!accepts && commentController) {
@@ -324,7 +714,7 @@ class Editor extends Disposable {
 			if (!this.#isUpdatingComments) {
 				for (const id of knownCommentIds) {
 					if (!currentIds.has(id)) {
-						this.#vscode.postMessage({ type: 'deleteComment', id });
+						this.#send('deleteComment', this.#host.deleteComment({ id }));
 					}
 				}
 			}
@@ -364,10 +754,29 @@ class Editor extends Disposable {
 		window.addEventListener('pagehide', saveScroll);
 		this._register({ dispose: () => { document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', saveScroll); } });
 
+		// Track the last seen text and selection so we can distinguish pure
+		// caret navigation from typing-induced caret movement and report
+		// deletion direction (Backspace vs Delete) for undo grouping.
+		let previousText = this.model.sourceText.get().value;
+		let previousSelection = this.model.selection.get();
+
 		// Persist the cursor whenever it moves.
 		this._register(autorun((reader) => {
 			const sel = reader.readObservable(this.model.selection);
 			this.#patchViewState({ selection: sel ? { anchor: sel.anchor, active: sel.active } : undefined });
+			const currentText = this.model.sourceText.read(undefined).value;
+			if (currentText === previousText) {
+				if (!this.isUpdatingFromExtension && sel && previousSelection
+					&& (sel.anchor !== previousSelection.anchor || sel.active !== previousSelection.active)) {
+					this.#send('undoEditHint', this.#host.undoEditHint({
+						kind: 'break',
+						version: this.#versions.current,
+						offset: sel.active,
+					}));
+				}
+				previousSelection = sel;
+			}
+			this.#scheduleSelectionReport();
 		}));
 
 		// Persist the edit/read-only mode as the global default whenever the lock
@@ -376,8 +785,14 @@ class Editor extends Disposable {
 		let firstReadonly = true;
 		this._register(autorun((reader) => {
 			const isReadonly = reader.readObservable(this.model.readonlyMode);
-			if (!firstReadonly) {
-				this.#vscode.postMessage({ type: 'setReadonly', readonly: isReadonly });
+			this.model.presentation.set(isReadonly ? 'reading' : 'editing', undefined);
+			if (this.#documentReadonly) {
+				if (!isReadonly) {
+					this.model.readonlyMode.set(true, undefined);
+				}
+			} else if (!firstReadonly && !this.#syncingReadonly) {
+				this.#userReadonly = isReadonly;
+				this.#send('setReadonly', this.#host.setReadonly({ readonly: isReadonly }));
 			}
 			firstReadonly = false;
 		}));
@@ -385,13 +800,43 @@ class Editor extends Disposable {
 		// Forward user edits to the extension. Edits are ignored by the model while
 		// read-only, so this is a no-op in that mode; keeping it always registered
 		// means unlocking a read-only editor immediately resumes edit forwarding.
-		let previousText = this.model.sourceText.get().value;
+		// Until the host's content arrives, edits are kept and merged with it then.
 		this._register(autorun((reader) => {
 			const text = reader.readObservable(this.model.sourceText).value;
-			if (!this.isUpdatingFromExtension && text !== previousText) {
-				this.#vscode.postMessage({ type: 'edit', ...computeTextEdit(previousText, text) });
+			if (text !== previousText) {
+				this.#navigationRevision++;
+				this.#scheduleSelectionReport();
+			}
+			if (!this.isUpdatingFromExtension && text !== previousText && this.#initialText === undefined) {
+				const edit = computeTextEdit(previousText, text);
+				const version = this.#versions.current;
+				if (this.#pendingPaste) {
+					this.#send('undoEditHint', this.#host.undoEditHint({
+						kind: 'isolated',
+						version,
+						offset: edit.start,
+						length: edit.text.length,
+					}));
+				} else if (edit.text.length === 0 && edit.endExclusive > edit.start && previousSelection) {
+					const deletedLength = edit.endExclusive - edit.start;
+					if (previousSelection.anchor !== previousSelection.active) {
+						this.#send('undoEditHint', this.#host.undoEditHint({ kind: 'isolated' }));
+					} else if (edit.endExclusive === previousSelection.active) {
+						this.#send('undoEditHint', this.#host.undoEditHint({ kind: 'deleteBackward', version, offset: edit.start, length: deletedLength }));
+					} else if (edit.start === previousSelection.active) {
+						this.#send('undoEditHint', this.#host.undoEditHint({ kind: 'deleteForward', version, offset: edit.start, length: deletedLength }));
+					} else {
+						this.#send('undoEditHint', this.#host.undoEditHint({ kind: 'isolated' }));
+					}
+				}
+				this.#content.applyEdits([{
+					kind: 'stringEdits',
+					path: [],
+					stringEdits: [{ offset: edit.start, length: edit.endExclusive - edit.start, newText: edit.text }],
+				}]);
 			}
 			previousText = text;
+			previousSelection = this.model.selection.read(undefined);
 		}));
 
 		// Restore scroll last: content height settles over a few frames (async parse,
@@ -401,26 +846,50 @@ class Editor extends Disposable {
 	}
 
 	#createIframeProviders(definitions: readonly CodeBlockEditorProviderDefinition[]): readonly IframeEmbeddedEditorProvider[] {
-		return definitions.map(definition => ({
+		return [...definitions.map<IframeEmbeddedEditorProvider>(definition => ({
 			id: definition.id,
 			selector: definition.selector,
+			createHostTransport: runtimeKey => this.#createCodeBlockEditorHostTransport(definition.id, runtimeKey),
 			resolve: definition.source.kind === 'static'
 				? async () => definition.source.kind === 'static' ? definition.source.descriptor : undefined
 				: language => this.#resolveCodeBlockEditor(definition.id, language),
-		}));
+		})), this.#taskProgressProvider];
 	}
 
-	#resolveCodeBlockEditor(providerId: string, language: string): Promise<ResolvedIframeEmbeddedEditor | undefined> {
-		const requestId = this.#nextCodeBlockEditorRequestId++;
-		return new Promise(resolve => {
-			this.#codeBlockEditorRequests.set(requestId, resolve);
-			this.#vscode.postMessage({
-				type: 'resolveCodeBlockEditor',
-				requestId,
-				providerId,
-				language,
-			});
-		});
+	#createCodeBlockEditorHostTransport(providerId: string, runtimeKey: string): CodeBlockEditorHostTransport {
+		const runtimeId = `${providerId}:${this.#nextCodeBlockEditorRuntimeId++}`;
+		const transport = new CodeBlockEditorHostTransport(
+			runtimeId,
+			message => this.#send('codeBlockEditorHostTransportMessage', this.#host.codeBlockEditorHostTransportMessage({
+				runtimeId,
+				message,
+			})),
+			() => {
+				this.#codeBlockEditorHostTransports.delete(runtimeId);
+				this.#send('disposeCodeBlockEditorHostTransport', this.#host.disposeCodeBlockEditorHostTransport({
+					runtimeId,
+				}));
+			},
+		);
+		this.#codeBlockEditorHostTransports.set(runtimeId, transport);
+		this.#send('createCodeBlockEditorHostTransport', this.#host.createCodeBlockEditorHostTransport({
+			runtimeId,
+			providerId,
+			runtimeKey,
+		}));
+		return transport;
+	}
+
+	async #resolveCodeBlockEditor(providerId: string, language: string): Promise<ResolvedIframeEmbeddedEditor | undefined> {
+		try {
+			const result = await this.#host.resolveCodeBlockEditor({ providerId, language });
+			return this.#disposed ? undefined : result.descriptor;
+		} catch (error) {
+			if (!this.#disposed) {
+				console.error('Markdown editor resolveCodeBlockEditor failed', error);
+			}
+			throw error;
+		}
 	}
 
 	#getViewState(): PersistedViewState {
@@ -446,18 +915,6 @@ class Editor extends Disposable {
 	}
 }
 
-let mermaidPromise: Promise<(typeof import('mermaid'))['default']> | undefined;
-
-function loadMermaid(): Promise<(typeof import('mermaid'))['default']> {
-	if (!mermaidPromise) {
-		mermaidPromise = import('mermaid').then(module => {
-			module.default.initialize({ startOnLoad: false, theme: 'default' });
-			return module.default;
-		});
-	}
-	return mermaidPromise;
-}
-
 function readInitialState(): InitialState {
 	const element = document.getElementById('vscode-markdown-editor-initial-state');
 	if (!(element instanceof HTMLMetaElement)) {
@@ -477,73 +934,57 @@ function isInitialState(value: unknown): value is InitialState {
 	}
 	const candidate = value as Record<string, unknown>;
 	return typeof candidate.content === 'string'
-		&& typeof candidate.documentVersion === 'number'
-		&& typeof candidate.readonly === 'boolean';
+		&& isTaskProgressLabels(candidate.taskProgressLabels)
+		&& typeof candidate.readonly === 'boolean'
+		&& typeof candidate.readonlyMessage === 'string'
+		&& typeof candidate.documentReadonly === 'boolean'
+		&& typeof candidate.highlightActiveBlock === 'boolean'
+		&& typeof candidate.renderWhitespace === 'boolean'
+		&& (candidate.lineBreak === '\n' || candidate.lineBreak === '\r\n')
+		&& (candidate.fontFamily === undefined || typeof candidate.fontFamily === 'string')
+		&& (candidate.fontSize === undefined || (typeof candidate.fontSize === 'number' && Number.isFinite(candidate.fontSize)))
+		&& (candidate.lineHeight === undefined || (typeof candidate.lineHeight === 'number' && Number.isFinite(candidate.lineHeight)))
+		&& typeof candidate.richLinksEnabled === 'boolean'
+		&& Array.isArray(candidate.linkPresentationRules);
 }
 
-function readCodeBlockEditorProviderDefinitions(value: unknown): readonly CodeBlockEditorProviderDefinition[] {
-	if (!Array.isArray(value)) {
-		return [];
-	}
-	const values: unknown[] = value;
-	return values.filter(isCodeBlockEditorProviderDefinition);
+function applyTypography({ fontFamily, fontSize, lineHeight }: Pick<MarkdownEditorConfiguration, 'fontFamily' | 'fontSize' | 'lineHeight'>): void {
+	const style = document.documentElement.style;
+	setOptionalStyleProperty(style, '--markdown-font-family', fontFamily);
+	setOptionalStyleProperty(style, '--markdown-font-size', fontSize !== undefined ? `${fontSize}px` : undefined);
+	setOptionalStyleProperty(style, '--markdown-line-height', lineHeight !== undefined ? `${lineHeight}` : undefined);
 }
 
-function isCodeBlockEditorProviderDefinition(value: unknown): value is CodeBlockEditorProviderDefinition {
-	if (typeof value !== 'object' || value === null) {
-		return false;
-	}
-	const candidate = value as Record<string, unknown>;
-	return typeof candidate.id === 'string'
-		&& isCodeBlockEditorSelector(candidate.selector)
-		&& isCodeBlockEditorSource(candidate.source);
-}
-
-function isCodeBlockEditorSelector(value: unknown): value is IframeEmbeddedEditorProviderSelector {
-	if (!value || typeof value !== 'object') {
-		return false;
-	}
-	const selector = value as Record<string, unknown>;
-	return (typeof selector.language === 'string' && selector.languagePrefix === undefined)
-		|| (selector.language === undefined && typeof selector.languagePrefix === 'string');
-}
-
-function isCodeBlockEditorSource(value: unknown): value is CodeBlockEditorProviderDefinition['source'] {
-	if (!value || typeof value !== 'object') {
-		return false;
-	}
-	const source = value as Record<string, unknown>;
-	return source.kind === 'exportApi'
-		|| (source.kind === 'static' && readResolvedCodeBlockEditor(source.descriptor) !== undefined);
-}
-
-function readResolvedCodeBlockEditor(value: unknown): ResolvedIframeEmbeddedEditor | undefined {
-	if (!value || typeof value !== 'object') {
-		return undefined;
-	}
-	const descriptor = value as Record<string, unknown>;
-	if (
-		typeof descriptor.html !== 'string'
-		|| (descriptor.contentType !== 'text' && descriptor.contentType !== 'json')
-		|| (descriptor.cacheKey !== undefined && typeof descriptor.cacheKey !== 'string')
-		|| (descriptor.initialHeight !== undefined && (typeof descriptor.initialHeight !== 'number' || !Number.isFinite(descriptor.initialHeight) || descriptor.initialHeight <= 0))
-		|| !isResolvedSandbox(descriptor.sandbox)
-	) {
-		return undefined;
-	}
-	return descriptor as unknown as ResolvedIframeEmbeddedEditor;
-}
-
-function isResolvedSandbox(value: unknown): boolean {
+function setOptionalStyleProperty(style: CSSStyleDeclaration, property: string, value: string | undefined): void {
 	if (value === undefined) {
-		return true;
+		style.removeProperty(property);
+	} else {
+		style.setProperty(property, value);
 	}
-	if (!value || typeof value !== 'object') {
+}
+
+function isNestedEditableTarget(target: EventTarget | null, editorRoot: HTMLElement): boolean {
+	const element = target instanceof HTMLElement
+		? target
+		: target instanceof Node
+			? target.parentElement
+			: null;
+	if (!element || element === editorRoot) {
 		return false;
 	}
-	const sandbox = value as Record<string, unknown>;
-	return ['forms', 'downloads', 'pointerLock', 'clipboardWrite']
-		.every(key => sandbox[key] === undefined || typeof sandbox[key] === 'boolean');
+	const editable = element.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]');
+	return editable !== null && editable !== editorRoot;
+}
+
+function isEditingKeyEvent(event: KeyboardEvent): boolean {
+	if (event.metaKey || event.ctrlKey) {
+		const key = event.key.toLowerCase();
+		return key === 'v' || key === 'x' || key === 'z' || key === 'y';
+	}
+	if (event.altKey) {
+		return false;
+	}
+	return event.key.length === 1 || event.key === 'Backspace' || event.key === 'Delete' || event.key === 'Enter';
 }
 
 function computeTextEdit(previousText: string, text: string): { start: number; endExclusive: number; text: string } {
@@ -564,6 +1005,20 @@ function computeTextEdit(previousText: string, text: string): { start: number; e
 		endExclusive: previousEnd,
 		text: text.slice(start, end),
 	};
+}
+
+/** The text edit of a host change, with offsets into the text before it; `undefined` for other kinds of change. */
+function toStringEdit(edits: readonly ContentEdit[]): StringEdit | undefined {
+	if (edits.length !== 1 || edits[0].kind !== 'stringEdits' || edits[0].path.length !== 0) {
+		return undefined;
+	}
+	// The protocol's edits apply one after another; shift each back by what the previous ones inserted.
+	let delta = 0;
+	return new StringEdit(TextOperation.fromTextEdits(edits[0].stringEdits).toTextEdits().map(edit => {
+		const start = edit.offset - delta;
+		delta += edit.newText.length - edit.length;
+		return StringReplacement.replace(new OffsetRange(start, start + edit.length), edit.newText);
+	}));
 }
 
 new Editor(document.getElementById('editor')!, readInitialState());

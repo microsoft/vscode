@@ -6,6 +6,11 @@
 //! Opt-in idle-timeout lifecycle for a standalone `code agent host`
 //! supervisor (`--idle-timeout <seconds>`).
 //!
+//! Activity is reported for every connected client and, by the
+//! `AgentHostManager`, for as long as the agent host server process runs.
+//! The server only exits on its own once no agent session is running, so
+//! the supervisor never times out from under in-progress work.
+//!
 //! The state machine here (`wait_for_idle_timeout`) is intentionally
 //! decoupled from real elapsed time: it's driven entirely by an
 //! [`ActivityEvent`] stream and an injectable [`IdleSleeper`] seam, so
@@ -18,9 +23,11 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::{mpsc, watch};
 
 /// One client-connection lifecycle event, as reported by an
 /// [`ActivityTracker`]/[`ClientGuard`] pair.
@@ -77,6 +84,75 @@ pub fn new_activity_channel() -> (ActivityTracker, mpsc::UnboundedReceiver<Activ
 	(ActivityTracker { tx }, rx)
 }
 
+/// Wraps an accepted connection's transport so its [`ClientGuard`] lives
+/// exactly as long as that transport does.
+///
+/// The guard is deliberately attached to the *stream* rather than held by
+/// the task awaiting `serve_connection_with_upgrades`. That future
+/// resolves as soon as an HTTP connection is upgraded — it hands the
+/// transport off to `hyper::upgrade::on` and returns — so a guard held by
+/// that task reports a disconnect the instant a WebSocket *starts*,
+/// making a long-lived, actively-used connection invisible to the idle
+/// timer. Since the resulting `hyper::upgrade::Upgraded` still owns this
+/// wrapper, keeping the guard here means it survives the whole WebSocket
+/// session and drops only when the transport is finally dropped.
+///
+/// `guard` is an `Option` so callers can wrap unconditionally, keeping a
+/// single concrete stream type whether or not idle-timeout is enabled.
+pub struct GuardedStream<S> {
+	inner: S,
+	_guard: Option<ClientGuard>,
+}
+
+impl<S> GuardedStream<S> {
+	pub fn new(inner: S, guard: Option<ClientGuard>) -> Self {
+		Self {
+			inner,
+			_guard: guard,
+		}
+	}
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for GuardedStream<S> {
+	fn poll_read(
+		mut self: Pin<&mut Self>,
+		cx: &mut Context<'_>,
+		buf: &mut ReadBuf<'_>,
+	) -> Poll<std::io::Result<()>> {
+		Pin::new(&mut self.inner).poll_read(cx, buf)
+	}
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for GuardedStream<S> {
+	fn poll_write(
+		mut self: Pin<&mut Self>,
+		cx: &mut Context<'_>,
+		buf: &[u8],
+	) -> Poll<std::io::Result<usize>> {
+		Pin::new(&mut self.inner).poll_write(cx, buf)
+	}
+
+	fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+		Pin::new(&mut self.inner).poll_flush(cx)
+	}
+
+	fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+		Pin::new(&mut self.inner).poll_shutdown(cx)
+	}
+
+	fn poll_write_vectored(
+		mut self: Pin<&mut Self>,
+		cx: &mut Context<'_>,
+		bufs: &[std::io::IoSlice<'_>],
+	) -> Poll<std::io::Result<usize>> {
+		Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+	}
+
+	fn is_write_vectored(&self) -> bool {
+		self.inner.is_write_vectored()
+	}
+}
+
 /// Injectable timer seam so [`wait_for_idle_timeout`] can be driven
 /// deterministically in tests. The production implementation
 /// ([`TokioIdleSleeper`]) simply wraps [`tokio::time::sleep`].
@@ -122,25 +198,63 @@ pub async fn wait_for_idle_timeout(
 	sleeper: &dyn IdleSleeper,
 ) {
 	let mut active_clients: u64 = 0;
+	idle_countdown(idle_timeout, &mut events, &mut active_clients, sleeper).await;
+}
 
+/// Like [`wait_for_idle_timeout`], but when the timeout expires while `hold`
+/// is `true` (the scheduled wake has work pending), waits until `hold` is
+/// released and then restarts the full countdown instead of resolving. A
+/// dropped `hold` sender counts as released.
+pub async fn wait_for_idle_timeout_unless_held(
+	idle_timeout: Duration,
+	mut events: mpsc::UnboundedReceiver<ActivityEvent>,
+	mut hold: watch::Receiver<bool>,
+	sleeper: &dyn IdleSleeper,
+) {
+	let mut active_clients: u64 = 0;
+	let mut hold_open = true;
 	loop {
-		if active_clients == 0 {
+		idle_countdown(idle_timeout, &mut events, &mut active_clients, sleeper).await;
+		if !hold_open || !*hold.borrow_and_update() {
+			return;
+		}
+		while hold_open && *hold.borrow_and_update() {
 			tokio::select! {
-				_ = sleeper.sleep(idle_timeout) => return,
+				result = hold.changed() => hold_open = result.is_ok(),
+				Some(event) = events.recv() => match event {
+					ActivityEvent::Connected => active_clients += 1,
+					ActivityEvent::Disconnected => active_clients = active_clients.saturating_sub(1),
+				},
+			}
+		}
+	}
+}
+
+async fn idle_countdown(
+	idle_timeout: Duration,
+	events: &mut mpsc::UnboundedReceiver<ActivityEvent>,
+	active_clients: &mut u64,
+	sleeper: &dyn IdleSleeper,
+) {
+	loop {
+		if *active_clients == 0 {
+			tokio::select! {
+				biased;
 				event = events.recv() => match event {
-					Some(ActivityEvent::Connected) => active_clients += 1,
+					Some(ActivityEvent::Connected) => *active_clients += 1,
 					Some(ActivityEvent::Disconnected) => {
 						// Spurious/duplicate disconnect while already at
 						// zero; ignore rather than underflow.
 					}
 					None => std::future::pending::<()>().await,
 				},
+				_ = sleeper.sleep(idle_timeout) => return,
 			}
 		} else {
 			match events.recv().await {
-				Some(ActivityEvent::Connected) => active_clients += 1,
+				Some(ActivityEvent::Connected) => *active_clients += 1,
 				Some(ActivityEvent::Disconnected) => {
-					active_clients = active_clients.saturating_sub(1);
+					*active_clients = active_clients.saturating_sub(1);
 				}
 				None => std::future::pending::<()>().await,
 			}
@@ -278,5 +392,69 @@ mod tests {
 		// fire — never underflowing `active_clients` or hanging despite
 		// the transient connect.
 		wait_for_idle_timeout(Duration::from_secs(3600), rx, &sleeper).await;
+	}
+
+	#[tokio::test]
+	async fn an_unheld_expiry_resolves() {
+		let (_tracker, rx) = new_activity_channel();
+		let (_hold_tx, hold) = watch::channel(false);
+		let sleeper = ScriptedSleeper::new(vec![true]);
+		wait_for_idle_timeout_unless_held(Duration::from_secs(3600), rx, hold, &sleeper).await;
+	}
+
+	#[tokio::test]
+	async fn a_held_expiry_waits_for_release_then_restarts_the_full_timer() {
+		let (_tracker, rx) = new_activity_channel();
+		let (hold_tx, hold) = watch::channel(true);
+		// 1st expiry happens while held; only after the release is a 2nd,
+		// full countdown armed. A 3rd call would panic.
+		let sleeper = ScriptedSleeper::new(vec![true, true]);
+		let mut task = tokio::spawn(async move {
+			wait_for_idle_timeout_unless_held(Duration::from_secs(3600), rx, hold, &sleeper).await;
+		});
+		let still_running = tokio::time::timeout(Duration::from_millis(50), &mut task).await;
+		assert!(
+			still_running.is_err(),
+			"idle timeout must not resolve while scheduled work holds the supervisor"
+		);
+		hold_tx.send(false).unwrap();
+		task.await.unwrap();
+	}
+
+	#[tokio::test]
+	async fn a_dropped_hold_sender_releases_the_idle_timer() {
+		let (_tracker, rx) = new_activity_channel();
+		let (hold_tx, hold) = watch::channel(true);
+		drop(hold_tx);
+		let sleeper = ScriptedSleeper::new(vec![true, true]);
+		wait_for_idle_timeout_unless_held(Duration::from_secs(3600), rx, hold, &sleeper).await;
+	}
+
+	#[tokio::test]
+	async fn activity_is_drained_while_held_before_restarting_the_idle_timer() {
+		let (tracker, rx) = new_activity_channel();
+		let (hold_tx, hold) = watch::channel(true);
+		let sleeper = ScriptedSleeper::new(vec![true, true, true]);
+		let mut waiting = Box::pin(wait_for_idle_timeout_unless_held(
+			Duration::from_secs(3600),
+			rx,
+			hold,
+			&sleeper,
+		));
+		assert!(futures::poll!(&mut waiting).is_pending());
+		{
+			let guard = tracker.client_connected();
+			assert!(futures::poll!(&mut waiting).is_pending());
+			drop(guard);
+			assert!(futures::poll!(&mut waiting).is_pending());
+		}
+		let guard = tracker.client_connected();
+		assert!(futures::poll!(&mut waiting).is_pending());
+		hold_tx.send(false).unwrap();
+		assert!(futures::poll!(&mut waiting).is_pending());
+		let timers_while_connected = sleeper.calls.load(Ordering::SeqCst);
+		drop(guard);
+		waiting.await;
+		assert_eq!(timers_while_connected, 1);
 	}
 }

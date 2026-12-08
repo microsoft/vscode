@@ -20,6 +20,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
+import { NotificationTelemetryId } from '../../../../platform/notification/common/notificationTelemetry.js';
 import { IProfileAnalysisWorkerService } from '../../../../platform/profiling/electron-browser/profileAnalysisWorkerService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
@@ -34,6 +35,8 @@ import { ExtensionHostProfiler } from '../../../services/extensions/electron-bro
 import { ITimerService } from '../../../services/timer/browser/timerService.js';
 
 export class ExtensionsAutoProfiler implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.extensionsAutoProfiler';
 
 	private readonly _blame = new ExtensionIdentifierSet();
 
@@ -55,6 +58,9 @@ export class ExtensionsAutoProfiler implements IWorkbenchContribution {
 		@IFileService private readonly _fileService: IFileService,
 		@ITimerService timerService: ITimerService
 	) {
+		if (this._environmentServie.extensionTestsLocationURI) {
+			return;
+		}
 
 		timerService.perfBaseline.then(value => {
 			if (value < 0) {
@@ -237,7 +243,7 @@ export class ExtensionsAutoProfiler implements IWorkbenchContribution {
 			},
 				action
 			],
-			{ priority: NotificationPriority.SILENT }
+			{ priority: NotificationPriority.SILENT, telemetry: NotificationTelemetryId.ExtensionHostUnresponsive }
 		);
 	}
 }

@@ -6,17 +6,19 @@
 import assert from 'assert';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
-import type { IByokLmChatRequest } from '../../../../../../platform/agentHost/common/agentHostByokLm.js';
+import type { IByokLmChatRequest, IByokLmStreamDelta } from '../../../../../../platform/agentHost/common/agentHostByokLm.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKey, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { AgentHostByokLmHandler } from '../../../browser/agentSessions/agentHost/agentHostByokLmHandler.js';
+import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
+import { SessionType } from '../../../common/chatSessionsService.js';
 import { ChatMessageRole, IChatMessage, IChatResponsePart, ILanguageModelChatMetadata, ILanguageModelChatRequestOptions, ILanguageModelChatResponse, ILanguageModelsService } from '../../../common/languageModels.js';
 
 interface ICapturedRequest {
@@ -36,12 +38,16 @@ class TestLanguageModelsService extends mock<ILanguageModelsService>() {
 	captured: ICapturedRequest | undefined;
 
 	override readonly onDidChangeLanguageModels = Event.None;
+	override readonly onDidChangeModelVisibility: Event<void>;
 
 	constructor(
 		private readonly _models: ReadonlyMap<string, ILanguageModelChatMetadata>,
 		private readonly _respond: (request: ICapturedRequest) => ILanguageModelChatResponse,
+		onDidChangeModelVisibility = Event.None,
+		private readonly _isModelHidden: (identifier: string) => boolean = () => false,
 	) {
 		super();
+		this.onDidChangeModelVisibility = onDidChangeModelVisibility;
 	}
 
 	override getLanguageModelIds(): string[] {
@@ -50,6 +56,10 @@ class TestLanguageModelsService extends mock<ILanguageModelsService>() {
 
 	override lookupLanguageModel(modelId: string): ILanguageModelChatMetadata | undefined {
 		return this._models.get(modelId);
+	}
+
+	override isModelHidden(identifier: string): boolean {
+		return this._isModelHidden(identifier);
 	}
 
 	override async sendChatRequest(modelId: string, _from: ExtensionIdentifier | undefined, messages: IChatMessage[], options: ILanguageModelChatRequestOptions, _token: CancellationToken): Promise<ILanguageModelChatResponse> {
@@ -108,7 +118,7 @@ suite('AgentHostByokLmHandler', () => {
 
 	function createHandler(service: ILanguageModelsService): AgentHostByokLmHandler {
 		const { contextKeyService } = createPolicyContext(true);
-		return store.add(new AgentHostByokLmHandler(service, new NullLogService(), new TestChatEntitlementService(contextKeyService), contextKeyService));
+		return store.add(new AgentHostByokLmHandler(service, new NullLogService(), new TestChatEntitlementService(contextKeyService), contextKeyService, store.add(new AgentHostModelSourceStatusService())));
 	}
 
 	test('updates model discovery and blocks requests when BYOK policy changes', async () => {
@@ -117,7 +127,7 @@ suite('AgentHostByokLmHandler', () => {
 			() => responseOf([]),
 		);
 		const { contextKeyService, clientByokEnabled } = createPolicyContext(true);
-		const handler = store.add(new AgentHostByokLmHandler(service, new NullLogService(), new TestChatEntitlementService(contextKeyService), contextKeyService));
+		const handler = store.add(new AgentHostByokLmHandler(service, new NullLogService(), new TestChatEntitlementService(contextKeyService), contextKeyService, store.add(new AgentHostModelSourceStatusService())));
 		let modelChangeCount = 0;
 		store.add(handler.onDidChangeModels(() => modelChangeCount++));
 
@@ -142,7 +152,7 @@ suite('AgentHostByokLmHandler', () => {
 			disabledModels: [],
 			disabledResult: { output: [], error: 'BYOK models are disabled by policy.' },
 			enabledModels: [
-				{ vendor: 'acme', id: 'claude', name: 'acme claude', modelIdentifier: 'id-acme', maxContextWindowTokens: 2000, supportsVision: false },
+				{ vendor: 'acme', id: 'claude', name: 'acme claude', modelIdentifier: 'id-acme', maxContextWindowTokens: 2000, maxPromptTokens: 1000, maxOutputTokens: 1000, supportsVision: false },
 			],
 			requestSent: false,
 		});
@@ -151,7 +161,7 @@ suite('AgentHostByokLmHandler', () => {
 	test('listModels enumerates renderer BYOK models and excludes agent-host copies', async () => {
 		const service = new TestLanguageModelsService(
 			new Map<string, ILanguageModelChatMetadata>([
-				['id-acme', byokModel('acme', 'claude', { vision: true })],
+				['id-acme', { ...byokModel('acme', 'claude', { vision: true }), maxInputTokens: 100_000, maxOutputTokens: 20_000, maxContextWindowTokens: 100_000 }],
 				['id-copy', { ...byokModel('acme', 'claude'), targetChatSessionType: 'copilotcli' }],
 				['id-capi', { ...byokModel('copilot', 'gpt-4'), isBYOK: false }],
 			]),
@@ -162,8 +172,32 @@ suite('AgentHostByokLmHandler', () => {
 		const models = await handler.listModels(CancellationToken.None);
 
 		assert.deepStrictEqual(models, [
-			{ vendor: 'acme', id: 'claude', name: 'acme claude', modelIdentifier: 'id-acme', maxContextWindowTokens: 2000, supportsVision: true },
+			{ vendor: 'acme', id: 'claude', name: 'acme claude', modelIdentifier: 'id-acme', maxContextWindowTokens: 100_000, maxPromptTokens: 100_000, maxOutputTokens: 20_000, supportsVision: true },
 		]);
+	});
+
+	test('listModels leaves out the models the local agent host serves from this window\'s model sources', async () => {
+		const service = new TestLanguageModelsService(
+			new Map<string, ILanguageModelChatMetadata>([
+				['customendpoint/Example/gpt-x', byokModel('customendpoint', 'gpt-x')],
+				['acme/claude', byokModel('acme', 'claude')],
+			]),
+			() => responseOf([]),
+		);
+		const { contextKeyService } = createPolicyContext(true);
+		const status = store.add(new AgentHostModelSourceStatusService());
+		const handler = store.add(new AgentHostByokLmHandler(service, new NullLogService(), new TestChatEntitlementService(contextKeyService), contextKeyService, status));
+		let modelChangeCount = 0;
+		store.add(handler.onDidChangeModels(() => modelChangeCount++));
+		const listed = async () => (await handler.listModels(CancellationToken.None)).map(model => model.modelIdentifier);
+
+		const before = await listed();
+		status.setServedModels(new Set(['customendpoint/Example/gpt-x']), new Set(), new Set());
+		assert.deepStrictEqual({ before, served: await listed(), modelChangeCount }, {
+			before: ['customendpoint/Example/gpt-x', 'acme/claude'],
+			served: ['acme/claude'],
+			modelChangeCount: 1,
+		});
 	});
 
 	test('listModels carries the LM service identifier (the Manage Models visibility key)', async () => {
@@ -183,9 +217,69 @@ suite('AgentHostByokLmHandler', () => {
 		const models = await handler.listModels(CancellationToken.None);
 
 		assert.deepStrictEqual(models, [
-			{ vendor: 'openrouter', id: 'ai21/jamba-large-1.7', name: 'openrouter ai21/jamba-large-1.7', modelIdentifier: groupedId, maxContextWindowTokens: 2000, supportsVision: false },
-			{ vendor: 'openrouter', id: 'gpt-4', name: 'openrouter gpt-4', modelIdentifier: 'openrouter/gpt-4', maxContextWindowTokens: 2000, supportsVision: false },
+			{ vendor: 'openrouter', id: 'ai21/jamba-large-1.7', name: 'openrouter ai21/jamba-large-1.7', modelIdentifier: groupedId, maxContextWindowTokens: 2000, maxPromptTokens: 1000, maxOutputTokens: 1000, supportsVision: false },
+			{ vendor: 'openrouter', id: 'gpt-4', name: 'openrouter gpt-4', modelIdentifier: 'openrouter/gpt-4', maxContextWindowTokens: 2000, maxPromptTokens: 1000, maxOutputTokens: 1000, supportsVision: false },
 		]);
+	});
+
+	test('listModels excludes hidden BYOK sources and Agent Host copies', async () => {
+		const sourceIdentifier = 'openrouter/OpenRouter 2/ai21/jamba-large-1.7';
+		const agentHostIdentifier = `${SessionType.AgentHostCopilot}:openrouter/OpenRouter 2/ai21/jamba-large-1.7`;
+		const hidden = new Set<string>();
+		const visibilityChanges = store.add(new Emitter<void>());
+		const service = new TestLanguageModelsService(
+			new Map([[sourceIdentifier, byokModel('openrouter', 'ai21/jamba-large-1.7')]]),
+			() => responseOf([]),
+			visibilityChanges.event,
+			identifier => hidden.has(identifier),
+		);
+		const handler = createHandler(service);
+		let modelChangeCount = 0;
+		store.add(handler.onDidChangeModels(() => modelChangeCount++));
+
+		const visibleModels = await handler.listModels(CancellationToken.None);
+		hidden.add(sourceIdentifier);
+		visibilityChanges.fire();
+		const sourceHiddenModels = await handler.listModels(CancellationToken.None);
+		hidden.delete(sourceIdentifier);
+		hidden.add(agentHostIdentifier);
+		visibilityChanges.fire();
+		const copyHiddenModels = await handler.listModels(CancellationToken.None);
+		hidden.clear();
+		visibilityChanges.fire();
+		const restoredModels = await handler.listModels(CancellationToken.None);
+
+		assert.deepStrictEqual({
+			modelChangeCount,
+			visibleModels,
+			sourceHiddenModels,
+			copyHiddenModels,
+			restoredModels,
+		}, {
+			modelChangeCount: 3,
+			visibleModels: [{
+				vendor: 'openrouter',
+				id: 'ai21/jamba-large-1.7',
+				name: 'openrouter ai21/jamba-large-1.7',
+				modelIdentifier: sourceIdentifier,
+				maxContextWindowTokens: 2000,
+				maxPromptTokens: 1000,
+				maxOutputTokens: 1000,
+				supportsVision: false,
+			}],
+			sourceHiddenModels: [],
+			copyHiddenModels: [],
+			restoredModels: [{
+				vendor: 'openrouter',
+				id: 'ai21/jamba-large-1.7',
+				name: 'openrouter ai21/jamba-large-1.7',
+				modelIdentifier: sourceIdentifier,
+				maxContextWindowTokens: 2000,
+				maxPromptTokens: 1000,
+				maxOutputTokens: 1000,
+				supportsVision: false,
+			}],
+		});
 	});
 
 	test('listModels carries string reasoning effort metadata from renderer BYOK schemas', async () => {
@@ -230,12 +324,14 @@ suite('AgentHostByokLmHandler', () => {
 				name: 'acme reasoning',
 				modelIdentifier: 'id-reasoning',
 				maxContextWindowTokens: 2000,
+				maxPromptTokens: 1000,
+				maxOutputTokens: 1000,
 				supportsVision: false,
 				supportedReasoningEfforts: ['minimal', 'low', 'high'],
 				defaultReasoningEffort: 'high',
 			},
-			{ vendor: 'acme', id: 'malformed', name: 'acme malformed', modelIdentifier: 'id-malformed', maxContextWindowTokens: 2000, supportsVision: false },
-			{ vendor: 'acme', id: 'plain', name: 'acme plain', modelIdentifier: 'id-plain', maxContextWindowTokens: 2000, supportsVision: false },
+			{ vendor: 'acme', id: 'malformed', name: 'acme malformed', modelIdentifier: 'id-malformed', maxContextWindowTokens: 2000, maxPromptTokens: 1000, maxOutputTokens: 1000, supportsVision: false },
+			{ vendor: 'acme', id: 'plain', name: 'acme plain', modelIdentifier: 'id-plain', maxContextWindowTokens: 2000, maxPromptTokens: 1000, maxOutputTokens: 1000, supportsVision: false },
 		]);
 	});
 
@@ -271,7 +367,7 @@ suite('AgentHostByokLmHandler', () => {
 				{ type: 'tool_use', name: 'getWeather', toolCallId: 't1', parameters: { city: 'NYC' } },
 				{ type: 'tool_use', name: 'apply_patch', toolCallId: 't2', parameters: { input: 'patch' } },
 				{ type: 'data', mimeType: 'stateful_marker', data: VSBuffer.fromString('claude\\resp_provider') },
-				{ type: 'data', mimeType: 'usage', data: VSBuffer.fromString('{"prompt_tokens":10,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":2}}') },
+				{ type: 'data', mimeType: 'usage', data: VSBuffer.fromString('{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":7},"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":2}}') },
 			]),
 		);
 		const handler = createHandler(service);
@@ -299,8 +395,155 @@ suite('AgentHostByokLmHandler', () => {
 				{ type: 'custom_tool_call', callId: 't2', name: 'apply_patch', input: 'patch' },
 			],
 			responseId: 'resp_provider',
-			usage: { inputTokens: 10, outputTokens: 5, reasoningTokens: 2 },
+			usage: { inputTokens: 10, cachedTokens: 7, outputTokens: 5, reasoningTokens: 2 },
 		});
+	});
+
+	test('ignores missing or invalid cached token details', async () => {
+		const usages = [
+			'{"prompt_tokens":10}',
+			'{"prompt_tokens":10,"prompt_tokens_details":null}',
+			'{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":"7"}}',
+			'{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":0}}',
+		];
+		const results = [];
+		for (const usage of usages) {
+			const service = new TestLanguageModelsService(
+				new Map([['id-acme-claude', byokModel('acme', 'claude')]]),
+				() => responseOf([{ type: 'data', mimeType: 'usage', data: VSBuffer.fromString(usage) }]),
+			);
+			const handler = createHandler(service);
+			results.push((await handler.chat({ vendor: 'acme', modelId: 'claude', input: [] }, CancellationToken.None)).usage);
+		}
+		assert.deepStrictEqual(results.map(usage => usage?.cachedTokens), [undefined, undefined, undefined, 0]);
+	});
+
+	test('streams a delta for every part it folds into the result, in fold order', async () => {
+		const service = new TestLanguageModelsService(
+			new Map([['id-acme-claude', byokModel('acme', 'claude')]]),
+			() => responseOf([
+				{ type: 'thinking', value: 'considered ', id: 'rs_1' },
+				{ type: 'thinking', value: ['options'], id: 'rs_1', metadata: { encrypted_content: 'opaque' } },
+				{ type: 'thinking', value: '', id: 'thinking_2', metadata: { signature: 'sig', _completeThinking: 'full thought' } },
+				{ type: 'text', value: 'hello ' },
+				{ type: 'text', value: 'world' },
+				{ type: 'tool_use', name: 'getWeather', toolCallId: 't1', parameters: { city: 'NYC' } },
+				{ type: 'tool_use', name: 'apply_patch', toolCallId: 't2', parameters: { input: 'patch' } },
+				{ type: 'data', mimeType: 'stateful_marker', data: VSBuffer.fromString('claude\\resp_provider') },
+			]),
+		);
+		const handler = createHandler(service);
+		const deltas: IByokLmStreamDelta[] = [];
+		store.add(handler.onDidDelta(delta => deltas.push(delta)));
+
+		const result = await handler.chat(
+			{
+				requestId: 'req-1',
+				vendor: 'acme',
+				modelId: 'claude',
+				input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+				tools: [
+					{ type: 'function', name: 'getWeather' },
+					{ type: 'custom', name: 'apply_patch' },
+				],
+			},
+			CancellationToken.None,
+		);
+
+		assert.deepStrictEqual({
+			deltas,
+			output: result.output,
+		}, {
+			deltas: [
+				{ requestId: 'req-1', kind: 'reasoning', id: 'rs_1', delta: 'considered ', newSummaryPart: true },
+				{ requestId: 'req-1', kind: 'reasoning', id: 'rs_1', delta: 'options', newSummaryPart: true, encryptedContent: 'opaque' },
+				{ requestId: 'req-1', kind: 'reasoning', id: 'thinking_2', delta: '', newSummaryPart: true, encryptedContent: 'vscode-reasoning-metadata:{"signature":"sig","_completeThinking":"full thought"}' },
+				{ requestId: 'req-1', kind: 'text', delta: 'hello ' },
+				{ requestId: 'req-1', kind: 'text', delta: 'world' },
+				{ requestId: 'req-1', kind: 'toolCall', callId: 't1', name: 'getWeather', isCustom: false, value: '{"city":"NYC"}' },
+				{ requestId: 'req-1', kind: 'toolCall', callId: 't2', name: 'apply_patch', isCustom: true, value: 'patch' },
+			],
+			// The deltas above describe exactly these items, in this order.
+			output: [
+				{ type: 'reasoning', id: 'rs_1', summary: ['considered ', 'options'], encryptedContent: 'opaque', metadata: { encrypted_content: 'opaque' } },
+				{ type: 'reasoning', id: 'thinking_2', summary: [''], encryptedContent: 'vscode-reasoning-metadata:{"signature":"sig","_completeThinking":"full thought"}', metadata: { signature: 'sig', _completeThinking: 'full thought' } },
+				{ type: 'message', content: [{ type: 'text', text: 'hello world' }] },
+				{ type: 'function_call', callId: 't1', name: 'getWeather', argumentsJson: '{"city":"NYC"}' },
+				{ type: 'custom_tool_call', callId: 't2', name: 'apply_patch', input: 'patch' },
+			],
+		});
+	});
+
+	test('emits no deltas for a request that does not ask to be streamed', async () => {
+		const service = new TestLanguageModelsService(
+			new Map([['id-acme-claude', byokModel('acme', 'claude')]]),
+			() => responseOf([{ type: 'text', value: 'ok' }]),
+		);
+		const handler = createHandler(service);
+		const deltas: IByokLmStreamDelta[] = [];
+		store.add(handler.onDidDelta(delta => deltas.push(delta)));
+
+		const result = await handler.chat({ vendor: 'acme', modelId: 'claude', input: [] }, CancellationToken.None);
+
+		assert.deepStrictEqual({ deltas, output: result.output }, {
+			deltas: [],
+			output: [{ type: 'message', content: [{ type: 'text', text: 'ok' }] }],
+		});
+	});
+
+	test('combines streamed thinking chunks into one summary entry', async () => {
+		const service = new TestLanguageModelsService(
+			new Map([['id-deepseek', byokModel('customendpoint', 'deepseek')]]),
+			() => responseOf([
+				{ type: 'thinking', value: 'Analy' },
+				{ type: 'thinking', value: 'zing' },
+			]),
+		);
+		const handler = createHandler(service);
+
+		const result = await handler.chat({
+			vendor: 'customendpoint',
+			modelId: 'deepseek',
+			input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+		}, CancellationToken.None);
+
+		assert.deepStrictEqual(result.output, [{
+			type: 'reasoning',
+			id: undefined,
+			summary: ['Analyzing'],
+			encryptedContent: undefined,
+			metadata: undefined,
+		}]);
+	});
+
+	test('preserves streamed reasoning summary part boundaries', async () => {
+		const service = new TestLanguageModelsService(
+			new Map([['id', byokModel('customendpoint', 'reasoning')]]),
+			() => responseOf([
+				{ type: 'thinking', value: 'fir', id: 'rs_1' },
+				{ type: 'thinking', value: 'st', id: 'rs_1' },
+				{ type: 'thinking', value: '', id: 'rs_1', metadata: { vscode_reasoning_summary_part_done: true } },
+				{ type: 'thinking', value: 'sec', id: 'rs_1' },
+				{ type: 'thinking', value: 'ond', id: 'rs_1' },
+				{ type: 'thinking', value: '', id: 'rs_1', metadata: { vscode_reasoning_summary_part_done: true } },
+				{ type: 'thinking', value: '', id: 'rs_1', metadata: { encrypted_content: 'opaque' } },
+			]),
+		);
+		const handler = createHandler(service);
+
+		const result = await handler.chat({
+			vendor: 'customendpoint',
+			modelId: 'reasoning',
+			input: [],
+		}, CancellationToken.None);
+
+		assert.deepStrictEqual(result.output, [{
+			type: 'reasoning',
+			id: 'rs_1',
+			summary: ['first', 'second'],
+			encryptedContent: 'opaque',
+			metadata: { encrypted_content: 'opaque' },
+		}]);
 	});
 
 	test('maps ordered Responses input and options to LM API chat messages', async () => {
@@ -317,7 +560,7 @@ suite('AgentHostByokLmHandler', () => {
 				instructions: 'be helpful',
 				previousResponseId: 'resp_previous',
 				reasoningEffort: 'high',
-				modelOptions: { temperature: 0.5 },
+				modelOptions: { temperature: 0.5, _conversationId: 'sess-1' },
 				tools: [
 					{ type: 'function', name: 'getWeather', parametersSchema: { type: 'object' } },
 					{ type: 'custom', name: 'apply_patch' },
@@ -375,7 +618,7 @@ suite('AgentHostByokLmHandler', () => {
 				},
 			],
 			options: {
-				modelOptions: { temperature: 0.5 },
+				modelOptions: { temperature: 0.5, _conversationId: 'sess-1' },
 				includeEncryptedThinking: true,
 				configuration: { reasoningEffort: 'high' },
 				tools: [
@@ -384,6 +627,69 @@ suite('AgentHostByokLmHandler', () => {
 				],
 			},
 		});
+	});
+
+	test('forwards tool-result images as ordered data parts of the tool result', async () => {
+		const service = new TestLanguageModelsService(
+			new Map([['id', byokModel('acme', 'claude')]]),
+			() => responseOf([{ type: 'text', value: 'ok' }]),
+		);
+		const handler = createHandler(service);
+
+		await handler.chat({
+			vendor: 'acme',
+			modelId: 'claude',
+			input: [
+				{ type: 'function_call', callId: 't1', name: 'view', argumentsJson: '{"path":"/work/a.png"}' },
+				{
+					type: 'function_call_output', callId: 't1', output: 'caption Acaption B', content: [
+						{ type: 'text', text: 'caption A' },
+						{ type: 'image', mimeType: 'image/png', data: 'aW1hZ2VB' },
+						{ type: 'text', text: 'caption B' },
+						{ type: 'image', mimeType: 'image/jpeg', data: 'aW1hZ2VC' },
+					]
+				},
+			],
+		}, CancellationToken.None);
+
+		const toolResult = service.captured?.messages.at(-1)?.content[0];
+		assert.deepStrictEqual(toolResult?.type === 'tool_result' && toolResult.value.map(part => part.type === 'data' ? { ...part, data: part.data.toString() } : part), [
+			{ type: 'text', value: 'caption A' },
+			{ type: 'data', mimeType: 'image/png', data: 'imageA' },
+			{ type: 'text', value: 'caption B' },
+			{ type: 'data', mimeType: 'image/jpeg', data: 'imageB' },
+		]);
+	});
+
+	test('keeps omitted-file notes distinct when merging adjacent text parts', async () => {
+		const service = new TestLanguageModelsService(
+			new Map([['id', byokModel('acme', 'claude')]]),
+			() => responseOf([{ type: 'text', value: 'ok' }]),
+		);
+		const handler = createHandler(service);
+
+		// Mirrors what the node proxy produces for a prompt with two PDF attachments.
+		await handler.chat({
+			vendor: 'acme',
+			modelId: 'claude',
+			input: [{
+				type: 'message', role: 'user', content: [
+					{ type: 'text', text: 'summarize these' },
+					{ type: 'text', text: 'Document file "a.pdf" at path "/work/a.pdf"' },
+					{ type: 'text', text: '\n[a.pdf (application/pdf) omitted: this model does not accept file inputs]\n' },
+					{ type: 'text', text: 'Document file "b.pdf" at path "/work/b.pdf"' },
+					{ type: 'text', text: '\n[b.pdf (application/pdf) omitted: this model does not accept file inputs]\n' },
+				]
+			}],
+		}, CancellationToken.None);
+
+		assert.deepStrictEqual(service.captured?.messages, [{
+			role: ChatMessageRole.User,
+			content: [{
+				type: 'text',
+				value: 'summarize theseDocument file "a.pdf" at path "/work/a.pdf"\n[a.pdf (application/pdf) omitted: this model does not accept file inputs]\nDocument file "b.pdf" at path "/work/b.pdf"\n[b.pdf (application/pdf) omitted: this model does not accept file inputs]\n',
+			}],
+		}]);
 	});
 
 	test('returns an error result when no BYOK model matches', async () => {

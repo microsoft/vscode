@@ -12,7 +12,8 @@
 	bottom: var(--prompt-timeline-bottom, 0);
 	width: var(--prompt-timeline-rail-width, 36px);
 	pointer-events: none;
-	z-index: 10;
+	/* Clear the tree sticky-scroll surface (13) and its native scrollbar (14). */
+	z-index: 15;
 }
 
 /* Anchors the rail overlay to the chat widget container (added/removed with the rail's lifecycle).
@@ -34,11 +35,31 @@
  * bubbles crowd the pills. We reserve the rail's full width plus the minimum gap and the scrollbar
  * gutter the rail is offset by, but only while the rail surface is mounted (`.prompt-timeline-with-rail`);
  * header-only keeps the base layout. */
-.agent-sessions-workbench .part.sessionspart .prompt-timeline-host.prompt-timeline-with-rail.interactive-session .interactive-item-container,
-.agent-sessions-workbench .part.sessionspart .prompt-timeline-host.prompt-timeline-with-rail.interactive-session > .chat-suggest-next-widget,
+.agent-sessions-workbench :is(.part.sessionspart, .sessions-window-host) .prompt-timeline-host.prompt-timeline-with-rail.interactive-session .interactive-item-container,
+:is(.part.sessionspart, .sessions-window-host) .sessions-chat .prompt-timeline-host.prompt-timeline-with-rail.interactive-session .interactive-item-container,
+.agent-sessions-workbench :is(.part.sessionspart, .sessions-window-host) .prompt-timeline-host.prompt-timeline-with-rail.interactive-session > .chat-suggest-next-widget,
+:is(.part.sessionspart, .sessions-window-host) .sessions-chat .prompt-timeline-host.prompt-timeline-with-rail.interactive-session > .chat-suggest-next-widget,
 .agent-sessions-workbench .chat-editor-relative .prompt-timeline-host.prompt-timeline-with-rail.interactive-session .interactive-item-container,
 .agent-sessions-workbench .chat-editor-relative .prompt-timeline-host.prompt-timeline-with-rail.interactive-session > .chat-suggest-next-widget {
 	padding-right: calc(var(--prompt-timeline-rail-width) + var(--prompt-timeline-content-gap) + var(--prompt-timeline-scrollbar-gutter));
+}
+
+/* The gutter rail's handle sits in the transcript rows' left padding. The Agents window's centered rows
+ * already leave room for it; elsewhere the rows' default padding would put the dots against the
+ * message text, so widen it while the gutter rail is mounted (`.prompt-timeline-with-gutter`). The
+ * second selector mirrors chat.css's `.interactive-session:not(.chat-widget > .interactive-session)`
+ * row padding so it outranks it. A request being edited inline keeps its own (zero) padding: its
+ * composer is laid out from the full widget width, so narrowing the row would clip the editor. */
+.prompt-timeline-host.prompt-timeline-with-gutter.interactive-session .interactive-item-container:not(.chat-sticky-progress, .editing),
+.prompt-timeline-host.prompt-timeline-with-gutter.interactive-session:not(.chat-widget > .interactive-session) .interactive-item-container:not(.chat-sticky-progress, .editing) {
+	padding-left: var(--vscode-spacing-size240);
+}
+
+/* Working progress pinned above the input lines up with the rows it left. It is laid out in the input
+ * part, so it takes what the input part's margin leaves of the widened gutter. A session chat insets
+ * its input part itself, and its more specific rule for the pinned progress outranks this one. */
+.prompt-timeline-with-gutter.interactive-session .chat-input-persistent-content > .chat-sticky-progress {
+	padding-left: var(--vscode-spacing-size120);
 }
 
 .prompt-timeline-rail.hidden {
@@ -108,7 +129,6 @@
 .prompt-timeline-sticky-band {
 	display: flex;
 	align-items: center;
-	gap: 6px;
 	flex: 1 1 auto;
 	min-width: 0;
 	height: 30px;
@@ -127,12 +147,14 @@
  * card's hairline side and bottom border. The top is left open so it reads as anchored to the top of the
  * transcript. The left inset matches the header's status-icon column (codicon size + 6px gap) so the
  * prompt text aligns with the title and the prompts below. */
-.agent-sessions-workbench .prompt-timeline-sticky-content {
+.agent-sessions-workbench .prompt-timeline-sticky-content,
+.sessions-chat .prompt-timeline-sticky-content {
 	max-width: var(--session-view-centered-content-max-width, 950px);
 	padding: 0 10px;
 }
 
-.agent-sessions-workbench .prompt-timeline-sticky-band {
+.agent-sessions-workbench .prompt-timeline-sticky-band,
+.sessions-chat .prompt-timeline-sticky-band {
 	padding-left: calc(var(--vscode-codiconFontSize, 16px) + 6px);
 	/* The centered host already insets this side by 10px, so the band itself sits flush with it. */
 	padding-right: 0;
@@ -199,13 +221,6 @@
 	flex: 0 0 auto;
 	color: var(--vscode-descriptionForeground);
 	font-variant-numeric: tabular-nums;
-}
-
-/* Hosts the Previous/Next toolbar; the toolbar supplies its own theming and spacing. */
-.prompt-timeline-sticky-nav {
-	display: flex;
-	align-items: center;
-	flex: 0 0 auto;
 }
 
 .prompt-timeline-sticky-label-button:focus-visible {
@@ -496,11 +511,11 @@
 /* ---- Gutter rail ----------------------------------------------------------------------------
  * A minimal alternative to the overview ruler, pinned to the transcript's LEFT edge. At rest it is
  * a small handle (one dot per prompt, the current prompt's dot accented) sitting in the left gutter;
- * hovering, tapping, or keyboard-activating it expands a flyout to the right of the dots that lists
- * every prompt. The dots stay visible while the flyout is open, so they double as a scrubber: each
- * one previews its prompt in the list. Unlike the ruler the list is not tied to scroll position, so
- * it stays stable while the transcript virtualizes. The handle lives in the existing left inset, so
- * no content reservation is needed. */
+ * resting the pointer on it, tapping, or keyboard-activating it expands a flyout to the right of the
+ * dots that lists every prompt (a pointer only passing over it does not). The dots stay visible
+ * while the flyout is open, so they double as a scrubber: each one previews its prompt in the list.
+ * Unlike the ruler the list is not tied to scroll position, so it stays stable while the transcript
+ * virtualizes. The handle lives in the existing left inset, so no content reservation is needed. */
 .prompt-timeline-rail.prompt-timeline-rail-gutter {
 	left: 0;
 	right: auto;
@@ -513,6 +528,14 @@
 	--prompt-timeline-gutter-handle-left: 4px;
 	/* Horizontal padding (2 * 6px) plus the dot width (4px) — the handle's widest child. */
 	--prompt-timeline-gutter-handle-width: 16px;
+	/* Clearance kept between the handle/flyout and the transcript's top and bottom edges. */
+	--prompt-timeline-gutter-inset: 12px;
+	/* Resting-dot geometry. `restDotCount` in promptTimelineGutterRail.ts mirrors these numbers to cap
+	 * the dot column to the rail's height, so keep the two in sync. */
+	--prompt-timeline-gutter-dot-size: 4px;
+	--prompt-timeline-gutter-dot-gap: 4px;
+	--prompt-timeline-gutter-handle-padding-y: 8px;
+	--prompt-timeline-gutter-more-height: 8px;
 }
 
 /* Too narrow to place the handle beside the content: hide it (the native scrollbar remains). */
@@ -532,8 +555,14 @@
 	display: flex;
 	flex-direction: column;
 	align-items: center;
-	gap: 4px;
-	padding: 8px 6px;
+	gap: var(--prompt-timeline-gutter-dot-gap);
+	padding: var(--prompt-timeline-gutter-handle-padding-y) 6px;
+	/* The dot count is sized to fit (see `restDotCount`); this only guarantees that a stale count —
+	 * between a resize and the observer that reports it — clips instead of spilling over the
+	 * transcript's top and bottom edges. */
+	max-height: calc(100% - 2 * var(--prompt-timeline-gutter-inset));
+	box-sizing: border-box;
+	overflow: hidden;
 	border: none;
 	border-radius: var(--vscode-cornerRadius-small);
 	background: transparent;
@@ -556,9 +585,18 @@
 	outline-offset: 1px;
 }
 
+.prompt-timeline-gutter-rest.has-older-prompts:empty::before {
+	content: var(--vscode-icon-chevron-up-content);
+	font-family: var(--vscode-icon-chevron-up-font-family);
+	font-size: var(--vscode-codiconFontSize);
+	color: var(--vscode-descriptionForeground);
+}
+
 .prompt-timeline-gutter-dot {
-	width: 4px;
-	height: 4px;
+	width: var(--prompt-timeline-gutter-dot-size);
+	height: var(--prompt-timeline-gutter-dot-size);
+	/* Keep the drawn geometry equal to what `restDotCount` assumes: no flex squashing. */
+	flex-shrink: 0;
 	border-radius: 50%;
 	background-color: var(--vscode-descriptionForeground);
 	opacity: 0.55;
@@ -587,7 +625,8 @@
  * reading as "…and more", dimmer than the dots so it recedes. */
 .prompt-timeline-gutter-dot-more {
 	width: 2px;
-	height: 8px;
+	height: var(--prompt-timeline-gutter-more-height);
+	flex-shrink: 0;
 	border-radius: var(--vscode-cornerRadius-circle);
 	background-color: var(--vscode-descriptionForeground);
 	opacity: 0.4;
@@ -623,20 +662,53 @@
 	transform-origin: left center;
 	display: flex;
 	flex-direction: column;
+	/* Enough to keep two adjacent highlighted rows from merging into one blob, so each row's corners
+	 * read; more would break the list into loose cards. */
+	gap: var(--vscode-spacing-size20);
 	width: 260px;
-	max-height: calc(100% - 24px);
-	padding: 4px;
+	max-height: calc(100% - 2 * var(--prompt-timeline-gutter-inset));
+	padding: var(--vscode-spacing-size40);
 	box-sizing: border-box;
 	overflow-y: auto;
 	background-color: var(--vscode-editorHoverWidget-background);
 	color: var(--vscode-editorHoverWidget-foreground);
-	border: 1px solid var(--vscode-editorHoverWidget-border);
-	border-radius: var(--vscode-cornerRadius-medium);
+	border: var(--vscode-strokeThickness) solid var(--vscode-editorHoverWidget-border);
+	/* A floating overlay, so it sits on the outer radius tier. Its 4px padding then leaves the rows
+	 * inside concentric with it at the control tier (8 - 4 = 4). */
+	border-radius: var(--vscode-cornerRadius-large);
 	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
 	opacity: 0;
 	pointer-events: none;
 	transition: opacity 140ms ease, transform 140ms ease;
 	z-index: 20;
+}
+
+.prompt-timeline-gutter-panel::-webkit-scrollbar {
+	width: var(--prompt-timeline-scrollbar-gutter);
+}
+
+.prompt-timeline-gutter-panel::-webkit-scrollbar-track {
+	background: var(--vscode-scrollbar-background);
+}
+
+.prompt-timeline-gutter-panel::-webkit-scrollbar-thumb {
+	min-height: var(--vscode-spacing-size200);
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: var(--vscode-cornerRadius-circle);
+	background: var(--vscode-scrollbarSlider-background);
+	background-clip: padding-box;
+}
+
+.prompt-timeline-gutter-panel::-webkit-scrollbar-thumb:hover {
+	background-color: var(--vscode-scrollbarSlider-hoverBackground);
+}
+
+.prompt-timeline-gutter-panel::-webkit-scrollbar-thumb:active {
+	background-color: var(--vscode-scrollbarSlider-activeBackground);
+}
+
+.prompt-timeline-gutter-panel::-webkit-scrollbar-corner {
+	display: none;
 }
 
 .prompt-timeline-rail-gutter.revealed .prompt-timeline-gutter-panel {
@@ -660,12 +732,62 @@
 	box-shadow: none;
 }
 
-/* Each prompt is a full-width row: its text on the left, an optional diff badge on the right. */
+.prompt-timeline-gutter-panel.has-older-prompts {
+	padding-top: var(--vscode-spacing-size320);
+	overscroll-behavior-y: contain;
+}
+
+.prompt-timeline-gutter-panel .prompt-timeline-gutter-older {
+	display: none;
+	position: absolute;
+	top: var(--vscode-spacing-size40);
+	inset-inline: var(--vscode-spacing-size40);
+	height: var(--vscode-spacing-size240);
+	align-items: center;
+	justify-content: center;
+	color: inherit;
+	background: var(--vscode-toolbar-hoverBackground);
+	border-radius: var(--vscode-cornerRadius-small);
+	cursor: pointer;
+}
+
+.prompt-timeline-rail-gutter.revealed .show-older-prompts-chevron .prompt-timeline-gutter-older {
+	display: flex;
+}
+
+.prompt-timeline-gutter-older .codicon-chevron-up-compact {
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+.monaco-enable-motion .prompt-timeline-gutter-older .codicon-ellipsis {
+	animation: prompt-timeline-loading-dots 1.2s steps(3, jump-start) infinite;
+}
+
+@keyframes prompt-timeline-loading-dots {
+	from { clip-path: inset(0 100% 0 0); }
+	to { clip-path: inset(0); }
+}
+
+.prompt-timeline-gutter-older:not(.disabled):hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.prompt-timeline-gutter-error {
+	color: var(--vscode-errorForeground);
+	font-size: var(--vscode-fontSize-body2);
+}
+
 .prompt-timeline-gutter-row {
 	display: flex;
 	align-items: center;
-	gap: 8px;
 	width: 100%;
+}
+
+.prompt-timeline-gutter-row-jump {
+	display: flex;
+	align-items: center;
+	flex: 1 1 auto;
+	min-width: 0;
 	padding: 6px 8px;
 	border: none;
 	border-radius: var(--vscode-cornerRadius-small);
@@ -676,23 +798,26 @@
 	cursor: pointer;
 }
 
-/* `.preview` is the row a hovered dot points at: it takes the same plain hover tint, since the
- * highlight alone is enough to tie it back to the dot under the pointer. */
-.prompt-timeline-gutter-row:hover,
-.prompt-timeline-gutter-row.preview {
+.prompt-timeline-gutter-row-jump:is(:hover, .hovered),
+.prompt-timeline-gutter-row.preview .prompt-timeline-gutter-row-jump {
 	background-color: var(--vscode-list-hoverBackground);
 }
 
-/* Pair the selection background with its matching foreground so the label stays legible in themes
- * where the two are designed together. */
-.prompt-timeline-gutter-row.active {
-	background-color: var(--vscode-list-activeSelectionBackground);
+.prompt-timeline-gutter-row.active .prompt-timeline-gutter-row-jump {
 	color: var(--vscode-list-activeSelectionForeground);
+	background-color: var(--vscode-list-activeSelectionBackground);
 }
 
-.prompt-timeline-gutter-row:focus-visible {
-	outline: 1px solid var(--vscode-focusBorder);
-	outline-offset: -1px;
+.prompt-timeline-gutter-older:is(:focus-visible, .focus-visible),
+.prompt-timeline-gutter-row-jump:is(:focus-visible, .focus-visible) {
+	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .prompt-timeline-gutter-older:hover:not(.disabled, :focus-visible, .focus-visible),
+.monaco-workbench:is(.hc-black, .hc-light) .prompt-timeline-gutter-row-jump:is(:hover, .hovered):not(:focus-visible, .focus-visible) {
+	outline: var(--vscode-strokeThickness, 1px) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
 }
 
 .prompt-timeline-gutter-row-label {
@@ -702,24 +827,4 @@
 	white-space: nowrap;
 	text-overflow: ellipsis;
 	font-size: 12px;
-}
-
-.prompt-timeline-gutter-row-stat {
-	flex: 0 0 auto;
-	font-size: 11px;
-	font-variant-numeric: tabular-nums;
-	white-space: nowrap;
-}
-
-.prompt-timeline-gutter-row-stat.hidden {
-	display: none;
-}
-
-.prompt-timeline-gutter-row-stat .added {
-	color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green));
-}
-
-.prompt-timeline-gutter-row-stat .removed {
-	color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red));
-	margin-left: 4px;
 }

@@ -11,15 +11,18 @@ import { LanguageModelToolsService } from '../../../../browser/tools/languageMod
 import { IChatService } from '../../../../common/chatService/chatService.js';
 import { ILanguageModelToolsService, IToolData, ToolAndToolSetEnablementMap, ToolDataSource } from '../../../../common/tools/languageModelToolsService.js';
 import { MockChatService } from '../../../common/chatService/mockChatService.js';
-import { ChatSelectedTools } from '../../../../browser/widget/input/chatSelectedTools.js';
-import { constObservable } from '../../../../../../../base/common/observable.js';
+import { ChatSelectedTools, ToolsScope } from '../../../../browser/widget/input/chatSelectedTools.js';
+import { constObservable, observableValue } from '../../../../../../../base/common/observable.js';
 import { Iterable } from '../../../../../../../base/common/iterator.js';
 import { DisposableStore } from '../../../../../../../base/common/lifecycle.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/timeTravelScheduler.js';
 import { timeout } from '../../../../../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { URI } from '../../../../../../../base/common/uri.js';
-import { ChatMode } from '../../../../common/chatModes.js';
+import { ChatMode, CustomChatMode, IChatMode } from '../../../../common/chatModes.js';
+import { IAgentSource, PromptsStorage } from '../../../../common/promptSyntax/service/promptsService.js';
+import { Target } from '../../../../common/promptSyntax/promptTypes.js';
+import { ExtensionIdentifier } from '../../../../../../../platform/extensions/common/extensions.js';
 
 suite('ChatSelectedTools', () => {
 
@@ -27,6 +30,7 @@ suite('ChatSelectedTools', () => {
 
 	let toolsService: ILanguageModelToolsService;
 	let selectedTools: ChatSelectedTools;
+	const mode = observableValue<IChatMode>('mode', ChatMode.Agent);
 
 	setup(() => {
 
@@ -40,7 +44,8 @@ suite('ChatSelectedTools', () => {
 
 		store.add(instaService);
 		toolsService = instaService.get(ILanguageModelToolsService);
-		selectedTools = store.add(instaService.createInstance(ChatSelectedTools, constObservable(ChatMode.Agent), constObservable(undefined)));
+		mode.set(ChatMode.Agent, undefined);
+		selectedTools = store.add(instaService.createInstance(ChatSelectedTools, mode, constObservable(undefined)));
 	});
 
 	teardown(function () {
@@ -50,6 +55,69 @@ suite('ChatSelectedTools', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	const mcpSource: ToolDataSource = { type: 'mcp', label: 'MCP', collectionId: '', definitionId: '', instructions: '', serverLabel: '' };
+
+	function createCustomMode(tools?: readonly string[], source: IAgentSource = { storage: PromptsStorage.local }): CustomChatMode {
+		return new CustomChatMode({
+			id: 'custom',
+			uri: URI.file('/custom.agent.md'),
+			name: 'Custom',
+			tools,
+			agentInstructions: { content: '', toolReferences: [] },
+			source,
+			target: Target.Undefined,
+			visibility: { userInvocable: true, agentInvocable: true },
+			enabled: true,
+		});
+	}
+
+	for (const tools of [undefined, ['*'], [], ['t1']]) {
+		test(`Custom agent tool selection: ${JSON.stringify(tools) ?? 'omitted'}`, () => runWithFakedTimers({}, async () => {
+			const toolData: IToolData = {
+				id: 'testTool',
+				modelDescription: 'Test Tool',
+				displayName: 'Test Tool',
+				canBeReferencedInPrompt: true,
+				toolReferenceName: 't1',
+				source: ToolDataSource.Internal,
+			};
+			store.add(toolsService.registerToolData(toolData));
+			const secondTool: IToolData = { ...toolData, id: 'secondTool', toolReferenceName: 't2' };
+			store.add(toolsService.registerToolData(secondTool));
+			await timeout(1000);
+			const disabled = ToolAndToolSetEnablementMap.fromEntries([[toolData, false], [secondTool, false]]);
+			selectedTools.set(disabled, false);
+			mode.set(createCustomMode(tools), undefined);
+			const agentTools = selectedTools.userSelectedTools.get();
+			const agentScope = selectedTools.entriesScope;
+			selectedTools.set(disabled, true);
+			const sessionTools = selectedTools.userSelectedTools.get();
+			selectedTools.resetSessionEnablementState();
+			const resetTools = selectedTools.userSelectedTools.get();
+			mode.set(ChatMode.Agent, undefined);
+
+			assert.deepStrictEqual(
+				{ agentTools, agentScope, sessionTools, resetTools, globalTools: selectedTools.userSelectedTools.get() },
+				{
+					agentTools: { testTool: tools?.length !== 0, secondTool: tools === undefined || tools.includes('*') },
+					agentScope: ToolsScope.Agent,
+					sessionTools: { testTool: false, secondTool: false },
+					resetTools: { testTool: tools?.length !== 0, secondTool: tools === undefined || tools.includes('*') },
+					globalTools: { testTool: false, secondTool: false },
+				},
+			);
+		}));
+	}
+
+	test('Read-only custom agents with omitted tools store picker changes in the session', () => {
+		mode.set(createCustomMode(undefined, { storage: PromptsStorage.extension, extensionId: new ExtensionIdentifier('test.extension') }), undefined);
+		const agentScope = selectedTools.entriesScope;
+		selectedTools.set(ToolAndToolSetEnablementMap.fromEntries([]), false);
+		assert.deepStrictEqual({ agentScope, updatedScope: selectedTools.entriesScope }, {
+			agentScope: ToolsScope.Agent_ReadOnly,
+			updatedScope: ToolsScope.Session,
+		});
+	});
+
 	test('Can\'t enable/disable MCP tools directly #18161', () => {
 
 		return runWithFakedTimers({}, async () => {

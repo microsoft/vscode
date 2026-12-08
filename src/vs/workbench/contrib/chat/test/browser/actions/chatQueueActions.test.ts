@@ -5,13 +5,15 @@
 
 import assert from 'assert';
 import { getActiveDocument } from '../../../../../../base/browser/dom.js';
-import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { constObservable } from '../../../../../../base/common/observable.js';
 import { OS } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../../../editor/browser/editorBrowser.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { isISubmenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { KeybindingsRegistry } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
@@ -26,15 +28,16 @@ import { ChatAskInSideChatAction, ChatQueueMessageAction, ChatSteerWithMessageAc
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSideChatService } from '../../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../../common/constants.js';
-import { IChatModel } from '../../../common/model/chatModel.js';
+import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
 import { IChatViewModel } from '../../../common/model/chatViewModel.js';
+import { ChatRequestQueueKind } from '../../../common/chatService/chatService.js';
 
 // Register actions once so the keybindings appear in KeybindingsRegistry.
 registerChatQueueActions();
 
 suite('Queue/Steer keybinding resolution', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function buildResolverForCommands(commandIds: string[]): KeybindingResolver {
 		const items: ResolvedKeybindingItem[] = [];
@@ -48,7 +51,7 @@ suite('Queue/Steer keybinding resolution', () => {
 		return new KeybindingResolver(items, [], () => { });
 	}
 
-	function lookupForConfig(defaultAction: 'steer' | 'queue') {
+	function lookupForConfig(defaultAction: 'steer' | 'queue', preparing = false) {
 		const config = new TestConfigurationService({ [ChatConfiguration.RequestQueueingDefaultAction]: defaultAction });
 		const ctxService = new ContextKeyService(config);
 		// Simulate the chat input being focused with a request in progress, like the picker does.
@@ -56,6 +59,7 @@ suite('Queue/Steer keybinding resolution', () => {
 			[ChatContextKeys.inputHasText.key, true],
 			[ChatContextKeys.inChatInput.key, true],
 			[ChatContextKeys.requestInProgress.key, true],
+			[ChatContextKeys.transcriptProgressActive.key, preparing],
 		]);
 		const resolver = buildResolverForCommands([ChatQueueMessageAction.ID, ChatSteerWithMessageAction.ID]);
 		return {
@@ -69,27 +73,95 @@ suite('Queue/Steer keybinding resolution', () => {
 
 	test('with default=steer, Enter steers and Alt+Enter queues', () => {
 		const { result, dispose } = lookupForConfig('steer');
-		try {
-			assert.deepStrictEqual(result, { queue: 'alt+Enter', steer: 'Enter' });
-		} finally {
-			dispose();
-		}
+		disposables.add(toDisposable(() => dispose()));
+		assert.deepStrictEqual(result, { queue: 'alt+Enter', steer: 'Enter' });
 	});
 
 	test('with default=queue, Enter queues and Alt+Enter steers', () => {
 		const { result, dispose } = lookupForConfig('queue');
-		try {
-			assert.deepStrictEqual(result, { queue: 'Enter', steer: 'alt+Enter' });
-		} finally {
-			dispose();
+		disposables.add(toDisposable(() => dispose()));
+		assert.deepStrictEqual(result, { queue: 'Enter', steer: 'alt+Enter' });
+	});
+
+	test('preparation disables Enter and Alt+Enter queueing for either default', () => {
+		for (const defaultAction of ['steer', 'queue'] as const) {
+			const { result, dispose } = lookupForConfig(defaultAction, true);
+			try {
+				assert.deepStrictEqual(result, { queue: null, steer: null });
+			} finally {
+				dispose();
+			}
 		}
+	});
+
+	test('attachment-only busy inputs expose contributed send options without changing the default menu', () => {
+		const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const submenu = MenuRegistry.getMenuItems(MenuId.ChatExecute).find(item => isISubmenuItem(item) && item.submenu === MenuId.ChatExecuteQueue);
+		assert.ok(submenu);
+		const visible = [false, true].map(hasSecondaryActions => {
+			const overlay = context.createOverlay([
+				[ChatContextKeys.inputHasText.key, false],
+				[ChatContextKeys.inputHasSendableContent.key, true],
+				[ChatContextKeys.requestInProgress.key, true],
+				[ChatContextKeys.transcriptProgressActive.key, false],
+				[ChatContextKeys.hasSecondaryExecuteActions.key, hasSecondaryActions],
+			]);
+			return overlay.contextMatchesRules(submenu.when);
+		});
+		assert.deepStrictEqual(visible, [false, true]);
+	});
+});
+
+suite('ChatSteerWithMessageAction', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function run(isHiddenFromTranscript: boolean, preparing = false, action = new ChatSteerWithMessageAction()): ChatRequestQueueKind | undefined {
+		const store = disposables.add(new DisposableStore());
+		const instantiationService = store.add(new TestInstantiationService());
+		let queue: ChatRequestQueueKind | undefined;
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+			lastFocusedWidget: upcastPartial<IChatWidget>({
+				isTranscriptProgressActive: preparing,
+				getInput: () => 'follow up',
+				acceptInput: async (_query, options) => {
+					queue = options?.queue;
+					return undefined;
+				},
+				viewModel: upcastPartial<IChatViewModel>({
+					model: upcastPartial<IChatModel>({
+						requestInProgress: constObservable(true),
+						lastRequest: upcastPartial<IChatRequestModel>({ isHiddenFromTranscript }),
+					}),
+				}),
+			}),
+		}));
+
+		instantiationService.invokeFunction(accessor => action.run(accessor));
+		return queue;
+	}
+
+	test('queues behind a hidden active request instead of steering it', () => {
+		assert.deepStrictEqual({
+			hidden: run(true),
+			visible: run(false),
+		}, {
+			hidden: ChatRequestQueueKind.Queued,
+			visible: ChatRequestQueueKind.Steering,
+		});
+	});
+
+	test('direct queue and steer commands cannot dispatch during preparation', () => {
+		assert.deepStrictEqual({
+			steer: run(false, true),
+			queue: run(false, true, new ChatQueueMessageAction()),
+		}, { steer: undefined, queue: undefined });
 	});
 });
 
 suite('ChatAskInSideChatAction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(options: { canAsk?: boolean; askFails?: boolean } = {}) {
+	function setup(options: { canAsk?: boolean; askFails?: boolean; preparing?: boolean } = {}) {
 		const store = disposables.add(new DisposableStore());
 		const instantiationService = store.add(new TestInstantiationService());
 		const sessionResource = URI.parse('test:///chat/source');
@@ -97,6 +169,7 @@ suite('ChatAskInSideChatAction', () => {
 		let input = 'what about this?';
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
 			lastFocusedWidget: upcastPartial<IChatWidget>({
+				isTranscriptProgressActive: options.preparing,
 				domNode: getActiveDocument().createElement('div'),
 				inputEditor: { getDomNode: () => null } as ICodeEditor,
 				getInput: () => input,
@@ -137,6 +210,12 @@ suite('ChatAskInSideChatAction', () => {
 			asked: [`${sessionResource.toString()}:what about this?`],
 			input: '',
 		});
+	});
+
+	test('preparation preserves the draft without starting a side chat', async () => {
+		const { run, asked, getInput } = setup({ preparing: true });
+		await run();
+		assert.deepStrictEqual({ asked, input: getInput() }, { asked: [], input: 'what about this?' });
 	});
 
 	test('restores the composed message when the side chat cannot be created', async () => {

@@ -16,6 +16,7 @@ import { ILogger } from './logging';
 import { IMdParser, MarkdownItEngine } from './markdownEngine';
 import { MarkdownContributionProvider } from './markdownExtensions';
 import { MarkdownEditorProvider } from './preview/markdownEditorProvider';
+import { createSharedLinkPresentationService, registerLinkPresentationProvider } from './preview/linkPresentation/linkPresentationService';
 import { MdDocumentRenderer } from './preview/documentRenderer';
 import { MarkdownPreviewManager } from './preview/previewManager';
 import { ExtensionContentSecurityPolicyArbiter } from './preview/security';
@@ -24,6 +25,16 @@ import { MdLinkOpener } from './util/openDocumentLink';
 import { registerUpdatePastedLinks } from './languageFeatures/updateLinksOnPaste';
 import { markdownLanguageIds } from './util/file';
 
+let flushOnDeactivate: (() => Promise<void>) | undefined;
+
+/**
+ * The extension host awaits this on window close or reload, before it disposes the
+ * subscriptions, so the telemetry of open Markdown editors is flushed.
+ */
+export async function deactivate(): Promise<void> {
+	await flushOnDeactivate?.();
+}
+
 export function activateShared(
 	context: vscode.ExtensionContext,
 	client: MdLanguageClient,
@@ -31,8 +42,7 @@ export function activateShared(
 	logger: ILogger,
 	contributions: MarkdownContributionProvider,
 ) {
-	const telemetryReporter = loadDefaultTelemetryReporter();
-	context.subscriptions.push(telemetryReporter);
+	const telemetryReporter = loadDefaultTelemetryReporter(context.extension);
 
 	const cspArbiter = new ExtensionContentSecurityPolicyArbiter(context.globalState, context.workspaceState);
 	const commandManager = new CommandManager();
@@ -46,8 +56,34 @@ export function activateShared(
 	context.subscriptions.push(registerMarkdownLanguageFeatures(client, commandManager, engine));
 	context.subscriptions.push(registerMarkdownCommands(commandManager, previewManager, telemetryReporter, cspArbiter, engine));
 
-	const markdownEditorProvider = new MarkdownEditorProvider(context.extensionUri, context.globalState, opener, contributions, logger);
+	const linkPresentationService = createSharedLinkPresentationService(logger);
+	context.subscriptions.push(
+		linkPresentationService,
+		registerLinkPresentationProvider(linkPresentationService),
+		vscode.window.onDidChangeWindowState(event => {
+			if (event.focused) {
+				linkPresentationService.refresh();
+			}
+		}),
+	);
+
+	const markdownEditorProvider = new MarkdownEditorProvider(
+		context.extensionUri,
+		context.globalState,
+		opener,
+		contributions,
+		logger,
+		(href, fromResource) => linkPresentationService.openLink(href, fromResource),
+		telemetryReporter,
+	);
 	context.subscriptions.push(markdownEditorProvider);
+	// Subscriptions are disposed in order: keep the reporter alive until the Markdown editor
+	// has reported its open sessions, in case `deactivate` did not run.
+	context.subscriptions.push(telemetryReporter);
+	flushOnDeactivate = async () => {
+		markdownEditorProvider.endTelemetrySessions();
+		await telemetryReporter.dispose();
+	};
 	context.subscriptions.push(registerMarkdownEditorCommands(context, markdownEditorProvider));
 	context.subscriptions.push(vscode.window.registerCustomEditorProvider(
 		MarkdownEditorProvider.viewType,
@@ -81,6 +117,9 @@ function registerMarkdownEditorCommands(
 			}
 			return vscode.commands.registerCommand(commandId, () => provider.executeCommand(commandId));
 		});
+	for (const id of ['markdown.editor.rename', 'markdown.editor.triggerSuggest', 'markdown.editor.zoomIn', 'markdown.editor.zoomOut', 'markdown.editor.resetZoom']) {
+		registrations.push(vscode.commands.registerCommand(id, () => provider.executeCommand(id)));
+	}
 	return vscode.Disposable.from(...registrations);
 }
 

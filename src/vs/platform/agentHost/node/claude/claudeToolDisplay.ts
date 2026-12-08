@@ -3,11 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { BUILTIN_TOOL_NAMES } from '@anthropic-ai/claude-agent-sdk';
 import { localize } from '../../../../nls.js';
 import { appendEscapedMarkdownInlineCode, escapeMarkdownLinkLabel } from '../../../../base/common/htmlContent.js';
 import { basename } from '../../../../base/common/resources.js';
 import { truncate } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
+import { AgentPermissionKind } from '../../common/agent.js';
 import { getStreamingCreateMessage, getStreamingEditMessage, getStreamingReplaceMessage, streamingToolTextLineCount } from '../../common/streamingToolCallDisplay.js';
 import { toToolCallMeta, type IToolCallMeta, type ToolKind } from '../../common/meta/agentToolCallMeta.js';
 import type { StringOrMarkdown } from '../../common/state/protocol/state.js';
@@ -21,27 +23,10 @@ import { getServerToolDisplay } from '../shared/serverToolGroups.js';
  * here (and is snapshot-tested in
  * [claudeToolDisplay.test.ts](../../test/node/claudeToolDisplay.test.ts))
  * so renames of either the SDK tool names or the host's `permissionKind`
- * union flow through compile-checks and the snapshot diff.
+ * enum flow through compile-checks and the snapshot diff.
  *
  * No I/O, no DI; safe to import from any layer of `agentHost`.
  */
-
-/**
- * Auto-approval kind reported alongside `pending_confirmation` signals
- * (see `IAgentToolPendingConfirmationSignal.permissionKind` in
- * [agentService.ts:317](../../common/agentService.ts#L317)).
- *
- * Phase 7 only emits the subset relevant to Claude's built-in tools —
- * `hook` and `memory` are reserved for later phases.
- */
-export type ClaudePermissionKind =
-	| 'shell'
-	| 'write'
-	| 'mcp'
-	| 'read'
-	| 'url'
-	| 'skill'
-	| 'custom-tool';
 
 /**
  * Phase 8.5 — rendering hint for the workbench. Drives terminal /
@@ -73,7 +58,7 @@ type ClaudeToolPathField = 'file_path' | 'notebook_path' | 'path' | 'url';
  * {@link getClaudeToolDisplayName}.
  */
 interface ClaudeToolRow {
-	readonly permissionKind: ClaudePermissionKind;
+	readonly permissionKind: AgentPermissionKind;
 	/** Field on `tool_input` carrying the path/url for this tool, if any. */
 	readonly pathField?: ClaudeToolPathField;
 	/** True for tools whose execution writes to disk and is tracked by `FileEditTracker` (Phase 8). */
@@ -92,63 +77,76 @@ interface ClaudeToolRow {
 }
 
 const TOOL_ROWS: { readonly [toolName: string]: ClaudeToolRow } = {
-	// shell tools — no `language` is carried: the workbench picks
-	// `'shellscript'` from the tool name (it only special-cases
-	// `'powershell'`), and the SDK's `Bash` tool is the generic shell
-	// entry point (bash on POSIX, Git Bash on Windows), so claiming a
-	// specific dialect here would be misleading and unused.
-	Bash: { permissionKind: 'shell', toolKind: 'terminal' },
-	BashOutput: { permissionKind: 'shell', toolKind: 'terminal' },
-	KillBash: { permissionKind: 'shell', toolKind: 'terminal' },
+	// Shell tools — no `language` is carried. The SDK calls its generic
+	// command tool `Bash`, but the command may invoke bash, pwsh, or any
+	// other executable, so claiming a specific dialect would be misleading.
+	Bash: { permissionKind: AgentPermissionKind.Shell, toolKind: 'terminal' },
+	BashOutput: { permissionKind: AgentPermissionKind.Shell, toolKind: 'terminal' },
+	KillBash: { permissionKind: AgentPermissionKind.Shell, toolKind: 'terminal' },
 
 	// read tools
-	Read: { permissionKind: 'read', pathField: 'file_path', toolKind: 'read' },
-	Glob: { permissionKind: 'read', pathField: 'path', toolKind: 'search' },
-	Grep: { permissionKind: 'read', pathField: 'path', toolKind: 'search' },
-	LS: { permissionKind: 'read', pathField: 'path' },
-	NotebookRead: { permissionKind: 'read', pathField: 'notebook_path', toolKind: 'read' },
+	Read: { permissionKind: AgentPermissionKind.Read, pathField: 'file_path', toolKind: 'read' },
+	Glob: { permissionKind: AgentPermissionKind.Read, pathField: 'path', toolKind: 'search' },
+	Grep: { permissionKind: AgentPermissionKind.Read, pathField: 'path', toolKind: 'search' },
+	LS: { permissionKind: AgentPermissionKind.Read, pathField: 'path' },
+	NotebookRead: { permissionKind: AgentPermissionKind.Read, pathField: 'notebook_path', toolKind: 'read' },
 
 	// write tools
-	Write: { permissionKind: 'write', pathField: 'file_path', isFileEdit: true },
-	Edit: { permissionKind: 'write', pathField: 'file_path', isFileEdit: true },
-	MultiEdit: { permissionKind: 'write', pathField: 'file_path', isFileEdit: true },
-	NotebookEdit: { permissionKind: 'write', pathField: 'notebook_path', isFileEdit: true },
-	TodoWrite: { permissionKind: 'write' },
+	Write: { permissionKind: AgentPermissionKind.Write, pathField: 'file_path', isFileEdit: true },
+	Edit: { permissionKind: AgentPermissionKind.Write, pathField: 'file_path', isFileEdit: true },
+	MultiEdit: { permissionKind: AgentPermissionKind.Write, pathField: 'file_path', isFileEdit: true },
+	NotebookEdit: { permissionKind: AgentPermissionKind.Write, pathField: 'notebook_path', isFileEdit: true },
+	TodoWrite: { permissionKind: AgentPermissionKind.Write },
 
 	// network tools
-	WebFetch: { permissionKind: 'url', pathField: 'url' },
+	WebFetch: { permissionKind: AgentPermissionKind.Url, pathField: 'url' },
 
 	// host-routed / custom
-	Task: { permissionKind: 'custom-tool', toolKind: 'subagent' },
-	Agent: { permissionKind: 'custom-tool', toolKind: 'subagent' },
-	ExitPlanMode: { permissionKind: 'custom-tool', interactive: true },
-	AskUserQuestion: { permissionKind: 'custom-tool', interactive: true },
+	Task: { permissionKind: AgentPermissionKind.CustomTool, toolKind: 'subagent' },
+	Agent: { permissionKind: AgentPermissionKind.CustomTool, toolKind: 'subagent' },
+	ExitPlanMode: { permissionKind: AgentPermissionKind.CustomTool, interactive: true },
+	AskUserQuestion: { permissionKind: AgentPermissionKind.CustomTool, interactive: true },
 
 	// skill + task-list family — host-routed custom tools that render in the
 	// generic tool renderer (no `toolKind`) but carry rich invocation /
 	// past-tense messages so their collapsed row is self-explanatory.
-	Skill: { permissionKind: 'skill' },
-	TaskCreate: { permissionKind: 'custom-tool' },
-	TaskUpdate: { permissionKind: 'custom-tool' },
-	TaskList: { permissionKind: 'custom-tool' },
-	TaskGet: { permissionKind: 'custom-tool' },
+	Skill: { permissionKind: AgentPermissionKind.Skill },
+	TaskCreate: { permissionKind: AgentPermissionKind.CustomTool },
+	TaskUpdate: { permissionKind: AgentPermissionKind.CustomTool },
+	TaskList: { permissionKind: AgentPermissionKind.CustomTool },
+	TaskGet: { permissionKind: AgentPermissionKind.CustomTool },
 };
 
 const MCP_TOOL_PREFIX = 'mcp__';
+
+/** Every built-in tool the bundled SDK declares, so an SDK update that adds one fails to compile until it is listed. */
+const claudeSdkBuiltinTools = {
+	Agent: true, Artifact: true, AskUserQuestion: true, Bash: true, ClaudeDesign: true, CronCreate: true, CronDelete: true, CronList: true,
+	Edit: true, EndConversation: true, EnterPlanMode: true, EnterWorktree: true, ExitPlanMode: true, ExitWorktree: true, Glob: true, Grep: true,
+	ListAgents: true, ListMcpResourcesTool: true, LSP: true, Monitor: true, NotebookEdit: true, OfferChromeSetup: true, PowerShell: true,
+	Projects: true, propose_skills: true, ProposeGoal: true, PushNotification: true, Read: true, ReadMcpResourceDirTool: true,
+	ReadMcpResourceTool: true, ReadNotifications: true, RemoteTrigger: true, ReportFindings: true, ScheduleWakeup: true, SendFeedback: true,
+	SendMessage: true, SendUserFile: true, SendUserMessage: true, ShareOnboardingGuide: true, ShowOnboardingRolePicker: true, Skill: true,
+	SubagentHandback: true, TaskCreate: true, TaskGet: true, TaskList: true, TaskStop: true, TaskUpdate: true, TodoWrite: true, ToolSearch: true,
+	WaitForMcpServers: true, WebFetch: true, WebSearch: true, Workflow: true, Write: true,
+} satisfies Record<typeof BUILTIN_TOOL_NAMES[number], true>;
+
+/** Names of the SDK's built-in tools, including ones older SDKs used that restored sessions can still contain. */
+export const CLAUDE_BUILTIN_TOOL_NAMES: readonly string[] = [...new Set([...Object.keys(claudeSdkBuiltinTools), ...Object.keys(TOOL_ROWS)])];
 
 /**
  * S4 row lookup. Falls back to `'custom-tool'` for unknown tools so
  * Claude's growing built-in list never breaks the host.
  */
-export function getClaudePermissionKind(toolName: string): ClaudePermissionKind {
+export function getClaudePermissionKind(toolName: string): AgentPermissionKind {
 	const row = TOOL_ROWS[toolName];
 	if (row) {
 		return row.permissionKind;
 	}
 	if (toolName.startsWith(MCP_TOOL_PREFIX)) {
-		return 'mcp';
+		return AgentPermissionKind.Mcp;
 	}
-	return 'custom-tool';
+	return AgentPermissionKind.CustomTool;
 }
 
 /**
@@ -253,17 +251,17 @@ export const INTERACTIVE_CLAUDE_TOOLS: ReadonlySet<string> = new Set(
  */
 export function getClaudeConfirmationTitle(toolName: string): string {
 	switch (getClaudePermissionKind(toolName)) {
-		case 'shell':
+		case AgentPermissionKind.Shell:
 			return localize('claude.permission.shell.title', "Run in terminal?");
-		case 'write':
+		case AgentPermissionKind.Write:
 			return localize('claude.permission.write.title', "Edit file?");
-		case 'read':
+		case AgentPermissionKind.Read:
 			return localize('claude.permission.read.title', "Read file?");
-		case 'url':
+		case AgentPermissionKind.Url:
 			return localize('claude.permission.url.title', "Fetch URL?");
-		case 'skill':
+		case AgentPermissionKind.Skill:
 			return localize('claude.permission.skill.title', "Run skill?");
-		case 'mcp': {
+		case AgentPermissionKind.Mcp: {
 			const serverName = toolName.startsWith(MCP_TOOL_PREFIX)
 				? toolName.slice(MCP_TOOL_PREFIX.length).split('__')[0]
 				: undefined;
@@ -271,7 +269,7 @@ export function getClaudeConfirmationTitle(toolName: string): string {
 				? localize('claude.permission.mcp.title', "Allow tool from {0}?", serverName)
 				: localize('claude.permission.default.title', "Allow tool call?");
 		}
-		case 'custom-tool':
+		case AgentPermissionKind.CustomTool:
 		default:
 			return localize('claude.permission.default.title', "Allow tool call?");
 	}
@@ -382,21 +380,21 @@ export function getClaudeInvocationMessage(
 		case 'BashOutput':
 			return localize('claude.toolInvoke.bashOutput', "Reading shell output");
 		case 'KillBash':
-			return localize('claude.toolInvoke.killBash', "Killing shell command");
+			return localize('claude.toolInvoke.killBash', "Kill shell command");
 		case 'Read':
 		case 'NotebookRead': {
 			const path = getClaudeToolPath(toolName, input);
 			if (path) {
-				return md(localize('claude.toolInvoke.readFile', "Reading {0}", formatPathAsMarkdownLink(path)));
+				return md(localize('claude.toolInvoke.readFile', "Read {0}", formatPathAsMarkdownLink(path)));
 			}
-			return localize('claude.toolInvoke.read', "Reading file");
+			return localize('claude.toolInvoke.read', "Read file");
 		}
 		case 'LS': {
 			const path = getClaudeToolPath(toolName, input);
 			if (path) {
-				return md(localize('claude.toolInvoke.lsPath', "Listing {0}", formatPathAsMarkdownLink(path)));
+				return md(localize('claude.toolInvoke.lsPath', "List {0}", formatPathAsMarkdownLink(path)));
 			}
-			return localize('claude.toolInvoke.ls', "Listing directory");
+			return localize('claude.toolInvoke.ls', "List directory");
 		}
 		case 'Write':
 		case 'Edit':
@@ -404,25 +402,25 @@ export function getClaudeInvocationMessage(
 		case 'NotebookEdit': {
 			const path = getClaudeToolPath(toolName, input);
 			if (path) {
-				return md(localize('claude.toolInvoke.editFile', "Editing {0}", formatPathAsMarkdownLink(path)));
+				return md(localize('claude.toolInvoke.editFile', "Edit {0}", formatPathAsMarkdownLink(path)));
 			}
-			return localize('claude.toolInvoke.edit', "Editing file");
+			return localize('claude.toolInvoke.edit', "Edit file");
 		}
 		case 'TodoWrite':
-			return localize('claude.toolInvoke.todoWrite', "Updating todo list");
+			return localize('claude.toolInvoke.todoWrite', "Update todo list");
 		case 'Grep': {
 			const pattern = readStringField(input, 'pattern');
 			if (pattern) {
-				return md(localize('claude.toolInvoke.grepPattern', "Searching for {0}", appendEscapedMarkdownInlineCode(truncate(pattern, 80))));
+				return md(localize('claude.toolInvoke.grepPattern', "Search for {0}", appendEscapedMarkdownInlineCode(truncate(pattern, 80))));
 			}
-			return localize('claude.toolInvoke.grep', "Searching files");
+			return localize('claude.toolInvoke.grep', "Search files");
 		}
 		case 'Glob': {
 			const pattern = readStringField(input, 'pattern');
 			if (pattern) {
-				return md(localize('claude.toolInvoke.globPattern', "Finding files matching {0}", appendEscapedMarkdownInlineCode(truncate(pattern, 80))));
+				return md(localize('claude.toolInvoke.globPattern', "Find files matching {0}", appendEscapedMarkdownInlineCode(truncate(pattern, 80))));
 			}
-			return localize('claude.toolInvoke.glob', "Finding files");
+			return localize('claude.toolInvoke.glob', "Find files");
 		}
 		case 'WebFetch': {
 			const url = readStringField(input, 'url');
@@ -449,21 +447,21 @@ export function getClaudeInvocationMessage(
 		case 'TaskCreate': {
 			const subject = readStringField(input, 'subject');
 			if (subject) {
-				return localize('claude.toolInvoke.taskCreateNamed', "Creating task: {0}", truncate(subject, 80));
+				return localize('claude.toolInvoke.taskCreateNamed', "Create task: {0}", truncate(subject, 80));
 			}
-			return localize('claude.toolInvoke.taskCreate', "Creating task");
+			return localize('claude.toolInvoke.taskCreate', "Create task");
 		}
 		case 'TaskUpdate':
 			switch (readTaskUpdateStatus(input)) {
-				case 'in_progress': return localize('claude.toolInvoke.taskStart', "Starting task");
-				case 'completed': return localize('claude.toolInvoke.taskComplete', "Completing task");
-				case 'deleted': return localize('claude.toolInvoke.taskDelete', "Deleting task");
-				default: return localize('claude.toolInvoke.taskUpdate', "Updating task");
+				case 'in_progress': return localize('claude.toolInvoke.taskStart', "Start task");
+				case 'completed': return localize('claude.toolInvoke.taskComplete', "Complete task");
+				case 'deleted': return localize('claude.toolInvoke.taskDelete', "Delete task");
+				default: return localize('claude.toolInvoke.taskUpdate', "Update task");
 			}
 		case 'TaskList':
-			return localize('claude.toolInvoke.taskList', "Reading task list");
+			return localize('claude.toolInvoke.taskList', "Read task list");
 		case 'TaskGet':
-			return localize('claude.toolInvoke.taskGet', "Reading task");
+			return localize('claude.toolInvoke.taskGet', "Read task");
 		default:
 			return displayName;
 	}
@@ -536,49 +534,6 @@ export function getClaudePastTenseMessage(
 		}
 		case 'BashOutput':
 			return localize('claude.toolComplete.bashOutput', "Read shell output");
-		case 'KillBash':
-			return localize('claude.toolComplete.killBash', "Killed shell command");
-		case 'Read':
-		case 'NotebookRead': {
-			const path = getClaudeToolPath(toolName, input);
-			if (path) {
-				return md(localize('claude.toolComplete.readFile', "Read {0}", formatPathAsMarkdownLink(path)));
-			}
-			return localize('claude.toolComplete.read', "Read file");
-		}
-		case 'LS': {
-			const path = getClaudeToolPath(toolName, input);
-			if (path) {
-				return md(localize('claude.toolComplete.lsPath', "Listed {0}", formatPathAsMarkdownLink(path)));
-			}
-			return localize('claude.toolComplete.ls', "Listed directory");
-		}
-		case 'Write':
-		case 'Edit':
-		case 'MultiEdit':
-		case 'NotebookEdit': {
-			const path = getClaudeToolPath(toolName, input);
-			if (path) {
-				return md(localize('claude.toolComplete.editFile', "Edited {0}", formatPathAsMarkdownLink(path)));
-			}
-			return localize('claude.toolComplete.edit', "Edited file");
-		}
-		case 'TodoWrite':
-			return localize('claude.toolComplete.todoWrite', "Updated todo list");
-		case 'Grep': {
-			const pattern = readStringField(input, 'pattern');
-			if (pattern) {
-				return md(localize('claude.toolComplete.grepPattern', "Searched for {0}", appendEscapedMarkdownInlineCode(truncate(pattern, 80))));
-			}
-			return localize('claude.toolComplete.grep', "Searched files");
-		}
-		case 'Glob': {
-			const pattern = readStringField(input, 'pattern');
-			if (pattern) {
-				return md(localize('claude.toolComplete.globPattern', "Found files matching {0}", appendEscapedMarkdownInlineCode(truncate(pattern, 80))));
-			}
-			return localize('claude.toolComplete.glob', "Found files");
-		}
 		case 'WebFetch': {
 			const url = readStringField(input, 'url');
 			if (url) {
@@ -596,26 +551,8 @@ export function getClaudePastTenseMessage(
 			}
 			return localize('claude.toolComplete.skill', "Ran skill");
 		}
-		case 'TaskCreate': {
-			const subject = readStringField(input, 'subject');
-			if (subject) {
-				return localize('claude.toolComplete.taskCreateNamed', "Created task: {0}", truncate(subject, 80));
-			}
-			return localize('claude.toolComplete.taskCreate', "Created task");
-		}
-		case 'TaskUpdate':
-			switch (readTaskUpdateStatus(input)) {
-				case 'in_progress': return localize('claude.toolComplete.taskStart', "Started task");
-				case 'completed': return localize('claude.toolComplete.taskComplete', "Completed task");
-				case 'deleted': return localize('claude.toolComplete.taskDelete', "Deleted task");
-				default: return localize('claude.toolComplete.taskUpdate', "Updated task");
-			}
-		case 'TaskList':
-			return localize('claude.toolComplete.taskList', "Read task list");
-		case 'TaskGet':
-			return localize('claude.toolComplete.taskGet', "Read task");
 		default:
-			return displayName;
+			return getClaudeInvocationMessage(toolName, displayName, input);
 	}
 }
 

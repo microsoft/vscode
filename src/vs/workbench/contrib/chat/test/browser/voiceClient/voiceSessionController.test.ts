@@ -7,46 +7,100 @@ import assert from 'assert';
 import sinon from 'sinon';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
-import { ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { autorun, derived, ISettableObservable, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { mock, upcastDeepPartial, upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IAccessibilitySignalService } from '../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
-import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService as BaseTestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
-import { INotification, INotificationHandle, INotificationService, NoOpNotification } from '../../../../../../platform/notification/common/notification.js';
+import { INotification, INotificationHandle, INotificationService, IPromptChoice, NoOpNotification, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
+import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestTelemetryService } from '../../../../../../platform/telemetry/test/common/testTelemetryService.js';
 import { IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { TestChatEntitlementService } from '../../../../../test/common/workbenchTestServices.js';
+import { AgentsVoiceSettingId } from '../../../../agentsVoice/common/agentsVoice.js';
 import { IVoiceTranscriptStore, IVoiceTranscriptTurn } from '../../../../agentsVoice/common/voiceTranscriptStore.js';
 import { AgentSessionStatus, IAgentSessionsModel } from '../../../browser/agentSessions/agentSessionsModel.js';
 import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { IMicCaptureService } from '../../../browser/voiceClient/micCaptureService.js';
 import { ITtsPlaybackService } from '../../../browser/voiceClient/ttsPlaybackService.js';
-import { VoiceSessionController } from '../../../browser/voiceClient/voiceSessionController.js';
-import { IVoiceToolDispatchService } from '../../../browser/voiceClient/voiceToolDispatchService.js';
-import { CHAT_INPUT_WINDOW_ACCEPT_VOICE_COMMAND_ID } from '../../../common/chatInputWindow.js';
-import { ChatSendResult, ElicitationState, IChatConfirmation, IChatSendRequestOptions, IChatService, IChatToolInvocation, ToolConfirmKind } from '../../../common/chatService/chatService.js';
+import { isVoiceSessionActiveForInput, VoiceNewSessionPreparationResult, VoiceSessionController } from '../../../browser/voiceClient/voiceSessionController.js';
+import { IVoiceToolDispatchDelegate, IVoiceToolDispatchService } from '../../../browser/voiceClient/voiceToolDispatchService.js';
+import { ChatRequestQueueKind, ChatSendResult, ConfirmedReason, ElicitationState, IChatConfirmation, IChatModelReference, IChatSendRequestOptions, IChatService, IChatToolInvocation, ToolConfirmKind } from '../../../common/chatService/chatService.js';
 import { IPromptsService } from '../../../common/promptSyntax/service/promptsService.js';
-import { derivePendingId, isPendingIdResolved, IVoiceAudioResponse, IVoiceBargeIn, IVoiceCheckpointNarrationMetadata, IVoiceClientService, IVoiceDispatchResult, IVoiceNarrationAck, IVoiceNarrationSignal, IVoiceSessionContext, IVoiceSpeechStarted, IVoiceToolCall, IVoiceTranscription, markPendingIdResolved, peekPendingId, VoiceConfirmationType, VoiceNarrationKind, VOICE_AGENT_PROGRESS_SETTING } from '../../../common/voiceClient/voiceClientService.js';
-import { IChatModel, IChatProgressResponseContent, IChatResponseModel } from '../../../common/model/chatModel.js';
+import { derivePendingId, isPendingIdResolved, IVoiceAudioResponse, IVoiceBargeIn, IVoiceCheckpointNarrationMetadata, IVoiceClientService, IVoiceDispatchResult, IVoiceFatalDisconnect, IVoiceNarrationAck, IVoiceNarrationSignal, IVoicePttStartOptions, IVoiceSessionContext, IVoiceSpeechStarted, IVoiceToolCall, IVoiceTranscription, markPendingIdResolved, peekPendingId, VoiceConfirmationType, VoiceNarrationKind, VOICE_AGENT_PROGRESS_SETTING } from '../../../common/voiceClient/voiceClientService.js';
+import { IChatModel, IChatProgressResponseContent, IChatRequestModel, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { ChatElicitationRequestPart } from '../../../common/model/chatProgressTypes/chatElicitationRequestPart.js';
 import { ChatPlanReviewData } from '../../../common/model/chatProgressTypes/chatPlanReviewData.js';
 import { ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { IVoicePlaybackService } from '../../../common/voicePlaybackService.js';
 import { AskQuestionsToolId } from '../../../common/tools/builtinTools/askQuestionsTool.js';
 import { MockChatService } from '../../common/chatService/mockChatService.js';
+import { ChatAgentLocation } from '../../../common/constants.js';
+import { SessionType } from '../../../common/chatSessionsService.js';
+
+class TestConfigurationService extends BaseTestConfigurationService {
+	constructor(configuration: Record<string, unknown> = {}) {
+		super({ 'agents.voice.enabled': true, ...configuration });
+	}
+}
+
+suite('Voice Mode input ownership', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const target = URI.parse('agent-host-copilot:/session-1');
+	const other = URI.parse('agent-host-copilot:/session-2');
+
+	test('follows a pinned session target independently of input focus', () => {
+		assert.deepStrictEqual({
+			matchingUnfocused: isVoiceSessionActiveForInput(false, target, false, target),
+			mismatchedFocused: isVoiceSessionActiveForInput(true, target, false, other),
+			targetlessFocused: isVoiceSessionActiveForInput(true, undefined, false, target),
+			targetlessUnfocused: isVoiceSessionActiveForInput(false, undefined, false, target),
+			draft: isVoiceSessionActiveForInput(true, undefined, true, target),
+			ownedDraft: isVoiceSessionActiveForInput(false, undefined, true, target, true),
+		}, {
+			matchingUnfocused: true,
+			mismatchedFocused: false,
+			targetlessFocused: true,
+			targetlessUnfocused: false,
+			draft: false,
+			ownedDraft: true,
+		});
+	});
+
+	test('updates when a chat input materializes its pinned session resource', () => {
+		const viewModelChange = store.add(new Emitter<void>());
+		const viewModel: { resource: URI | undefined } = { resource: undefined };
+		const sessionResource = observableFromEvent(store, viewModelChange.event, () => viewModel.resource);
+		const active = derived(store, reader => isVoiceSessionActiveForInput(false, target, false, sessionResource.read(reader)));
+		let current = false;
+		store.add(autorun(reader => {
+			current = active.read(reader);
+		}));
+
+		viewModel.resource = target;
+		viewModelChange.fire();
+
+		assert.strictEqual(current, true);
+	});
+});
 
 class TestVoiceClientService extends mock<IVoiceClientService>() {
 	private narrationCounter = 0;
@@ -74,18 +128,36 @@ class TestVoiceClientService extends mock<IVoiceClientService>() {
 	override readonly onError = Event.None;
 	private readonly connectionStateEmitter = new Emitter<boolean>();
 	override readonly onDidChangeConnectionState = this.connectionStateEmitter.event;
+	private readonly remoteAudioStateEmitter = new Emitter<boolean>();
+	override readonly onDidChangeRemoteAudioState = this.remoteAudioStateEmitter.event;
 	override readonly onFatalDisconnect = Event.None;
+	override readonly onConnectionIssue = Event.None;
 	override readonly onTurnAutoEnded = Event.None;
 	private connected = false;
 	private resuming = false;
 	private reconnecting = false;
+	gptLiveByok = false;
+	override isSessionAwarenessEnabled = false;
+	gptLiveAvailability: Promise<boolean> | undefined;
+	availabilityChecks = 0;
+	connectCalls = 0;
+	stopSpeakingCalls = 0;
+	prepareForInputTargetChangeCalls = 0;
+	override stopSpeaking(): void { this.stopSpeakingCalls++; }
+	override prepareForInputTargetChange(): void { this.prepareForInputTargetChangeCalls++; }
 
 	override get isConnected(): boolean { return this.connected; }
 	override get isResuming(): boolean { return this.resuming; }
 	override get willReconnect(): boolean { return this.reconnecting; }
+	override hasGptLiveByok(): Promise<boolean> {
+		this.availabilityChecks++;
+		return this.gptLiveAvailability ?? Promise.resolve(this.gptLiveByok);
+	}
 	override disconnect(): void { this.connected = false; }
-	override async connect(): Promise<void> { }
+	override async connect(): Promise<void> { this.connectCalls++; }
 	readonly wireEvents: ({ type: 'session_context'; context: IVoiceSessionContext } | { type: 'request_narration'; kind: VoiceNarrationKind; text: string; confirmationType?: VoiceConfirmationType })[] = [];
+	readonly pttStarts: { turnId: string; hasActiveSession: boolean; passive: boolean }[] = [];
+	pttEndCalls = 0;
 	private pendingContext: IVoiceSessionContext | undefined;
 	override sendSessionContext(context: IVoiceSessionContext): void {
 		this.pendingContext = context;
@@ -110,10 +182,12 @@ class TestVoiceClientService extends mock<IVoiceClientService>() {
 		this.playbackCompletions.push({ sessionId: codingSessionId, narrationId, playbackId });
 	}
 	readonly toolResults: { callId: string; result: string | IVoiceDispatchResult }[] = [];
+	readonly toolResultDetails: { callId: string; result: string | IVoiceDispatchResult; toolName?: string; toolArgs?: Readonly<Record<string, unknown>> }[] = [];
 	private toolResultResolver: (() => void) | undefined;
 	readonly toolResultReceived = new Promise<void>(resolve => this.toolResultResolver = resolve);
-	override sendToolResult(callId: string, result: string | IVoiceDispatchResult): void {
+	override sendToolResult(callId: string, result: string | IVoiceDispatchResult, toolName?: string, toolArgs?: Readonly<Record<string, unknown>>): void {
 		this.toolResults.push({ callId, result });
+		this.toolResultDetails.push({ callId, result, toolName, toolArgs });
 		this.toolResultResolver?.();
 	}
 
@@ -122,6 +196,12 @@ class TestVoiceClientService extends mock<IVoiceClientService>() {
 		this.requests.push({ sessionId: codingSessionId, kind, text, narrationId: id, ...(pending ? { pendingId: pending.pendingId } : {}), ...(checkpoint ? { checkpoint } : {}), ...(confirmationType ? { confirmationType } : {}) });
 		this.wireEvents.push({ type: 'request_narration', kind, text, ...(confirmationType ? { confirmationType } : {}) });
 		return id;
+	}
+	override sendPttEnd(): void {
+		this.pttEndCalls++;
+	}
+	override sendPttStart(turnId: string, options: IVoicePttStartOptions): void {
+		this.pttStarts.push({ turnId, hasActiveSession: options.hasActiveSession, passive: options.passive ?? false });
 	}
 
 	fireAudioResponse(event: IVoiceAudioResponse): void {
@@ -142,6 +222,10 @@ class TestVoiceClientService extends mock<IVoiceClientService>() {
 
 	fireSpeechStarted(turnId?: string): void {
 		this.speechStartedEmitter.fire({ turnId });
+	}
+
+	fireRemoteAudioState(speaking: boolean): void {
+		this.remoteAudioStateEmitter.fire(speaking);
 	}
 
 	fireNarrationInterrupted(event: IVoiceNarrationSignal): void {
@@ -181,6 +265,7 @@ class TestVoiceClientService extends mock<IVoiceClientService>() {
 		this.narrationInterruptedEmitter.dispose();
 		this.connectionStateEmitter.dispose();
 		this.sessionInitEmitter.dispose();
+		this.remoteAudioStateEmitter.dispose();
 	}
 }
 
@@ -219,9 +304,15 @@ class RecordingMicCaptureService extends mock<IMicCaptureService>() {
 
 class VoiceTestNotificationService extends TestNotificationService {
 	readonly notifications: INotification[] = [];
+	readonly prompts: { severity: Severity; message: string; choices: readonly IPromptChoice[] }[] = [];
 
 	override notify(notification: INotification): INotificationHandle {
 		this.notifications.push(notification);
+		return new NoOpNotification();
+	}
+
+	override prompt(severity: Severity, message: string, choices: IPromptChoice[]): INotificationHandle {
+		this.prompts.push({ severity, message, choices });
 		return new NoOpNotification();
 	}
 }
@@ -312,7 +403,8 @@ class DeferredFirstTtsPlaybackService extends TestTtsPlaybackService {
 }
 
 class TestMicCaptureService extends mock<IMicCaptureService>() {
-	override readonly onPttStart = Event.None;
+	private readonly pttStartEmitter = new Emitter<boolean>();
+	override readonly onPttStart = this.pttStartEmitter.event;
 	override readonly onPttAudioChunk = Event.None;
 	override readonly onPttEnd = Event.None;
 	override readonly onPttDiagnostic = Event.None;
@@ -329,6 +421,13 @@ class TestMicCaptureService extends mock<IMicCaptureService>() {
 	}
 	override pttUp(): void { }
 	override abortPtt(): void { }
+	dispose(): void {
+		this.pttStartEmitter.dispose();
+	}
+
+	firePttStart(passive: boolean): void {
+		this.pttStartEmitter.fire(passive);
+	}
 }
 
 class TestAgentSessionsService extends mock<IAgentSessionsService>() {
@@ -362,10 +461,30 @@ function agentSessionEntry(id: string, label: string | undefined, status: AgentS
 	};
 }
 
+function sentChatSendResult(id: string, newSessionResource?: URI): ChatSendResult {
+	const response = {
+		id,
+		requestId: `request-${id}`,
+		isComplete: false,
+		isCanceled: false,
+		onDidChange: Event.None,
+		response: { value: [] as readonly IChatProgressResponseContent[] },
+	} as unknown as IChatResponseModel;
+	return {
+		kind: 'sent',
+		newSessionResource,
+		data: {
+			agent: {} as never,
+			responseCreatedPromise: Promise.resolve(response),
+			responseCompletePromise: Promise.resolve(),
+		},
+	};
+}
+
 class TestChatService extends mock<IChatService>() {
 	override readonly chatModels = observableValue('chatModels', []);
 	readonly sendRequestOptions: (IChatSendRequestOptions | undefined)[] = [];
-	override getSession(): undefined { return undefined; }
+	override getSession(): IChatModel | undefined { return undefined; }
 	override async sendRequest(_sessionResource: URI, _message: string, options?: IChatSendRequestOptions): Promise<ChatSendResult> {
 		this.sendRequestOptions.push(options);
 		return { kind: 'rejected', reason: 'test' };
@@ -373,6 +492,143 @@ class TestChatService extends mock<IChatService>() {
 
 	/** A session that never loads: the controller eagerly loads models for waiting sessions. */
 	override async acquireOrLoadSession(): Promise<undefined> { return undefined; }
+}
+
+/**
+ * Chat service that records session creation and sends, so the `new_session`
+ * flag on `send_to_chat` can be checked end to end.
+ */
+class NewSessionChatService extends mock<IChatService>() {
+	override readonly chatModels = observableValue<readonly IChatModel[]>('chatModels', []);
+	readonly created: URI[] = [];
+	readonly sent: { resource: string; message: string }[] = [];
+	override getSession(): undefined { return undefined; }
+	override startNewLocalSession(): IChatModelReference {
+		const resource = URI.parse(`chat-session://new/${this.created.length + 1}`);
+		this.created.push(resource);
+		return { object: { sessionResource: resource }, dispose: () => { } } as unknown as IChatModelReference;
+	}
+	override async acquireOrLoadSession(_resource: URI, _location: ChatAgentLocation, _token: CancellationToken): Promise<IChatModelReference> {
+		return { object: {}, dispose: () => { } } as unknown as IChatModelReference;
+	}
+	override async sendRequest(resource: URI, message: string): Promise<ChatSendResult> {
+		this.sent.push({ resource: resource.toString(), message });
+		return sentChatSendResult(`new-session-send-${this.sent.length}`);
+	}
+}
+
+/**
+ * Chat service with real reference-lifecycle semantics: it refcounts the model
+ * references it hands out and drops the session once the last one is disposed,
+ * mirroring how `ChatService` deletes empty untitled local sessions in
+ * `willDisposeModel`. Lets a test tell "the session is still alive" apart from
+ * "voice is targeting a session that no longer exists".
+ */
+class RefCountingChatService extends mock<IChatService>() {
+	override readonly chatModels = observableValue<readonly IChatModel[]>('chatModels', []);
+	/** Sessions that still exist, keyed by resource string. */
+	readonly live = new Set<string>();
+	private readonly _refCounts = new Map<string, number>();
+	private _createdCount = 0;
+
+	override getSession(): undefined { return undefined; }
+
+	override startNewLocalSession(): IChatModelReference {
+		const resource = URI.parse(`chat-session://new/${++this._createdCount}`);
+		this.live.add(resource.toString());
+		return this._acquire(resource);
+	}
+
+	/** Outstanding references for a session, for asserting nothing is leaked. */
+	refCount(resource: string): number {
+		return this._refCounts.get(resource) ?? 0;
+	}
+
+	private _acquire(resource: URI): IChatModelReference {
+		const key = resource.toString();
+		this._refCounts.set(key, this.refCount(key) + 1);
+		let disposed = false;
+		return {
+			object: { sessionResource: resource },
+			dispose: () => {
+				if (disposed) {
+					return;
+				}
+				disposed = true;
+				const remaining = this.refCount(key) - 1;
+				this._refCounts.set(key, remaining);
+				if (remaining === 0) {
+					// Last reference gone: an empty untitled local session is deleted.
+					this.live.delete(key);
+				}
+			},
+		} as unknown as IChatModelReference;
+	}
+}
+
+class NonVisibleTargetChatService extends mock<IChatService>() {
+	override readonly chatModels = observableValue<readonly IChatModel[]>('chatModels', []);
+	private readonly _resource = URI.parse('chat-session://existing/1');
+	readonly responseEmitter = new Emitter<void>();
+	readonly response = {
+		id: 'held-response',
+		requestId: 'held-request',
+		isComplete: false,
+		isCanceled: false,
+		onDidChange: this.responseEmitter.event,
+		response: {
+			value: [] as readonly IChatProgressResponseContent[],
+			getMarkdown: () => '',
+		},
+	} as unknown as IChatResponseModel;
+	private readonly _model = {
+		sessionResource: this._resource,
+		requestInProgress: observableValue('requestInProgress', true),
+		onDidChange: Event.None,
+		lastRequest: { id: 'held-request', response: this.response },
+		getRequests: () => [{ id: 'held-request', response: this.response }],
+	} as unknown as IChatModel;
+	private _retainedRefs = 0;
+
+	get retainedRefs(): number {
+		return this._retainedRefs;
+	}
+
+	override getSession(resource: URI): IChatModel | undefined {
+		return resource.toString() === this._resource.toString() ? this._model : undefined;
+	}
+
+	override async acquireOrLoadSession(resource: URI): Promise<IChatModelReference | undefined> {
+		if (resource.toString() !== this._resource.toString()) {
+			return undefined;
+		}
+		this._retainedRefs++;
+		let disposed = false;
+		return {
+			object: { sessionResource: this._resource } as unknown as IChatModelReference['object'],
+			dispose: () => {
+				if (disposed) {
+					return;
+				}
+				disposed = true;
+				this._retainedRefs--;
+			},
+		};
+	}
+
+	override async sendRequest(resource: URI): Promise<ChatSendResult> {
+		if (resource.toString() !== this._resource.toString()) {
+			return { kind: 'rejected', reason: 'wrong-target' };
+		}
+		return {
+			kind: 'sent',
+			data: {
+				agent: {} as never,
+				responseCreatedPromise: Promise.resolve(this.response),
+				responseCompletePromise: Promise.resolve(),
+			},
+		};
+	}
 }
 
 /**
@@ -482,13 +738,15 @@ class TestChatWidgetService extends mock<IChatWidgetService>() {
 	override readonly onDidChangeFocusedSession = Event.None;
 	override readonly onDidChangeWidgetVisibility = Event.None;
 	override readonly onDidAddWidget = Event.None;
+	override readonly onDidRemoveWidget: Event<IChatWidget>;
 	override lastFocusedWidget: IChatWidgetService['lastFocusedWidget'];
-	constructor(private readonly widgets: IChatWidget[] = []) {
+	constructor(private readonly widgets: IChatWidget[] = [], onDidRemoveWidget = Event.None) {
 		super();
+		this.onDidRemoveWidget = onDidRemoveWidget;
 	}
 
 	override getAllWidgets() { return this.widgets; }
-	override getWidgetBySessionResource(): undefined { return undefined; }
+	override getWidgetBySessionResource(_resource: URI): IChatWidget | undefined { return undefined; }
 
 	focus(resource: URI): void {
 		this.lastFocusedWidget = {
@@ -504,12 +762,18 @@ class MaterializingChatWidget extends mock<IChatWidget>() {
 
 	constructor(resource: URI) {
 		super();
-		this.viewModel = { sessionResource: resource } as IChatWidget['viewModel'];
+		this.viewModel = upcastPartial<NonNullable<IChatWidget['viewModel']>>({
+			sessionResource: resource,
+			model: upcastPartial<IChatModel>({ requestInProgress: observableValue('requestInProgress', false) }),
+		});
 	}
 
 	materialize(resource: URI): void {
 		const previousSessionResource = this.viewModel?.sessionResource;
-		this.viewModel = { sessionResource: resource } as IChatWidget['viewModel'];
+		this.viewModel = upcastPartial<NonNullable<IChatWidget['viewModel']>>({
+			sessionResource: resource,
+			model: upcastPartial<IChatModel>({ requestInProgress: observableValue('requestInProgress', false) }),
+		});
 		this._onDidChangeViewModel.fire({ previousSessionResource, currentSessionResource: resource });
 	}
 
@@ -520,44 +784,87 @@ class MaterializingChatWidget extends mock<IChatWidget>() {
 
 class TestCommandService extends mock<ICommandService>() {
 	readonly acceptedInputs: string[] = [];
-	readonly acceptedOmniInputs: string[] = [];
-
-	constructor(private readonly omniFocused = false) {
-		super();
-	}
+	readonly acceptedSessionIds: string[] = [];
 
 	override async executeCommand<T>(commandId: string, ...args: unknown[]): Promise<T> {
-		let result: string | boolean | undefined;
+		let result: string | undefined;
 		if (commandId === '_chat.voice.getCurrentSession') {
 			result = 'chat-session';
 		} else if (commandId === '_chat.voice.acceptInput' && typeof args[0] === 'string') {
 			this.acceptedInputs.push(args[0]);
-		} else if (commandId === CHAT_INPUT_WINDOW_ACCEPT_VOICE_COMMAND_ID && typeof args[0] === 'string') {
-			if (this.omniFocused) {
-				this.acceptedOmniInputs.push(args[0]);
+			if (typeof args[1] === 'string') {
+				this.acceptedSessionIds.push(args[1]);
 			}
-			result = this.omniFocused;
+			return true as T;
 		}
 		return result as T;
 	}
 }
 
-class TestTelemetryService extends NullTelemetryServiceShape {
-	readonly events: { name: string; data: unknown }[] = [];
-
-	override publicLog2(eventName?: string, data?: unknown): void {
-		if (eventName) {
-			this.events.push({ name: eventName, data });
+/** Command service whose chat pane adopts the session on `switchToSession`. */
+class AdoptingCommandService extends TestCommandService {
+	override async executeCommand<T>(commandId: string, ...args: unknown[]): Promise<T> {
+		if (commandId === '_chat.voice.switchToSession') {
+			return true as T;
 		}
+		return super.executeCommand<T>(commandId, ...args);
+	}
+}
+
+class PreparingNewSessionCommandService extends TestCommandService {
+	constructor(private readonly result: VoiceNewSessionPreparationResult = 'sent') {
+		super();
+	}
+
+	override async executeCommand<T>(commandId: string, ...args: unknown[]): Promise<T> {
+		if (commandId === '_chat.voice.prepareNewSession') {
+			return this.result as T;
+		}
+		if (commandId === '_chat.voice.getCurrentSession') {
+			return 'sessions-voice://new-chat/composer' as T;
+		}
+		return super.executeCommand<T>(commandId, ...args);
+	}
+}
+
+class RejectingNewSessionCommandService extends TestCommandService {
+	override async executeCommand<T>(commandId: string, ...args: unknown[]): Promise<T> {
+		if (commandId === '_chat.voice.prepareNewSession') {
+			throw new Error('preparation failed');
+		}
+		return super.executeCommand<T>(commandId, ...args);
+	}
+}
+
+class RejectingAcceptCommandService extends TestCommandService {
+	override async executeCommand<T>(commandId: string, ...args: unknown[]): Promise<T> {
+		if (commandId === '_chat.voice.acceptInput') {
+			throw new Error('accept failed');
+		}
+		return super.executeCommand<T>(commandId, ...args);
+	}
+}
+
+class NoVisibleSessionCommandService extends TestCommandService {
+	override async executeCommand<T>(commandId: string, ...args: unknown[]): Promise<T> {
+		if (commandId === '_chat.voice.getCurrentSession') {
+			return undefined as T;
+		}
+		if (commandId === '_chat.voice.switchToSession') {
+			return false as T;
+		}
+		return super.executeCommand<T>(commandId, ...args);
 	}
 }
 
 suite('VoiceSessionController', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let clock: sinon.SinonFakeTimers;
+	let storageService: InMemoryStorageService;
 
 	setup(() => {
 		clock = sinon.useFakeTimers();
+		storageService = store.add(new InMemoryStorageService());
 	});
 
 	teardown(() => {
@@ -584,17 +891,22 @@ suite('VoiceSessionController', () => {
 			override notifyPlaybackEnd(): void { }
 		}(),
 		chatWidgetService: IChatWidgetService = new TestChatWidgetService(),
+		toolDispatchService: IVoiceToolDispatchService = new class extends mock<IVoiceToolDispatchService>() {
+			override setDelegate(): void { }
+			override async createChatSession(): Promise<IChatModelReference> { return chatService.startNewLocalSession(ChatAgentLocation.Chat); }
+			override async respondToSession(): Promise<IVoiceDispatchResult> { return { ok: true }; }
+		}(),
 	): VoiceSessionController {
 		store.add({ dispose: () => voiceClientService.dispose() });
 		store.add(ttsPlaybackService);
+		if (micCaptureService instanceof TestMicCaptureService) {
+			store.add(micCaptureService);
+		}
 		return store.add(new VoiceSessionController(
 			voiceClientService,
 			micCaptureService,
 			ttsPlaybackService,
-			new class extends mock<IVoiceToolDispatchService>() {
-				override setDelegate(): void { }
-				override async respondToSession(): Promise<IVoiceDispatchResult> { return { ok: true }; }
-			}(),
+			toolDispatchService,
 			voicePlaybackService,
 			agentSessionsService,
 			chatService,
@@ -617,14 +929,13 @@ suite('VoiceSessionController', () => {
 			notificationService,
 			promptsService,
 			chatEntitlementService,
+			new class extends mock<IAgentHostConnectionsService>() {
+				override resolveSessionResourceIdentity(resource: URI) {
+					return { connectionAuthority: 'local', backendSession: resource.with({ scheme: resource.scheme.substring('agent-host-'.length) }) };
+				}
+			}(),
+			storageService,
 		));
-	}
-
-	async function connectWithOmniOpen(controller: VoiceSessionController, voiceClientService: TestVoiceClientService): Promise<void> {
-		await controller.connect(mainWindow);
-		voiceClientService.fireConnectionState(true);
-		await voiceClientService.sessionCommandSent.p;
-		controller.setOmniInputOpen(true);
 	}
 
 	function createVoiceProgressResponse(id: string, requestId = `request-${id}`) {
@@ -640,6 +951,46 @@ suite('VoiceSessionController', () => {
 		};
 		return { changeEmitter, parts, response: state as unknown as IChatResponseModel, state };
 	}
+
+	test('reports whether a coding session is in progress when each voice request starts', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const micCaptureService = new TestMicCaptureService();
+		const focusedSession = agentSessionEntry('vscode-chat://focused', 'Focused session', AgentSessionStatus.Completed);
+		const backgroundSession = agentSessionEntry('vscode-chat://background', 'Background session', AgentSessionStatus.InProgress);
+		const loadedModel = new class extends mock<IChatModel>() { };
+		const chatService = new class extends TestChatService {
+			override getSession(): IChatModel | undefined {
+				return focusedSession.status === AgentSessionStatus.InProgress ? loadedModel : undefined;
+			}
+		};
+		const controller = createController(
+			voiceClientService,
+			undefined,
+			undefined,
+			undefined,
+			micCaptureService,
+			undefined,
+			chatService,
+			undefined,
+			new TestAgentSessionsService([focusedSession, backgroundSession]),
+		);
+		await controller.connect(mainWindow);
+		voiceClientService.fireConnectionState(true);
+		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
+		controller.setActiveSessionShown(focusedSession.resource);
+
+		controller['_pttCurrentTurnId'] = 'turn-idle';
+		micCaptureService.firePttStart(false);
+		focusedSession.status = AgentSessionStatus.InProgress;
+		controller['_pttCurrentTurnId'] = 'turn-active';
+		micCaptureService.firePttStart(true);
+
+		assert.deepStrictEqual(voiceClientService.pttStarts, [
+			{ turnId: 'turn-idle', hasActiveSession: false, passive: false },
+			{ turnId: 'turn-active', hasActiveSession: true, passive: true },
+		]);
+	});
 
 	test('does not connect without a paid Copilot entitlement', async () => {
 		const voiceClientService = new TestVoiceClientService();
@@ -667,32 +1018,434 @@ suite('VoiceSessionController', () => {
 		assert.deepStrictEqual(notificationService.notifications.map(notification => notification.message), ['Voice Mode requires a paid GitHub Copilot plan.']);
 	});
 
-	test('disconnects when the paid Copilot entitlement is lost', async () => {
+	test('confirms the OpenAI model only on the first successful GPT-Live connection', async () => {
+		const notificationService = new VoiceTestNotificationService();
+		const snapshots = [];
+		const providerStates = [];
+		for (const initialize of [false, true, true]) {
+			const voiceClientService = new TestVoiceClientService();
+			voiceClientService.gptLiveByok = true;
+			const controller = createController(
+				voiceClientService,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				new TestConfigurationService({ [AgentsVoiceSettingId.UseBYOKVoiceModel]: 'gpt-live-1' }),
+				undefined,
+				undefined,
+				undefined,
+				notificationService,
+			);
+			providerStates.push(controller.isUsingGptLive);
+			await controller.connect(mainWindow);
+			providerStates.push(controller.isUsingGptLive);
+			snapshots.push(notificationService.notifications.length);
+			if (initialize) {
+				voiceClientService.fireSessionInit();
+				voiceClientService.fireSessionInit();
+				controller.disconnect();
+				await controller.connect(mainWindow);
+				voiceClientService.fireSessionInit();
+			}
+			snapshots.push(notificationService.notifications.length);
+			controller.dispose();
+			providerStates.push(controller.isUsingGptLive);
+		}
+		assert.deepStrictEqual({
+			snapshots,
+			providerStates,
+			messages: notificationService.notifications.map(notification => notification.message),
+		}, {
+			snapshots: [0, 0, 0, 1, 1, 1],
+			providerStates: [false, true, false, false, true, false, false, true, false],
+			messages: ['Using gpt-live-1 from your OpenAI provider for Voice Mode.'],
+		});
+	});
+
+	test('stops startup when the configured GPT-Live model is unavailable', async () => {
 		const voiceClientService = new TestVoiceClientService();
-		const chatEntitlementService = new MutableTestChatEntitlementService();
-		chatEntitlementService.entitlement = ChatEntitlement.Pro;
+		const notificationService = new VoiceTestNotificationService();
 		const controller = createController(
 			voiceClientService,
 			undefined,
 			undefined,
 			undefined,
 			undefined,
+			new TestConfigurationService({ [AgentsVoiceSettingId.UseBYOKVoiceModel]: 'gpt-live-1' }),
 			undefined,
 			undefined,
 			undefined,
-			undefined,
-			undefined,
-			chatEntitlementService,
+			notificationService,
 		);
-		controller['_isConnected'].set(true, undefined);
 
-		chatEntitlementService.setEntitlement(ChatEntitlement.Free);
-		await new Promise<void>(resolve => queueMicrotask(resolve));
+		await controller.connect(mainWindow);
 
-		assert.strictEqual(controller.isConnected.get(), false);
+		assert.deepStrictEqual({
+			connectCalls: voiceClientService.connectCalls,
+			connecting: controller.isConnecting.get(),
+			notifications: notificationService.notifications.map(notification => notification.message),
+		}, {
+			connectCalls: 0,
+			connecting: false,
+			notifications: ['The configured OpenAI GPT-Live model \'gpt-live-1\' is unavailable. Check your OpenAI API key and model setting, then try again.'],
+		});
 	});
 
-	test('stays connected across a paid-to-paid entitlement transition', async () => {
+	test('stops startup safely when configured GPT-Live availability throws', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveAvailability = Promise.reject(new Error('secret-key'));
+		const notificationService = new VoiceTestNotificationService();
+		const controller = createController(
+			voiceClientService,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			new TestConfigurationService({ [AgentsVoiceSettingId.UseBYOKVoiceModel]: 'gpt-live-1' }),
+			undefined,
+			undefined,
+			undefined,
+			notificationService,
+		);
+
+		await controller.connect(mainWindow);
+
+		assert.deepStrictEqual({
+			connectCalls: voiceClientService.connectCalls,
+			notifications: notificationService.notifications.map(notification => notification.message),
+			exposesKey: notificationService.notifications.some(notification => String(notification.message).includes('secret-key')),
+		}, {
+			connectCalls: 0,
+			notifications: ['Couldn\'t verify the configured OpenAI GPT-Live model. Check your OpenAI API key and model setting, then try again.'],
+			exposesKey: false,
+		});
+	});
+
+	test('uses hosted voice when no GPT-Live model is configured', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const controller = createController(voiceClientService);
+
+		await controller.connect(mainWindow);
+
+		assert.deepStrictEqual({
+			availabilityChecks: voiceClientService.availabilityChecks,
+			connectCalls: voiceClientService.connectCalls,
+		}, {
+			availabilityChecks: 1,
+			connectCalls: 1,
+		});
+	});
+
+	test('does not report a stale configured GPT-Live availability failure', async () => {
+		const availability = new DeferredPromise<boolean>();
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveAvailability = availability.p;
+		const notificationService = new VoiceTestNotificationService();
+		const controller = createController(
+			voiceClientService,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			new TestConfigurationService({ [AgentsVoiceSettingId.UseBYOKVoiceModel]: 'gpt-live-1' }),
+			undefined,
+			undefined,
+			undefined,
+			notificationService,
+		);
+		const connection = controller.connect(mainWindow);
+		controller.disconnect();
+		availability.error(new Error('secret-key'));
+
+		await connection;
+
+		assert.deepStrictEqual({
+			connectCalls: voiceClientService.connectCalls,
+			notifications: notificationService.notifications.map(notification => notification.message),
+		}, {
+			connectCalls: 0,
+			notifications: [],
+		});
+	});
+
+	test('restarts startup when the configured GPT-Live model changes during availability checking', async () => {
+		const availability = new DeferredPromise<boolean>();
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveAvailability = availability.p;
+		const notificationService = new VoiceTestNotificationService();
+		const configurationService = new TestConfigurationService({ [AgentsVoiceSettingId.UseBYOKVoiceModel]: 'gpt-live-1' });
+		const controller = createController(
+			voiceClientService,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			configurationService,
+			undefined,
+			undefined,
+			undefined,
+			notificationService,
+		);
+		const connection = controller.connect(mainWindow);
+		await configurationService.setUserConfiguration(AgentsVoiceSettingId.UseBYOKVoiceModel, '');
+		availability.complete(false);
+
+		await connection;
+
+		assert.deepStrictEqual({
+			availabilityChecks: voiceClientService.availabilityChecks,
+			connectCalls: voiceClientService.connectCalls,
+			notifications: notificationService.notifications.map(notification => notification.message),
+		}, {
+			availabilityChecks: 2,
+			connectCalls: 1,
+			notifications: [],
+		});
+	});
+
+	test('serializes availability checks and does not connect after a preflight disconnect', async () => {
+		const availability = new DeferredPromise<boolean>();
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveAvailability = availability.p;
+		const controller = createController(voiceClientService);
+		const first = controller.connect(mainWindow);
+		await controller.connect(mainWindow);
+		const connectingDuringPreflight = controller.isConnecting.get();
+		controller.disconnect();
+		availability.complete(true);
+		await first;
+		assert.deepStrictEqual({
+			connectingDuringPreflight,
+			connectingAfterDisconnect: controller.isConnecting.get(),
+			availabilityChecks: voiceClientService.availabilityChecks,
+			connectCalls: voiceClientService.connectCalls,
+		}, { connectingDuringPreflight: true, connectingAfterDisconnect: false, availabilityChecks: 1, connectCalls: 0 });
+	});
+
+	test('bounds a stalled availability check with the connect watchdog', async () => {
+		const clock = sinon.useFakeTimers();
+		store.add(toDisposable(() => clock.restore()));
+		const availability = new DeferredPromise<boolean>();
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveAvailability = availability.p;
+		const controller = createController(voiceClientService);
+		const connection = controller.connect(mainWindow);
+		await clock.tickAsync(60_000);
+		availability.complete(true);
+		await connection;
+		assert.deepStrictEqual({ connecting: controller.isConnecting.get(), connectCalls: voiceClientService.connectCalls }, { connecting: false, connectCalls: 0 });
+	});
+
+	test('keeps a BYOK session on a free plan when the Copilot entitlement refreshes', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveByok = true;
+		const entitlementService = new MutableTestChatEntitlementService();
+		entitlementService.entitlement = ChatEntitlement.Free;
+		const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, entitlementService);
+		await controller.connect(mainWindow);
+		voiceClientService.fireConnectionState(true);
+		voiceClientService.fireSessionInit();
+		entitlementService.setEntitlement(ChatEntitlement.Free);
+		await Promise.resolve();
+		assert.strictEqual(controller.isConnected.get(), true);
+	});
+
+	test('interrupts direct remote audio when starting push-to-talk', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const controller = createController(voiceClientService, undefined, undefined, undefined, new RecordingMicCaptureService());
+		await controller.connect(mainWindow);
+		voiceClientService.fireConnectionState(true);
+		voiceClientService.fireSessionInit();
+		const before = voiceClientService.stopSpeakingCalls;
+		controller.pttDown();
+		assert.strictEqual(voiceClientService.stopSpeakingCalls, before + 1);
+	});
+
+	test('shows remote speaking during passive listening without overriding a deliberate held press', async () => {
+		const results = [];
+		for (const passive of [false, true]) {
+			const voiceClientService = new TestVoiceClientService();
+			voiceClientService.gptLiveByok = true;
+			const controller = createController(voiceClientService, undefined, undefined, undefined, new RecordingMicCaptureService());
+			await controller.connect(mainWindow);
+			voiceClientService.fireConnectionState(true);
+			voiceClientService.fireSessionInit();
+			controller.pttDown(passive ? 'auto' : 'explicit');
+			voiceClientService.fireRemoteAudioState(true);
+			const during = controller.voiceState.get();
+			voiceClientService.fireRemoteAudioState(false);
+			results.push({ passive, during, after: controller.voiceState.get() });
+		}
+		assert.deepStrictEqual(results, [
+			{ passive: false, during: 'listening', after: 'listening' },
+			{ passive: true, during: 'speaking', after: 'listening' },
+		]);
+	});
+
+	test('opens a passive hands-free turn while direct remote audio is speaking', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveByok = true;
+		const micCaptureService = new TestMicCaptureService();
+		const controller = createController(
+			voiceClientService,
+			undefined,
+			undefined,
+			undefined,
+			micCaptureService,
+			new TestConfigurationService({ 'agents.voice.handsFree': true }),
+		);
+		await controller.connect(mainWindow);
+		voiceClientService.fireConnectionState(true);
+		voiceClientService.fireSessionInit();
+		controller.pttUp('internal', true);
+		Reflect.set(controller, '_window', { document: { hasFocus: () => true } });
+		const turnsBeforePlayback = micCaptureService.pttTurns.length;
+
+		voiceClientService.fireRemoteAudioState(true);
+
+		assert.deepStrictEqual({
+			state: controller.voiceState.get(),
+			turnsStarted: micCaptureService.pttTurns.length - turnsBeforePlayback,
+			held: Reflect.get(controller, '_pttHeld'),
+			passive: Reflect.get(controller, '_bargeInListenActive'),
+		}, {
+			state: 'speaking',
+			turnsStarted: 1,
+			held: true,
+			passive: true,
+		});
+	});
+
+	test('keeps remote speaking visible when an asynchronous chat send completes', async () => {
+		const accepted = new DeferredPromise<boolean>();
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveByok = true;
+		const session = URI.parse('chat-session:/voice-owner');
+		const commandService = new class extends TestCommandService {
+			override async executeCommand<T>(id: string): Promise<T> {
+				if (id === '_chat.voice.getCurrentSession') {
+					return session.toString() as T;
+				}
+				if (id === '_chat.voice.acceptInput') {
+					return accepted.p as Promise<T>;
+				}
+				return super.executeCommand<T>(id);
+			}
+		}();
+		const controller = createController(voiceClientService, undefined, commandService);
+		controller.setTargetSession(session);
+		await controller.connect(mainWindow);
+		voiceClientService.fireConnectionState(true);
+		voiceClientService.fireSessionInit();
+		voiceClientService.fireToolCall({ callId: 'send', name: 'send_to_chat', args: { text: 'Fix it', coding_session_id: session.toString() } });
+		await clock.tickAsync(0);
+		voiceClientService.fireRemoteAudioState(true);
+		accepted.complete(true);
+		await voiceClientService.toolResultReceived;
+		assert.deepStrictEqual({ state: controller.voiceState.get(), results: voiceClientService.toolResults }, {
+			state: 'speaking', results: [{ callId: 'send', result: 'ok' }],
+		});
+	});
+
+	test('does not connect when Voice Mode is disabled', async () => {
+		const notificationService = new VoiceTestNotificationService();
+		const controller = createController(
+			new TestVoiceClientService(),
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			new TestConfigurationService({ 'agents.voice.enabled': false }),
+			undefined,
+			undefined,
+			undefined,
+			notificationService,
+		);
+
+		await controller.connect(mainWindow);
+
+		assert.deepStrictEqual({
+			connecting: controller.isConnecting.get(),
+			connected: controller.isConnected.get(),
+			notifications: notificationService.notifications.map(notification => notification.message),
+		}, {
+			connecting: false,
+			connected: false,
+			notifications: ['Voice Mode is disabled.'],
+		});
+	});
+
+	test('disconnects active and in-flight connections when Voice Mode becomes disabled', async () => {
+		const results = [];
+		for (const state of ['connecting', 'connected'] as const) {
+			const configurationService = new TestConfigurationService({ 'agents.voice.enabled': true });
+			const controller = createController(
+				new TestVoiceClientService(),
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				configurationService,
+			);
+			if (state === 'connecting') {
+				controller['_isConnecting'].set(true, undefined);
+			} else {
+				controller['_isConnected'].set(true, undefined);
+			}
+
+			await configurationService.setUserConfiguration('agents.voice.enabled', false);
+			configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+				override affectsConfiguration(section: string): boolean {
+					return section === 'agents.voice.enabled';
+				}
+			});
+			results.push({
+				state,
+				connecting: controller.isConnecting.get(),
+				connected: controller.isConnected.get(),
+			});
+		}
+
+		assert.deepStrictEqual(results, [
+			{ state: 'connecting', connecting: false, connected: false },
+			{ state: 'connected', connecting: false, connected: false },
+		]);
+	});
+
+	test('disconnects when the Copilot entitlement becomes ineligible', async () => {
+		const results = [];
+		for (const entitlement of [ChatEntitlement.Free, ChatEntitlement.Business, ChatEntitlement.Enterprise]) {
+			const chatEntitlementService = new MutableTestChatEntitlementService();
+			chatEntitlementService.entitlement = ChatEntitlement.Pro;
+			const controller = createController(
+				new TestVoiceClientService(),
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				chatEntitlementService,
+			);
+			controller['_isConnected'].set(true, undefined);
+
+			chatEntitlementService.setEntitlement(entitlement);
+			await new Promise<void>(resolve => queueMicrotask(resolve));
+			results.push({ entitlement, connected: controller.isConnected.get() });
+		}
+
+		assert.deepStrictEqual(results, [
+			{ entitlement: ChatEntitlement.Free, connected: false },
+			{ entitlement: ChatEntitlement.Business, connected: false },
+			{ entitlement: ChatEntitlement.Enterprise, connected: false },
+		]);
+	});
+
+	test('stays connected across an eligible paid-to-paid entitlement transition', async () => {
 		const chatEntitlementService = new MutableTestChatEntitlementService();
 		chatEntitlementService.entitlement = ChatEntitlement.Pro;
 		const controller = createController(
@@ -710,29 +1463,38 @@ suite('VoiceSessionController', () => {
 		);
 		controller['_isConnected'].set(true, undefined);
 
-		chatEntitlementService.transitionEntitlement(ChatEntitlement.Unresolved, ChatEntitlement.Business);
+		chatEntitlementService.transitionEntitlement(ChatEntitlement.Unresolved, ChatEntitlement.ProPlus);
 		await new Promise<void>(resolve => queueMicrotask(resolve));
 
 		assert.strictEqual(controller.isConnected.get(), true);
 	});
 
-	test('restricts Voice Mode for external Enterprise users but allows internal staff', async () => {
-		const externalNotifications = new VoiceTestNotificationService();
-		const externalEntitlement = new MutableTestChatEntitlementService();
-		externalEntitlement.entitlement = ChatEntitlement.Enterprise;
-		const externalController = createController(
-			new TestVoiceClientService(),
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			externalNotifications,
-			externalEntitlement,
-		);
+	test('restricts Voice Mode for external Business and Enterprise users but allows internal staff', async () => {
+		const externalResults = [];
+		for (const entitlement of [ChatEntitlement.Business, ChatEntitlement.Enterprise]) {
+			const notifications = new VoiceTestNotificationService();
+			const entitlementService = new MutableTestChatEntitlementService();
+			entitlementService.entitlement = entitlement;
+			const controller = createController(
+				new TestVoiceClientService(),
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				notifications,
+				entitlementService,
+			);
+			await controller.connect(mainWindow);
+			externalResults.push({
+				entitlement,
+				connecting: controller.isConnecting.get(),
+				notifications: notifications.notifications.map(notification => notification.message),
+			});
+		}
 
 		const internalNotifications = new VoiceTestNotificationService();
 		const internalEntitlement = new InternalTestChatEntitlementService();
@@ -751,17 +1513,25 @@ suite('VoiceSessionController', () => {
 			internalEntitlement,
 		);
 
-		await externalController.connect(mainWindow);
 		await internalController.connect(mainWindow);
 
 		assert.deepStrictEqual({
-			externalConnecting: externalController.isConnecting.get(),
-			externalNotifications: externalNotifications.notifications.map(notification => notification.message),
+			externalResults,
 			internalConnecting: internalController.isConnecting.get(),
 			internalNotifications: internalNotifications.notifications.map(notification => notification.message),
 		}, {
-			externalConnecting: false,
-			externalNotifications: ['Voice Mode is not available for GitHub Copilot Enterprise accounts.'],
+			externalResults: [
+				{
+					entitlement: ChatEntitlement.Business,
+					connecting: false,
+					notifications: ['Voice Mode is not available for GitHub Copilot Business or Enterprise accounts.'],
+				},
+				{
+					entitlement: ChatEntitlement.Enterprise,
+					connecting: false,
+					notifications: ['Voice Mode is not available for GitHub Copilot Business or Enterprise accounts.'],
+				},
+			],
 			internalConnecting: true,
 			internalNotifications: [],
 		});
@@ -919,6 +1689,50 @@ suite('VoiceSessionController', () => {
 			prepareCalls: 1,
 			startCaptureCalls: 0,
 			sessionCommands: ['start'],
+		});
+	});
+
+	test('setMuted gates outgoing audio while keeping the session connected', async () => {
+		const sentChunks: string[] = [];
+		const voiceClientService = new class extends TestVoiceClientService {
+			override sendPttAudioChunk(chunk: string): void { sentChunks.push(chunk); }
+		}();
+		const audioChunkEmitter = store.add(new Emitter<string>());
+		const micCaptureService = new class extends TestMicCaptureService {
+			override readonly onPttAudioChunk = audioChunkEmitter.event;
+		}();
+		const controller = createController(
+			voiceClientService,
+			undefined,
+			undefined,
+			undefined,
+			micCaptureService,
+			new TestConfigurationService({ 'agents.voice.handsFree': false }),
+		);
+		await controller.connect(mainWindow);
+		voiceClientService.fireConnectionState(true);
+		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
+
+		// Unmuted: chunks flow to the backend.
+		audioChunkEmitter.fire('chunk-1');
+		// Muted: chunks are dropped, session stays connected.
+		controller.setMuted(true);
+		audioChunkEmitter.fire('chunk-2');
+		// Unmuted again: chunks flow once more.
+		controller.setMuted(false);
+		audioChunkEmitter.fire('chunk-3');
+
+		assert.deepStrictEqual({
+			sentChunks,
+			micMuted: micCaptureService.isMuted,
+			isMuted: controller.isMuted.get(),
+			connected: controller.isConnected.get(),
+		}, {
+			sentChunks: ['chunk-1', 'chunk-3'],
+			micMuted: false,
+			isMuted: false,
+			connected: true,
 		});
 	});
 
@@ -1096,6 +1910,7 @@ suite('VoiceSessionController', () => {
 		await controller.connect(mainWindow);
 		voiceClientService.fireConnectionState(true);
 		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
 
 		assert.deepStrictEqual({
 			afterDrop,
@@ -1151,6 +1966,7 @@ suite('VoiceSessionController', () => {
 
 		voiceClientService.fireConnectionState(true);
 		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
 
 		assert.deepStrictEqual({
 			afterDrop,
@@ -1546,6 +2362,60 @@ suite('VoiceSessionController', () => {
 		});
 	});
 
+	test('includes active recent conversation and accurate background waiting state only for aware GPT Live', () => {
+		const results = [];
+		for (const [gptLive, awareness] of [[true, true], [true, false], [false, true]]) {
+			const chatService = new ControllableChatService();
+			const voiceClientService = new TestVoiceClientService();
+			voiceClientService.isSessionAwarenessEnabled = gptLive && awareness;
+			const controller = createController(voiceClientService, undefined, undefined, undefined, undefined,
+				new TestConfigurationService({ [AgentsVoiceSettingId.SessionAwareness]: awareness }), chatService);
+			const resource = URI.parse('chat-session:/recent-context');
+			const request = upcastDeepPartial<IChatRequestModel>({
+				id: 'request-context',
+				message: { text: 'Where were we?' },
+				response: {
+					isComplete: true,
+					isPendingConfirmation: observableValue('pending', undefined),
+					isIncomplete: observableValue('incomplete', false),
+					response: {
+						value: [{ kind: 'markdownContent', content: new MarkdownString('Added a briefing.') }],
+						getMarkdown: () => 'Added a briefing.',
+						getFinalResponse: () => 'Added a briefing.',
+					},
+				},
+			});
+			const model = new class extends mock<IChatModel>() {
+				override readonly sessionResource = resource;
+				override readonly title = 'Context';
+				override readonly lastMessageDate = Date.now();
+				override readonly lastRequestObs = observableValue('lastRequest', request);
+				override getRequests(): IChatRequestModel[] { return [request]; }
+			}();
+			controller.setActiveSessionShown(resource);
+			chatService.setModels([model]);
+			Reflect.set(controller, '_usingGptLiveByok', gptLive);
+			const buildContext = Reflect.get(controller, '_buildSessionContext') as () => IVoiceSessionContext;
+			const reportState = Reflect.get(controller, '_reportedAgentState') as (state: string, active: boolean) => { state: string; hideConfirmationDetail: boolean };
+			results.push({
+				gptLive, awareness,
+				turns: buildContext.call(controller).sessions[0].recent_turns,
+				background: reportState.call(controller, 'waiting_for_confirmation', false),
+			});
+		}
+		assert.deepStrictEqual(results, [{
+			gptLive: true, awareness: true,
+			turns: [{ user: 'Where were we?', assistant: 'Added a briefing.' }],
+			background: { state: 'waiting_for_confirmation', hideConfirmationDetail: false },
+		}, {
+			gptLive: true, awareness: false, turns: undefined,
+			background: { state: 'thinking', hideConfirmationDetail: true },
+		}, {
+			gptLive: false, awareness: true, turns: undefined,
+			background: { state: 'thinking', hideConfirmationDetail: true },
+		}]);
+	});
+
 	test('carries questionnaire type in session context and clears it when resolved', () => {
 		const chatService = new ControllableChatService();
 		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, chatService);
@@ -1922,7 +2792,7 @@ suite('VoiceSessionController', () => {
 		) => void;
 
 		controller.setActiveSessionShown(sessionResource);
-		controller.setTargetSession(sessionResource, 'existing_session');
+		controller.setTargetSession(sessionResource);
 		const firstTool = waitingTerminalTool('first-tool');
 		const firstModel = pendingResponsePartModel(sessionResource, firstTool, 'Needs approval', true, 'routed-request');
 		chatService.setModels([firstModel]);
@@ -1977,7 +2847,7 @@ suite('VoiceSessionController', () => {
 		const pendingIds: (string | undefined)[] = [];
 
 		controller.setActiveSessionShown(sessionResource);
-		controller.setTargetSession(sessionResource, 'existing_session');
+		controller.setTargetSession(sessionResource);
 		chatService.setModels([model]);
 
 		const narrateCurrentApproval = () => {
@@ -2036,7 +2906,7 @@ suite('VoiceSessionController', () => {
 		const armConfirmationFlushWatchdog = Reflect.get(controller, '_armConfirmationFlushWatchdog') as (sessionId: string, label: string, isTransition: boolean) => void;
 
 		controller.setActiveSessionShown(sessionResource);
-		controller.setTargetSession(sessionResource, 'existing_session');
+		controller.setTargetSession(sessionResource);
 		const firstTool = waitingTerminalTool('first-watchdog-tool');
 		const firstModel = pendingResponsePartModel(sessionResource, firstTool, 'Needs approval', true, 'routed-request');
 		chatService.setModels([firstModel]);
@@ -2044,9 +2914,6 @@ suite('VoiceSessionController', () => {
 		handleStateChange.call(controller, sessionResource.toString(), firstState.state, firstState.detail, undefined, sessionResource.toString(), firstState.confirmation_type);
 		markNarrationHeard.call(controller, voiceClientService.requests[0].narrationId);
 
-		// Replace the completed first tool with the next pending occurrence without
-		// calling the normal state-change handler, matching the missed-transition
-		// condition this fallback exists to recover.
 		const secondTool = waitingTerminalTool('second-watchdog-tool', 'npm install');
 		chatService.setModels([pendingResponsePartModel(sessionResource, secondTool, 'Needs approval', true, 'routed-request')]);
 		Reflect.set(controller, '_pttHeld', true);
@@ -2065,12 +2932,6 @@ suite('VoiceSessionController', () => {
 			],
 			listeningTurnHeld: false,
 		});
-
-		// The watchdog can be re-armed while the same occurrence is still pending;
-		// the shared in-flight/occurrence dedup must keep that retry silent.
-		armConfirmationFlushWatchdog.call(controller, sessionResource.toString(), 'Chat', false);
-		clock.tick(1_500);
-		assert.strictEqual(voiceClientService.requests.length, 2);
 	});
 
 	test('same confirmation text with a new type is not deduplicated', async () => {
@@ -2256,7 +3117,7 @@ suite('VoiceSessionController', () => {
 
 	test('auto-approve ignores questionnaire backing tools', () => {
 		const controller = createController(new TestVoiceClientService());
-		const confirmed: ToolConfirmKind[] = [];
+		const confirmed: ConfirmedReason[] = [];
 		const toolInvocation = new class extends mock<IChatToolInvocation>() {
 			override readonly kind = 'toolInvocation' as const;
 			override readonly state = observableValue<IChatToolInvocation.State>('toolState', {
@@ -2266,7 +3127,7 @@ suite('VoiceSessionController', () => {
 					title: 'Submit questionnaire?',
 					message: 'Submits the questionnaire answers.',
 				},
-				confirm: reason => confirmed.push(reason.type),
+				confirm: reason => confirmed.push(reason),
 			});
 			override readonly invocationMessage = 'Submit questionnaire';
 		}();
@@ -2298,7 +3159,60 @@ suite('VoiceSessionController', () => {
 		autoApprovePendingTools.call(controller, modelWithQuestionnaire);
 		autoApprovePendingTools.call(controller, modelWithTool);
 
-		assert.deepStrictEqual(confirmed, [ToolConfirmKind.UserAction]);
+		assert.deepStrictEqual(confirmed, [{ type: ToolConfirmKind.ConfirmationNotNeeded, reason: 'auto-approve-all' }]);
+	});
+
+	test('distinguishes manual and approve-all voice decisions from subsequent automatic approvals', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const chatService = new ControllableChatService();
+		const session = agentSessionEntry('agent-host-copilot:/voice-auto-approval', 'Voice session', AgentSessionStatus.InProgress);
+		const confirmed: { toolCallId: string; reason: ConfirmedReason }[] = [];
+		const setPendingTool = (toolCallId: string) => {
+			const tool = waitingTerminalTool(toolCallId);
+			const state = tool.state.get();
+			assert.ok(state.type === IChatToolInvocation.StateKind.WaitingForConfirmation);
+			tool.state.set({ ...state, confirm: reason => confirmed.push({ toolCallId, reason }) }, undefined);
+			chatService.setModels([pendingResponsePartModel(session.resource, tool)]);
+		};
+		const captured: { delegate?: IVoiceToolDispatchDelegate } = {};
+		const toolDispatchService = new class extends mock<IVoiceToolDispatchService>() {
+			override setDelegate(value: IVoiceToolDispatchDelegate): void { captured.delegate = value; }
+		}();
+		const controller = createController(
+			voiceClientService, undefined, undefined, undefined, undefined, undefined,
+			chatService, undefined, new TestAgentSessionsService([session]),
+			undefined, undefined, undefined, undefined, toolDispatchService,
+		);
+		assert.ok(captured.delegate);
+
+		setPendingTool('manual');
+		controller.pendingToolConfirmations.get()[0].approve();
+		setPendingTool('manual-reject');
+		controller.pendingToolConfirmations.get()[0].deny();
+		const fallbackTool = waitingTerminalTool('fallback-reject');
+		const fallbackState = fallbackTool.state.get();
+		assert.ok(fallbackState.type === IChatToolInvocation.StateKind.WaitingForConfirmation);
+		fallbackTool.state.set({ ...fallbackState, confirm: reason => confirmed.push({ toolCallId: 'fallback-reject', reason }) }, undefined);
+		chatService.setModels([pendingResponsePartModel(session.resource, fallbackTool, 'Needs input', false)]);
+		controller.pendingToolConfirmations.get()[0].deny();
+		setPendingTool('approve-all');
+		captured.delegate.addAllAutoApprovedSessions();
+		setPendingTool('automatic-sweep');
+		captured.delegate.triggerAutoApproveCheck();
+		setPendingTool('automatic-observer');
+		await controller.connect(mainWindow);
+		voiceClientService.fireConnectionState(true);
+		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
+
+		assert.deepStrictEqual(confirmed, [
+			{ toolCallId: 'manual', reason: { type: ToolConfirmKind.UserAction } },
+			{ toolCallId: 'manual-reject', reason: { type: ToolConfirmKind.Denied, source: 'user' } },
+			{ toolCallId: 'fallback-reject', reason: { type: ToolConfirmKind.Denied, source: 'user' } },
+			{ toolCallId: 'approve-all', reason: { type: ToolConfirmKind.UserAction } },
+			{ toolCallId: 'automatic-sweep', reason: { type: ToolConfirmKind.ConfirmationNotNeeded, reason: 'auto-approve-all' } },
+			{ toolCallId: 'automatic-observer', reason: { type: ToolConfirmKind.ConfirmationNotNeeded, reason: 'auto-approve-all' } },
+		]);
 	});
 
 	test('handles freeform and defers empty questionnaire data', () => {
@@ -2594,6 +3508,28 @@ suite('VoiceSessionController', () => {
 		});
 	});
 
+	for (const inProgress of [false, true]) {
+		test(`direct voice requests ${inProgress ? 'steer ongoing work' : 'send normally when idle'}`, async () => {
+			const chatService = new class extends TestChatService {
+				override getSession(): IChatModel {
+					return upcastPartial<IChatModel>({
+						requestInProgress: observableValue('requestInProgress', inProgress),
+					});
+				}
+			}();
+			const controller = createController(
+				new TestVoiceClientService(), undefined, undefined, undefined, undefined,
+				new TestConfigurationService({ 'agents.voice.handsFree': false }), chatService,
+			);
+			const sendVoiceRequest = Reflect.get(controller, '_sendVoiceRequest') as (resource: URI, text: string) => Promise<ChatSendResult | undefined>;
+			await sendVoiceRequest.call(controller, URI.parse('chat-session:/target'), 'Use TypeScript instead.');
+			assert.deepStrictEqual(chatService.sendRequestOptions, [{
+				isVoiceModeInput: false,
+				...(inProgress ? { queue: ChatRequestQueueKind.Steering } : {}),
+			}]);
+		});
+	}
+
 	test('delays, coalesces, and preserves throttled voice progress for the shown request', () => {
 		const voiceClientService = new TestVoiceClientService();
 		const ttsPlaybackService = new TestTtsPlaybackService();
@@ -2747,43 +3683,73 @@ suite('VoiceSessionController', () => {
 		assert.deepStrictEqual(voiceClientService.requests.map(request => request.kind), ['confirmation']);
 	});
 
-	test('request cancellation and disconnect cancel pending voice progress', () => {
-		const firstVoiceClient = new TestVoiceClientService();
-		const firstController = createController(firstVoiceClient);
-		const firstSession = URI.parse('chat-session:/cancelled-progress');
-		const firstResponse = createVoiceProgressResponse('response-cancelled');
-		const firstConnected = Reflect.get(firstController, '_isConnected') as { set(value: boolean, tx: undefined): void };
-		const firstWatch = Reflect.get(firstController, '_watchVoiceProgress') as (resource: URI, response: IChatResponseModel) => void;
+	test('narrates resident questions and approvals when transition detail is absent or blank', () => {
+		const outcomes: { kind: string; textIncludesPrompt: boolean; exactPending: boolean }[] = [];
+		for (const detail of [undefined, '', ' \t ']) {
+			for (const kind of ['question', 'confirmation']) {
+				const voiceClientService = new TestVoiceClientService();
+				const chatService = new ControllableChatService();
+				const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, chatService);
+				const sessionResource = URI.parse(`chat-session:/empty-detail-${kind}-${outcomes.length}`);
+				controller.setActiveSessionShown(sessionResource);
+				const part = kind === 'question'
+					? new ChatQuestionCarouselData([{
+						id: 'region',
+						type: 'singleSelect',
+						title: 'Which region?',
+						options: [{ id: 'west', label: 'West', value: 'westus' }],
+						allowFreeformInput: false,
+					}], false)
+					: waitingTerminalTool('empty-detail-tool', 'npm run build');
+				const model = pendingResponsePartModel(sessionResource, part);
+				chatService.setModels([model]);
 
-		firstConnected.set(true, undefined);
-		firstController.setActiveSessionShown(firstSession);
-		firstWatch.call(firstController, firstSession, firstResponse.response);
-		firstResponse.parts.push({ kind: 'voiceProgress', id: 'editing', value: 'Updating the code.' });
-		firstResponse.changeEmitter.fire({ reason: 'other' });
-		firstController.markUserCancelled(firstSession.toString());
+				controller['_handleNarratableStateChange'](sessionResource.toString(), 'waiting_for_confirmation', detail, undefined, sessionResource.toString(), kind === 'question' ? 'questionnaire' : 'tool');
+				const pending = controller['_buildPendingPayload'](model);
+				outcomes.push({
+					kind: voiceClientService.requests[0]?.kind,
+					textIncludesPrompt: voiceClientService.requests[0]?.text.includes(kind === 'question' ? 'Which region? Options: 1, West.' : 'tool approval: Run zsh command?') === true,
+					exactPending: !!pending && voiceClientService.requests[0]?.pendingId === pending.pending_id,
+				});
+			}
+		}
+		assert.deepStrictEqual(outcomes, Array.from({ length: 3 }, () => [
+			{ kind: 'question', textIncludesPrompt: true, exactPending: true },
+			{ kind: 'confirmation', textIncludesPrompt: true, exactPending: true },
+		]).flat());
+	});
 
-		const secondVoiceClient = new TestVoiceClientService();
-		const secondController = createController(secondVoiceClient);
-		const secondSession = URI.parse('chat-session:/disconnected-progress');
-		const secondResponse = createVoiceProgressResponse('response-disconnected');
-		const secondConnected = Reflect.get(secondController, '_isConnected') as { set(value: boolean, tx: undefined): void };
-		const secondWatch = Reflect.get(secondController, '_watchVoiceProgress') as (resource: URI, response: IChatResponseModel) => void;
+	test('empty transition detail neither invents an approval nor narrates another bound session', () => {
+		const voiceClientService = new TestVoiceClientService();
+		const chatService = new ControllableChatService();
+		const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, chatService);
+		const shown = URI.parse('chat-session:/empty-detail-shown');
+		controller.setActiveSessionShown(shown);
+		controller['_handleNarratableStateChange'](shown.toString(), 'waiting_for_confirmation', undefined, undefined, shown.toString(), 'tool');
+		chatService.setModels([pendingResponsePartModel(shown, waitingTerminalTool('other-session-tool'))]);
+		controller.setTargetSession(URI.parse('chat-session:/bound-elsewhere'));
+		controller['_handleNarratableStateChange'](shown.toString(), 'waiting_for_confirmation', undefined, undefined, shown.toString(), 'tool');
 
-		secondConnected.set(true, undefined);
-		secondController.setActiveSessionShown(secondSession);
-		secondWatch.call(secondController, secondSession, secondResponse.response);
-		secondResponse.parts.push({ kind: 'voiceProgress', id: 'recovering', value: 'Trying another approach.' });
-		secondResponse.changeEmitter.fire({ reason: 'other' });
-		secondController.disconnect('explicit');
+		assert.deepStrictEqual(voiceClientService.requests, []);
+	});
+
+	test('disconnect cancels pending voice progress', () => {
+		const voiceClientService = new TestVoiceClientService();
+		const controller = createController(voiceClientService);
+		const sessionResource = URI.parse('chat-session:/disconnected-progress');
+		const { changeEmitter, parts, response } = createVoiceProgressResponse('response-disconnected');
+		const isConnected = Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void };
+		const watchVoiceProgress = Reflect.get(controller, '_watchVoiceProgress') as (resource: URI, response: IChatResponseModel) => void;
+
+		isConnected.set(true, undefined);
+		controller.setActiveSessionShown(sessionResource);
+		watchVoiceProgress.call(controller, sessionResource, response);
+		parts.push({ kind: 'voiceProgress', id: 'recovering', value: 'Trying another approach.' });
+		changeEmitter.fire({ reason: 'other' });
+		controller.disconnect('explicit');
 		clock.tick(5_000);
 
-		assert.deepStrictEqual({
-			cancelledRequests: firstVoiceClient.requests,
-			disconnectedRequests: secondVoiceClient.requests,
-		}, {
-			cancelledRequests: [],
-			disconnectedRequests: [],
-		});
+		assert.deepStrictEqual(voiceClientService.requests, []);
 	});
 
 	test('transient disconnect retains the latest pending checkpoint until reconnect', () => {
@@ -2904,6 +3870,46 @@ suite('VoiceSessionController', () => {
 		}
 
 		assert.deepStrictEqual(results, [false, false, false]);
+	});
+
+	test('categorizes invalid confirmation narration rejection reasons without changing accepted or busy acknowledgements', () => {
+		const cases: readonly {
+			disposition: IVoiceNarrationAck['disposition'];
+			reason?: string;
+		}[] = [
+				{ disposition: 'invalid', reason: 'stale_pending' },
+				{ disposition: 'invalid' },
+				{ disposition: 'invalid', reason: '' },
+				{ disposition: 'invalid', reason: 'backend details that must not be logged' },
+				{ disposition: 'accepted', reason: 'stale_pending' },
+				{ disposition: 'busy', reason: 'speaking' },
+			];
+		const events = cases.map(({ disposition, reason }, index) => {
+			const voiceClientService = new TestVoiceClientService();
+			const telemetryService = new TestTelemetryService();
+			const controller = createController(voiceClientService, undefined, undefined, telemetryService);
+			const sessionId = `chat-session:/confirmation-ack-${index}`;
+			const narrate = Reflect.get(controller, '_narrate') as (sessionId: string, kind: VoiceNarrationKind, text: string, reuseId?: string, checkpoint?: IVoiceCheckpointNarrationMetadata, confirmationType?: VoiceConfirmationType, pending?: { pendingId: string }) => boolean;
+			const handleAck = Reflect.get(controller, '_handleNarrationAck') as (event: IVoiceNarrationAck) => void;
+
+			narrate.call(controller, sessionId, 'confirmation', 'Allow this command?', undefined, undefined, 'tool', { pendingId: `pending-${index}` });
+			handleAck.call(controller, {
+				narrationId: voiceClientService.requests[0].narrationId,
+				codingSessionId: sessionId,
+				disposition,
+				reason,
+			});
+			return telemetryService.events;
+		});
+
+		assert.deepStrictEqual(events, [
+			[{ name: 'voiceNarrationDropped', data: { kind: 'confirmation', reason: 'invalid', rejectionReason: 'stale_pending' } }],
+			[{ name: 'voiceNarrationDropped', data: { kind: 'confirmation', reason: 'invalid', rejectionReason: 'missing' } }],
+			[{ name: 'voiceNarrationDropped', data: { kind: 'confirmation', reason: 'invalid', rejectionReason: 'unknown' } }],
+			[{ name: 'voiceNarrationDropped', data: { kind: 'confirmation', reason: 'invalid', rejectionReason: 'unknown' } }],
+			[],
+			[{ name: 'voiceNarrationDeferred', data: { kind: 'confirmation', reason: 'busy' } }],
+		]);
 	});
 
 	test('active checkpoint playback is preempted when final response audio starts', async () => {
@@ -3402,46 +4408,6 @@ suite('VoiceSessionController', () => {
 		});
 	});
 
-	test('request cancellation preempts active checkpoint playback and discards trailing chunks', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const controller = createController(voiceClientService, ttsPlaybackService);
-		const sessionId = 'chat-session:/active-checkpoint-cancellation';
-		const narrate = Reflect.get(controller, '_narrate') as (sessionId: string, kind: VoiceNarrationKind, text: string, reuseId?: string, checkpoint?: IVoiceCheckpointNarrationMetadata) => boolean;
-
-		await controller.connect(mainWindow);
-		controller.setActiveSessionShown(URI.parse(sessionId));
-		narrate.call(controller, sessionId, 'checkpoint', 'Updating the code.', undefined, {
-			requestId: 'request-1',
-			checkpointId: 'editing',
-			sequence: 1,
-		});
-		const narrationId = voiceClientService.requests[0].narrationId;
-		voiceClientService.fireAudioResponse({
-			audio: 'checkpoint',
-			isFirstChunk: true,
-			isFinal: false,
-			codingSessionId: sessionId,
-			responseId: narrationId,
-		});
-		controller.markUserCancelled(sessionId);
-		voiceClientService.fireAudioResponse({
-			audio: 'stale-checkpoint',
-			isFirstChunk: false,
-			isFinal: true,
-			codingSessionId: sessionId,
-			responseId: narrationId,
-		});
-
-		assert.deepStrictEqual({
-			stopCount: ttsPlaybackService.stopCount,
-			playedAudio: ttsPlaybackService.playedAudio,
-		}, {
-			stopCount: 1,
-			playedAudio: ['checkpoint'],
-		});
-	});
-
 	test('explicit PTT retires checkpoint tracking before clearing playback correlation', async () => {
 		const voiceClientService = new TestVoiceClientService();
 		const controller = createController(voiceClientService);
@@ -3816,6 +4782,7 @@ suite('VoiceSessionController', () => {
 		await controller.connect(mainWindow);
 		voiceClientService.fireConnectionState(true);
 		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
 
 		controller.setActiveSessionShown(voiceSession);
 		controller.setActiveSessionShown(null);
@@ -3888,6 +4855,7 @@ suite('VoiceSessionController', () => {
 		await controller.connect(mainWindow);
 		voiceClientService.fireConnectionState(true);
 		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
 		controller.setActiveSessionShown(voiceSession);
 
 		voiceClientService.fireAudioResponse({
@@ -3944,138 +4912,26 @@ suite('VoiceSessionController', () => {
 		});
 	});
 
-	test('omni surface ownership clears its draft and routed target when released', () => {
-		const controller = createController(new TestVoiceClientService());
-		const routedSession = URI.parse('agent-host-copilot:/omni-target');
-
-		controller.setOmniInputActive(true);
+	test('publishes the promoted draft as active before its chat view is shown', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveByok = true;
+		const controller = createController(voiceClientService);
 		controller.setDraftTarget();
+		await controller.connect(mainWindow);
+		voiceClientService.fireConnectionState(true);
+		voiceClientService.fireSessionInit();
+		const session = URI.parse('agent-host-copilotcli:/created-draft');
+		controller.promoteDraftTarget(session);
+		voiceClientService.flushSessionContext();
+		const context = voiceClientService.wireEvents.filter(event => event.type === 'session_context').at(-1)?.context;
 		assert.deepStrictEqual({
-			omniInputActive: controller.omniInputActive.get(),
-			hasDraftTarget: controller.hasDraftTarget.get(),
-			targetSession: controller.targetSession.get(),
+			connected: controller.isConnected.get(),
+			draft: controller.hasDraftTarget.get(),
+			target: controller.targetSession.get()?.toString(),
+			active: context?.sessions.filter(entry => entry.is_active).map(entry => entry.id),
 		}, {
-			omniInputActive: true,
-			hasDraftTarget: true,
-			targetSession: undefined,
+			connected: true, draft: false, target: session.toString(), active: [session.toString()],
 		});
-
-		controller.setTargetSession(routedSession, 'existing_session');
-		controller.setOmniInputActive(false);
-		assert.deepStrictEqual({
-			omniInputActive: controller.omniInputActive.get(),
-			hasDraftTarget: controller.hasDraftTarget.get(),
-			targetSession: controller.targetSession.get(),
-		}, {
-			omniInputActive: false,
-			hasDraftTarget: false,
-			targetSession: undefined,
-		});
-	});
-
-	test('session input atomically takes capture ownership from omni', () => {
-		const controller = createController(new TestVoiceClientService());
-		const session = URI.parse('agent-host-copilot:/session-owner');
-
-		controller.setOmniInputActive(true);
-		controller.setDraftTarget();
-		controller.takeSessionInputOwnership(session, mainWindow);
-
-		assert.deepStrictEqual({
-			omniInputActive: controller.omniInputActive.get(),
-			hasDraftTarget: controller.hasDraftTarget.get(),
-			targetSession: controller.targetSession.get()?.toString(),
-		}, {
-			omniInputActive: false,
-			hasDraftTarget: false,
-			targetSession: session.toString(),
-		});
-
-		controller.setOmniInputActive(true);
-		controller.takeDraftInputOwnership(mainWindow);
-		assert.deepStrictEqual({
-			omniInputActive: controller.omniInputActive.get(),
-			hasDraftTarget: controller.hasDraftTarget.get(),
-			targetSession: controller.targetSession.get(),
-		}, {
-			omniInputActive: false,
-			hasDraftTarget: true,
-			targetSession: undefined,
-		});
-
-		controller.takeOmniInputOwnership(mainWindow);
-		assert.deepStrictEqual({
-			omniInputActive: controller.omniInputActive.get(),
-			hasDraftTarget: controller.hasDraftTarget.get(),
-			targetSession: controller.targetSession.get(),
-		}, {
-			omniInputActive: true,
-			hasDraftTarget: true,
-			targetSession: undefined,
-		});
-	});
-
-	test('barge-in preserves the Omni route instead of retargeting to panel chat', () => {
-		const controller = createController(new TestVoiceClientService());
-		const omniSession = URI.parse('agent-host-copilot:/omni-route');
-
-		controller.takeOmniInputOwnership(mainWindow);
-		controller.setTargetSession(omniSession, 'existing_session');
-		const retained = controller.retainOmniInputOwnershipForBargeIn(mainWindow);
-
-		assert.deepStrictEqual({
-			retained,
-			omniInputActive: controller.omniInputActive.get(),
-			hasDraftTarget: controller.hasDraftTarget.get(),
-			targetSession: controller.targetSession.get()?.toString(),
-		}, {
-			retained: true,
-			omniInputActive: true,
-			hasDraftTarget: false,
-			targetSession: omniSession.toString(),
-		});
-
-		Reflect.set(controller, '_window', undefined);
-		assert.strictEqual(controller.retainOmniInputOwnershipForBargeIn(mainWindow), false);
-
-		controller.setOmniInputActive(false);
-		assert.strictEqual(controller.retainOmniInputOwnershipForBargeIn(mainWindow), false);
-	});
-
-	test('omni blur preserves an in-progress turn until voice returns to idle', async () => {
-		const controller = createController(new TestVoiceClientService());
-		const voiceState = Reflect.get(controller, '_voiceState') as { set(value: string, tx: undefined): void };
-
-		controller.setOmniInputActive(true);
-		controller.setDraftTarget();
-		voiceState.set('processing', undefined);
-		controller.releaseOmniInputOnBlur();
-
-		assert.strictEqual(controller.omniInputActive.get(), true);
-		assert.strictEqual(controller.hasDraftTarget.get(), true);
-
-		voiceState.set('idle', undefined);
-		await Promise.resolve();
-
-		assert.strictEqual(controller.omniInputActive.get(), false);
-		assert.strictEqual(controller.hasDraftTarget.get(), false);
-		assert.strictEqual(controller.targetSession.get(), undefined);
-	});
-
-	test('omni focus reacquisition cancels a deferred blur release', async () => {
-		const controller = createController(new TestVoiceClientService());
-		const voiceState = Reflect.get(controller, '_voiceState') as { set(value: string, tx: undefined): void };
-
-		controller.setOmniInputActive(true);
-		controller.setDraftTarget();
-		voiceState.set('processing', undefined);
-		controller.releaseOmniInputOnBlur();
-		controller.setOmniInputActive(true);
-		voiceState.set('idle', undefined);
-		await Promise.resolve();
-
-		assert.strictEqual(controller.omniInputActive.get(), true);
-		assert.strictEqual(controller.hasDraftTarget.get(), true);
 	});
 
 	test('untagged solicited narration dropped after retargeting retries when its session returns', async () => {
@@ -4091,6 +4947,7 @@ suite('VoiceSessionController', () => {
 		await controller.connect(mainWindow);
 		voiceClientService.fireConnectionState(true);
 		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
 		controller.setActiveSessionShown(firstSession);
 		assert.strictEqual(narrate.call(controller, firstSession.toString(), 'response', 'The first task is complete.'), true);
 		const firstNarrationId = voiceClientService.requests[0].narrationId;
@@ -4133,6 +4990,7 @@ suite('VoiceSessionController', () => {
 		await controller.connect(mainWindow);
 		voiceClientService.fireConnectionState(true);
 		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
 		controller.setActiveSessionShown(voiceSession);
 
 		voiceClientService.fireAudioResponse({
@@ -4199,6 +5057,57 @@ suite('VoiceSessionController', () => {
 		);
 	});
 
+	test('forwards generic tool metadata with the dispatch result', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const toolDispatchService = new class extends mock<IVoiceToolDispatchService>() {
+			override setDelegate(): void { }
+			override async dispatchToolCall(): Promise<string> {
+				return JSON.stringify({ ok: false, reason: 'session_not_found' });
+			}
+		}();
+		const controller = createController(
+			voiceClientService, undefined, undefined, undefined, undefined, undefined, undefined,
+			undefined, undefined, undefined, undefined, undefined, undefined, toolDispatchService,
+		);
+		await controller.connect(mainWindow);
+		const args = { coding_session_id: 'missing-session', session_label: 'Favorite chocolate' };
+
+		voiceClientService.fireToolCall({ callId: 'focus', name: 'focus_session', args });
+		await voiceClientService.toolResultReceived;
+
+		assert.deepStrictEqual(voiceClientService.toolResultDetails, [{
+			callId: 'focus',
+			result: JSON.stringify({ ok: false, reason: 'session_not_found' }),
+			toolName: 'focus_session',
+			toolArgs: args,
+		}]);
+	});
+
+	test('forwards passive session tool metadata with the dispatch result', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const toolDispatchService = new class extends mock<IVoiceToolDispatchService>() {
+			override setDelegate(): void { }
+			override async dispatchToolCall(): Promise<string> {
+				return JSON.stringify({ ok: true, sessions: [{ label: 'Alpha' }] });
+			}
+		}();
+		const controller = createController(
+			voiceClientService, undefined, undefined, undefined, undefined, undefined, undefined,
+			undefined, undefined, undefined, undefined, undefined, undefined, toolDispatchService,
+		);
+		await controller.connect(mainWindow);
+
+		voiceClientService.fireToolCall({ callId: 'session-info', name: 'get_session_info', args: {} });
+		await voiceClientService.toolResultReceived;
+
+		assert.deepStrictEqual(voiceClientService.toolResultDetails, [{
+			callId: 'session-info',
+			result: '{"ok":true,"sessions":[{"label":"Alpha"}]}',
+			toolName: 'get_session_info',
+			toolArgs: {},
+		}]);
+	});
+
 	test('publishes a question form as a structured pending payload', () => {
 		// The whole point of the typed payload: `agent_state_detail` can say a form
 		// is up, but only this carries the ids, values and displayed order a
@@ -4251,6 +5160,35 @@ suite('VoiceSessionController', () => {
 		assert.strictEqual(buildPendingPayload.call(controller, pendingPartsModel({ kind: 'questionCarousel', isUsed: true, questions })), undefined);
 		assert.strictEqual(buildPendingPayload.call(controller, pendingPartsModel({ kind: 'questionCarousel', answeredExternally: true, questions })), undefined);
 		assert.strictEqual(buildPendingPayload.call(controller, pendingPartsModel({ kind: 'questionCarousel', questions: [] })), undefined);
+	});
+
+	test('narrates the carousel-level question as well as the field title and choices', () => {
+		const controller = createController(new TestVoiceClientService());
+		const questionNarratable = Reflect.get(controller, '_questionNarratable') as (model: IChatModel) => { text: string } | undefined;
+		const carousel = new ChatQuestionCarouselData([{
+			id: 'behavior',
+			type: 'singleSelect',
+			title: 'Function behavior',
+			options: [
+				{ id: 'name', label: 'Accept a name and return { name }, like createTurtle', value: 'name' },
+				{ id: 'empty', label: 'Leave the function empty for now', value: 'empty' },
+			],
+		}], false, undefined, undefined, undefined, new MarkdownString('What should candyFactory do?'));
+
+		assert.strictEqual(questionNarratable.call(controller, pendingPartsModel(carousel))?.text,
+			'What should candyFactory do? Function behavior Options: 1, Accept a name and return { name }, like createTurtle. 2, Leave the function empty for now. You can also give your own answer.');
+	});
+
+	test('narrates only the first numbered field when the carousel asks multiple questions', () => {
+		const controller = createController(new TestVoiceClientService());
+		const questionNarratable = Reflect.get(controller, '_questionNarratable') as (model: IChatModel) => { text: string } | undefined;
+		const carousel = new ChatQuestionCarouselData([
+			{ id: 'filename', type: 'text', title: 'File name' },
+			{ id: 'contents', type: 'text', title: 'File contents' },
+		], false, undefined, undefined, undefined, new MarkdownString('What should the new file be named, and what should it contain?'));
+
+		assert.strictEqual(questionNarratable.call(controller, pendingPartsModel(carousel))?.text,
+			'Please answer one question at a time. Question 1 of 2: File name');
 	});
 
 	test('selects the oldest still-open pending part, not the newest', () => {
@@ -4427,402 +5365,7 @@ suite('VoiceSessionController', () => {
 		assert.strictEqual(session.label, 'Auth fix');
 	});
 
-	test('marks an omni-routed target for backend narration', () => {
-		const resource = URI.parse('vscode-chat://a');
-		const controller = createController(
-			new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-			new TestAgentSessionsService([agentSessionEntry(resource.toString(), 'Auth fix', AgentSessionStatus.InProgress)]),
-		);
-		const buildSessionContext = Reflect.get(controller, '_buildSessionContext') as () => {
-			sessions: { id: string; is_active: boolean; omni_route?: string }[];
-		};
-
-		controller.setTargetSession(resource, 'new_session');
-		const [session] = buildSessionContext.call(controller).sessions;
-
-		assert.strictEqual(session.is_active, true);
-		assert.strictEqual(session.omni_route, 'new_session');
-	});
-
-	test('open omni plays direct audio from any background session without a pending indicator', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const voicePlaybackService = new RecordingVoicePlaybackService();
-		const controller = createController(
-			voiceClientService, ttsPlaybackService, undefined, undefined, undefined, undefined,
-			undefined, undefined, undefined, undefined, undefined, voicePlaybackService,
-		);
-		const resource = URI.parse('vscode-chat://background-direct-audio');
-		await connectWithOmniOpen(controller, voiceClientService);
-
-		voiceClientService.fireAudioResponse({
-			audio: 'The background task is complete.',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: resource.toString(),
-			responseId: 'background-response',
-			transcript: 'The background task is complete.',
-		});
-
-		assert.deepStrictEqual({
-			playedAudio: ttsPlaybackService.playedAudio,
-			pendingSessions: [...voicePlaybackService.pendingSessions],
-		}, {
-			playedAudio: ['The background task is complete.'],
-			pendingSessions: [],
-		});
-	});
-
-	test('opening omni drops stale panel deferrals before narrating global work', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const controller = createController(voiceClientService);
-		const staleSession = URI.parse('vscode-chat://stale-panel-deferral').toString();
-		const responseSession = URI.parse('vscode-chat://omni-response-after-stale').toString();
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (
-			sessionId: string,
-			state: string,
-			detail: string | undefined,
-			summary: string | undefined,
-			shown: string | undefined,
-		) => void;
-		await controller.connect(mainWindow);
-		voiceClientService.fireConnectionState(true);
-		await voiceClientService.sessionCommandSent.p;
-		(Reflect.get(controller, '_deferredNarrations') as Map<string, unknown>).set(staleSession, {
-			narrationId: 'stale-panel-narration',
-			kind: 'confirmation',
-			text: 'No longer pending.',
-			reuseNarrationId: true,
-		});
-
-		controller.setOmniInputOpen(true);
-		handleStateChange.call(controller, responseSession, 'idle', undefined, 'Global Omni response.', undefined);
-
-		assert.strictEqual((Reflect.get(controller, '_deferredNarrations') as Map<string, unknown>).size, 0);
-		assert.strictEqual(voiceClientService.requests.at(-1)?.text, 'Global Omni response.');
-	});
-
-	test('open omni serializes actionable items and responses across background sessions', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const voicePlaybackService = new RecordingVoicePlaybackService();
-		const controller = createController(
-			voiceClientService, undefined, undefined, undefined, undefined, undefined,
-			undefined, undefined, undefined, undefined, undefined, voicePlaybackService,
-		);
-		const confirmationSession = URI.parse('vscode-chat://background-confirmation').toString();
-		const responseSession = URI.parse('vscode-chat://background-response').toString();
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (
-			sessionId: string,
-			state: string,
-			detail: string | undefined,
-			summary: string | undefined,
-			shown: string | undefined,
-			confirmationType?: VoiceConfirmationType,
-		) => void;
-		const markNarrationHeard = Reflect.get(controller, '_markNarrationHeard') as (narrationId: string) => void;
-		await connectWithOmniOpen(controller, voiceClientService);
-
-		handleStateChange.call(controller, confirmationSession, 'waiting_for_confirmation', 'Allow running the tests?', undefined, 'vscode-chat://shown-elsewhere', 'tool');
-		handleStateChange.call(controller, responseSession, 'idle', undefined, 'The other task is complete.', 'vscode-chat://shown-elsewhere');
-
-		assert.deepStrictEqual({
-			requests: voiceClientService.requests.map(request => ({ sessionId: request.sessionId, kind: request.kind, text: request.text })),
-			queued: (Reflect.get(controller, '_omniNarrationQueue') as unknown[]).length,
-			pendingSessions: [...voicePlaybackService.pendingSessions],
-		}, {
-			requests: [{ sessionId: confirmationSession, kind: 'confirmation', text: 'Allow running the tests?' }],
-			queued: 1,
-			pendingSessions: [],
-		});
-
-		markNarrationHeard.call(controller, voiceClientService.requests[0].narrationId);
-		await Promise.resolve();
-
-		assert.deepStrictEqual({
-			requests: voiceClientService.requests.map(request => ({ sessionId: request.sessionId, kind: request.kind, text: request.text })),
-			queued: (Reflect.get(controller, '_omniNarrationQueue') as unknown[]).length,
-		}, {
-			requests: [
-				{ sessionId: confirmationSession, kind: 'confirmation', text: 'Allow running the tests?' },
-				{ sessionId: responseSession, kind: 'response', text: 'The other task is complete.' },
-			],
-			queued: 0,
-		});
-	});
-
-	test('open omni narrates structured questions from a background session exactly once', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const chatService = new ControllableChatService();
-		const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, chatService);
-		const resource = URI.parse('vscode-chat://background-question');
-		const carousel = new ChatQuestionCarouselData([{
-			id: 'deployment_target',
-			type: 'singleSelect',
-			title: 'deployment_target',
-			message: 'Where should the app deploy?',
-			options: [
-				{ id: 'staging', label: 'Staging', value: 'staging' },
-				{ id: 'production', label: 'Production', value: 'production' },
-			],
-		}], true, 'resolve-deployment');
-		const model = pendingResponsePartModel(resource, carousel, 'questions: deployment_target');
-		chatService.setModels([model]);
-		const getAgentStateInfo = Reflect.get(controller, '_getAgentStateInfo') as (model: IChatModel) => {
-			state: string;
-			detail?: string;
-			confirmation_type?: VoiceConfirmationType;
-		};
-		const stateInfo = getAgentStateInfo.call(controller, model);
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (
-			sessionId: string,
-			state: string,
-			detail: string | undefined,
-			summary: string | undefined,
-			shown: string | undefined,
-			confirmationType?: VoiceConfirmationType,
-		) => void;
-		const markNarrationHeard = Reflect.get(controller, '_markNarrationHeard') as (narrationId: string) => void;
-		await connectWithOmniOpen(controller, voiceClientService);
-
-		handleStateChange.call(controller, resource.toString(), stateInfo.state, stateInfo.detail, undefined, 'vscode-chat://different-session', stateInfo.confirmation_type);
-		markNarrationHeard.call(controller, voiceClientService.requests[0].narrationId);
-		handleStateChange.call(controller, resource.toString(), stateInfo.state, stateInfo.detail, undefined, 'vscode-chat://different-session', stateInfo.confirmation_type);
-
-		assert.deepStrictEqual(voiceClientService.requests.map(request => ({
-			kind: request.kind,
-			text: request.text,
-			pendingId: request.pendingId,
-		})), [{
-			kind: 'question',
-			text: 'Where should the app deploy? Options: 1, Staging. 2, Production. You can also give your own answer. Or say skip.',
-			pendingId: voiceClientService.requests[0].pendingId,
-		}]);
-		assert.ok(voiceClientService.requests[0].pendingId);
-	});
-
-	test('open omni queues background narration while passive listening has detected speech', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const controller = createController(voiceClientService);
-		const sessionId = URI.parse('vscode-chat://background-while-speaking').toString();
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (
-			sessionId: string,
-			state: string,
-			detail: string | undefined,
-			summary: string | undefined,
-			shown: string | undefined,
-		) => void;
-		const drainOmniInbox = Reflect.get(controller, '_drainOmniInbox') as () => void;
-		await connectWithOmniOpen(controller, voiceClientService);
-		Reflect.set(controller, '_pttHeld', true);
-		Reflect.set(controller, '_pttCurrentTurnPassive', true);
-		Reflect.set(controller, '_speechDetectedInTurn', true);
-
-		handleStateChange.call(controller, sessionId, 'idle', undefined, 'This arrived while the user was speaking.', undefined);
-
-		assert.deepStrictEqual({
-			requests: voiceClientService.requests.length,
-			queued: (Reflect.get(controller, '_omniNarrationQueue') as unknown[]).length,
-		}, { requests: 0, queued: 1 });
-
-		Reflect.set(controller, '_pttHeld', false);
-		Reflect.set(controller, '_speechDetectedInTurn', false);
-		drainOmniInbox.call(controller);
-
-		assert.deepStrictEqual(voiceClientService.requests.map(request => ({ kind: request.kind, text: request.text })), [{
-			kind: 'response',
-			text: 'This arrived while the user was speaking.',
-		}]);
-	});
-
-	test('open omni preserves arrival order between queued narration and direct response audio', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const controller = createController(voiceClientService, ttsPlaybackService);
-		const confirmationSession = URI.parse('vscode-chat://queued-confirmation').toString();
-		const responseSession = URI.parse('vscode-chat://queued-direct-response').toString();
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (
-			sessionId: string,
-			state: string,
-			detail: string | undefined,
-			summary: string | undefined,
-			shown: string | undefined,
-			confirmationType?: VoiceConfirmationType,
-		) => void;
-		const drainOmniInbox = Reflect.get(controller, '_drainOmniInbox') as () => void;
-		const markNarrationHeard = Reflect.get(controller, '_markNarrationHeard') as (narrationId: string) => void;
-		await connectWithOmniOpen(controller, voiceClientService);
-		Reflect.set(controller, '_pttHeld', true);
-		Reflect.set(controller, '_pttCurrentTurnPassive', true);
-		Reflect.set(controller, '_speechDetectedInTurn', true);
-
-		handleStateChange.call(controller, confirmationSession, 'waiting_for_confirmation', 'Allow the queued action?', undefined, undefined, 'tool');
-		voiceClientService.fireAudioResponse({
-			audio: 'The later response is complete.',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: responseSession,
-			responseId: 'later-direct-response',
-			transcript: 'The later response is complete.',
-		});
-
-		assert.deepStrictEqual({
-			requests: voiceClientService.requests.length,
-			playedAudio: ttsPlaybackService.playedAudio,
-			queuedNarrations: (Reflect.get(controller, '_omniNarrationQueue') as unknown[]).length,
-			deferredResponses: (Reflect.get(controller, '_deferredResponses') as Map<string, unknown>).size,
-		}, {
-			requests: 0,
-			playedAudio: [],
-			queuedNarrations: 1,
-			deferredResponses: 1,
-		});
-
-		Reflect.set(controller, '_pttHeld', false);
-		Reflect.set(controller, '_speechDetectedInTurn', false);
-		drainOmniInbox.call(controller);
-		assert.deepStrictEqual({
-			requests: voiceClientService.requests.map(request => request.text),
-			playedAudio: ttsPlaybackService.playedAudio,
-		}, {
-			requests: ['Allow the queued action?'],
-			playedAudio: [],
-		});
-
-		markNarrationHeard.call(controller, voiceClientService.requests[0].narrationId);
-		await Promise.resolve();
-		assert.deepStrictEqual(ttsPlaybackService.playedAudio, ['The later response is complete.']);
-	});
-
-	test('open omni plays a solicited narration whose audio arrives just after the user stops speaking', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const controller = createController(voiceClientService, ttsPlaybackService);
-		const sessionId = URI.parse('vscode-chat://solicited-after-release').toString();
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (
-			sessionId: string,
-			state: string,
-			detail: string | undefined,
-			summary: string | undefined,
-			shown: string | undefined,
-			confirmationType?: VoiceConfirmationType,
-		) => void;
-		await connectWithOmniOpen(controller, voiceClientService);
-
-		// The confirmation is narrated (requested) for a background session,
-		// creating an in-flight solicited narration.
-		handleStateChange.call(controller, sessionId, 'waiting_for_confirmation', 'Allow running the build?', undefined, sessionId, 'tool');
-		const [request] = voiceClientService.requests;
-
-		// Its audio arrives AFTER the user has finished speaking. Nothing else
-		// will trigger a drain, so the audio must play live now rather than being
-		// stranded in the deferred buffer (the reproduced bug: the narration's own
-		// pending entry made it defer itself, then no drain ever ran).
-		voiceClientService.fireAudioResponse({
-			audio: 'Allow running the build?',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: sessionId,
-			responseId: request.narrationId,
-			transcript: 'Allow running the build?',
-		});
-
-		assert.deepStrictEqual(ttsPlaybackService.playedAudio, ['Allow running the build?']);
-	});
-
-	test('open omni plays a solicited narration whose audio was deferred while the user was speaking', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const controller = createController(voiceClientService, ttsPlaybackService);
-		const sessionId = URI.parse('vscode-chat://deferred-solicited-narration').toString();
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (
-			sessionId: string,
-			state: string,
-			detail: string | undefined,
-			summary: string | undefined,
-			shown: string | undefined,
-			confirmationType?: VoiceConfirmationType,
-		) => void;
-		const drainOmniInbox = Reflect.get(controller, '_drainOmniInbox') as () => void;
-		await connectWithOmniOpen(controller, voiceClientService);
-
-		// The confirmation is narrated (requested) while the user is not speaking,
-		// creating an in-flight solicited narration for this session.
-		handleStateChange.call(controller, sessionId, 'waiting_for_confirmation', 'Allow running the tests?', undefined, sessionId, 'tool');
-		const [request] = voiceClientService.requests;
-
-		// The user starts speaking; the narration's own audio then arrives. It must
-		// be held (queued) rather than played over the user's speech.
-		Reflect.set(controller, '_pttHeld', true);
-		Reflect.set(controller, '_pttCurrentTurnPassive', false);
-		Reflect.set(controller, '_speechDetectedInTurn', true);
-		voiceClientService.fireAudioResponse({
-			audio: 'Allow running the tests?',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: sessionId,
-			responseId: request.narrationId,
-			transcript: 'Allow running the tests?',
-		});
-
-		assert.deepStrictEqual(ttsPlaybackService.playedAudio, []);
-
-		// When the user stops speaking, the drain must play the buffered narration
-		// instead of deadlocking on it (the pending narration waits for the drain
-		// that would otherwise be blocked by that same pending narration).
-		Reflect.set(controller, '_pttHeld', false);
-		Reflect.set(controller, '_speechDetectedInTurn', false);
-		drainOmniInbox.call(controller);
-
-		assert.deepStrictEqual(ttsPlaybackService.playedAudio, ['Allow running the tests?']);
-	});
-
-	test('closing omni transfers unheard items to panel ownership for narration on refocus', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const chatService = new ControllableChatService();
-		const voicePlaybackService = new RecordingVoicePlaybackService();
-		const controller = createController(
-			voiceClientService, undefined, undefined, undefined, undefined, undefined,
-			chatService, undefined, undefined, undefined, undefined, voicePlaybackService,
-		);
-		const confirmationResource = URI.parse('vscode-chat://abandoned-confirmation');
-		const responseSession = URI.parse('vscode-chat://abandoned-response').toString();
-		const tool = waitingTerminalTool('abandoned-tool');
-		const model = pendingResponsePartModel(confirmationResource, tool, 'Needs approval');
-		chatService.setModels([model]);
-		const getAgentStateInfo = Reflect.get(controller, '_getAgentStateInfo') as (model: IChatModel) => {
-			state: string;
-			detail?: string;
-			confirmation_type?: VoiceConfirmationType;
-		};
-		const stateInfo = getAgentStateInfo.call(controller, model);
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (
-			sessionId: string,
-			state: string,
-			detail: string | undefined,
-			summary: string | undefined,
-			shown: string | undefined,
-			confirmationType?: VoiceConfirmationType,
-		) => void;
-		const reconcileIndicators = Reflect.get(controller, '_reconcileConfirmationIndicators') as (sessionIds: Set<string>) => void;
-		await connectWithOmniOpen(controller, voiceClientService);
-
-		handleStateChange.call(controller, confirmationResource.toString(), stateInfo.state, stateInfo.detail, undefined, undefined, stateInfo.confirmation_type);
-		reconcileIndicators.call(controller, new Set([confirmationResource.toString()]));
-		handleStateChange.call(controller, responseSession, 'idle', undefined, 'This response was queued behind the confirmation.', undefined);
-		controller.setOmniInputOpen(false);
-
-		handleStateChange.call(controller, confirmationResource.toString(), stateInfo.state, stateInfo.detail, undefined, undefined, stateInfo.confirmation_type);
-		reconcileIndicators.call(controller, new Set([confirmationResource.toString()]));
-		handleStateChange.call(controller, responseSession, 'idle', undefined, 'This response was queued behind the confirmation.', undefined);
-		controller.activateSession(URI.parse(responseSession));
-
-		assert.strictEqual(voiceClientService.requests.at(-1)?.text, 'This response was queued behind the confirmation.');
-		assert.strictEqual((Reflect.get(controller, '_omniNarrationQueue') as unknown[]).length, 0);
-		assert.ok(voicePlaybackService.pendingSessions.has(responseSession), 'the response stays pending until its refocus narration is heard');
-		assert.ok(voicePlaybackService.pendingSessions.has(confirmationResource.toString()), 'the confirmation returns to normal panel ownership');
-	});
-
-	test('without omni, focus transfers voice ownership and narrates a pending background response', async () => {
+	test('focus transfers voice ownership and narrates a pending background response', async () => {
 		const voiceClientService = new TestVoiceClientService();
 		const voicePlaybackService = new RecordingVoicePlaybackService();
 		const chatWidgetService = new TestChatWidgetService();
@@ -4842,6 +5385,7 @@ suite('VoiceSessionController', () => {
 		await controller.connect(mainWindow);
 		voiceClientService.fireConnectionState(true);
 		await voiceClientService.sessionCommandSent.p;
+		voiceClientService.fireSessionInit();
 		controller.setTargetSession(focusedSession);
 
 		handleStateChange.call(controller, focusedSession.toString(), 'idle', undefined, 'Focused response.', focusedSession.toString());
@@ -4857,652 +5401,49 @@ suite('VoiceSessionController', () => {
 		assert.strictEqual(controller.targetSession.get()?.toString(), backgroundSession.toString());
 	});
 
-	test('materializing an untitled chat preserves Voice Mode ownership', async () => {
+	for (const byok of [false, true]) {
+		test(`materializing an untitled chat preserves Voice Mode ownership (BYOK=${byok})`, async () => {
+			const voiceClientService = new TestVoiceClientService();
+			voiceClientService.gptLiveByok = byok;
+			const untitledSession = URI.parse('agent-host-copilotcli:/untitled-voice-session');
+			const materializedSession = URI.parse('agent-host-copilotcli:/materialized-voice-session');
+			const widget = store.add(new MaterializingChatWidget(untitledSession));
+			const chatWidgetService = new TestChatWidgetService([widget]);
+			const controller = createController(
+				voiceClientService, undefined, undefined, undefined, undefined, undefined,
+				undefined, undefined, undefined, undefined, undefined, undefined, chatWidgetService,
+			);
+			await controller.connect(mainWindow);
+			voiceClientService.fireConnectionState(true);
+			await voiceClientService.sessionCommandSent.p;
+			voiceClientService.fireSessionInit();
+			controller.setTargetSession(untitledSession);
+
+			widget.materialize(materializedSession);
+
+			assert.deepStrictEqual({ connected: controller.isConnected.get(), target: controller.targetSession.get()?.toString() }, {
+				connected: true, target: materializedSession.toString(),
+			});
+		});
+	}
+
+	test('stops tracking a removed chat widget', () => {
 		const voiceClientService = new TestVoiceClientService();
-		const untitledSession = URI.parse('agent-host-copilotcli:/untitled-voice-session');
-		const materializedSession = URI.parse('agent-host-copilotcli:/materialized-voice-session');
-		const widget = store.add(new MaterializingChatWidget(untitledSession));
-		const chatWidgetService = new TestChatWidgetService([widget]);
+		const initialSession = URI.parse('agent-host-copilotcli:/initial-session');
+		const removedSession = URI.parse('agent-host-copilotcli:/removed-session');
+		const widget = store.add(new MaterializingChatWidget(initialSession));
+		const widgetRemovals = store.add(new Emitter<IChatWidget>());
+		const chatWidgetService = new TestChatWidgetService([widget], widgetRemovals.event);
 		const controller = createController(
 			voiceClientService, undefined, undefined, undefined, undefined, undefined,
 			undefined, undefined, undefined, undefined, undefined, undefined, chatWidgetService,
 		);
-		await controller.connect(mainWindow);
-		voiceClientService.fireConnectionState(true);
-		await voiceClientService.sessionCommandSent.p;
-		controller.setTargetSession(untitledSession);
 
-		widget.materialize(materializedSession);
+		widgetRemovals.fire(widget);
+		Reflect.set(controller, '_lastShownSessionId', undefined);
+		widget.materialize(removedSession);
 
-		assert.strictEqual(controller.isConnected.get(), true);
-		assert.strictEqual(controller.targetSession.get()?.toString(), materializedSession.toString());
-	});
-
-	test('plays responses for an omni-routed target without a pending indicator', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const controller = createController(voiceClientService, ttsPlaybackService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		await controller.connect(mainWindow);
-		voiceClientService.fireConnectionState(true);
-		await voiceClientService.sessionCommandSent.p;
-		controller.setTargetSession(resource, 'existing_session');
-
-		voiceClientService.fireAudioResponse({
-			audio: 'omni response',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: resource.toString(),
-			responseId: 'omni-response',
-			transcript: 'Omni response.',
-		});
-		(Reflect.get(controller, '_pendingResponseSummaries') as Map<string, string>).set(resource.toString(), 'Omni response.');
-		ttsPlaybackService.stopPlayback();
-
-		assert.deepStrictEqual({
-			playedAudio: ttsPlaybackService.playedAudio,
-			followupSession: controller.getLastSpokenResponseSession()?.toString(),
-			deferredResponses: (Reflect.get(controller, '_deferredResponses') as Map<string, unknown>).size,
-			pendingResponses: (Reflect.get(controller, '_pendingResponseSummaries') as Map<string, string>).size,
-		}, {
-			playedAudio: ['omni response'],
-			followupSession: resource.toString(),
-			deferredResponses: 0,
-			pendingResponses: 0,
-		});
-	});
-
-	test('queues an omni-routed response while other audio is playing', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const controller = createController(voiceClientService, ttsPlaybackService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		await controller.connect(mainWindow);
-		voiceClientService.fireConnectionState(true);
-		await voiceClientService.sessionCommandSent.p;
-		controller.setTargetSession(resource, 'existing_session');
-
-		voiceClientService.fireAudioResponse({
-			audio: 'current audio',
-			isFirstChunk: true,
-			isFinal: true,
-			responseId: 'current-response',
-			transcript: 'Current audio.',
-		});
-		voiceClientService.fireAudioResponse({
-			audio: 'queued omni response',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: resource.toString(),
-			responseId: 'omni-response',
-			transcript: 'Queued omni response.',
-		});
-
-		assert.deepStrictEqual({
-			playedAudio: ttsPlaybackService.playedAudio,
-			queuedResponses: (Reflect.get(controller, '_audioQueue') as unknown[]).length,
-			pendingResponses: (Reflect.get(controller, '_pendingResponseSummaries') as Map<string, string>).size,
-		}, {
-			playedAudio: ['current audio'],
-			queuedResponses: 1,
-			pendingResponses: 0,
-		});
-
-		ttsPlaybackService.stopPlayback();
-		(Reflect.get(controller, '_processQueue') as () => void).call(controller);
-
-		assert.deepStrictEqual(ttsPlaybackService.playedAudio, ['current audio', 'queued omni response']);
-	});
-
-	test('preparing a new route releases the recent target and cancels its stale audio', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const controller = createController(voiceClientService, ttsPlaybackService);
-		const resource = URI.parse('vscode-chat://recent-target');
-		await controller.connect(mainWindow);
-		voiceClientService.fireConnectionState(true);
-		await voiceClientService.sessionCommandSent.p;
-		controller.setTargetSession(resource, 'existing_session');
-
-		voiceClientService.fireAudioResponse({
-			audio: 'stale response',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: resource.toString(),
-			responseId: 'stale-response',
-			transcript: 'Stale response.',
-		});
-		controller.prepareForRoutingRequest();
-
-		assert.deepStrictEqual({
-			target: (Reflect.get(controller, '_targetSession') as { get(): URI | undefined }).get(),
-			stopCount: ttsPlaybackService.stopCount,
-			queuedResponses: (Reflect.get(controller, '_audioQueue') as unknown[]).length,
-		}, {
-			target: undefined,
-			stopCount: 1,
-			queuedResponses: 0,
-		});
-	});
-
-	test('narrates a completed omni-routed response when its session is not shown', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const controller = createController(voiceClientService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (sessionId: string, state: string, detail: string | undefined, summary: string | undefined, shown: string | undefined) => void;
-		controller.setTargetSession(resource, 'new_session');
-
-		handleStateChange.call(controller, resource.toString(), 'idle', undefined, 'The omni task is complete.', 'vscode-chat://different-session');
-
-		assert.deepStrictEqual({
-			narrations: voiceClientService.requests.map(request => ({ sessionId: request.sessionId, kind: request.kind, text: request.text })),
-			pendingResponses: (Reflect.get(controller, '_pendingResponseSummaries') as Map<string, string>).size,
-		}, {
-			narrations: [{ sessionId: resource.toString(), kind: 'response', text: 'The omni task is complete.' }],
-			pendingResponses: 0,
-		});
-	});
-
-	test('narrates the completion summary for the current omni-routed request', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const chatService = new ControllableChatService();
-		const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, chatService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const sessionId = resource.toString();
-		const lastRequest = {
-			id: 'local-queued-request-id',
-			response: {
-				onDidChange: Event.None,
-				isPendingConfirmation: observableValue('pending', undefined),
-				isIncomplete: observableValue('incomplete', true),
-				response: { value: [], getMarkdown: () => '' },
-			},
-		};
-		chatService.setModels([{
-			sessionResource: resource,
-			title: 'Omni target',
-			getRequests: () => [lastRequest],
-			lastRequestObs: observableValue('lastRequest', lastRequest),
-		} as unknown as IChatModel]);
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (sessionId: string, state: string, detail: string | undefined, summary: string | undefined, shown: string | undefined) => void;
-		const cacheResponseSummary = Reflect.get(controller, '_cacheResponseSummary') as (sessionId: string, state: string, summary: string | undefined) => void;
-		controller.setTargetSession(resource, 'existing_session');
-		controller.markRoutedRequestPending(resource, 'local-queued-request-id');
-
-		// Raw state observes thinking, but the settled narration changes collapse
-		// idle → thinking → idle and never emit a separate thinking callback.
-		cacheResponseSummary.call(controller, sessionId, 'thinking', undefined);
-		handleStateChange.call(controller, sessionId, 'idle', undefined, undefined, undefined);
-		handleStateChange.call(controller, sessionId, 'idle', undefined, 'The current omni request is complete.', undefined);
-
-		assert.deepStrictEqual(voiceClientService.requests.map(request => ({
-			sessionId: request.sessionId,
-			kind: request.kind,
-			text: request.text,
-		})), [{
-			sessionId,
-			kind: 'response',
-			text: 'The current omni request is complete.',
-		}]);
-	});
-
-	test('keeps routed ownership until an omni completion is heard after approvals', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const chatService = new ControllableChatService();
-		const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, chatService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const sessionId = resource.toString();
-		const lastRequest = {
-			id: 'routed-request',
-			response: {
-				onDidChange: Event.None,
-				isPendingConfirmation: observableValue('pending', undefined),
-				isIncomplete: observableValue('incomplete', false),
-				response: { value: [], getMarkdown: () => 'The routed task is complete.' },
-			},
-		};
-		chatService.setModels([{
-			sessionResource: resource,
-			title: 'Omni target',
-			getRequests: () => [lastRequest],
-			lastRequestObs: observableValue('lastRequest', lastRequest),
-		} as unknown as IChatModel]);
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (sessionId: string, state: string, detail: string | undefined, summary: string | undefined, shown: string | undefined) => void;
-		const markNarrationHeard = Reflect.get(controller, '_markNarrationHeard') as (narrationId: string) => void;
-
-		controller.setTargetSession(resource, 'existing_session');
-		controller.markRoutedRequestPending(resource, lastRequest.id);
-		// Answering an approval releases the floating input's focus target. The
-		// routed request itself must keep voice ownership through the final reply.
-		controller.setOmniInputActive(true);
-		controller.setOmniInputActive(false);
-		handleStateChange.call(controller, sessionId, 'idle', undefined, 'The routed task is complete.', 'vscode-chat://different-session');
-
-		const [narration] = voiceClientService.requests;
-		assert.deepStrictEqual({
-			narration: narration && { sessionId: narration.sessionId, kind: narration.kind, text: narration.text },
-			routeBeforePlayback: Reflect.get(controller, '_routedRequests'),
-		}, {
-			narration: { sessionId, kind: 'response', text: 'The routed task is complete.' },
-			routeBeforePlayback: new Map([[sessionId, { requestId: lastRequest.id, phase: 'queued' }]]),
-		});
-
-		markNarrationHeard.call(controller, narration.narrationId);
-		assert.strictEqual((Reflect.get(controller, '_routedRequests') as Map<string, unknown>).size, 0);
-	});
-
-	test('does not mistake an approval acknowledgement for the routed completion', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const chatService = new ControllableChatService();
-		const controller = createController(voiceClientService, ttsPlaybackService, undefined, undefined, undefined, undefined, chatService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const sessionId = resource.toString();
-		const lastRequest = {
-			id: 'routed-request',
-			response: {
-				onDidChange: Event.None,
-				isPendingConfirmation: observableValue('pending', undefined),
-				isIncomplete: observableValue('incomplete', true),
-				response: { value: [], getMarkdown: () => '' },
-			},
-		};
-		chatService.setModels([{
-			sessionResource: resource,
-			title: 'Omni target',
-			getRequests: () => [lastRequest],
-			lastRequestObs: observableValue('lastRequest', lastRequest),
-		} as unknown as IChatModel]);
-		const cacheResponseSummary = Reflect.get(controller, '_cacheResponseSummary') as (sessionId: string, state: string, summary: string | undefined) => void;
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (sessionId: string, state: string, detail: string | undefined, summary: string | undefined, shown: string | undefined) => void;
-
-		await controller.connect(mainWindow);
-		voiceClientService.fireConnectionState(true);
-		await voiceClientService.sessionCommandSent.p;
-		controller.setTargetSession(resource, 'existing_session');
-		controller.markRoutedRequestPending(resource, lastRequest.id);
-		cacheResponseSummary.call(controller, sessionId, 'thinking', undefined);
-
-		voiceClientService.fireAudioResponse({
-			audio: 'approval accepted',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: sessionId,
-			responseId: 'approval-acknowledgement',
-			transcript: 'Approval accepted.',
-		});
-		handleStateChange.call(controller, sessionId, 'idle', undefined, 'The routed task is complete.', undefined);
-		ttsPlaybackService.stopPlayback();
-
-		assert.deepStrictEqual({
-			narrations: voiceClientService.requests.map(request => ({ kind: request.kind, text: request.text })),
-			routeRetained: (Reflect.get(controller, '_routedRequests') as Map<string, unknown>).has(sessionId),
-		}, {
-			narrations: [{ kind: 'response', text: 'The routed task is complete.' }],
-			routeRetained: true,
-		});
-	});
-
-	test('narrates an omni-routed confirmation when its session is not shown', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const controller = createController(voiceClientService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (sessionId: string, state: string, detail: string | undefined, summary: string | undefined, shown: string | undefined, confirmationType?: VoiceConfirmationType) => void;
-		controller.setTargetSession(resource, 'existing_session');
-
-		handleStateChange.call(controller, resource.toString(), 'waiting_for_confirmation', 'Allow running the tests?', undefined, 'vscode-chat://different-session', 'tool');
-
-		assert.deepStrictEqual(voiceClientService.requests.map(request => ({
-			sessionId: request.sessionId,
-			kind: request.kind,
-			text: request.text,
-			confirmationType: request.confirmationType,
-		})), [{
-			sessionId: resource.toString(),
-			kind: 'confirmation',
-			text: 'Allow running the tests?',
-			confirmationType: 'tool',
-		}]);
-	});
-
-	test('an omni confirmation discards older response audio for its session', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const controller = createController(voiceClientService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const sessionId = resource.toString();
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (sessionId: string, state: string, detail: string | undefined, summary: string | undefined, shown: string | undefined, confirmationType?: VoiceConfirmationType) => void;
-		controller.setTargetSession(resource, 'existing_session');
-		(Reflect.get(controller, '_pendingResponseSummaries') as Map<string, string>).set(sessionId, 'The older response.');
-		(Reflect.get(controller, '_lastResponseSummaryById') as Map<string, string>).set(sessionId, 'The older response.');
-		(Reflect.get(controller, '_audioQueue') as unknown[]).push({
-			sessionId,
-			responseId: 'older-response',
-			finalized: true,
-			chunks: [{ audio: 'older audio', isFirstChunk: true, isFinal: true, transcript: 'The older response.' }],
-		});
-		(Reflect.get(controller, '_deferredResponses') as Map<string, unknown[]>).set(sessionId, [{
-			responseId: 'older-deferred-response',
-			finalized: true,
-			chunks: [{ audio: 'older deferred audio', isFirstChunk: true, isFinal: true, transcript: 'An older deferred response.' }],
-		}]);
-
-		handleStateChange.call(controller, sessionId, 'waiting_for_confirmation', 'Allow writing the file?', undefined, undefined, 'tool');
-
-		assert.deepStrictEqual({
-			queuedResponses: (Reflect.get(controller, '_audioQueue') as unknown[]).length,
-			deferredResponses: (Reflect.get(controller, '_deferredResponses') as Map<string, unknown[]>).size,
-			pendingResponses: (Reflect.get(controller, '_pendingResponseSummaries') as Map<string, string>).size,
-			cachedSummaries: (Reflect.get(controller, '_lastResponseSummaryById') as Map<string, string>).size,
-			narrations: voiceClientService.requests.map(request => ({ kind: request.kind, text: request.text })),
-		}, {
-			queuedResponses: 0,
-			deferredResponses: 0,
-			pendingResponses: 0,
-			cachedSummaries: 0,
-			narrations: [{ kind: 'confirmation', text: 'Allow writing the file?' }],
-		});
-	});
-
-	test('an omni response summary is not requested while its direct audio is still playing', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const controller = createController(voiceClientService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const sessionId = resource.toString();
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (sessionId: string, state: string, detail: string | undefined, summary: string | undefined, shown: string | undefined) => void;
-		controller.setTargetSession(resource, 'existing_session');
-		Reflect.set(controller, '_currentPlaybackSessionId', sessionId);
-		Reflect.set(controller, '_currentPlaybackNarration', undefined);
-
-		handleStateChange.call(controller, sessionId, 'idle', undefined, 'The completed response.', undefined);
-
-		assert.deepStrictEqual(voiceClientService.requests, []);
-	});
-
-	test('a queued routed request suppresses the session previous idle response', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const chatService = new ControllableChatService();
-		const controller = createController(voiceClientService, ttsPlaybackService, undefined, undefined, undefined, undefined, chatService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const sessionId = resource.toString();
-		const lastRequest = {
-			id: 'previous-request',
-			response: {
-				onDidChange: Event.None,
-				isPendingConfirmation: observableValue('previousPending', undefined),
-				isIncomplete: observableValue('previousIncomplete', false),
-				response: { value: [], getMarkdown: () => 'The response from before the queued request.' },
-			},
-		};
-		let lastRequestId = lastRequest.id;
-		chatService.setModels([{
-			sessionResource: resource,
-			title: 'Omni target',
-			getRequests: () => [{ ...lastRequest, id: lastRequestId }],
-			lastRequestObs: observableValue('lastRequest', lastRequest),
-		} as unknown as IChatModel]);
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (sessionId: string, state: string, detail: string | undefined, summary: string | undefined, shown: string | undefined) => void;
-		await controller.connect(mainWindow);
-		voiceClientService.fireConnectionState(true);
-		await voiceClientService.sessionCommandSent.p;
-		controller.setTargetSession(resource, 'existing_session');
-		controller.markRoutedRequestPending(resource);
-		controller.markRoutedRequestPending(resource, 'new-request');
-
-		handleStateChange.call(controller, sessionId, 'idle', undefined, 'The response from before the queued request.', undefined);
-		voiceClientService.fireAudioResponse({
-			audio: 'old queued response',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: sessionId,
-			responseId: 'old-queued-response',
-			transcript: 'The response from before the queued request.',
-		});
-		handleStateChange.call(controller, sessionId, 'waiting_for_confirmation', undefined, undefined, undefined);
-		voiceClientService.fireAudioResponse({
-			audio: 'old response after prompt',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: sessionId,
-			responseId: 'old-response-after-prompt',
-			transcript: 'The response from before the queued request.',
-		});
-		lastRequestId = 'new-request';
-		handleStateChange.call(controller, sessionId, 'thinking', undefined, undefined, undefined);
-		voiceClientService.fireAudioResponse({
-			audio: 'new queued response',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: sessionId,
-			responseId: 'new-queued-response',
-			transcript: 'The new queued request is complete.',
-		});
-		handleStateChange.call(controller, sessionId, 'idle', undefined, 'The new queued request is complete.', undefined);
-
-		assert.deepStrictEqual({
-			playedAudio: ttsPlaybackService.playedAudio,
-			narrations: voiceClientService.requests.map(request => request.text),
-		}, {
-			playedAudio: ['new queued response'],
-			narrations: [],
-		});
-	});
-
-	test('a queued routed request does not inherit the previous request busy state', () => {
-		const chatService = new ControllableChatService();
-		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, chatService);
-		const resource = URI.parse('vscode-chat://busy-omni-target');
-		const previousRequest = {
-			id: 'previous-request',
-			response: {
-				onDidChange: Event.None,
-				isPendingConfirmation: observableValue('previousPending', undefined),
-				isIncomplete: observableValue('previousIncomplete', true),
-				response: { value: [], getMarkdown: () => '' },
-			},
-		};
-		chatService.setModels([{
-			sessionResource: resource,
-			title: 'Busy omni target',
-			getRequests: () => [previousRequest],
-			lastRequestObs: observableValue('previousLastRequest', previousRequest),
-		} as unknown as IChatModel]);
-
-		controller.markRoutedRequestPending(resource);
-		controller.markRoutedRequestPending(resource, 'new-request');
-
-		assert.deepStrictEqual(
-			Reflect.get(controller, '_routedRequests'),
-			new Map([[resource.toString(), { requestId: 'new-request', previousRequestId: 'previous-request', phase: 'queued' }]]),
-		);
-	});
-
-	test('an older idle response does not clear a newly queued routed request', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const chatService = new ControllableChatService();
-		const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, chatService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const previousResponse = completedResponseModel('The previous request is complete.');
-		const lastRequest = previousResponse.getRequests().at(-1)!;
-		const model = {
-			sessionResource: resource,
-			title: 'Omni target',
-			getRequests: () => [lastRequest],
-			lastRequestObs: observableValue('lastRequest', lastRequest),
-		} as unknown as IChatModel;
-		chatService.setModels([model]);
-
-		controller.markRoutedRequestPending(resource);
-
-		assert.deepStrictEqual(
-			Reflect.get(controller, '_routedRequests'),
-			new Map([[resource.toString(), { requestId: undefined, previousRequestId: null, phase: 'queued' }]]),
-		);
-	});
-
-	test('adopts the request id when a queued omni route appears in the model', () => {
-		const chatService = new ControllableChatService();
-		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, chatService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		let lastRequestId = 'previous-request';
-		chatService.setModels([{
-			sessionResource: resource,
-			title: 'Omni target',
-			getRequests: () => [{ id: lastRequestId }],
-			lastRequestObs: observableValue('lastRequest', undefined),
-		} as unknown as IChatModel]);
-
-		controller.markRoutedRequestPending(resource);
-		lastRequestId = 'new-request';
-		const cacheResponseSummary = Reflect.get(controller, '_cacheResponseSummary') as (sessionId: string, state: string, summary: string | undefined) => void;
-		cacheResponseSummary.call(controller, resource.toString(), 'thinking', undefined);
-
-		assert.deepStrictEqual(
-			Reflect.get(controller, '_routedRequests'),
-			new Map([[resource.toString(), { requestId: undefined, modelRequestId: 'new-request', phase: 'running' }]]),
-		);
-	});
-
-	test('keeps confirmations and the final response on a route whose durable model id differs from its transient send id', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const chatService = new ControllableChatService();
-		const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, chatService);
-		const resource = URI.parse('agent-host-copilotcli://durable-route');
-		let lastRequestId = 'previous-request';
-		chatService.setModels([{
-			sessionResource: resource,
-			title: 'Durable route',
-			getRequests: () => [{ id: lastRequestId }],
-			lastRequestObs: observableValue('lastRequest', undefined),
-		} as unknown as IChatModel]);
-		const handleStateChange = Reflect.get(controller, '_handleNarratableStateChange') as (
-			sessionId: string,
-			state: string,
-			detail: string | undefined,
-			summary: string | undefined,
-			shown: string | undefined,
-			confirmationType?: VoiceConfirmationType,
-		) => void;
-		const markNarrationHeard = Reflect.get(controller, '_markNarrationHeard') as (narrationId: string) => void;
-		await connectWithOmniOpen(controller, voiceClientService);
-		controller.markRoutedRequestPending(resource);
-		controller.markRoutedRequestPending(resource, 'request_transient_123');
-
-		lastRequestId = 'b361715a-b9bf-4fe0-b763-d769ad8271a3';
-		handleStateChange.call(controller, resource.toString(), 'waiting_for_confirmation', 'Allow the durable request?', undefined, 'vscode-chat://different-session', 'tool');
-		const routeAfterConfirmation = (Reflect.get(controller, '_routedRequests') as Map<string, unknown>).get(resource.toString());
-		markNarrationHeard.call(controller, voiceClientService.requests[0].narrationId);
-		await Promise.resolve();
-		handleStateChange.call(controller, resource.toString(), 'idle', undefined, 'The durable request is complete.', 'vscode-chat://different-session');
-
-		assert.deepStrictEqual({
-			routeAfterConfirmation,
-			requests: voiceClientService.requests.map(request => ({ kind: request.kind, text: request.text })),
-		}, {
-			routeAfterConfirmation: {
-				requestId: 'request_transient_123',
-				modelRequestId: 'b361715a-b9bf-4fe0-b763-d769ad8271a3',
-				phase: 'waiting',
-			},
-			requests: [
-				{ kind: 'confirmation', text: 'Allow the durable request?' },
-				{ kind: 'response', text: 'The durable request is complete.' },
-			],
-		});
-	});
-
-	test('keeps an in-flight omni route live after the floating input releases focus', () => {
-		const controller = createController(new TestVoiceClientService());
-		const resource = URI.parse('agent-host-copilotcli:/omni-target');
-		const shouldDefer = Reflect.get(controller, '_shouldDeferForSession') as (sessionId: string) => boolean;
-
-		controller.setTargetSession(resource, 'new_session');
-		controller.markRoutedRequestPending(resource, 'new-request');
-		controller.setOmniInputActive(true);
-		controller.setOmniInputActive(false);
-
-		assert.strictEqual(shouldDefer.call(controller, resource.toString()), false);
-	});
-
-	test('an omni response is never requested again after it has been heard', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const controller = createController(voiceClientService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const sessionId = resource.toString();
-		const narrate = Reflect.get(controller, '_narrate') as (sessionId: string, kind: VoiceNarrationKind, text: string) => boolean;
-		controller.setTargetSession(resource, 'existing_session');
-		(Reflect.get(controller, '_lastHeardTranscriptById') as Map<string, string>).set(sessionId, 'the completed response with extra detail');
-
-		assert.strictEqual(narrate.call(controller, sessionId, 'response', 'The completed response.'), false);
-		assert.deepStrictEqual(voiceClientService.requests, []);
-	});
-
-	test('an awaited reply does not replay an already heard omni response', async () => {
-		const voiceClientService = new TestVoiceClientService();
-		const ttsPlaybackService = new TestTtsPlaybackService();
-		const controller = createController(voiceClientService, ttsPlaybackService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const sessionId = resource.toString();
-		await controller.connect(mainWindow);
-		voiceClientService.fireConnectionState(true);
-		await voiceClientService.sessionCommandSent.p;
-		controller.setTargetSession(resource, 'existing_session');
-		(Reflect.get(controller, '_lastHeardTranscriptById') as Map<string, string>).set(sessionId, 'the old completed response');
-		(Reflect.get(controller, '_setAwaitingReply') as () => void).call(controller);
-
-		voiceClientService.fireAudioResponse({
-			audio: 'old response audio',
-			isFirstChunk: true,
-			isFinal: true,
-			codingSessionId: sessionId,
-			responseId: 'old-response-rerender',
-			transcript: 'The old completed response.',
-		});
-
-		assert.deepStrictEqual(ttsPlaybackService.playedAudio, []);
-	});
-
-	test('heard omni responses remain deduplicated across voice reconnects', () => {
-		const controller = createController(new TestVoiceClientService());
-		const sessionId = 'vscode-chat://omni-target';
-		(Reflect.get(controller, '_lastHeardTranscriptById') as Map<string, string>).set(sessionId, 'the completed response');
-
-		controller.disconnect('explicit');
-
-		assert.strictEqual((Reflect.get(controller, '_lastHeardTranscriptById') as Map<string, string>).get(sessionId), 'the completed response');
-	});
-
-	test('does not mark an omni-routed confirmation as pending in the sessions list', () => {
-		const controller = createController(new TestVoiceClientService());
-		const resource = URI.parse('vscode-chat://omni-target');
-		const reconcileIndicators = Reflect.get(controller, '_reconcileConfirmationIndicators') as (sessionIds: Set<string>) => void;
-		controller.setTargetSession(resource, 'existing_session');
-
-		reconcileIndicators.call(controller, new Set([resource.toString()]));
-
-		assert.strictEqual((Reflect.get(controller, '_confirmationPendingSessions') as Set<string>).size, 0);
-	});
-
-	test('supersedes stale confirmation narration for an omni-routed session', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const controller = createController(voiceClientService);
-		const resource = URI.parse('vscode-chat://omni-target');
-		const narrate = Reflect.get(controller, '_narrate') as (sessionId: string, kind: VoiceNarrationKind, text: string) => boolean;
-		controller.setTargetSession(resource, 'existing_session');
-
-		assert.strictEqual(narrate.call(controller, resource.toString(), 'confirmation', 'Allow the old action?'), true);
-		const oldNarrationId = voiceClientService.requests[0].narrationId;
-		assert.strictEqual(narrate.call(controller, resource.toString(), 'confirmation', 'Allow the updated action?'), true);
-
-		assert.deepStrictEqual({
-			requests: voiceClientService.requests.map(request => request.text),
-			cancelledOldNarration: (Reflect.get(controller, '_cancelledPendingNarrationIds') as Set<string>).has(oldNarrationId),
-			pendingNarrations: [...(Reflect.get(controller, '_pendingSolicitedNarrations') as Map<string, { text: string }>).values()].map(pending => pending.text),
-		}, {
-			requests: ['Allow the old action?', 'Allow the updated action?'],
-			cancelledOldNarration: true,
-			pendingNarrations: ['Allow the updated action?'],
-		});
+		assert.strictEqual(Reflect.get(controller, '_lastShownSessionId'), undefined);
 	});
 
 	test('grounds the active session with its selected model and attachment names', () => {
@@ -6179,69 +6120,840 @@ suite('VoiceSessionController', () => {
 		});
 		await voiceClientService.toolResultReceived;
 
-		assert.deepStrictEqual(commandService.acceptedInputs, ['send this when listening stops']);
+		assert.deepStrictEqual({
+			acceptedInputs: commandService.acceptedInputs,
+			toolResults: voiceClientService.toolResults,
+			awaitingReply: Reflect.get(controller, '_awaitingReplyAudio'),
+		}, {
+			acceptedInputs: ['send this when listening stops'],
+			toolResults: [{ callId: 'manual-transcription', result: 'ok' }],
+			awaitingReply: true,
+		});
 	});
 
-	test('omni waits for the routed response before returning to listening', async () => {
+	test('send_to_chat with new_session routes the text to the freshly created session', async () => {
 		const voiceClientService = new TestVoiceClientService();
 		const commandService = new TestCommandService();
-		const mic = new RecordingMicCaptureService();
-		const controller = createController(
-			voiceClientService,
-			undefined,
-			commandService,
-			undefined,
-			mic,
-			new TestConfigurationService({ 'agents.voice.handsFree': true, [VOICE_AGENT_PROGRESS_SETTING]: true }),
-		);
+		const chatService = new NewSessionChatService();
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
 		await controller.connect(mainWindow);
 		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
-		controller.setOmniInputActive(true);
-		clock.tick(1);
 
 		voiceClientService.fireToolCall({
-			callId: 'omni-send',
+			callId: 'new-session-send',
 			name: 'send_to_chat',
-			args: { text: 'continue the related task' },
+			args: { text: 'refactor the upload service', new_session: true },
 		});
 		await voiceClientService.toolResultReceived;
 
 		assert.deepStrictEqual({
-			state: controller.voiceState.get(),
-			status: controller.statusText.get(),
-			micStarts: mic.pttDownCalls.length,
+			created: chatService.created.length,
+			sent: chatService.sent,
+			acceptedInputs: commandService.acceptedInputs,
+			toolResults: voiceClientService.toolResults,
+			awaitingReply: Reflect.get(controller, '_awaitingReplyAudio'),
 		}, {
-			state: 'processing',
-			status: 'Waiting for response...',
-			micStarts: 0,
+			created: 1,
+			sent: [{ resource: 'chat-session://new/1', message: 'refactor the upload service' }],
+			acceptedInputs: [],
+			toolResults: [{ callId: 'new-session-send', result: 'ok' }],
+			awaitingReply: true,
 		});
 	});
 
-	test('focused omni chat routes voice input instead of the panel session', async () => {
+	test('send_to_chat with new_session lets the host prepare its own session', async () => {
+		store.add(CommandsRegistry.registerCommand('_chat.voice.prepareNewSession', () => undefined));
 		const voiceClientService = new TestVoiceClientService();
-		const commandService = new TestCommandService(true);
-		const controller = createController(
-			voiceClientService,
-			undefined,
-			commandService,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-		);
+		const commandService = new PreparingNewSessionCommandService();
+		const chatService = new NewSessionChatService();
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
 
-		const sendTranscriptionToChat = Reflect.get(controller, '_sendTranscriptionToChat') as (text: string) => Promise<void>;
-		await sendTranscriptionToChat.call(controller, 'run the focused omni request');
+		voiceClientService.fireToolCall({
+			callId: 'host-new-session-send',
+			name: 'send_to_chat',
+			args: { text: 'refactor the upload service', new_session: true },
+		});
+		await voiceClientService.toolResultReceived;
 
 		assert.deepStrictEqual({
-			omniInputs: commandService.acceptedOmniInputs,
-			panelInputs: commandService.acceptedInputs,
+			created: chatService.created.length,
+			sent: chatService.sent,
+			acceptedInputs: commandService.acceptedInputs,
+			toolResults: voiceClientService.toolResults,
 		}, {
-			omniInputs: ['run the focused omni request'],
-			panelInputs: [],
+			created: 0,
+			sent: [],
+			acceptedInputs: [],
+			toolResults: [{ callId: 'host-new-session-send', result: 'ok' }],
+		});
+	});
+
+	test('send_to_chat with new_session does not fall back when host preparation fails', async () => {
+		store.add(CommandsRegistry.registerCommand('_chat.voice.prepareNewSession', () => undefined));
+		const voiceClientService = new TestVoiceClientService();
+		const commandService = new PreparingNewSessionCommandService('failed');
+		const chatService = new NewSessionChatService();
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+
+		voiceClientService.fireToolCall({
+			callId: 'host-new-session-failed',
+			name: 'send_to_chat',
+			args: { text: 'refactor the upload service', new_session: true },
+		});
+		await voiceClientService.toolResultReceived;
+
+		assert.deepStrictEqual({
+			created: chatService.created.length,
+			sent: chatService.sent,
+			acceptedInputs: commandService.acceptedInputs,
+			toolResults: voiceClientService.toolResults,
+		}, {
+			created: 0,
+			sent: [],
+			acceptedInputs: [],
+			toolResults: [{ callId: 'host-new-session-failed', result: 'error' }],
+		});
+	});
+
+	test('send_to_chat with new_session does not fall back when the host command rejects', async () => {
+		store.add(CommandsRegistry.registerCommand('_chat.voice.prepareNewSession', () => undefined));
+		const voiceClientService = new TestVoiceClientService();
+		const commandService = new RejectingNewSessionCommandService();
+		const chatService = new NewSessionChatService();
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+
+		voiceClientService.fireToolCall({
+			callId: 'host-new-session-rejected',
+			name: 'send_to_chat',
+			args: { text: 'refactor the upload service', new_session: true },
+		});
+		await voiceClientService.toolResultReceived;
+
+		assert.deepStrictEqual({
+			created: chatService.created.length,
+			sent: chatService.sent,
+			acceptedInputs: commandService.acceptedInputs,
+			toolResults: voiceClientService.toolResults,
+		}, {
+			created: 0,
+			sent: [],
+			acceptedInputs: [],
+			toolResults: [{ callId: 'host-new-session-rejected', result: 'error' }],
+		});
+	});
+
+	test('send_to_chat with new_session and no text creates and targets a session without sending', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const commandService = new TestCommandService();
+		const chatService = new NewSessionChatService();
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+
+		voiceClientService.fireToolCall({
+			callId: 'new-session-empty',
+			name: 'send_to_chat',
+			args: { text: '', new_session: true },
+		});
+		await voiceClientService.toolResultReceived;
+
+		const target = (Reflect.get(controller, '_targetSession') as { get(): URI | undefined }).get();
+		assert.deepStrictEqual({
+			created: chatService.created.length,
+			sent: chatService.sent,
+			acceptedInputs: commandService.acceptedInputs,
+			target: target?.toString(),
+			toolResults: voiceClientService.toolResults,
+			awaitingReply: Reflect.get(controller, '_awaitingReplyAudio'),
+			voiceState: controller.voiceState.get(),
+			status: controller.statusText.get(),
+		}, {
+			created: 1,
+			sent: [],
+			acceptedInputs: [],
+			target: 'chat-session://new/1',
+			toolResults: [{ callId: 'new-session-empty', result: 'ok' }],
+			awaitingReply: false,
+			voiceState: 'idle',
+			status: 'Hold to speak...',
+		});
+	});
+
+	test('send_to_chat without new_session keeps the request in the current session', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const commandService = new TestCommandService();
+		const chatService = new NewSessionChatService();
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+
+		voiceClientService.fireToolCall({
+			callId: 'same-session-send',
+			name: 'send_to_chat',
+			args: { text: 'refactor the upload service' },
+		});
+		await voiceClientService.toolResultReceived;
+
+		assert.deepStrictEqual({
+			created: chatService.created.length,
+			sent: chatService.sent,
+			acceptedInputs: commandService.acceptedInputs,
+			toolResults: voiceClientService.toolResults,
+			awaitingReply: Reflect.get(controller, '_awaitingReplyAudio'),
+		}, {
+			created: 0,
+			sent: [],
+			acceptedInputs: ['refactor the upload service'],
+			toolResults: [{ callId: 'same-session-send', result: 'ok' }],
+			awaitingReply: true,
+		});
+	});
+
+	test('send_to_chat reports an error and clears awaiting reply when pane delivery fails', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const commandService = new RejectingAcceptCommandService();
+		const controller = createController(voiceClientService, undefined, commandService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+
+		voiceClientService.fireToolCall({
+			callId: 'failed-pane-send',
+			name: 'send_to_chat',
+			args: { text: 'refactor the upload service' },
+		});
+		await voiceClientService.toolResultReceived;
+
+		assert.deepStrictEqual({
+			acceptedInputs: commandService.acceptedInputs,
+			toolResults: voiceClientService.toolResults,
+			awaitingReply: Reflect.get(controller, '_awaitingReplyAudio'),
+			voiceState: controller.voiceState.get(),
+			status: controller.statusText.get(),
+		}, {
+			acceptedInputs: [],
+			toolResults: [{ callId: 'failed-pane-send', result: 'error' }],
+			awaitingReply: false,
+			voiceState: 'idle',
+			status: 'Hold to speak...',
+		});
+	});
+
+	test('direct-provider send_to_chat keeps the captured input target instead of using the newly focused session', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const chatService = new NewSessionChatService();
+		const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+		controller.setTargetSession(URI.parse('chat-session:/b'));
+		voiceClientService.fireToolCall({ callId: 'captured-a', name: 'send_to_chat', args: { text: 'Fix A', coding_session_id: 'chat-session:/a' } });
+		await voiceClientService.toolResultReceived;
+		assert.deepStrictEqual({
+			sent: chatService.sent, target: controller.targetSession.get()?.toString(),
+			awaitingSession: Reflect.get(controller, '_awaitingReplyForSession'), results: voiceClientService.toolResults,
+		}, {
+			sent: [{ resource: 'chat-session:/a', message: 'Fix A' }], target: 'chat-session:/b',
+			awaitingSession: 'chat-session:/a', results: [{ callId: 'captured-a', result: 'ok' }],
+		});
+	});
+
+	test('disconnect cancels a pending session load and prevents late delivery or stale tool acknowledgement', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const started = new DeferredPromise<void>();
+		const loaded = new DeferredPromise<IChatModelReference>();
+		let canceled = false;
+		let released = 0;
+		const chatService = new class extends NewSessionChatService {
+			override async acquireOrLoadSession(_resource: URI, _location: ChatAgentLocation, token: CancellationToken): Promise<IChatModelReference> {
+				const listener = token.onCancellationRequested(() => canceled = true);
+				started.complete();
+				try {
+					return await loaded.p;
+				} finally {
+					listener.dispose();
+				}
+			}
+		}();
+		const controller = createController(voiceClientService, undefined, undefined, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+		voiceClientService.fireToolCall({ callId: 'late-send', name: 'send_to_chat', args: { text: 'Fix A', coding_session_id: 'chat-session:/a' } });
+		await started.p;
+		controller.disconnect();
+		await loaded.complete({ object: new class extends mock<IChatModel>() { }(), dispose: () => released++ });
+		await clock.tickAsync(0);
+		assert.deepStrictEqual({ canceled, released, sent: chatService.sent, results: voiceClientService.toolResults, connected: controller.isConnected.get() }, {
+			canceled: true, released: 1, sent: [], results: [], connected: false,
+		});
+	});
+
+	test('a captured input with a resident widget uses that exact input even after another widget takes focus', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const commandService = new class extends TestCommandService {
+			override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
+				if (id.startsWith('_chat.voice.')) {
+					throw new Error('Sidebar voice bridge is not registered');
+				}
+				return super.executeCommand<T>(id, ...args);
+			}
+		}();
+		const chatService = new NewSessionChatService();
+		const resource = URI.parse('chat-session:/a');
+		const inputs: { text: string | undefined; options: Parameters<IChatWidget['acceptInput']>[1] }[] = [];
+		const widget = store.add(new class extends MaterializingChatWidget {
+			override getInput(): string { return 'Typed draft'; }
+			override async acceptInput(text?: string, options?: Parameters<IChatWidget['acceptInput']>[1]): Promise<IChatResponseModel> {
+				inputs.push({ text, options });
+				return new class extends mock<IChatResponseModel>() {
+					override readonly id = 'response-a';
+					override readonly onDidChange = Event.None;
+					override readonly isComplete = true;
+				}();
+			}
+		}(resource));
+		const widgetService = new class extends TestChatWidgetService {
+			override getWidgetBySessionResource(target: URI) {
+				return target.toString() === resource.toString() ? widget : undefined;
+			}
+		}();
+		widgetService.focus(URI.parse('chat-session:/b'));
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService, undefined, undefined, undefined, undefined, undefined, widgetService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+		voiceClientService.fireToolCall({ callId: 'resident-a', name: 'send_to_chat', args: { text: 'Fix A', coding_session_id: resource.toString() } });
+		await voiceClientService.toolResultReceived;
+		assert.deepStrictEqual({ inputs, sidebarInputs: commandService.acceptedInputs, directSends: chatService.sent, results: voiceClientService.toolResults }, {
+			inputs: [{ text: 'Typed draft Fix A', options: { preserveFocus: true, isVoiceModeInput: true } }],
+			sidebarInputs: [], directSends: [], results: [{ callId: 'resident-a', result: 'ok' }],
+		});
+	});
+
+	test('send_to_chat reports failure when the command silently refuses a stale or unavailable input', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const commandService = new class extends TestCommandService {
+			override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
+				return id === '_chat.voice.acceptInput' ? undefined as T : super.executeCommand<T>(id, ...args);
+			}
+		}();
+		const controller = createController(voiceClientService, undefined, commandService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+		voiceClientService.fireToolCall({ callId: 'missing-input', name: 'send_to_chat', args: { text: 'Fix A' } });
+		await voiceClientService.toolResultReceived;
+		assert.deepStrictEqual({ results: voiceClientService.toolResults, awaiting: Reflect.get(controller, '_awaitingReplyAudio') }, {
+			results: [{ callId: 'missing-input', result: 'error' }], awaiting: false,
+		});
+	});
+
+	test('a discarded voice turn cannot approve a prompt after another PTT turn starts', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const controller = createController(voiceClientService);
+		const dispatch = Reflect.get(controller, 'voiceToolDispatchService') as IVoiceToolDispatchService;
+		const respond = sinon.spy(dispatch, 'respondToSession');
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+		controller.pttDown();
+		const discardedTurn = Reflect.get(controller, '_pttCurrentTurnId') as string;
+		controller.discardListening();
+		await clock.tickAsync(6000);
+		controller.pttDown();
+		voiceClientService.fireToolCall({
+			callId: 'discarded-approval', name: 'respond_to_session', turnId: discardedTurn,
+			args: { coding_session_id: 'chat-session:/a', request_id: 'request', pending_id: 'pending', response: { type: 'approve' } },
+		});
+		await voiceClientService.toolResultReceived;
+		assert.deepStrictEqual({ dispatched: respond.callCount, results: voiceClientService.toolResults }, {
+			dispatched: 0, results: [{ callId: 'discarded-approval', result: { ok: false, reason: 'stale_pending' } }],
+		});
+	});
+
+	test('discarding direct-provider input retires the connection to prevent buffered remote replies', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveByok = true;
+		const controller = createController(voiceClientService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+		controller.discardListening();
+		assert.deepStrictEqual({ connected: controller.isConnected.get(), providerConnected: voiceClientService.isConnected }, {
+			connected: false, providerConnected: false,
+		});
+	});
+
+	for (const toDraft of [false, true]) {
+		test(`switching the bound BYOK input preserves Voice Mode and suppresses old output (draft=${toDraft})`, async () => {
+			const voiceClientService = new TestVoiceClientService();
+			voiceClientService.gptLiveByok = true;
+			const controller = createController(voiceClientService);
+			const original = URI.parse('chat-session:/a');
+			controller.setTargetSession(original);
+			await controller.connect(mainWindow);
+			(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+			controller.setTargetSession(original);
+			const unchanged = controller.isConnected.get();
+			if (toDraft) {
+				controller.setDraftTarget();
+			} else {
+				controller.setTargetSession(URI.parse('chat-session:/b'));
+			}
+			assert.deepStrictEqual({
+				unchanged, connected: controller.isConnected.get(), target: controller.targetSession.get()?.toString(), draft: controller.hasDraftTarget.get(),
+				prepareForInputTargetChangeCalls: voiceClientService.prepareForInputTargetChangeCalls,
+			}, {
+				unchanged: true, connected: true, target: toDraft ? undefined : 'chat-session:/b', draft: toDraft,
+				prepareForInputTargetChangeCalls: 1,
+			});
+		});
+	}
+
+	test('creating a new target preserves BYOK Voice Mode', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		voiceClientService.gptLiveByok = true;
+		const controller = createController(voiceClientService, undefined, new TestCommandService(), undefined, undefined, undefined, new RefCountingChatService());
+		controller.setTargetSession(URI.parse('chat-session:/a'));
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+
+		await controller.newSessionAsTarget();
+
+		assert.deepStrictEqual({
+			connected: controller.isConnected.get(),
+			prepareForInputTargetChangeCalls: voiceClientService.prepareForInputTargetChangeCalls,
+			hasTarget: !!controller.targetSession.get(),
+		}, {
+			connected: true,
+			prepareForInputTargetChangeCalls: 1,
+			hasTarget: true,
+		});
+	});
+
+	test('send_to_chat with new_session keeps the created session alive when no pane adopts it', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		// TestCommandService leaves `_chat.voice.switchToSession` unhandled, so
+		// this is the "no chat pane picked it up" case.
+		const commandService = new TestCommandService();
+		const chatService = new RefCountingChatService();
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+
+		voiceClientService.fireToolCall({
+			callId: 'new-session-unadopted',
+			name: 'send_to_chat',
+			args: { text: '', new_session: true },
+		});
+		await voiceClientService.toolResultReceived;
+		await Promise.resolve();
+		await Promise.resolve();
+
+		const target = (Reflect.get(controller, '_targetSession') as { get(): URI | undefined }).get();
+		assert.deepStrictEqual({
+			target: target?.toString(),
+			targetStillExists: target ? chatService.live.has(target.toString()) : false,
+			retainedRefs: chatService.refCount('chat-session://new/1'),
+		}, {
+			target: 'chat-session://new/1',
+			targetStillExists: true,
+			retainedRefs: 1,
+		});
+	});
+
+	test('newSessionAsTarget releases an unadopted session on retarget', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const chatService = new RefCountingChatService();
+		const controller = createController(voiceClientService, undefined, new TestCommandService(), undefined, undefined, undefined, chatService);
+
+		await controller.newSessionAsTarget();
+		controller.setTargetSession(URI.parse('chat-session://existing/1'));
+
+		assert.deepStrictEqual({
+			targetStillExists: chatService.live.has('chat-session://new/1'),
+			retainedRefs: chatService.refCount('chat-session://new/1'),
+		}, {
+			targetStillExists: false,
+			retainedRefs: 0,
+		});
+	});
+
+	test('newSessionAsTarget releases an unadopted session on disconnect', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const chatService = new RefCountingChatService();
+		const controller = createController(voiceClientService, undefined, new TestCommandService(), undefined, undefined, undefined, chatService);
+
+		await controller.newSessionAsTarget();
+		controller.disconnect();
+
+		assert.deepStrictEqual({
+			targetStillExists: chatService.live.has('chat-session://new/1'),
+			retainedRefs: chatService.refCount('chat-session://new/1'),
+		}, {
+			targetStillExists: false,
+			retainedRefs: 0,
+		});
+	});
+
+	for (const newSession of [true, false]) {
+		test(`${newSession ? 'New Session' : 'no-existing-session fallback'} aligns the displayed conversation with the resolved voice target`, async () => {
+			store.add(CommandsRegistry.registerCommand('_chat.voice.switchToSession', () => undefined));
+			const resource = URI.parse(`${SessionType.AgentHostCopilot}:/untitled-voice`);
+			let shown: URI | undefined;
+			const commandService = new class extends TestCommandService {
+				override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
+					if (id === '_chat.voice.getCurrentSession') {
+						return shown?.toString() as T;
+					}
+					if (id === '_chat.voice.switchToSession') {
+						shown = URI.parse(args[0] as string);
+						return true as T;
+					}
+					return super.executeCommand<T>(id, ...args);
+				}
+			}();
+			const chatService = new NewSessionChatService();
+			const controller = createController(new TestVoiceClientService(), undefined, commandService, undefined, undefined, undefined, chatService);
+			const dispatchService = Reflect.get(controller, 'voiceToolDispatchService') as IVoiceToolDispatchService;
+			sinon.stub(dispatchService, 'createChatSession').resolves({ object: upcastPartial<IChatModel>({ sessionResource: resource }), dispose: () => { } });
+			if (newSession) {
+				await controller.newSessionAsTarget();
+			} else {
+				await controller['_sendTranscriptionToChat']('Hello');
+			}
+			assert.deepStrictEqual({
+				target: controller.targetSession.get()?.toString(), shown: shown?.toString(), local: chatService.created, sent: chatService.sent,
+			}, {
+				target: resource.toString(), shown: resource.toString(), local: [], sent: newSession ? [] : [{ resource: resource.toString(), message: 'Hello' }],
+			});
+		});
+	}
+
+	for (const outcome of ['sent', 'queued', 'rejected', 'refused', 'error', 'retargeted', 'retargeted-during-switch', 'disconnected'] as const) {
+		test(`first direct voice submission adopts its materialized conversation (${outcome})`, async () => {
+			store.add(CommandsRegistry.registerCommand('_chat.voice.switchToSession', () => undefined));
+			store.add(CommandsRegistry.registerCommand('_chat.voice.getCurrentSession', () => undefined));
+			const draft = URI.parse(`${SessionType.AgentHostCopilot}:/untitled-voice`);
+			const materialized = URI.parse(`${SessionType.AgentHostCopilot}:/materialized-voice`);
+			const other = URI.parse(`${SessionType.AgentHostCopilot}:/other`);
+			const started = new DeferredPromise<void>();
+			const sent = new DeferredPromise<ChatSendResult>();
+			const calls: string[] = [];
+			let shown: URI | undefined;
+			const commandService = new class extends TestCommandService {
+				override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
+					if (id === '_chat.voice.getCurrentSession') {
+						return shown?.toString() as T;
+					}
+					if (id === '_chat.voice.switchToSession') {
+						const resource = URI.parse(args[0] as string);
+						calls.push(`show:${resource}`);
+						if (resource.toString() === materialized.toString()) {
+							if (outcome === 'error') {
+								throw new Error('materialized switch failed');
+							}
+							if (outcome === 'refused') {
+								return false as T;
+							}
+							if (outcome === 'retargeted-during-switch') {
+								shown = other;
+								controller.setTargetSession(other);
+								return true as T;
+							}
+						}
+						shown = resource;
+						controller.setTargetSession(resource);
+						return true as T;
+					}
+					return super.executeCommand<T>(id, ...args);
+				}
+			}();
+			const chatService = new NewSessionChatService();
+			sinon.stub(chatService, 'sendRequest').callsFake(async (resource): Promise<ChatSendResult> => {
+				calls.push(`send:${resource}`);
+				started.complete();
+				return outcome === 'queued' ? { kind: 'queued', deferred: sent.p } : sent.p;
+			});
+			const controller = createController(new TestVoiceClientService(), undefined, commandService, undefined, undefined, undefined, chatService);
+			const dispatchService = Reflect.get(controller, 'voiceToolDispatchService') as IVoiceToolDispatchService;
+			sinon.stub(dispatchService, 'createChatSession').resolves({
+				object: upcastPartial<IChatModel>({ sessionResource: draft }), dispose: () => { },
+			});
+			const submitting = controller['_sendTranscriptionToChat']('Hello').then(accepted => ({ accepted }), err => ({ error: err instanceof Error ? err.message : String(err) }));
+			await started.p;
+			if (outcome === 'retargeted') {
+				shown = other;
+				controller.setTargetSession(other);
+			} else if (outcome === 'disconnected') {
+				controller.disconnect();
+			}
+			await sent.complete(outcome === 'rejected' ? { kind: 'rejected', reason: 'read-only', newSessionResource: materialized } : sentChatSendResult('materialized', materialized));
+			const failedSwitch = outcome === 'refused' || outcome === 'error';
+			const stale = outcome === 'retargeted' || outcome === 'disconnected';
+			const retargeted = outcome === 'retargeted' || outcome === 'retargeted-during-switch';
+			assert.deepStrictEqual({
+				result: await submitting, target: controller.targetSession.get()?.toString(), shown: shown?.toString(), calls,
+			}, {
+				result: failedSwitch ? { error: outcome === 'error' ? 'materialized switch failed' : 'Unable to show the new voice conversation.' } : { accepted: !stale && !retargeted && outcome !== 'rejected' },
+				target: outcome === 'disconnected' ? undefined : (retargeted ? other : failedSwitch ? draft : materialized).toString(),
+				shown: (retargeted ? other : stale || failedSwitch ? draft : materialized).toString(),
+				calls: [`show:${draft}`, `send:${draft}`, ...(!stale ? [`show:${materialized}`] : [])],
+			});
+		});
+	}
+
+	for (const outcome of ['adopted', 'retargeted', 'disconnected'] as const) {
+		test(`headless direct voice submission retains only its owned materialized model (${outcome})`, async () => {
+			const draft = URI.parse(`${SessionType.AgentHostCopilot}:/untitled-voice`);
+			const materialized = URI.parse(`${SessionType.AgentHostCopilot}:/materialized-voice`);
+			const other = URI.parse(`${SessionType.AgentHostCopilot}:/other`);
+			const started = new DeferredPromise<void>();
+			const acquired = new DeferredPromise<IChatModelReference>();
+			const released = { draft: 0, materialized: 0 };
+			const chatService = new NewSessionChatService();
+			sinon.stub(chatService, 'sendRequest').resolves(sentChatSendResult('materialized', materialized));
+			sinon.stub(chatService, 'acquireOrLoadSession').callsFake(async () => {
+				started.complete();
+				return acquired.p;
+			});
+			const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, chatService);
+			const dispatchService = Reflect.get(controller, 'voiceToolDispatchService') as IVoiceToolDispatchService;
+			sinon.stub(dispatchService, 'createChatSession').resolves({
+				object: upcastPartial<IChatModel>({ sessionResource: draft }), dispose: () => released.draft++,
+			});
+			await controller.newSessionAsTarget();
+			const submitting = controller['_sendVoiceRequest'](draft, 'Hello');
+			await started.p;
+			if (outcome === 'retargeted') {
+				controller.setTargetSession(other);
+			} else if (outcome === 'disconnected') {
+				controller.disconnect();
+			}
+			await acquired.complete({
+				object: upcastPartial<IChatModel>({ sessionResource: materialized }), dispose: () => released.materialized++,
+			});
+			const delivered = !!await submitting;
+			const state = { delivered, target: controller.targetSession.get()?.toString(), released: { ...released } };
+			controller.disconnect();
+			assert.deepStrictEqual({ state, released }, {
+				state: {
+					delivered: outcome === 'adopted', target: outcome === 'disconnected' ? undefined : (outcome === 'retargeted' ? other : materialized).toString(),
+					released: { draft: 1, materialized: outcome === 'adopted' ? 0 : 1 },
+				},
+				released: { draft: 1, materialized: 1 },
+			});
+		});
+	}
+
+	test('a failed materialized model acquisition releases the hidden draft send reference', async () => {
+		const draft = URI.parse(`${SessionType.AgentHostCopilot}:/untitled-voice`);
+		const materialized = URI.parse(`${SessionType.AgentHostCopilot}:/materialized-voice`);
+		let released = 0;
+		const chatService = new NewSessionChatService();
+		sinon.stub(chatService, 'sendRequest').resolves(sentChatSendResult('materialized', materialized));
+		sinon.stub(chatService, 'acquireOrLoadSession').callsFake(async resource => {
+			if (resource.toString() === materialized.toString()) {
+				throw new Error('materialized model unavailable');
+			}
+			return { object: upcastPartial<IChatModel>({ sessionResource: draft }), dispose: () => released++ };
+		});
+		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, chatService);
+		controller.setTargetSession(draft);
+		const error = await controller['_sendTranscriptionToChat']('Hello').catch(err => err instanceof Error ? err.message : String(err));
+		assert.deepStrictEqual({ error, released, target: controller.targetSession.get()?.toString() }, {
+			error: 'materialized model unavailable', released: 1, target: draft.toString(),
+		});
+	});
+
+	for (const binding of ['focused', 'external']) {
+		test(`newSessionAsTarget accepts synchronous ${binding} host adoption of its own resource`, async () => {
+			store.add(CommandsRegistry.registerCommand('_chat.voice.switchToSession', () => undefined));
+			const voiceClientService = new TestVoiceClientService();
+			const chatService = new NewSessionChatService();
+			const commandService = new class extends TestCommandService {
+				override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
+					if (id === '_chat.voice.switchToSession') {
+						const resource = URI.parse(args[0] as string);
+						if (binding === 'focused') {
+							const widgets = Reflect.get(controller, 'chatWidgetService') as TestChatWidgetService;
+							widgets.focus(resource);
+							controller['_onFocusedSessionChanged']();
+						} else {
+							controller.setActiveSessionShown(resource);
+						}
+						return true as T;
+					}
+					return super.executeCommand<T>(id, ...args);
+				}
+			}();
+			const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
+			await controller.connect(mainWindow);
+			(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+			if (binding === 'external') {
+				controller.setActiveSessionShown(URI.parse('chat-session:/previous'));
+			}
+			const created = await controller.newSessionAsTarget();
+			const notifications = Reflect.get(controller, 'notificationService') as VoiceTestNotificationService;
+			assert.deepStrictEqual({
+				created, target: controller.targetSession.get()?.toString(), notifications: notifications.notifications,
+			}, { created: true, target: chatService.created[0].toString(), notifications: [] });
+		});
+	}
+
+	test('a different target chosen during host switching still cancels new-session preparation', async () => {
+		store.add(CommandsRegistry.registerCommand('_chat.voice.switchToSession', () => undefined));
+		const switching = new DeferredPromise<void>();
+		const switched = new DeferredPromise<boolean>();
+		const commandService = new class extends TestCommandService {
+			override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
+				if (id === '_chat.voice.switchToSession') {
+					switching.complete();
+					return await switched.p as T;
+				}
+				return super.executeCommand<T>(id, ...args);
+			}
+		}();
+		const chatService = new RefCountingChatService();
+		const controller = createController(new TestVoiceClientService(), undefined, commandService, undefined, undefined, undefined, chatService);
+		const creating = controller.newSessionAsTarget();
+		await switching.p;
+		const other = URI.parse('chat-session:/other');
+		controller.setTargetSession(other);
+		await switched.complete(true);
+		assert.deepStrictEqual({
+			created: await creating, target: controller.targetSession.get()?.toString(), live: [...chatService.live],
+		}, { created: false, target: other.toString(), live: [] });
+	});
+
+	for (const failure of ['refused', 'error']) {
+		test(`newSessionAsTarget preserves the previous target and reports a ${failure} switch`, async () => {
+			const switchError = new Error('host switch failed');
+			const commandService = new class extends TestCommandService {
+				override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
+					if (id === '_chat.voice.switchToSession') {
+						if (failure === 'error') {
+							throw switchError;
+						}
+						return false as T;
+					}
+					return super.executeCommand<T>(id, ...args);
+				}
+			}();
+			const chatService = new RefCountingChatService();
+			const controller = createController(new TestVoiceClientService(), undefined, commandService, undefined, undefined, undefined, chatService);
+			await controller.newSessionAsTarget();
+			const shown = controller.targetSession.get();
+			const previous = shown!.toString();
+			store.add(CommandsRegistry.registerCommand('_chat.voice.switchToSession', () => undefined));
+			const log = sinon.spy(Reflect.get(controller, 'logService') as NullLogService, 'error');
+			const created = await controller.newSessionAsTarget();
+			const notifications = Reflect.get(controller, 'notificationService') as VoiceTestNotificationService;
+			const reportedError = log.firstCall.args[1];
+			assert.deepStrictEqual({
+				created, target: controller.targetSession.get()?.toString(), shown: shown?.toString(),
+				live: [...chatService.live], retained: chatService.refCount(previous),
+				error: reportedError instanceof Error ? reportedError.message : reportedError, notifications: notifications.notifications.map(notification => notification.message),
+			}, {
+				created: false, target: previous, shown: previous, live: [previous], retained: 1,
+				error: failure === 'error' ? switchError.message : 'Unable to show the new voice conversation.',
+				notifications: ['Unable to start a new voice conversation. Try again.'],
+			});
+		});
+	}
+
+	test('a late new-session acquisition cannot replace a subsequently chosen target', async () => {
+		const acquired = new DeferredPromise<IChatModelReference>();
+		const controller = createController(new TestVoiceClientService());
+		const dispatchService = Reflect.get(controller, 'voiceToolDispatchService') as IVoiceToolDispatchService;
+		sinon.stub(dispatchService, 'createChatSession').returns(acquired.p);
+		let released = 0;
+		const creating = controller.newSessionAsTarget();
+		const existing = URI.parse('vscode-chat:/existing');
+		controller.setTargetSession(existing);
+		await acquired.complete({
+			object: upcastPartial<IChatModel>({ sessionResource: URI.parse(`${SessionType.AgentHostCopilot}:/new`) }),
+			dispose: () => released++,
+		});
+		assert.deepStrictEqual({ created: await creating, target: controller.targetSession.get()?.toString(), released }, {
+			created: false, target: existing.toString(), released: 1,
+		});
+	});
+
+	test('send_to_chat with new_session releases the reference once a pane adopts the session', async () => {
+		store.add(CommandsRegistry.registerCommand('_chat.voice.switchToSession', () => undefined));
+		const voiceClientService = new TestVoiceClientService();
+		const commandService = new AdoptingCommandService();
+		const chatService = new RefCountingChatService();
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+
+		voiceClientService.fireToolCall({
+			callId: 'new-session-adopted',
+			name: 'send_to_chat',
+			args: { text: '', new_session: true },
+		});
+		await voiceClientService.toolResultReceived;
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// The pane holds its own reference, so voice must not keep one too.
+		assert.strictEqual(chatService.refCount('chat-session://new/1'), 0);
+	});
+
+	test('send_to_chat releases hidden-session watchers on disconnect', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const chatService = new NonVisibleTargetChatService();
+		store.add({ dispose: () => chatService.responseEmitter.dispose() });
+		const controller = createController(voiceClientService, undefined, new NoVisibleSessionCommandService(), undefined, undefined, undefined, chatService);
+
+		controller.setTargetSession(URI.parse('chat-session://existing/1'));
+		await Reflect.get(controller, '_sendTranscriptionToChat').call(controller, 'review the indexing flow');
+
+		assert.deepStrictEqual({
+			retainedRefsBeforeDisconnect: chatService.retainedRefs,
+			hasResponseListenerBeforeDisconnect: chatService.responseEmitter.hasListeners(),
+		}, {
+			retainedRefsBeforeDisconnect: 1,
+			hasResponseListenerBeforeDisconnect: true,
+		});
+
+		controller.disconnect();
+
+		assert.deepStrictEqual({
+			retainedRefsAfterDisconnect: chatService.retainedRefs,
+			hasResponseListenerAfterDisconnect: chatService.responseEmitter.hasListeners(),
+		}, {
+			retainedRefsAfterDisconnect: 0,
+			hasResponseListenerAfterDisconnect: false,
+		});
+	});
+
+	test('send_to_chat with new_session outranks a pinned submit session', async () => {
+		const voiceClientService = new TestVoiceClientService();
+		const commandService = new TestCommandService();
+		const chatService = new NewSessionChatService();
+		const controller = createController(voiceClientService, undefined, commandService, undefined, undefined, undefined, chatService);
+		await controller.connect(mainWindow);
+		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
+		// A focus change pinned an earlier session; an explicit "start a new
+		// session" has to win over it, or the request lands in the pinned one.
+		Reflect.set(controller, '_pinnedSubmitSession', URI.parse('chat-session://pinned/1'));
+
+		voiceClientService.fireToolCall({
+			callId: 'new-session-over-pin',
+			name: 'send_to_chat',
+			args: { text: 'refactor the upload service', new_session: true },
+		});
+		await voiceClientService.toolResultReceived;
+
+		assert.deepStrictEqual({
+			sent: chatService.sent,
+			pinned: (Reflect.get(controller, '_pinnedSubmitSession') as URI | undefined)?.toString(),
+		}, {
+			sent: [{ resource: 'chat-session://new/1', message: 'refactor the upload service' }],
+			pinned: undefined,
 		});
 	});
 
@@ -6258,20 +6970,6 @@ suite('VoiceSessionController', () => {
 		assert.strictEqual(mic.pttDownCalls.length, 0);
 	});
 
-	test('open omni keeps auto-listening when focus moves to another window', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const mic = new RecordingMicCaptureService();
-		const controller = createController(voiceClientService, undefined, undefined, undefined, mic);
-		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
-		Reflect.set(controller, '_window', { document: { hasFocus: () => false } });
-		controller.setOmniInputActive(true);
-
-		const enterAutoListen = Reflect.get(controller, '_enterAutoListen') as () => void;
-		enterAutoListen.call(controller);
-
-		assert.strictEqual(mic.pttDownCalls.length, 1);
-	});
-
 	test('window blur aborts an open passive turn so the background window stops recording', () => {
 		const voiceClientService = new TestVoiceClientService();
 		const mic = new RecordingMicCaptureService();
@@ -6286,27 +6984,6 @@ suite('VoiceSessionController', () => {
 
 		assert.strictEqual(mic.abortCalls, 1);
 		assert.strictEqual(Reflect.get(controller, '_pttHeld'), false);
-	});
-
-	test('open omni preserves a passive reply turn after window blur', () => {
-		const voiceClientService = new TestVoiceClientService();
-		const mic = new RecordingMicCaptureService();
-		const controller = createController(voiceClientService, undefined, undefined, undefined, mic);
-		(Reflect.get(controller, '_isConnected') as { set(value: boolean, tx: undefined): void }).set(true, undefined);
-		controller.setOmniInputActive(true);
-		Reflect.set(controller, '_pttCurrentTurnId', 'omni-passive-turn');
-		Reflect.set(controller, '_pttCurrentTurnPassive', true);
-		Reflect.set(controller, '_pttHeld', true);
-
-		(Reflect.get(controller, '_onWindowBlur') as () => void).call(controller);
-
-		assert.deepStrictEqual({
-			abortCalls: mic.abortCalls,
-			pttHeld: Reflect.get(controller, '_pttHeld'),
-		}, {
-			abortCalls: 0,
-			pttHeld: true,
-		});
 	});
 
 	test('window blur does not abort a deliberate (non-passive) turn', () => {
@@ -6523,6 +7200,153 @@ suite('VoiceSessionController', () => {
 		assert.strictEqual(mic.abortCalls, 0);
 		assert.strictEqual(Reflect.get(controller, '_pttHeld'), true);
 	});
+
+	test('names the cause when the account is not permitted', () => {
+		const notificationService = new VoiceTestNotificationService();
+		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, notificationService);
+		const handleFatalDisconnect = Reflect.get(controller, '_handleFatalDisconnect') as (event: IVoiceFatalDisconnect) => void;
+
+		handleFatalDisconnect.call(controller, { code: 4003, reason: 'not allowed', kind: 'fatal' });
+
+		assert.ok(controller.statusText.get().includes('access'), controller.statusText.get());
+		assert.strictEqual(controller.voiceState.get(), 'error');
+		assert.strictEqual(notificationService.prompts.length, 1);
+		assert.strictEqual(notificationService.prompts[0].choices.length, 0);
+	});
+
+	test('treats an idle timeout as expected rather than an error', () => {
+		const notificationService = new VoiceTestNotificationService();
+		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, notificationService);
+		const handleFatalDisconnect = Reflect.get(controller, '_handleFatalDisconnect') as (event: IVoiceFatalDisconnect) => void;
+
+		handleFatalDisconnect.call(controller, { code: 1001, reason: 'Session idle timeout', kind: 'expected' });
+
+		assert.strictEqual(controller.voiceState.get(), 'idle');
+		assert.strictEqual(notificationService.prompts.length, 0, 'an expected end of session must not interrupt with a toast');
+	});
+
+	test('falls back to the server reason for a code this build does not know', () => {
+		const controller = createController(new TestVoiceClientService());
+		const handleFatalDisconnect = Reflect.get(controller, '_handleFatalDisconnect') as (event: IVoiceFatalDisconnect) => void;
+
+		handleFatalDisconnect.call(controller, { code: 4002, reason: 'Backend says hello', kind: 'fatal' });
+
+		assert.strictEqual(controller.statusText.get(), 'Backend says hello');
+	});
+
+	test('never leaves Reconnecting displayed after a terminal close', () => {
+		const controller = createController(new TestVoiceClientService());
+		const handleFatalDisconnect = Reflect.get(controller, '_handleFatalDisconnect') as (event: IVoiceFatalDisconnect) => void;
+
+		handleFatalDisconnect.call(controller, { code: 1000, reason: '', kind: 'expected' });
+
+		assert.ok(!controller.statusText.get().startsWith('Reconnecting'), controller.statusText.get());
+		assert.strictEqual(controller.isReconnecting.get(), false);
+	});
+
+	test('does not offer an action when no configurable backend URL is available', () => {
+		const notificationService = new VoiceTestNotificationService();
+		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, notificationService);
+		const handleFatalDisconnect = Reflect.get(controller, '_handleFatalDisconnect') as (event: IVoiceFatalDisconnect) => void;
+
+		handleFatalDisconnect.call(controller, { code: 0, reason: '', kind: 'fatal', clientSide: true });
+
+		assert.deepStrictEqual({
+			status: controller.statusText.get(),
+			prompts: notificationService.prompts,
+		}, {
+			status: 'Voice Mode has no backend URL configured.',
+			prompts: [{ severity: Severity.Error, message: 'Voice Mode has no backend URL configured.', choices: [] }],
+		});
+	});
+
+	for (const reason of [
+		'OpenAI GPT-Live session creation failed with status 429: You exceeded your current quota, please check your plan and billing details.',
+		'The OpenAI GPT-Live connection was lost.',
+	]) {
+		test(`shows the specific GPT-Live failure and offers retry: ${reason}`, () => {
+			const notificationService = new VoiceTestNotificationService();
+			const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, notificationService);
+			const handleFatalDisconnect = Reflect.get(controller, '_handleFatalDisconnect') as (event: IVoiceFatalDisconnect) => void;
+
+			handleFatalDisconnect.call(controller, { code: 0, reason, kind: 'fatal' });
+
+			assert.deepStrictEqual({
+				status: controller.statusText.get(),
+				state: controller.voiceState.get(),
+				prompts: notificationService.prompts.map(prompt => ({
+					severity: prompt.severity,
+					message: prompt.message,
+					choices: prompt.choices.map(choice => choice.label),
+				})),
+			}, {
+				status: reason,
+				state: 'error',
+				prompts: [{ severity: Severity.Error, message: reason, choices: ['Retry'] }],
+			});
+		});
+	}
+
+	test('an immediate fatal close after open does not activate the microphone', () => {
+		// Auto-listen goes through pttDown, so a startCapture counter would pass
+		// even if it fired.
+		const micCaptureService = new RecordingMicCaptureService();
+		const voiceClientService = new TestVoiceClientService();
+		const controller = createController(voiceClientService, undefined, undefined, undefined, micCaptureService);
+		const handleFatalDisconnect = Reflect.get(controller, '_handleFatalDisconnect') as (event: IVoiceFatalDisconnect) => void;
+
+		handleFatalDisconnect.call(controller, { code: 4001, reason: 'Sign in', kind: 'fatal' });
+		clock.tick(2000);
+
+		assert.strictEqual(micCaptureService.pttDownCalls.length, 0, 'auto-listen must not fire after a terminal close');
+	});
+
+	test('the connect watchdog does not tear down a scheduled reconnect', () => {
+		// A reconnect sleeps between attempts, so a gap longer than the watchdog
+		// timeout must not be mistaken for a hung handshake. Before this guard the
+		// first slow retry was killed ~10s in and reported as unreachable.
+		const notificationService = new VoiceTestNotificationService();
+		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, notificationService);
+		const armWatchdog = Reflect.get(controller, '_armConnectWatchdog') as () => void;
+
+		Reflect.set(controller, '_isConnecting', observableValue('isConnecting', false));
+		Reflect.set(controller, '_isReconnecting', observableValue('isReconnecting', true));
+		armWatchdog.call(controller);
+		clock.tick(11_000);
+
+		assert.strictEqual(notificationService.notifications.length, 0, 'a reconnect must not raise the unreachable toast');
+	});
+
+	test('an open socket is not reported as connected until the backend acks', () => {
+		// A rejected connect is accepted before it is closed so the close frame can
+		// carry a reason, so `onopen` fires for doomed sockets too. Committing
+		// connected on open flashed a live UI on every reconnect attempt.
+		const client = new TestVoiceClientService();
+		const controller = createController(client);
+		const commitConnected = Reflect.get(controller, '_commitConnected') as (viaFallback?: boolean) => void;
+
+		Reflect.set(client, 'connected', false);
+		commitConnected.call(controller);
+		assert.strictEqual(controller.isConnected.get(), false, 'a closed socket must never commit connected');
+
+		Reflect.set(client, 'connected', true);
+		commitConnected.call(controller);
+		assert.strictEqual(controller.isConnected.get(), true, 'the ack must promote the socket to a live session');
+	});
+
+	test('a known transient code keeps its localized message despite a backend reason', () => {
+		// Every transient close carries a reason, so resolving the raw text first
+		// meant 4029/4500/4503 never reached the strings the registry defines.
+		const controller = createController(new TestVoiceClientService());
+		const resolve = Reflect.get(controller, '_reconnectingMessage') as (code: number, reason: string) => string;
+
+		const busy = resolve.call(controller, 4029, 'Voice service is at capacity, try again shortly');
+		assert.ok(busy.includes('at capacity'), busy);
+		assert.ok(!busy.includes('try again shortly'), 'the localized clause must win over the backend reason');
+
+		const unknown = resolve.call(controller, 4321, 'a code the client has never heard of');
+		assert.ok(unknown.includes('a code the client has never heard of'), 'an unknown code still falls back to the reason');
+	});
 });
 
 suite('VoiceSessionController live transcription', () => {
@@ -6535,6 +7359,7 @@ suite('VoiceSessionController live transcription', () => {
 
 		instantiationService.stub(IVoiceClientService, {
 			disconnect: () => { },
+			stopSpeaking: () => { },
 		});
 		instantiationService.stub(IMicCaptureService, {
 			isMuted: false,
@@ -6583,6 +7408,7 @@ suite('VoiceSessionController live transcription', () => {
 		instantiationService.stub(IChatWidgetService, {
 			lastFocusedWidget: undefined,
 			onDidAddWidget: Event.None,
+			onDidRemoveWidget: Event.None,
 			onDidChangeFocusedSession: Event.None,
 			onDidChangeWidgetVisibility: Event.None,
 			getAllWidgets: () => [],
@@ -6590,6 +7416,7 @@ suite('VoiceSessionController live transcription', () => {
 		const chatEntitlementService = new TestChatEntitlementService();
 		chatEntitlementService.entitlement = ChatEntitlement.Pro;
 		instantiationService.stub(IChatEntitlementService, chatEntitlementService);
+		instantiationService.stub(IAgentHostConnectionsService, new class extends mock<IAgentHostConnectionsService>() { }());
 
 		const controller = store.add(instantiationService.createInstance(VoiceSessionController));
 		controller['_isConnected'].set(true, undefined);
@@ -6734,4 +7561,6 @@ suite('VoiceSessionController live transcription', () => {
 			persisted: ['open the file'],
 		});
 	});
+
+
 });

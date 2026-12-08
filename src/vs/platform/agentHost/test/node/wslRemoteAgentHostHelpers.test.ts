@@ -5,8 +5,12 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { TelemetryConfiguration } from '../../../telemetry/common/telemetry.js';
 import {
+	composeAgentHostBootstrapScript,
 	decodeWslOutput,
+	getAgentHostResponseErrorMessage,
+	parseDistroProbe,
 	parseRunningDistros,
 	parseWslListVerbose,
 } from '../../node/wslRemoteAgentHostHelpers.js';
@@ -32,6 +36,8 @@ suite('WSL Remote Agent Host Helpers', () => {
 				row({ name: 'Debian', state: 'Stopped', version: 2 }),
 				row({ name: 'Ubuntu 22.04', state: 'Running', version: 2 }),
 				row({ name: 'Legacy', state: 'Stopped', version: 1 }),
+				row({ name: 'docker-desktop', state: 'Running', version: 2 }),
+				row({ name: 'docker-desktop-data', state: 'Running', version: 2 }),
 				'',
 				'',
 			].join('\r\n');
@@ -97,6 +103,79 @@ suite('WSL Remote Agent Host Helpers', () => {
 
 		test('returns empty string for empty buffer', () => {
 			assert.strictEqual(decodeWslOutput(Buffer.alloc(0)), '');
+		});
+	});
+
+	suite('parseDistroProbe', () => {
+		test('parses musl, missing libraries and a CLI that does not run, ignoring unrelated output', () => {
+			assert.deepStrictEqual({
+				alpine: parseDistroProbe('os=Linux\r\narch=x86_64\nlibc=musl\nmissing=libstdc++.so.6\nmissing=libgcc_s.so.1\napk=yes\n'),
+				ubuntu: parseDistroProbe('note: profile output\nos=Linux\narch=aarch64\nlibc=\ncli=ok\n'),
+			}, {
+				alpine: { unameS: 'Linux', unameM: 'x86_64', libc: 'musl', cliRunnable: false, missingLibraries: ['libstdc++.so.6', 'libgcc_s.so.1'], hasApk: true },
+				ubuntu: { unameS: 'Linux', unameM: 'aarch64', libc: '', cliRunnable: true, missingLibraries: [], hasApk: false },
+			});
+		});
+	});
+
+	suite('getAgentHostResponseErrorMessage', () => {
+		test('explains missing and outdated libraries from the server\'s error output, and shows other responses verbatim', () => {
+			const exited = 'The agent host server failed to start: it exited before it was ready (exit status: 127). Error output:\n';
+			const node = '/root/.vscode-server/cli/servers/Insiders-a1b2c3/server/node';
+			const message = (body: string, statusCode: number | undefined = 503) => getAgentHostResponseErrorMessage('Alpine', statusCode, body);
+			assert.deepStrictEqual({
+				muslOutdatedLibstdcxx: message(`${exited}Error relocating ${node}: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found\nError relocating ${node}: _ZSt21ios_base_library_initv: symbol not found`),
+				muslOutdatedUnknownLibrary: message(`${exited}Error relocating ${node}: uv_library_init: symbol not found`),
+				muslMissing: message(`${exited}Error loading shared library libstdc++.so.6: No such file or directory (needed by ${node})`),
+				glibcOutdatedLibstdcxx: message(`${exited}${node}: /lib/x86_64-linux-gnu/libstdc++.so.6: version \`GLIBCXX_3.4.30' not found (required by ${node})`),
+				glibcOutdated: message(`${exited}${node}: /lib64/libc.so.6: version 'GLIBC_2.28' not found (required by ${node})`),
+				glibcOutdatedLibgcc: message(`${exited}${node}: /lib/x86_64-linux-gnu/libgcc_s.so.1: version \`GCC_12.0.0' not found (required by ${node})`),
+				glibcUndefinedSymbol: message(`${exited}${node}: symbol lookup error: ${node}: undefined symbol: _ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE4findEPKcmm`),
+				glibcMissing: message(`${exited}${node}: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory`),
+				glibcUnreadable: message(`${exited}${node}: error while loading shared libraries: libatomic.so.1: cannot open shared object file: Permission denied`),
+				otherFailure: message(`${exited}node:internal/modules/cjs/loader:1228\n  throw err;\nError: Cannot find module 'server-main.js'`),
+				otherStatus: message('Unauthorized\n', 401),
+				empty: message('', 502),
+			}, {
+				muslOutdatedLibstdcxx: 'The VS Code server can\'t run in \'Alpine\' because the distribution\'s libstdc++ is too old (_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.',
+				muslOutdatedUnknownLibrary: 'The VS Code server can\'t run in \'Alpine\' because the distribution\'s system libraries are too old (uv_library_init not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.',
+				muslMissing: 'The VS Code server can\'t run in \'Alpine\' because libstdc++.so.6 is missing. Install the package that provides it in the distribution as root, then connect again.',
+				glibcOutdatedLibstdcxx: 'The VS Code server can\'t run in \'Alpine\' because the distribution\'s libstdc++ is too old (GLIBCXX_3.4.30 not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.',
+				glibcOutdated: 'The VS Code server can\'t run in \'Alpine\' because the distribution\'s glibc is too old (GLIBC_2.28 not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.',
+				glibcOutdatedLibgcc: 'The VS Code server can\'t run in \'Alpine\' because the distribution\'s libgcc is too old (GCC_12.0.0 not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.',
+				glibcUndefinedSymbol: 'The VS Code server can\'t run in \'Alpine\' because the distribution\'s libstdc++ is too old (_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE4findEPKcmm not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.',
+				glibcMissing: 'The VS Code server can\'t run in \'Alpine\' because libatomic.so.1 is missing. Install the package that provides it in the distribution as root, then connect again.',
+				glibcUnreadable: `The agent host in 'Alpine' responded with HTTP 503: ${exited}${node}: error while loading shared libraries: libatomic.so.1: cannot open shared object file: Permission denied`,
+				otherFailure: `The agent host in 'Alpine' responded with HTTP 503: ${exited}node:internal/modules/cjs/loader:1228\n  throw err;\nError: Cannot find module 'server-main.js'`,
+				otherStatus: 'The agent host in \'Alpine\' responded with HTTP 401: Unauthorized',
+				empty: 'The agent host in \'Alpine\' responded with HTTP 502.',
+			});
+		});
+	});
+
+	suite('composeAgentHostBootstrapScript', () => {
+		test('propagates telemetry disablement to the WSL agent host', () => {
+			const commit = 'a'.repeat(40);
+			const script = composeAgentHostBootstrapScript({
+				serverDataFolderName: '.vscode-server',
+				quality: 'stable',
+				commit,
+				telemetryLevel: TelemetryConfiguration.OFF,
+			});
+
+			assert.ok(script.endsWith(`exec ~/.vscode-server/code-${commit} --cli-data-dir ~/.vscode-server/cli --telemetry-level off agent host --port 0 --server-data-dir ~/.vscode-server --idle-timeout 300`));
+		});
+
+		test('exports telemetry disablement for a custom command', () => {
+			const script = composeAgentHostBootstrapScript({
+				serverDataFolderName: '.vscode-server',
+				quality: 'stable',
+				commit: undefined,
+				telemetryLevel: TelemetryConfiguration.OFF,
+				remoteAgentHostCommand: './start-agent-host',
+			});
+
+			assert.strictEqual(script, 'export VSCODE_AGENT_HOST_TELEMETRY_LEVEL=off && ./start-agent-host');
 		});
 	});
 });

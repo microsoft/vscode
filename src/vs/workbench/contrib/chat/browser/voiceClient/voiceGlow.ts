@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 /**
- * Shared voice-mode glow helpers: the state model, the audio-intensity reducer,
- * the synthetic breathing curve, and the theme-derived accent colors. The DOM
+ * Shared voice-mode glow helpers: the audio-intensity reducer and the
+ * theme-derived accent colors. The DOM
  * applier that consumes these lives in `voiceGlowController.ts`; callers own
  * their own animation loop, target and gating.
  *
@@ -14,20 +14,17 @@
  */
 
 import { Color, HSLA } from '../../../../../base/common/color.js';
-import { chartsOrange } from '../../../../../platform/theme/common/colors/chartsColors.js';
 import { inputBackground } from '../../../../../platform/theme/common/colors/inputColors.js';
 import { IColorTheme } from '../../../../../platform/theme/common/themeService.js';
-import { chatVoiceGlowBaseColor, chatVoiceListeningGlow, chatVoiceSpeakingGlow } from '../../common/widget/chatColors.js';
-
-export type VoiceGlowState = 'idle' | 'listening' | 'processing' | 'speaking' | 'confirmation' | 'error';
+import { chatVoiceGlowBaseColor, chatVoiceListeningGlow } from '../../common/widget/chatColors.js';
 
 /**
- * Glow states that render the rim. Talking states are audio-reactive, while
- * confirmation uses the same ambient motion at its resting intensity.
+ * Whether the connected voice input owns a visible surface.
  */
-export function isGlowingVoiceState(voiceState: VoiceGlowState): boolean {
-	return voiceState === 'listening' || voiceState === 'speaking' || voiceState === 'confirmation';
+export function shouldRenderVoiceInputGlow(connected: boolean, active: boolean, ownsVoice: boolean): boolean {
+	return connected && active && ownsVoice;
 }
+
 /**
  * Reduce an analyser's frequency data to a normalized [0, 1] intensity. Returns
  * a small resting value when no analyser is available (before capture/playback).
@@ -50,78 +47,42 @@ export function readVoiceGlowIntensity(analyser: AnalyserNode | null, dataArray:
 
 // --- Theme-derived colors ------------------------------------------------
 
-/** Resolved base color for each voice state that carries an accent. */
+/** Resolved accents shared by all connected voice states. */
 export interface IVoiceGlowColors {
 	readonly listening: Color;
 	readonly speaking: Color;
-	readonly confirmation: Color;
 	readonly background: Color;
 }
 
-/**
- * Hue rotation (degrees) applied to the base accent for speaking, so the two
- * talking states read as a related-but-distinct pair from whatever accent the
- * theme uses. Exported so it can be tuned in one place.
- */
-export const VOICE_GLOW_SPEAKING_HUE_SHIFT = 80;
-
 /** The historical hardcoded accent, used when no theme color resolves. */
 const VOICE_GLOW_FALLBACK = Color.fromHex('#58A6FF');
-const VOICE_GLOW_CONFIRMATION_FALLBACK = Color.fromHex('#F0883E');
-
-function clamp01(value: number): number {
-	return Math.max(0, Math.min(1, value));
-}
-
-function shiftHue(base: Color, degrees: number, saturationMul: number = 1, lightnessAdd: number = 0): Color {
-	const hsla = base.hsla;
-	return new Color(new HSLA((hsla.h + degrees + 360) % 360, clamp01(hsla.s * saturationMul), clamp01(hsla.l + lightnessAdd), 1));
-}
 
 /**
- * Fallback colors matching the historical hardcoded glow (blue listening /
- * purple speaking), used when no theme is available (unit tests) or before
- * colors are resolved.
+ * Blue accents used before theme colors are resolved.
  */
 export const DEFAULT_VOICE_GLOW_COLORS: IVoiceGlowColors = {
 	listening: VOICE_GLOW_FALLBACK,
-	speaking: shiftHue(VOICE_GLOW_FALLBACK, VOICE_GLOW_SPEAKING_HUE_SHIFT),
-	confirmation: VOICE_GLOW_CONFIRMATION_FALLBACK,
+	speaking: VOICE_GLOW_FALLBACK,
 	background: Color.fromHex('#3C3C3C'),
 };
 
 /**
- * Resolve the per-state glow colors from the active theme. Listening derives from
- * `chat.voiceGlowBaseColor` (default `focusBorder`) and speaking is hue-shifted
- * from it, unless the theme explicitly sets that state's token — so the glow
- * always harmonizes with the theme while staying overridable.
+ * Resolve the shared listening/speaking accent from the active theme.
  */
 export function resolveVoiceGlowColors(theme: Pick<IColorTheme, 'getColor'>): IVoiceGlowColors {
 	const base = theme.getColor(chatVoiceGlowBaseColor) ?? VOICE_GLOW_FALLBACK;
+	const accent = theme.getColor(chatVoiceListeningGlow) ?? base;
 	return {
-		listening: theme.getColor(chatVoiceListeningGlow) ?? base,
-		speaking: theme.getColor(chatVoiceSpeakingGlow) ?? shiftHue(base, VOICE_GLOW_SPEAKING_HUE_SHIFT),
-		confirmation: theme.getColor(chartsOrange) ?? VOICE_GLOW_CONFIRMATION_FALLBACK,
+		listening: accent,
+		speaking: accent,
 		background: theme.getColor(inputBackground) ?? DEFAULT_VOICE_GLOW_COLORS.background,
 	};
-}
-
-/**
- * The accent for the current state. Only the talking states carry one; anything
- * else renders no glow, so it never reaches this.
- */
-export function voiceGlowStateColor(voiceState: VoiceGlowState, colors: IVoiceGlowColors): Color {
-	return voiceState === 'confirmation'
-		? colors.confirmation
-		: voiceState === 'speaking'
-			? colors.speaking
-			: colors.listening;
 }
 
 // --- The rim accent ----------------------------------------------------------
 
 /** Which of the two talking states a rim is showing. */
-export type VoiceRimMood = 'cool' | 'warm' | 'warning';
+export type VoiceRimMood = 'cool' | 'warm';
 
 /** Whether the surrounding surface is light or dark. */
 export type GlowThemeKind = 'light' | 'dark';
@@ -136,8 +97,8 @@ const RIM_SAT_MAX = 96;
  * blue-violet edge sits darker than a cyan one at equal lightness.
  */
 const RIM_LIGHTNESS = {
-	dark: { cool: 56, warm: 72, warning: 62 },
-	light: { cool: 72, warm: 72, warning: 52 },
+	dark: { cool: 56, warm: 72 },
+	light: { cool: 72, warm: 72 },
 } as const;
 
 /**
@@ -146,7 +107,7 @@ const RIM_LIGHTNESS = {
  * the warm side widens the contrast between "you are talking" and "the agent is
  * talking".
  */
-const RIM_HUE_SHIFT = { cool: -10, warm: 7, warning: 0 } as const;
+const RIM_HUE_SHIFT = { cool: -10, warm: 7 } as const;
 
 /**
  * Tune a raw accent into the color a rim actually paints with: hue nudged off the
@@ -177,15 +138,4 @@ export interface IVoiceRimAccent {
 	readonly hue: number;
 	readonly saturation: number;
 	readonly lightness: number;
-}
-
-/**
- * Box-shadow for a voice mic/icon button glow, shared by surfaces that light up
- * the microphone glyph in addition to the input border.
- */
-export function computeVoiceMicGlowBoxShadow(voiceState: VoiceGlowState, intensity: number, colors: IVoiceGlowColors = DEFAULT_VOICE_GLOW_COLORS): string {
-	const { r, g, b } = voiceGlowStateColor(voiceState, colors).rgba;
-	const shadowSpread = 3 + intensity * 8;
-	const shadowAlpha = 0.2 + intensity * 0.45;
-	return `0 0 ${shadowSpread}px rgba(${r},${g},${b},${shadowAlpha})`;
 }

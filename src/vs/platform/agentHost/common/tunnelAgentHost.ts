@@ -4,10 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../base/common/event.js';
+import type { ConnectionDiagnosticObserver } from './connectionDiagnostics.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
-import type { IAgentHostSocketInfo } from './agentService.js';
+import { localize } from '../../../nls.js';
 
 export const ITunnelAgentHostService = createDecorator<ITunnelAgentHostService>('tunnelAgentHostService');
+
+/** Discovery has no usable token for a configured authentication provider. */
+export class TunnelAuthenticationRequiredError extends Error {
+	constructor(readonly authProvider: 'github' | 'microsoft') {
+		super(localize('tunnelAgentHost.authenticationRequired', "Sign in to allow access to your tunnels."));
+		this.name = 'TunnelAuthenticationRequiredError';
+	}
+}
+
+// IPC preserves Error.name, but not custom properties or prototypes.
+export const TUNNEL_DISCOVERY_UNAUTHORIZED = 'TunnelDiscoveryUnauthorized';
 
 /**
  * IPC channel name for the shared-process tunnel service.
@@ -82,6 +94,8 @@ export interface ICachedTunnel {
 	readonly tunnelId: string;
 	readonly clusterId: string;
 	readonly name: string;
+	/** Protocol version at cache time. Optional because entries from older builds do not contain it. */
+	readonly protocolVersion?: number;
 	readonly authProvider?: 'github' | 'microsoft';
 }
 
@@ -97,9 +111,12 @@ export interface ITunnelInfo {
 	readonly tags: readonly string[];
 	/** Parsed protocol version from tags. */
 	readonly protocolVersion: number;
-	/** Number of hosts currently accepting connections (0 = offline). */
-	readonly hostConnectionCount: number;
+	/** Number of hosts accepting connections at discovery time; undefined if status was not reported. */
+	readonly hostConnectionCount: number | undefined;
 }
+
+/** How startup auto-connect should establish a tunnel connection. */
+export type TunnelAutoConnectMode = 'background' | 'prompt';
 
 /** Kind of process that owns a gateway-reported endpoint. Mirrors `AgentHostServerType` in the CLI's agent-host registry (`cli/src/tunnels/agent_host_registry.rs`). */
 export type TunnelGatewayServerType = 'editor' | 'standalone';
@@ -130,6 +147,8 @@ export interface ITunnelGatewayEndpoint {
 export interface ITunnelGatewayInventory {
 	readonly userDataPath: string;
 	readonly endpoints: readonly ITunnelGatewayEndpoint[];
+	/** Set when the tunnel is bound to one specific agent host instance: the inventory lists only that endpoint and no dedicated host can be spawned. */
+	readonly delegatedInstanceId?: string;
 }
 
 /**
@@ -219,14 +238,21 @@ export function parseTunnelGatewayInventory(json: string): ITunnelGatewayInvento
 	if (!isPlainObject(parsed)) {
 		throw new TunnelGatewayProtocolError('Gateway inventory message is not an object');
 	}
-	const { userDataPath, endpoints } = parsed;
+	const { userDataPath, endpoints, delegatedInstanceId } = parsed;
 	if (typeof userDataPath !== 'string' || !userDataPath) {
 		throw new TunnelGatewayProtocolError('Gateway inventory message has an invalid "userDataPath"');
 	}
 	if (!Array.isArray(endpoints)) {
 		throw new TunnelGatewayProtocolError('Gateway inventory message has an invalid "endpoints"');
 	}
-	return { userDataPath, endpoints: endpoints.map((e, i) => parseTunnelGatewayEndpoint(e, i)) };
+	if (delegatedInstanceId !== undefined && (typeof delegatedInstanceId !== 'string' || !delegatedInstanceId)) {
+		throw new TunnelGatewayProtocolError('Gateway inventory message has an invalid "delegatedInstanceId"');
+	}
+	const parsedEndpoints = endpoints.map((e, i) => parseTunnelGatewayEndpoint(e, i));
+	if (delegatedInstanceId === undefined) {
+		return { userDataPath, endpoints: parsedEndpoints };
+	}
+	return { userDataPath, endpoints: parsedEndpoints, delegatedInstanceId };
 }
 
 /**
@@ -291,6 +317,25 @@ export function isTunnelGatewaySelectionRejectedError(error: unknown): boolean {
 }
 
 /**
+ * Error name for a connect attempt whose requested tunnel no longer exists.
+ * Matching on the name survives the shared-process IPC boundary.
+ */
+export const TUNNEL_NOT_FOUND_ERROR_NAME = 'TunnelNotFoundError';
+
+/** Raised when the requested tunnel cannot be resolved. */
+export class TunnelNotFoundError extends Error {
+	constructor(tunnelId: string) {
+		super(`[TunnelAgentHost] Tunnel ${tunnelId} not found`);
+		this.name = TUNNEL_NOT_FOUND_ERROR_NAME;
+	}
+}
+
+/** Whether `error` is a {@link TunnelNotFoundError}, including across IPC. */
+export function isTunnelNotFoundError(error: unknown): boolean {
+	return error instanceof Error && error.name === TUNNEL_NOT_FOUND_ERROR_NAME;
+}
+
+/**
  * Serializable result from a successful tunnel connect operation.
  * Returned over IPC from the shared process.
  */
@@ -335,6 +380,9 @@ export interface ITunnelAgentHostMainService {
 
 	/** Fires when a message is received from a remote agent host via the tunnel relay. */
 	readonly onDidRelayMessage: Event<ITunnelRelayMessage>;
+
+	/** Fires with a connection ID while that tunnel relay receives part of a message. */
+	readonly onDidRelayActivity: Event<string /* connectionId */>;
 
 	/** Fires when a relay connection to a remote agent host closes. */
 	readonly onDidRelayClose: Event<string /* connectionId */>;
@@ -417,6 +465,18 @@ export interface ITunnelAgentHostMainService {
 	disconnect(connectionId: string): Promise<void>;
 }
 
+/** Persisted tunnel IDs hidden from discovery or automatic connection. */
+export interface ITunnelVisibility {
+	readonly dismissed: readonly string[];
+	readonly autoConnectSuppressed: readonly string[];
+}
+
+export interface ITunnelDiscoveryOptions {
+	readonly authProvider?: 'github' | 'microsoft';
+	readonly silent?: boolean;
+	readonly onDiagnostic?: ConnectionDiagnosticObserver;
+}
+
 /**
  * Renderer-side service that manages dev tunnel agent host connections.
  * Uses the shared-process {@link ITunnelAgentHostMainService} for
@@ -431,10 +491,20 @@ export interface ITunnelAgentHostService {
 
 	/**
 	 * Enumerate available dev tunnels with agent host support.
-	 * When {@link options.silent} is `true`, uses cached tokens without
-	 * prompting the user. Returns an empty array if no cached token.
+	 * Resolves to an empty array only when no tunnels should authoritatively be
+	 * exposed, such as after successful empty discovery or when discovery is
+	 * disabled. Rejects when discovery cannot complete, including when
+	 * authentication is unavailable. {@link options.silent} suppresses
+	 * authentication prompts but does not convert failures to empty results.
+	 * An explicit auth provider takes precedence over cached provider selection.
 	 */
-	listTunnels(options?: { silent?: boolean }): Promise<ITunnelInfo[]>;
+	listTunnels(options?: ITunnelDiscoveryOptions): Promise<ITunnelInfo[]>;
+
+	/**
+	 * Determine whether startup auto-connect can run silently or must first ask
+	 * the user to choose an agent-host location.
+	 */
+	getAutoConnectMode(tunnel: ITunnelInfo): TunnelAutoConnectMode;
 
 	/**
 	 * Connect to a tunnel's agent host and register the connection
@@ -444,9 +514,9 @@ export interface ITunnelAgentHostService {
 	 * @param authProvider Optional auth provider to use. If omitted, uses cached/last known.
 	 * @param options.userInitiated Whether this connection was explicitly
 	 * requested by the user (default `true`). When `false` (background/auto
-	 * connect), a protocol-v6 gateway selection must never prompt via
-	 * {@link IQuickInputService} and must never choose an `editor` endpoint —
-	 * it deterministically reuses a standalone or spawns `newDedicated`.
+	 * connect), a protocol-v6 gateway selection must never prompt. Background
+	 * connections may prompt only when {@link getAutoConnectMode} returns
+	 * `'prompt'`; otherwise they reuse the saved preference silently.
 	 */
 	connect(tunnel: ITunnelInfo, authProvider?: 'github' | 'microsoft', options?: { readonly userInitiated?: boolean }): Promise<void>;
 
@@ -454,7 +524,7 @@ export interface ITunnelAgentHostService {
 	readonly canDeleteTunnels: boolean;
 
 	/** Delete a dev tunnel and remove it from the local tunnel cache. */
-	deleteTunnel(tunnel: ITunnelInfo): Promise<void>;
+	deleteTunnel(tunnel: ITunnelInfo, authProvider?: 'github' | 'microsoft'): Promise<void>;
 
 	/**
 	 * Disconnect from a tunnel agent host.
@@ -467,16 +537,36 @@ export interface ITunnelAgentHostService {
 	/** Cache a tunnel as recently used. */
 	cacheTunnel(tunnel: ITunnelInfo, authProvider?: 'github' | 'microsoft'): void;
 
+	/**
+	 * Refresh a cached tunnel's discovered name, cluster, and protocol version
+	 * in place, e.g. after the tunnel was renamed. Unlike {@link cacheTunnel},
+	 * this keeps the entry's auth provider, recency order, and auto-connect
+	 * suppression. Does nothing when the tunnel is not cached.
+	 */
+	updateCachedTunnel(tunnel: ITunnelInfo): void;
+
 	/** Remove a tunnel from the cache. */
 	removeCachedTunnel(tunnelId: string): void;
 
-	/** Whether startup/background auto-connect should skip this tunnel because the user disconnected it. */
+	/** Whether the user dismissed this tunnel from the remote-host picker. */
+	isTunnelDismissed(tunnelId: string): boolean;
+
+	/** Persisted visibility decisions, including IDs absent from the current cache and discovery results. */
+	getTunnelVisibility(): ITunnelVisibility;
+
+	/** Persist that the user dismissed this tunnel from the remote-host picker. */
+	dismissTunnel(tunnelId: string): void;
+
+	/** Clear a previous picker-dismissal after the user explicitly reconnects this tunnel. */
+	clearTunnelDismissal(tunnelId: string): void;
+
+	/** Whether startup/background auto-connect should skip this tunnel, because this machine hosts it. */
 	isAutoConnectSuppressed(tunnelId: string): boolean;
 
-	/** Remember that the user explicitly disconnected this tunnel, so startup/background auto-connect skips it. */
+	/** Remember that startup/background auto-connect must skip this tunnel, because this machine hosts it. */
 	suppressAutoConnect(tunnelId: string): void;
 
-	/** Clear a previous user-disconnect marker after the user explicitly reconnects this tunnel. */
+	/** Clear a previous auto-connect suppression once this machine no longer hosts the tunnel. */
 	clearAutoConnectSuppression(tunnelId: string): void;
 
 	/**
@@ -485,55 +575,31 @@ export interface ITunnelAgentHostService {
 	 * Returns `undefined` if no cached session is available.
 	 */
 	getAuthProvider(options?: { silent?: boolean }): Promise<'github' | 'microsoft' | undefined>;
+	/** Requests the configured tunnel permissions without connecting to a host. */
+	signIn?(authProvider: 'github' | 'microsoft'): Promise<void>;
+
+	/**
+	 * The type of the agent host that the tunnel's gateway selected for the current or most recent connection to the
+	 * tunnel at {@link address}, or `undefined` when this service has not connected it or cannot tell.
+	 */
+	getSelectedServerType(address: string): TunnelGatewayServerType | 'unknown' | undefined;
 }
-
-// ---- Tunnel hosting (exposing the local agent host to remote clients) --------
-
-/** IPC channel name for the tunnel host service. */
-export const TUNNEL_HOST_CHANNEL = 'tunnelHost';
-
-/** Output channel ID for the tunnel host logs. */
-export const TUNNEL_HOST_LOG_ID = 'tunnelHostService';
 
 /** Information about an actively hosted tunnel. */
 export interface ITunnelHostInfo {
 	readonly tunnelName: string;
-	readonly tunnelId: string;
-	readonly clusterId: string;
-	readonly domain: string;
+	/** Stable dev tunnel identity, which can be absent when an older CLI reports the hosted tunnel. */
+	readonly tunnelId?: string;
+	/** Set when remote session access is being provided by full Remote Tunnel Access rather than a dedicated agent host tunnel. */
+	readonly viaRemoteTunnelAccess?: boolean;
 }
 
-/** Status of the tunnel host. */
-export type TunnelHostStatus =
-	| { readonly active: false }
-	| { readonly active: true; readonly info: ITunnelHostInfo };
-
-/**
- * Shared-process service that hosts a dev tunnel using `TunnelRelayTunnelHost`
- * and pipes incoming connections to the local agent host.
- */
-export const ITunnelAgentHostHostingService = createDecorator<ITunnelAgentHostHostingService>('tunnelAgentHostHostingService');
-
-export interface ITunnelAgentHostHostingService {
-	readonly _serviceBrand: undefined;
-
-	/** Fires when the hosting status changes. */
-	readonly onDidChangeStatus: Event<TunnelHostStatus>;
-
-	/**
-	 * Start hosting a dev tunnel that forwards connections to the local
-	 * agent host. Creates a tunnel with the appropriate labels and port
-	 * configuration, then connects a `TunnelRelayTunnelHost`.
-	 *
-	 * @param token The user's access token.
-	 * @param authProvider The auth provider that issued the token.
-	 * @param socketInfo Socket path for the local agent host.
-	 */
-	startHosting(token: string, authProvider: 'github' | 'microsoft', socketInfo: IAgentHostSocketInfo): Promise<ITunnelHostInfo>;
-
-	/** Stop hosting and clean up the tunnel. */
-	stopHosting(): Promise<void>;
-
-	/** Get the current hosting status. */
-	getStatus(): Promise<TunnelHostStatus>;
+/** Whether a discovered tunnel is the hosted tunnel, preferring its stable identity over its display name. */
+export function isTunnelHosted(sharingInfo: ITunnelHostInfo | undefined, tunnel: Pick<ITunnelInfo, 'tunnelId' | 'name'>): boolean {
+	if (!sharingInfo) {
+		return false;
+	}
+	return sharingInfo.tunnelId !== undefined
+		? sharingInfo.tunnelId === tunnel.tunnelId
+		: sharingInfo.tunnelName === tunnel.name;
 }

@@ -12,7 +12,7 @@ import { Emitter, Event } from '../../../../common/event.js';
 import { DisposableStore } from '../../../../common/lifecycle.js';
 import { isEqual } from '../../../../common/resources.js';
 import { URI } from '../../../../common/uri.js';
-import { BufferReader, BufferWriter, ChannelClient, ChannelServer, ClientConnectionEvent, deserialize, IChannel, IMessagePassingProtocol, IPCClient, IPCServer, IServerChannel, ProxyChannel, serialize } from '../../common/ipc.js';
+import { BufferReader, BufferWriter, ChannelClient, ChannelServer, ClientConnectionEvent, deserialize, getDelayedChannel, IChannel, IMessagePassingProtocol, IPCClient, IPCServer, IServerChannel, ProxyChannel, serialize } from '../../common/ipc.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../test/common/utils.js';
 
 class QueueProtocol implements IMessagePassingProtocol {
@@ -224,6 +224,15 @@ suite('Base IPC', function () {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('delayed channel handles rejected listeners', async () => {
+		const error = new Error('Channel unavailable');
+		const channel = getDelayedChannel<IChannel>(Promise.reject(error));
+		store.add(channel.listen('event')(() => { }));
+
+		await assert.rejects(channel.call('command'), error);
+		await timeout(0);
+	});
+
 	test('createProtocolPair', async function () {
 		const [clientProtocol, serverProtocol] = createProtocolPair();
 
@@ -238,6 +247,76 @@ suite('Base IPC', function () {
 
 		assert.strictEqual(b1, b2);
 		assert.strictEqual(b3, b4);
+	});
+
+	suite('ignored messages', function () {
+
+		/**
+		 * A message whose body cannot be decoded (an object whose JSON is
+		 * invalid), so decoding it throws.
+		 */
+		function createMessageWithUndecodableBody(header: unknown): VSBuffer {
+			const writer = new BufferWriter();
+			serialize(writer, header);
+			writer.write(VSBuffer.wrap(Uint8Array.of(5 /* DataType.Object */, 1 /* length */, '{'.charCodeAt(0))));
+			const message = writer.buffer;
+			writer.dispose();
+			return message;
+		}
+
+		function createProtocol() {
+			const errors: unknown[] = [];
+			const onMessage = store.add(new Emitter<VSBuffer>({ onListenerError: error => errors.push(error) }));
+			const protocol: IMessagePassingProtocol = { onMessage: onMessage.event, send: () => { } };
+			return { errors, protocol, receive: (message: VSBuffer) => onMessage.fire(message) };
+		}
+
+		test('channel server does not decode the body of responses', function () {
+			const { errors, protocol, receive } = createProtocol();
+			store.add(new ChannelServer(protocol, 'ctx'));
+
+			receive(createMessageWithUndecodableBody([201 /* ResponseType.PromiseSuccess */, 1]));
+			receive(createMessageWithUndecodableBody([204 /* ResponseType.EventFire */, 2]));
+
+			assert.deepStrictEqual(errors, []);
+		});
+
+		test('channel client does not decode the body of requests', function () {
+			const { errors, protocol, receive } = createProtocol();
+			store.add(new ChannelClient(protocol));
+
+			receive(createMessageWithUndecodableBody([100 /* RequestType.Promise */, 1, 'channel', 'command']));
+			receive(createMessageWithUndecodableBody([102 /* RequestType.EventListen */, 2, 'channel', 'event']));
+
+			assert.deepStrictEqual(errors, []);
+		});
+
+		test('the handled side still decodes the body', function () {
+			const { errors, protocol, receive } = createProtocol();
+			store.add(new ChannelClient(protocol));
+
+			receive(createMessageWithUndecodableBody([201 /* ResponseType.PromiseSuccess */, 1]));
+
+			assert.strictEqual(errors.length, 1);
+			assert.ok(errors[0] instanceof SyntaxError);
+		});
+
+		test('channel server receives event subscription arguments', async function () {
+			const subscriptionArguments: { recursive: boolean }[] = [];
+			const server = store.add(new TestIPCServer());
+			server.registerChannel('subscriptions', {
+				call: () => Promise.reject(new Error('not implemented')),
+				listen: (_ctx, _event, arg: { recursive: boolean }) => {
+					subscriptionArguments.push(arg);
+					return Event.None;
+				}
+			});
+			const client = store.add(server.createConnection('client1'));
+			store.add(client.getChannel('subscriptions').listen('onDidChange', { recursive: true })(() => { }));
+			await timeout(0);
+
+			assert.deepStrictEqual(subscriptionArguments, [{ recursive: true }]);
+		});
 	});
 
 	suite('one to one', function () {
@@ -518,6 +597,14 @@ suite('Base IPC', function () {
 			const r = await ipcService.buffersLength([VSBuffer.alloc(2), VSBuffer.alloc(3)]);
 			return assert.strictEqual(r, 5);
 		});
+
+		test('proxy is not a thenable', async function () {
+			// A thenable proxy would forward `then` over the channel and never settle.
+			assert.strictEqual((ipcService as unknown as { then?: unknown }).then, undefined);
+
+			const awaited = await (async () => ipcService)();
+			assert.strictEqual(await awaited.marco(), 'polo');
+		});
 	});
 
 	suite('one to one (proxy, extra context)', function () {
@@ -546,6 +633,59 @@ suite('Base IPC', function () {
 		test('call extra context', async function () {
 			const r = await ipcService.context();
 			return assert.strictEqual(r, 'Super Context');
+		});
+	});
+
+	suite('one to one (proxy, event buffering)', function () {
+
+		test('service events are eagerly subscribed to and buffered by default', async function () {
+			const disposables = store.add(new DisposableStore());
+			const emitter = disposables.add(new Emitter<string>());
+			const service = { onDidChange: emitter.event };
+
+			const channel = ProxyChannel.fromService(service, disposables);
+			assert.strictEqual(emitter.hasListeners(), true);
+
+			emitter.fire('early');
+			const received: string[] = [];
+			disposables.add(channel.listen<string>(undefined, 'onDidChange')(msg => received.push(msg)));
+			await timeout(0);
+			assert.deepStrictEqual(received, ['early']);
+
+			emitter.fire('late');
+			assert.deepStrictEqual(received, ['early', 'late']);
+		});
+
+		test('unbuffered events do not change buffering for other service events', async function () {
+			const disposables = store.add(new DisposableStore());
+			const buffered = disposables.add(new Emitter<string>());
+			const unbuffered = disposables.add(new Emitter<string>());
+			const service = { onDidChange: buffered.event, onDidOutput: unbuffered.event };
+			const channel = ProxyChannel.fromService(service, disposables, { unbufferedEvents: ['onDidOutput'] });
+			const eagerSubscriptions = { buffered: buffered.hasListeners(), unbuffered: unbuffered.hasListeners() };
+
+			buffered.fire('early');
+			unbuffered.fire('early');
+			const receivedBuffered: string[] = [];
+			const receivedUnbuffered: string[] = [];
+			disposables.add(channel.listen<string>(undefined, 'onDidChange')(msg => receivedBuffered.push(msg)));
+			disposables.add(channel.listen<string>(undefined, 'onDidOutput')(msg => receivedUnbuffered.push(msg)));
+			await timeout(0);
+			buffered.fire('late');
+			unbuffered.fire('late');
+			disposables.dispose();
+
+			assert.deepStrictEqual({
+				eagerSubscriptions,
+				receivedBuffered,
+				receivedUnbuffered,
+				remainingSubscriptions: { buffered: buffered.hasListeners(), unbuffered: unbuffered.hasListeners() }
+			}, {
+				eagerSubscriptions: { buffered: true, unbuffered: false },
+				receivedBuffered: ['early', 'late'],
+				receivedUnbuffered: ['late'],
+				remainingSubscriptions: { buffered: false, unbuffered: false }
+			});
 		});
 	});
 

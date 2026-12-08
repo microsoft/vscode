@@ -4,9 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
-import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
+import type { IAgentServerToolDefinition, IAgentServerToolHost } from '../../common/agentServerTools.js';
 import type { IClaudeAgentSdkService } from './claudeAgentSdkService.js';
-import { jsonSchemaToZodRawShape } from './clientTools/claudeJsonSchemaToZod.js';
+import { extractToolUseId } from './clientTools/claudeClientToolMcpServer.js';
 
 /**
  * Name of the single in-process MCP server that surfaces the agent host's
@@ -56,22 +56,32 @@ export function extractServerToolName(toolName: string): string | undefined {
  */
 export async function buildServerToolMcpServer(
 	host: IAgentServerToolHost,
-	sessionUri: string,
+	chatUri: string,
 	sdk: IClaudeAgentSdkService,
+	definitions: readonly IAgentServerToolDefinition[] = host.definitions,
+	takeSkippedResult?: (toolUseId: string) => string | undefined,
 ): Promise<McpSdkServerConfigWithInstance> {
-	const tools = await Promise.all(host.definitions.map(def => sdk.tool(
+	const { jsonSchemaToZodRawShape } = await import('./clientTools/claudeJsonSchemaToZod.js');
+	const tools = await Promise.all(definitions.map(def => sdk.tool(
 		def.name,
 		def.description ?? '',
-		jsonSchemaToZodRawShape(def.inputSchema),
-		async args => {
+		jsonSchemaToZodRawShape(def.deferLoading === true ? def.deferredInputSchema ?? def.inputSchema : def.inputSchema),
+		async (args, extra) => {
+			const toolUseId = extractToolUseId(extra);
+			// A call a person skipped completes with the tool's skip result, without executing it
+			const skipped = toolUseId !== undefined ? takeSkippedResult?.(toolUseId) : undefined;
+			if (skipped !== undefined) {
+				return { content: [{ type: 'text' as const, text: skipped }] };
+			}
 			try {
-				const text = await host.executeTool(sessionUri, def.name, args);
+				const text = await host.executeTool(chatUri, def.name, args, toolUseId);
 				return { content: [{ type: 'text' as const, text }] };
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				return { content: [{ type: 'text' as const, text: message }], isError: true };
 			}
-		}
+		},
+		def.deferLoading === undefined ? undefined : { alwaysLoad: !def.deferLoading },
 	)));
 	return sdk.createSdkMcpServer({ name: CLAUDE_SERVER_TOOL_MCP_SERVER_NAME, tools });
 }

@@ -5,14 +5,16 @@
 
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
-import { ResourceMap } from '../../../../../../base/common/map.js';
-import { extUriBiasedIgnorePathCase, type IExtUri } from '../../../../../../base/common/resources.js';
+import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
+import { extUriBiasedIgnorePathCase, isEqual, type IExtUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
-import { RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { RootState, type ISessionFolderPickerDecision } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 
 export const IAgentHostNewSessionFolderService = createDecorator<IAgentHostNewSessionFolderService>('agentHostNewSessionFolderService');
 
@@ -54,6 +56,81 @@ export function hasImmutablePrimaryWorkingDirectory(rootState: RootState | Error
 }
 
 /**
+ * The change a chat widget should apply to the multi-root Folder picker for the
+ * harness-owned {@link ISessionFolderPickerDecision}. `noop` means retain the
+ * current state (used when a decision transiently disappears during provisional
+ * recreation of the *same* session, so the chip does not flash); `apply` carries
+ * the new visibility value (the picker is hidden by default and only revealed
+ * when the decision says so), the session resource now being tracked, and — only
+ * when the harness pins a primary the user hasn't overridden — the folder to
+ * auto-select.
+ */
+export type FolderPickerDecisionUpdate =
+	| { readonly kind: 'noop' }
+	| { readonly kind: 'apply'; readonly visible: boolean; readonly trackedSessionResource: URI | undefined; readonly selectPrimary: URI | undefined };
+
+/**
+ * Pure resolution of {@link FolderPickerDecisionUpdate} from a widget's current
+ * inputs. Extracted from the widget so the hidden-by-default reveal, tri-state
+ * retain, auto-select gating, after-start suppression, and Agents-window gate are
+ * unit-testable without a live chat widget.
+ *
+ * The picker is hidden until a decision affirmatively reveals it (a decision with
+ * `hidden: false`), so it never flashes visible-then-hidden while the decision is
+ * still resolving.
+ *
+ * @param sessionResource the widget's current session, or `undefined`.
+ * @param agentHostProviderId the locked Agent Host provider, or `undefined` for a non-Agent-Host widget.
+ * @param decision the harness decision for `sessionResource`, or `undefined` when not (yet) known.
+ * @param previousTrackedSessionResource the session the current visibility value reflects.
+ * @param isSessionsWindow whether the widget lives in the Agents window (which owns folder choice).
+ * @param sessionIsEmpty whether the session has no requests yet (its working directory isn't fixed).
+ * @param currentSelectedFolder the folder already chosen for `sessionResource`, if any.
+ * @param folderExtUri provider-aware comparator (from `IUriIdentityService.extUri`) used to
+ * decide whether the pinned primary is already selected, so casing is honored per the folder's
+ * actual filesystem instead of assumed.
+ */
+export function resolveFolderPickerDecisionUpdate(
+	sessionResource: URI | undefined,
+	agentHostProviderId: string | undefined,
+	decision: ISessionFolderPickerDecision | undefined,
+	previousTrackedSessionResource: URI | undefined,
+	isSessionsWindow: boolean,
+	sessionIsEmpty: boolean,
+	currentSelectedFolder: URI | undefined,
+	folderExtUri: IExtUri,
+): FolderPickerDecisionUpdate {
+	if (!sessionResource || !agentHostProviderId) {
+		return { kind: 'apply', visible: false, trackedSessionResource: undefined, selectPrimary: undefined };
+	}
+	// Session resources are exact identifiers (their scheme encodes the
+	// provider), so compare them case-sensitively.
+	const sameSession = isEqual(previousTrackedSessionResource, sessionResource);
+	if (!decision) {
+		// Retain across a provisional recreation of the same session; stay hidden
+		// (the default) for a freshly bound session until a decision reveals it.
+		return sameSession
+			? { kind: 'noop' }
+			: { kind: 'apply', visible: false, trackedSessionResource: sessionResource, selectPrimary: undefined };
+	}
+	let selectPrimary: URI | undefined;
+	// Auto-select the pinned primary only before the session starts (its working
+	// directory is fixed once the first request is sent) and never in the Agents
+	// window, which owns folder choice through its own workspace picker.
+	if (decision.primary && !isSessionsWindow && sessionIsEmpty) {
+		const primary = URI.parse(decision.primary);
+		// Use the provider-aware comparator so a folder differing only by case is
+		// treated as already-selected only when its filesystem is case-insensitive
+		// (avoids both a redundant re-select and wrongly suppressing a real change
+		// on a case-sensitive remote).
+		if (!folderExtUri.isEqual(currentSelectedFolder, primary)) {
+			selectPrimary = primary;
+		}
+	}
+	return { kind: 'apply', visible: !decision.hidden, trackedSessionResource: sessionResource, selectPrimary };
+}
+
+/**
  * Computes the working-directory set a session should have for the current
  * workspace, as `[primary, ...secondaries]`.
  *
@@ -72,12 +149,16 @@ export function computeDesiredWorkingDirectories(
 	workspaceFolders: readonly URI[],
 	extUri: IExtUri = extUriBiasedIgnorePathCase,
 ): readonly URI[] {
+	// Set lookups avoid quadratic scans on this hot path in large multi-root workspaces.
+	const toKey = (uri: URI) => extUri.getComparisonKey(uri);
+	const workspaceFolderSet = new ResourceSet(workspaceFolders, toKey);
 	const desired: URI[] = [primary];
+	const included = new ResourceSet([primary], toKey);
 	const addIfWorkspaceSecondary = (candidate: URI) => {
-		const alreadyIncluded = desired.some(existing => extUri.isEqual(existing, candidate));
-		if (alreadyIncluded || !workspaceFolders.some(folder => extUri.isEqual(folder, candidate))) {
+		if (included.has(candidate) || !workspaceFolderSet.has(candidate)) {
 			return;
 		}
+		included.add(candidate);
 		desired.push(candidate);
 	};
 
@@ -118,9 +199,30 @@ export interface IAgentHostNewSessionFolderService {
 
 	/**
 	 * Record the folder chosen for the given session resource. Fires
-	 * {@link onDidChangeFolder} when the value actually changes.
+	 * {@link onDidChangeFolder} when the value actually changes. The choice also
+	 * becomes the window's default for new chats unless `updateDefault` is
+	 * `false`, as for a folder chosen on the user's behalf.
 	 */
-	setFolder(sessionResource: URI, folder: URI): void;
+	setFolder(sessionResource: URI, folder: URI, options?: { readonly updateDefault?: boolean }): void;
+
+	/**
+	 * Whether the given session resource, not yet shown, is to start in a new worktree of its folder, which its initial
+	 * configuration then asks for, such as for New Chat in Worktree.
+	 */
+	isNewWorktree(sessionResource: URI): boolean;
+
+	/**
+	 * Record that the given session resource starts in a new worktree of its folder: its initial configuration asks for one
+	 * from the start, so that it shows and sends so before any picker could change it. Choosing a folder for it, or clearing
+	 * it, forgets that.
+	 */
+	setNewWorktree(sessionResource: URI): void;
+
+	/** Whether the user chose where the given session resource works, in its folder chip or New Worktree checkbox. */
+	isIsolationChosen(sessionResource: URI): boolean;
+
+	/** Record that the user chose where the given session resource works, which clearing it forgets. */
+	setIsolationChosen(sessionResource: URI): void;
 
 	/**
 	 * Forget any choice recorded for the given session resource.
@@ -136,12 +238,27 @@ export interface IAgentHostNewSessionFolderService {
 	 * folder the user last picked instead of resetting to the first folder.
 	 */
 	getDefaultFolder(): URI | undefined;
+
+	/**
+	 * The folder a *new* (not-yet-started) session should use, resolved with the
+	 * same precedence a freshly created chat would apply: a still-valid explicit
+	 * per-session choice, else the still-valid sticky {@link getDefaultFolder},
+	 * else the first current workspace folder, else `undefined` (no folders).
+	 *
+	 * Used to reselect a draft's primary when the folder it pointed at is removed
+	 * from the workspace. Every candidate is validated against the *current*
+	 * workspace folders, so the removed folder is never returned regardless of the
+	 * order in which workspace-change listeners run.
+	 */
+	resolveNewSessionPrimary(sessionResource: URI): URI | undefined;
 }
 
 export class AgentHostNewSessionFolderService extends Disposable implements IAgentHostNewSessionFolderService {
 	declare readonly _serviceBrand: undefined;
 
 	private readonly _folders = new ResourceMap<URI>();
+	private readonly _newWorktree = new ResourceSet();
+	private readonly _isolationChosen = new ResourceSet();
 
 	/**
 	 * The most recently chosen folder in this window. Window-level "sticky"
@@ -156,6 +273,8 @@ export class AgentHostNewSessionFolderService extends Disposable implements IAge
 	constructor(
 		@IChatService chatService: IChatService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 
@@ -169,15 +288,38 @@ export class AgentHostNewSessionFolderService extends Disposable implements IAge
 				this.clear(sessionResource);
 			}
 		}));
+
+		// Clear selections for folders actually removed from the workspace while retaining the sticky default.
+		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(e => {
+			if (e.removed.length === 0) {
+				return;
+			}
+			const extUri = this._uriIdentityService.extUri;
+			const currentFolders = this._workspaceContextService.getWorkspace().folders;
+			const staleSessions: URI[] = [];
+			for (const [sessionResource, folder] of this._folders) {
+				const wasRemoved = e.removed.some(removed => extUri.isEqual(removed.uri, folder));
+				const stillPresent = currentFolders.some(current => extUri.isEqual(current.uri, folder));
+				if (wasRemoved && !stillPresent) {
+					staleSessions.push(sessionResource);
+				}
+			}
+			for (const sessionResource of staleSessions) {
+				this.clear(sessionResource);
+			}
+		}));
 	}
 
 	getFolder(sessionResource: URI): URI | undefined {
 		return this._folders.get(sessionResource);
 	}
 
-	setFolder(sessionResource: URI, folder: URI): void {
-		this._defaultFolder = folder;
+	setFolder(sessionResource: URI, folder: URI, options?: { readonly updateDefault?: boolean }): void {
+		if (options?.updateDefault !== false) {
+			this._defaultFolder = folder;
+		}
 		const existing = this._folders.get(sessionResource);
+		this._newWorktree.delete(sessionResource);
 		if (existing?.toString() === folder.toString()) {
 			return;
 		}
@@ -185,18 +327,56 @@ export class AgentHostNewSessionFolderService extends Disposable implements IAge
 		this._onDidChangeFolder.fire(sessionResource);
 	}
 
+	isNewWorktree(sessionResource: URI): boolean {
+		return this._newWorktree.has(sessionResource);
+	}
+
+	setNewWorktree(sessionResource: URI): void {
+		this._newWorktree.add(sessionResource);
+	}
+
+	isIsolationChosen(sessionResource: URI): boolean {
+		return this._isolationChosen.has(sessionResource);
+	}
+
+	setIsolationChosen(sessionResource: URI): void {
+		this._isolationChosen.add(sessionResource);
+	}
+
 	clear(sessionResource: URI): void {
-		if (this._folders.delete(sessionResource)) {
+		const hadNewWorktree = this._newWorktree.delete(sessionResource);
+		this._isolationChosen.delete(sessionResource);
+		const hadFolder = this._folders.delete(sessionResource);
+		if (hadFolder || hadNewWorktree) {
 			this._onDidChangeFolder.fire(sessionResource);
 		}
 	}
 
 	getDefaultFolder(): URI | undefined {
 		const stored = this._defaultFolder;
-		if (stored && this._workspaceContextService.getWorkspace().folders.some(folder => extUriBiasedIgnorePathCase.isEqual(folder.uri, stored))) {
+		if (stored && this._workspaceContextService.getWorkspace().folders.some(folder => this._uriIdentityService.extUri.isEqual(folder.uri, stored))) {
 			return stored;
 		}
 		return undefined;
+	}
+
+	resolveNewSessionPrimary(sessionResource: URI): URI | undefined {
+		const folders = this._workspaceContextService.getWorkspace().folders;
+		// An explicit choice is honored only while it is still a workspace folder;
+		// the chip records only workspace folders, so a removed one is skipped here
+		// even before the workspace-change listener clears it (order-independent).
+		// Uses the same provider-aware comparator as removal detection so both
+		// checks agree on case-sensitive remotes.
+		const explicit = this._folders.get(sessionResource);
+		if (explicit && folders.some(folder => this._uriIdentityService.extUri.isEqual(folder.uri, explicit))) {
+			return explicit;
+		}
+		// In Agents mode the window shows the session's folders, not its own: a new session can still be made to work in the
+		// window's own folder, which the window then shows
+		if (explicit && this._agentsModeService.isActive && this._agentsModeService.windowFolders.some(folder => this._uriIdentityService.extUri.isEqual(folder, explicit))) {
+			return explicit;
+		}
+		return this.getDefaultFolder() ?? folders[0]?.uri;
 	}
 }
 

@@ -7,6 +7,7 @@ import assert from 'assert';
 import * as sinon from 'sinon';
 import type * as vscode from 'vscode';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { MarshalledId } from '../../../../base/common/marshallingIds.js';
@@ -178,6 +179,16 @@ suite('ObservableChatSession', function () {
 		// Verify capabilities were set up
 		assert.ok(session.interruptActiveResponseCallback);
 		assert.ok(session.requestHandler);
+	});
+
+	test('session history can omit a request row without dropping its answer', async function () {
+		const session = disposables.add(await createInitializedSession(createSessionContent({
+			history: [
+				{ type: 'request', prompt: '', participant: 'test', isRequestHidden: true },
+				{ type: 'response', participant: 'test', parts: [{ kind: 'markdownContent', content: { value: 'Result' } }] },
+			]
+		})));
+		assert.deepStrictEqual(session.history.map(turn => turn.type === 'request' ? turn.isRequestHidden : turn.parts.length), [true, 1]);
 	});
 
 	test('initialization revives modeInstructions in history', async function () {
@@ -509,6 +520,7 @@ suite('MainThreadChatSessions', function () {
 	let proxy: ExtHostChatSessionsShape;
 	let chatSessionsService: IChatSessionsService;
 	let disposables: DisposableStore;
+	let logService: ILogService;
 
 	setup(function () {
 		disposables = new DisposableStore();
@@ -541,7 +553,8 @@ suite('MainThreadChatSessions', function () {
 
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IContextKeyService, disposables.add(instantiationService.createInstance(ContextKeyService)));
-		instantiationService.stub(ILogService, new NullLogService());
+		logService = new NullLogService();
+		instantiationService.stub(ILogService, logService);
 		instantiationService.stub(IEditorService, new class extends mock<IEditorService>() { });
 		instantiationService.stub(IExtensionService, new TestExtensionService());
 		instantiationService.stub(IViewsService, new class extends mock<IViewsService>() {
@@ -763,6 +776,22 @@ suite('MainThreadChatSessions', function () {
 		assert.strictEqual(storedGroups![0].items[0].id, 'modelB');
 
 		mainThread.$unregisterChatSessionContentProvider(handle);
+	});
+
+	test('provider option refresh only logs unexpected errors', async function () {
+		const provideOptionsStub = asSinonMethodStub(proxy.$provideChatSessionProviderOptions);
+		const errorSpy = sinon.spy(logService, 'error');
+		const unexpectedError = new Error('Unexpected');
+		provideOptionsStub.onFirstCall().rejects(new CancellationError());
+		provideOptionsStub.onSecondCall().rejects(unexpectedError);
+
+		mainThread.$registerChatSessionContentProvider(1, 'test-session-type');
+		await new Promise(resolve => setTimeout(resolve, 0));
+		mainThread.$onDidChangeChatSessionProviderOptions(1);
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual(errorSpy.args, [['Error fetching chat session options', unexpectedError]]);
+		mainThread.$unregisterChatSessionContentProvider(1);
 	});
 
 	test('getSessionOption returns undefined for unset options', async function () {

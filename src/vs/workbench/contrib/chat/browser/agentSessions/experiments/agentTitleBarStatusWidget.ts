@@ -41,6 +41,9 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { LayoutSettings } from '../../../../../services/layout/browser/layoutService.js';
 import { WindowTitle } from '../../../../../browser/parts/titlebar/windowTitle.js';
+import { IFolderLocation } from '../../../../../../platform/workspace/common/folderLocations.js';
+import { CommandCenterLabel } from '../../../../../browser/parts/titlebar/commandCenterLabel.js';
+import { ISessionWorkspaceTitle } from '../../../../../services/sessions/browser/sessionWorkspaceTitle.js';
 import { ChatAIDisabledSettingId, ChatConfiguration } from '../../../common/constants.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IChatWidgetService } from '../../chat.js';
@@ -81,6 +84,15 @@ const FILTER_STORAGE_KEY = 'agentSessions.filterExcludes.agentsessionsviewerfilt
 const PREVIOUS_FILTER_STORAGE_KEY = 'agentSessions.filterExcludes.previousUserFilter';
 
 type AgentStatusSettingMode = 'hidden' | 'badge' | 'compact';
+
+interface IStoredAgentSessionsFilter {
+	providers: string[];
+	states: AgentSessionStatus[];
+	archived: boolean;
+	read: boolean;
+	automation: boolean;
+	repositoryGroupCapped: boolean;
+}
 
 function shouldForceHiddenAgentStatus(configurationService: IConfigurationService, contextKeyService: IContextKeyService): boolean {
 	// Hide all agent distractions while in Zen mode
@@ -351,6 +363,8 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 				attentionCount: attentionNeededSessions.length,
 				attentionText,
 				label,
+				folderLocation: this._windowTitle.folderLocationInfo ? { label: this._windowTitle.folderLocationInfo.label, description: this._windowTitle.folderLocationInfo.description, icon: this._windowTitle.folderLocationInfo.icon?.id } : undefined,
+				sessionWorkspaceTitle: this._windowTitle.sessionWorkspaceTitle,
 				isFilteredToUnread,
 				isFilteredToInProgress,
 				isFilteredToNeedsInput,
@@ -515,14 +529,14 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 		const isCompactMode = true;
 		pill.classList.toggle('compact-mode', isCompactMode);
 
-		// Left icon container (sparkle by default, report+count when attention needed, search on hover)
+		// Left icon container (sparkle by default, attention icon+count when attention needed, search on hover)
 		const leftIcon = $('span.agent-status-left-icon');
 		if (hasAttentionNeeded) {
-			// Show report icon + count when sessions need attention
-			const reportIcon = renderIcon(Codicon.report);
+			// Show attention icon + count when sessions need attention
+			const attentionIcon = renderIcon(Codicon.reportQuestion);
 			const countSpan = $('span.agent-status-attention-count');
 			countSpan.textContent = String(attentionNeededSessions.length);
-			reset(leftIcon, reportIcon, countSpan);
+			reset(leftIcon, attentionIcon, countSpan);
 			leftIcon.classList.add('has-attention');
 		} else {
 			reset(leftIcon, renderIcon(Codicon.searchSparkle));
@@ -550,7 +564,25 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 
 		const hoverLabel = localize('askAnythingPlaceholder', "Ask anything or describe what to build");
 
-		label.textContent = defaultLabel;
+		// While the folder is at an alternate location, the label shows the location layout
+		const folderLocation = !isCompactMode && progressText ? undefined : this._windowTitle.folderLocationInfo;
+		const quickAccessTooltip = () => {
+			const kbForTooltip = this.keybindingService.lookupKeybinding(UNIFIED_QUICK_ACCESS_ACTION_ID)?.getLabel();
+			return kbForTooltip
+				? localize('askTooltip', "Open Quick Access ({0})", kbForTooltip)
+				: localize('askTooltip2', "Open Quick Access");
+		};
+		const commandCenterLabel = disposables.add(this.instantiationService.createInstance(CommandCenterLabel, label, getDefaultHoverDelegate('mouse'), quickAccessTooltip));
+		const sessionWorkspaceTitle = this._windowTitle.sessionWorkspaceTitle;
+		const showLabel = (text: string, location: IFolderLocation | undefined, sessionTitle: ISessionWorkspaceTitle | undefined) => {
+			commandCenterLabel.update(text, location, sessionTitle);
+			// The button's own name overrides its descendants, so it has to carry the location and the session
+			const labelAriaLabel = label.getAttribute('aria-label');
+			inputArea.setAttribute('aria-label', labelAriaLabel
+				? localize('openQuickAccessAtFolderLocation', "Open Quick Access, {0}", labelAriaLabel)
+				: localize('openQuickAccess', "Open Quick Access"));
+		};
+		showLabel(defaultLabel, folderLocation, sessionWorkspaceTitle);
 		inputArea.appendChild(label);
 
 		if (isCompactMode) {
@@ -576,14 +608,14 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 				disposables.add(addDisposableListener(inputArea, EventType.MOUSE_ENTER, () => {
 					reset(leftIcon, renderIcon(Codicon.searchSparkle));
 					leftIcon.classList.remove('has-attention');
-					label.textContent = hoverLabel;
+					showLabel(hoverLabel, undefined, undefined);
 					label.classList.remove('has-progress');
 					sendIcon.classList.remove('hidden');
 				}));
 
 				disposables.add(addDisposableListener(inputArea, EventType.MOUSE_LEAVE, () => {
 					reset(leftIcon, renderIcon(Codicon.searchSparkle));
-					label.textContent = defaultLabel;
+					showLabel(defaultLabel, folderLocation, sessionWorkspaceTitle);
 					sendIcon.classList.add('hidden');
 				}));
 			}
@@ -591,12 +623,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 
 		// Setup hover tooltip on input area
 		const hoverDelegate = getDefaultHoverDelegate('mouse');
-		disposables.add(this.hoverService.setupManagedHover(hoverDelegate, inputArea, () => {
-			const kbForTooltip = this.keybindingService.lookupKeybinding(UNIFIED_QUICK_ACCESS_ACTION_ID)?.getLabel();
-			return kbForTooltip
-				? localize('askTooltip', "Open Quick Access ({0})", kbForTooltip)
-				: localize('askTooltip2', "Open Quick Access");
-		}));
+		disposables.add(this.hoverService.setupManagedHover(hoverDelegate, inputArea, quickAccessTooltip));
 
 		// Click handler - always open quick access in compact mode (attention sessions are handled by the badge)
 		disposables.add(addDisposableListener(inputArea, EventType.CLICK, (e) => {
@@ -860,8 +887,11 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 		const sparkleContainer = $('span.agent-status-badge-section.sparkle');
 		sparkleContainer.tabIndex = 0;
 
-		// Get menu actions for dropdown with proper group separators
-		const menuActions: IAction[] = Separator.join(...this._chatTitleBarMenu.getActions({ shouldForwardArgs: true }).map(([, actions]) => actions));
+		// Resolve menu actions lazily when the dropdown opens so that enablement (preconditions)
+		// and visibility reflect the current context rather than the state at render time
+		const menuActionsProvider = {
+			getActions: (): IAction[] => Separator.join(...this._chatTitleBarMenu.getActions({ shouldForwardArgs: true }).map(([, actions]) => actions))
+		};
 
 		const primaryActionId = TOGGLE_CHAT_ACTION_ID;
 		const primaryActionTitle = localize('toggleChat', "Toggle Chat");
@@ -886,7 +916,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			DropdownWithPrimaryActionViewItem,
 			primaryAction,
 			dropdownAction,
-			menuActions,
+			menuActionsProvider,
 			'agent-status-sparkle-dropdown',
 			{ skipTelemetry: true, menuClassName: WORKBENCH_MENU_MOTION_CLASS, closeAnimation: workbenchMenuCloseAnimation }
 		);
@@ -992,7 +1022,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			needsInputSection.setAttribute('role', 'button');
 			needsInputSection.tabIndex = 0;
 			const needsInputIcon = $('span.agent-status-icon');
-			reset(needsInputIcon, renderIcon(Codicon.report));
+			reset(needsInputIcon, renderIcon(Codicon.reportQuestion));
 			needsInputSection.appendChild(needsInputIcon);
 			const needsInputCount = $('span.agent-status-text');
 			needsInputCount.textContent = String(attentionNeededSessions.length);
@@ -1012,8 +1042,8 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			}));
 
 			const needsInputTooltip = attentionNeededSessions.length === 1
-				? localize('needsInputSessionsTooltip1', "{0} session needs input", attentionNeededSessions.length)
-				: localize('needsInputSessionsTooltip', "{0} sessions need input", attentionNeededSessions.length);
+				? localize('needsInputSessionsTooltip1', "{0} session needs attention", attentionNeededSessions.length)
+				: localize('needsInputSessionsTooltip', "{0} sessions need attention", attentionNeededSessions.length);
 			disposables.add(this.hoverService.setupManagedHover(hoverDelegate, needsInputSection, needsInputTooltip));
 		}
 
@@ -1110,13 +1140,21 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 	/**
 	 * Get the stored filter object from storage.
 	 */
-	private _getStoredFilter(): { providers: string[]; states: AgentSessionStatus[]; archived: boolean; read: boolean } | undefined {
+	private _getStoredFilter(): IStoredAgentSessionsFilter | undefined {
 		const filterStr = this.storageService.get(FILTER_STORAGE_KEY, StorageScope.PROFILE);
 		if (!filterStr) {
 			return undefined;
 		}
 		try {
-			return JSON.parse(filterStr);
+			const filter = JSON.parse(filterStr) as Partial<IStoredAgentSessionsFilter>;
+			return {
+				providers: filter.providers ?? [],
+				states: filter.states ?? [],
+				archived: filter.archived ?? true,
+				read: filter.read ?? false,
+				automation: filter.automation ?? true,
+				repositoryGroupCapped: filter.repositoryGroupCapped ?? true,
+			};
 		} catch {
 			return undefined;
 		}
@@ -1125,7 +1163,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 	/**
 	 * Store a filter object to storage.
 	 */
-	private _storeFilter(filter: { providers: string[]; states: AgentSessionStatus[]; archived: boolean; read: boolean }): void {
+	private _storeFilter(filter: IStoredAgentSessionsFilter): void {
 		this.storageService.store(FILTER_STORAGE_KEY, JSON.stringify(filter), StorageScope.PROFILE, StorageTarget.USER);
 	}
 
@@ -1137,7 +1175,9 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			providers: [],
 			states: [],
 			archived: true,
-			read: false
+			read: false,
+			automation: true,
+			repositoryGroupCapped: true,
 		});
 	}
 
@@ -1193,6 +1233,8 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 		const currentFilter = this._getStoredFilter();
 		// Preserve existing provider filters (session type filters like Local, Background, etc.)
 		const preservedProviders = currentFilter?.providers ?? [];
+		const preservedAutomation = currentFilter?.automation ?? true;
+		const preservedRepositoryGroupCapped = currentFilter?.repositoryGroupCapped ?? true;
 
 		// Log telemetry for filter button clicks
 		const isToggleOff = (filterType === 'unread' && isFilteredToUnread)
@@ -1215,7 +1257,9 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 					providers: preservedProviders,
 					states: [],
 					archived: true,
-					read: true
+					read: true,
+					automation: preservedAutomation,
+					repositoryGroupCapped: preservedRepositoryGroupCapped,
 				});
 			} else if (filterType === 'inProgress') {
 				// Exclude Completed, Failed, and NeedsInput — show only InProgress
@@ -1223,7 +1267,9 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 					providers: preservedProviders,
 					states: [AgentSessionStatus.Completed, AgentSessionStatus.Failed, AgentSessionStatus.NeedsInput],
 					archived: true,
-					read: false
+					read: false,
+					automation: preservedAutomation,
+					repositoryGroupCapped: preservedRepositoryGroupCapped,
 				});
 			} else {
 				// Exclude Completed, Failed, and InProgress — show only NeedsInput
@@ -1231,7 +1277,9 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 					providers: preservedProviders,
 					states: [AgentSessionStatus.Completed, AgentSessionStatus.Failed, AgentSessionStatus.InProgress],
 					archived: true,
-					read: false
+					read: false,
+					automation: preservedAutomation,
+					repositoryGroupCapped: preservedRepositoryGroupCapped,
 				});
 			}
 			this._badgeFilterAppliedByThisWindow = filterType;
@@ -1369,29 +1417,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 	 * Falls back to file name when tabs are hidden, or "Search" when empty.
 	 */
 	private _getLabel(): string {
-		const { prefix, suffix } = this._windowTitle.getTitleDecorations();
-
-		// Base label: custom title, workspace name, or file name when tabs are hidden
-		let label = this._windowTitle.workspaceName;
-		if (this._windowTitle.isCustomTitleFormat()) {
-			label = this._windowTitle.getWindowTitle();
-		} else if (!label && this.editorGroupsService.partOptions.showTabs === 'none') {
-			label = this._windowTitle.fileName ?? '';
-		}
-
-		if (!label) {
-			label = localize('agentStatusWidget.search', "Search");
-		}
-
-		// Apply prefix and suffix decorations
-		if (prefix) {
-			label = localize('label1', "{0} {1}", prefix, label);
-		}
-		if (suffix) {
-			label = localize('label2', "{0} {1}", label, suffix);
-		}
-
-		return label.replaceAll(/\r\n|\r|\n/g, '\u23CE');
+		return this._windowTitle.getCommandCenterLabel({ showFileName: this.editorGroupsService.partOptions.showTabs === 'none', fileNameAsFallback: true });
 	}
 
 	// #endregion

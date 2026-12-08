@@ -3,23 +3,25 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import '../../browser/media/multiFileDiffEditor.css';
+import '../../../../../workbench/contrib/sessionChanges/browser/media/sessionChangesEditor.css';
 import '../../../agentFeedback/browser/media/agentFeedbackEditorInput.css';
+import '../../../../../workbench/browser/media/feedbackInputWidget.css';
 import '../../../../../base/browser/ui/codicons/codiconStyles.js';
 import { $, Dimension, getWindow } from '../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event, ValueWithChangeEvent } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable } from '../../../../../base/common/observable.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { MultiDiffEditorWidget } from '../../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js';
 import { IDiffProviderFactoryService } from '../../../../../editor/browser/widget/diffEditor/diffProviderFactoryService.js';
 import { RefCounted } from '../../../../../editor/browser/widget/diffEditor/utils.js';
-import { IDocumentDiffItem } from '../../../../../editor/browser/widget/multiDiffEditor/model.js';
+import { DiffItemSource, IDocumentDiffItem } from '../../../../../editor/browser/widget/multiDiffEditor/model.js';
 import { IResourceLabel, IWorkbenchUIElementFactory } from '../../../../../editor/browser/widget/multiDiffEditor/workbenchUIElementFactory.js';
 import { TestDiffProviderFactoryService } from '../../../../../editor/test/browser/diff/testDiffProviderFactoryService.js';
+import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { IMenu, IMenuActionOptions, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -33,14 +35,18 @@ import { IEditorGroup } from '../../../../../workbench/services/editor/common/ed
 import { IEditorProgressService } from '../../../../../platform/progress/common/progress.js';
 import { INotebookDocumentService } from '../../../../../workbench/services/notebook/common/notebookDocumentService.js';
 import { ITextFileService } from '../../../../../workbench/services/textfile/common/textfiles.js';
-import { ComponentFixtureContext, createEditorServices, createTextModel, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
+import { ComponentFixtureContext, createEditorServices, createTextModel, defineComponentFixture, defineThemedFixtureGroup, FixtureTextModelService, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { TestEditorInput } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { AgentFeedbackEditorInputContribution } from '../../../agentFeedback/browser/agentFeedbackEditorInputContribution.js';
 import { AgentFeedbackOverlayController, IAgentFeedbackOverlayEditorGroup } from '../../../agentFeedback/browser/agentFeedbackEditorOverlay.js';
 import { clearAllFeedbackActionId, navigateNextFeedbackActionId, navigatePreviousFeedbackActionId, navigationBearingFakeActionId, submitFeedbackActionId } from '../../../agentFeedback/browser/agentFeedbackEditorActions.js';
-import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback, IAgentFeedbackService } from '../../../agentFeedback/browser/agentFeedbackService.js';
-import { Menus } from '../../../../browser/menus.js';
-import { ISession } from '../../../../services/sessions/common/session.js';
+import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
+import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback } from '../../../../../workbench/contrib/sessions/browser/agentFeedbackModel.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { ISession, ISessionFileChange } from '../../../../../workbench/services/sessions/common/session.js';
+import { ICodeReviewService } from '../../../../../workbench/contrib/sessions/browser/codeReviewService.js';
+import { createMockCodeReviewService } from '../../../../../workbench/test/browser/componentFixtures/sessions/mockCodeReviewService.js';
+import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 
 const SESSION_RESOURCE = URI.parse('fixture-session://agents-diff');
 const MODIFIED_FIRST_RESOURCE = URI.file('/workspace/src/first.ts');
@@ -51,6 +57,15 @@ const DETAIL_WIDTH = 280;
 
 const UNCHANGED_LINES = Array.from({ length: 18 }, (_, index) => `const unchanged${index} = ${index};`).join('\n');
 
+/**
+ * Opens files as text, as on disk, so that the feedback overlay shows for the files of the fixture.
+ */
+class FixtureFileTextModelService extends FixtureTextModelService {
+	override canHandleResource(resource?: URI): boolean {
+		return resource?.scheme === Schemas.file;
+	}
+}
+
 class FixtureAgentFeedbackMenuService implements IMenuService {
 
 	declare readonly _serviceBrand: undefined;
@@ -60,13 +75,6 @@ class FixtureAgentFeedbackMenuService implements IMenuService {
 	) { }
 
 	createMenu(id: MenuId): IMenu {
-		if (id !== Menus.AgentFeedbackEditorContent) {
-			return {
-				onDidChange: Event.None,
-				dispose: () => { },
-				getActions: () => [],
-			};
-		}
 		const createAction = (actionId: string, title: string, icon: ThemeIcon) => this.instantiationService.createInstance(
 			MenuItemAction,
 			{ id: actionId, title, icon },
@@ -75,6 +83,20 @@ class FixtureAgentFeedbackMenuService implements IMenuService {
 			undefined,
 			undefined,
 		);
+		if (id === MenuId.MultiDiffEditorFileToolbar) {
+			return {
+				onDidChange: Event.None,
+				dispose: () => { },
+				getActions: () => [['navigation', [createAction('fixture.expandFullFile', 'Expand Full File', Codicon.unfold)]]],
+			};
+		}
+		if (id !== Menus.AgentFeedbackEditorContent) {
+			return {
+				onDidChange: Event.None,
+				dispose: () => { },
+				getActions: () => [],
+			};
+		}
 		const navigateActions = [
 			createAction(navigationBearingFakeActionId, 'Navigation Status', Codicon.commentDiscussion),
 			createAction(navigatePreviousFeedbackActionId, 'Previous', Codicon.arrowUp),
@@ -82,7 +104,7 @@ class FixtureAgentFeedbackMenuService implements IMenuService {
 		];
 		const submitActions = [
 			createAction(submitFeedbackActionId, 'Submit', Codicon.send),
-			createAction(clearAllFeedbackActionId, 'Clear', Codicon.clearAll),
+			createAction(clearAllFeedbackActionId, 'Clear All', Codicon.clearAll),
 		];
 		return {
 			onDidChange: Event.None,
@@ -123,7 +145,6 @@ class AgentsDiffUIElementFactory implements IWorkbenchUIElementFactory {
 function createFixtureSession(): ISession {
 	return new class extends mock<ISession>() {
 		override readonly resource = SESSION_RESOURCE;
-		override readonly changes = constObservable([]);
 	}();
 }
 
@@ -131,10 +152,19 @@ function createAgentFeedbackService(feedback: readonly IAgentFeedback[] = [], fe
 	const session = createFixtureSession();
 	return new class extends mock<IAgentFeedbackService>() {
 		override readonly onDidChangeFeedback = Event.None;
+		override readonly onDidChangeFeedbackVisibility = Event.None;
 		override readonly onDidChangeNavigation = Event.None;
 		override readonly onDidChangeFeedbackScope = Event.None;
+		override readonly onDidRevealSessionComment = Event.None;
+		override isAgentHostSession(): boolean { return false; }
+		override getVisibleResolvedFeedbackIds(): ReadonlySet<string> {
+			return new Set();
+		}
 		override getSessionForFile(resource: URI): ISession | undefined {
 			return resource.toString() === MODIFIED_FIRST_RESOURCE.toString() ? session : undefined;
+		}
+		override getChatChanges(): readonly ISessionFileChange[] {
+			return [];
 		}
 		override getFeedbackSessionResource(resource: URI): URI | undefined {
 			return resource.toString() === feedbackScopeResource.toString() ? SESSION_RESOURCE : undefined;
@@ -164,6 +194,8 @@ class FixtureOverlayEditorGroup extends mock<IEditorGroup>() implements IAgentFe
 		this.activeEditor = input;
 		this.activeEditorPane = new class extends mock<IVisibleEditorPane>() {
 			override readonly input = input;
+			override readonly onDidChangeControl = Event.None;
+			override getControl() { return undefined; }
 		}();
 	}
 
@@ -231,16 +263,18 @@ async function renderAgentsDiffEditor({ container, disposableStore, disposableSt
 		additionalServices: reg => {
 			registerWorkbenchServices(reg);
 			reg.defineInstance(IAgentFeedbackService, agentFeedbackService);
+			reg.defineInstance(ICodeReviewService, createMockCodeReviewService());
 			reg.defineInstance(IContextKeyService, createContextKeyService());
 			reg.define(IMenuService, FixtureAgentFeedbackMenuService);
 			reg.defineInstance(IDecorationsService, new class extends mock<IDecorationsService>() { override onDidChangeDecorations = Event.None; }());
 			reg.defineInstance(ITextFileService, new class extends mock<ITextFileService>() { override readonly untitled = new class extends mock<ITextFileService['untitled']>() { override readonly onDidChangeLabel = Event.None; }(); }());
-			reg.defineInstance(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() { override onDidChangeWorkspaceFolders = Event.None; override getWorkspace(): IWorkspace { return { id: '', folders: [], configuration: undefined }; } }());
+			reg.defineInstance(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() { override onDidChangeWorkspaceFolders = Event.None; override getWorkspace(): IWorkspace { return testIWorkspace({ id: '', folders: [], configuration: undefined }); } }());
 			reg.defineInstance(INotebookDocumentService, new class extends mock<INotebookDocumentService>() { override getNotebook(): undefined { return undefined; } }());
 			reg.definePartialInstance(IEditorProgressService, {
 				show: () => ({ total: () => { }, worked: () => { }, done: () => { } }),
 			});
 			reg.defineInstance(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
+			reg.define(ITextModelService, FixtureFileTextModelService);
 		},
 	});
 
@@ -250,17 +284,26 @@ async function renderAgentsDiffEditor({ container, disposableStore, disposableSt
 	const secondOriginal = textModels.add(createTextModel(instantiationService, 'export function count() {\n\treturn 1;\n}', URI.file('/workspace/src/second.original.ts'), 'typescript'));
 	const secondModified = textModels.add(createTextModel(instantiationService, 'export function count() {\n\treturn 2;\n}', URI.file('/workspace/src/second.ts'), 'typescript'));
 
-	const first = RefCounted.createOfNonDisposable<IDocumentDiffItem>({ original: firstOriginal, modified: firstModified }, { dispose() { } });
-	const second = RefCounted.createOfNonDisposable<IDocumentDiffItem>({ original: secondOriginal, modified: secondModified }, { dispose() { } });
+	const first = RefCounted.createOfNonDisposable<IDocumentDiffItem>({
+		original: new DiffItemSource(firstOriginal.uri, firstOriginal),
+		modified: new DiffItemSource(firstModified.uri, firstModified),
+	}, { dispose() { } });
+	const second = RefCounted.createOfNonDisposable<IDocumentDiffItem>({
+		original: new DiffItemSource(secondOriginal.uri, secondOriginal),
+		modified: new DiffItemSource(secondModified.uri, secondModified),
+	}, { dispose() { } });
 	const widget = disposableStackStore.add(instantiationService.createInstance(
 		MultiDiffEditorWidget,
 		editorInstance,
 		instantiationService.createInstance(AgentsDiffUIElementFactory),
 		{
-			hideOriginalLineNumbers: true,
-			folding: false,
-			hideUnchangedRegions: { enabled: true },
-			lineNumbersMinChars: 3,
+			variant: 'noCards',
+			diffEditorOptions: {
+				hideOriginalLineNumbers: true,
+				folding: false,
+				hideUnchangedRegions: { enabled: true },
+				lineNumbersMinChars: 3,
+			},
 		},
 	));
 	widget.setRenderSideBySide(false);
@@ -276,7 +319,7 @@ async function renderAgentsDiffEditor({ container, disposableStore, disposableSt
 		renderDockedDetailPanel(editorPart);
 		const input = disposableStackStore.add(new TestEditorInput(OVERLAY_RESOURCE, 'fixture.agentsDiff'));
 		const group = new FixtureOverlayEditorGroup(editorPane, input);
-		disposableStackStore.add(instantiationService.createInstance(AgentFeedbackOverlayController, group));
+		disposableStackStore.add(instantiationService.createInstance(AgentFeedbackOverlayController, group, undefined));
 		return;
 	}
 

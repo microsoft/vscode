@@ -5,16 +5,38 @@
 
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
-import { isDiffEditor } from '../../../../editor/browser/editorBrowser.js';
+import { IDiffEditor, isDiffEditor } from '../../../../editor/browser/editorBrowser.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
+import { DiffEditorViewMode } from '../../../../editor/common/config/editorOptions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ActiveCustomEditorDiffCanToggleLayoutContext } from '../../../common/contextkeys.js';
 import { DiffEditorInput } from '../../../common/editor/diffEditorInput.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { EditorResourceAccessor, isDiffEditorInput, IUntypedEditorInput, SideBySideEditor } from '../../../common/editor.js';
+import { EditorResourceAccessor, IEditorPane, isDiffEditorInput, isEditorCommandsContext, IUntypedEditorInput, SideBySideEditor } from '../../../common/editor.js';
 import { TextDiffEditor } from './textDiffEditor.js';
+
+interface IDiffEditorWidthBasedLayoutReset {
+	resetDiffEditorWidthBasedLayout(): void;
+}
+
+function hasDiffEditorWidthBasedLayoutReset(pane: IEditorPane): pane is IEditorPane & IDiffEditorWidthBasedLayoutReset {
+	return 'resetDiffEditorWidthBasedLayout' in pane && typeof pane.resetDiffEditorWidthBasedLayout === 'function';
+}
+
+/**
+ * An editor pane that lays out its diffs by a view mode of its own rather than by the diff editor settings, such as the
+ * Changes editor of sessions. The view mode commands set its view mode while it is the active editor.
+ */
+export interface IDiffEditorViewModeOwner {
+	setDiffEditorViewMode(mode: DiffEditorViewMode): void;
+	toggleDiffEditorRenderSideBySide(): void;
+}
+
+function isDiffEditorViewModeOwner(pane: IEditorPane | undefined): pane is IEditorPane & IDiffEditorViewModeOwner {
+	return !!pane && typeof (pane as Partial<IDiffEditorViewModeOwner>).setDiffEditorViewMode === 'function' && typeof (pane as Partial<IDiffEditorViewModeOwner>).toggleDiffEditorRenderSideBySide === 'function';
+}
 
 export const IDiffEditorCommandsService = createDecorator<IDiffEditorCommandsService>('diffEditorCommandsService');
 
@@ -34,6 +56,9 @@ export interface IDiffEditorCommandsService {
 
 	/** Toggles inline vs. side-by-side rendering for the active diff editor. */
 	toggleRenderSideBySide(args: unknown[]): Promise<void>;
+
+	/** Sets the layout mode for the active diff editor. */
+	setViewMode(args: unknown[], mode: DiffEditorViewMode): Promise<void>;
 
 	/** Opens the original or modified side of the active diff editor, whichever has focus, as its own editor. */
 	openActiveDiffSide(): Promise<void>;
@@ -62,6 +87,12 @@ export class DiffEditorCommandsService implements IDiffEditorCommandsService {
 	) { }
 
 	async toggleRenderSideBySide(args: unknown[]): Promise<void> {
+		const viewModeOwner = this.getActiveDiffEditorViewModeOwner(args);
+		if (viewModeOwner) {
+			viewModeOwner.toggleDiffEditorRenderSideBySide();
+			return;
+		}
+
 		const modifiedResource = this.getActiveDiffModifiedResource(args);
 		if (!modifiedResource) {
 			return;
@@ -70,6 +101,44 @@ export class DiffEditorCommandsService implements IDiffEditorCommandsService {
 		const key = 'diffEditor.renderSideBySide';
 		const value = this.textResourceConfigurationService.getValue(modifiedResource, key);
 		await this.textResourceConfigurationService.updateValue(modifiedResource, key, !value);
+	}
+
+	async setViewMode(args: unknown[], mode: DiffEditorViewMode): Promise<void> {
+		const viewModeOwner = this.getActiveDiffEditorViewModeOwner(args);
+		if (viewModeOwner) {
+			viewModeOwner.setDiffEditorViewMode(mode);
+			return;
+		}
+
+		const activeDiffEditor = this.getActiveDiffEditor(args);
+		const control = activeDiffEditor?.control;
+		const modifiedResource = control?.getModifiedEditor().getModel()?.uri;
+		if (!modifiedResource) {
+			return;
+		}
+
+		switch (mode) {
+			case 'inline':
+				await this.textResourceConfigurationService.updateValue(modifiedResource, 'diffEditor.renderSideBySide', false);
+				break;
+			case 'sideBySide':
+				await Promise.all([
+					this.textResourceConfigurationService.updateValue(modifiedResource, 'diffEditor.renderSideBySide', true),
+					this.textResourceConfigurationService.updateValue(modifiedResource, 'diffEditor.useInlineViewWhenSpaceIsLimited', false),
+				]);
+				break;
+			case 'automatic':
+				await Promise.all([
+					this.textResourceConfigurationService.updateValue(modifiedResource, 'diffEditor.renderSideBySide', true),
+					this.textResourceConfigurationService.updateValue(modifiedResource, 'diffEditor.useInlineViewWhenSpaceIsLimited', true),
+				]);
+				if (activeDiffEditor && hasDiffEditorWidthBasedLayoutReset(activeDiffEditor.pane)) {
+					activeDiffEditor.pane.resetDiffEditorWidthBasedLayout();
+				} else {
+					control.resetWidthBasedLayout();
+				}
+				break;
+		}
 	}
 
 	async openActiveDiffSide(): Promise<void> {
@@ -177,6 +246,21 @@ export class DiffEditorCommandsService implements IDiffEditorCommandsService {
 		], activeGroup);
 	}
 
+	/**
+	 * The editor that lays out its diffs by its own view mode that the command targets: that of the editor group it is invoked
+	 * from, else the active editor. None when the command targets the diff of a resource.
+	 */
+	private getActiveDiffEditorViewModeOwner(args: unknown[]): IDiffEditorViewModeOwner | undefined {
+		if (args[0] instanceof URI) {
+			return undefined;
+		}
+		const context = args.find(isEditorCommandsContext);
+		const pane = context
+			? this.editorService.visibleEditorPanes.find(candidate => candidate.group.id === context.groupId)
+			: this.editorService.activeEditorPane;
+		return isDiffEditorViewModeOwner(pane) ? pane : undefined;
+	}
+
 	private getActiveTextDiffEditor(args: unknown[]): TextDiffEditor | undefined {
 		const resource = args.length > 0 && args[0] instanceof URI ? args[0] : undefined;
 
@@ -189,9 +273,34 @@ export class DiffEditorCommandsService implements IDiffEditorCommandsService {
 		return undefined;
 	}
 
+	private getActiveDiffEditor(args: unknown[]): { pane: IEditorPane; control: IDiffEditor } | undefined {
+		const textDiffEditor = this.getActiveTextDiffEditor(args);
+		const textDiffControl = textDiffEditor?.getControl();
+		if (textDiffEditor && textDiffControl) {
+			return { pane: textDiffEditor, control: textDiffControl };
+		}
+
+		const resource = args.length > 0 && args[0] instanceof URI ? args[0] : undefined;
+		for (const pane of [this.editorService.activeEditorPane, ...this.editorService.visibleEditorPanes]) {
+			const control = pane?.getControl();
+			if (!pane || !isDiffEditor(control)) {
+				continue;
+			}
+
+			const modifiedResource = control.getModifiedEditor().getModel()?.uri;
+			const inputResource = pane.input
+				? EditorResourceAccessor.getCanonicalUri(pane.input, { supportSideBySide: SideBySideEditor.PRIMARY })
+				: undefined;
+			if (!resource || (modifiedResource && isEqual(modifiedResource, resource)) || (inputResource && isEqual(inputResource, resource))) {
+				return { pane, control };
+			}
+		}
+
+		return undefined;
+	}
+
 	private getActiveDiffModifiedResource(args: unknown[]): URI | undefined {
-		const activeTextDiffEditor = this.getActiveTextDiffEditor(args);
-		const model = activeTextDiffEditor?.getControl()?.getModifiedEditor()?.getModel();
+		const model = this.getActiveDiffEditor(args)?.control.getModifiedEditor().getModel();
 		if (model) {
 			return model.uri;
 		}

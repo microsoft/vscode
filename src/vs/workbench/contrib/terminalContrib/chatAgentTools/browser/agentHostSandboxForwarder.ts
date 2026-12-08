@@ -5,37 +5,30 @@
 
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../base/common/objects.js';
-import { AgentHostSdkSandboxEnabledSettingId, IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
-import { AgentHostCustomTerminalToolEnabledSettingId } from '../../../../../platform/agentHost/common/copilotCliConfig.js';
+import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { AgentHostSandboxConfigKey, AgentHostSandboxKey } from '../../../../../platform/agentHost/common/sandboxConfigSchema.js';
-import { AgentSandboxEnabledValue } from '../../../../../platform/sandbox/common/settings.js';
+import { AgentHostSandboxConfigKey } from '../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { assignHostSandboxProfile, readHostSandboxProfile, shouldPushSandboxProfileToHost } from '../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { ROOT_STATE_URI } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { readSandboxProfiles } from '../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { readAgentHostSandboxValues, SANDBOX_SETTING_KEYS } from '../common/sandboxSettingsReader.js';
 
 /**
- * Workbench-side host-policy gates that affect which sandbox config the host
- * sends to the Agent Host. Changes to either of these settings invalidate
- * the cached "desired" config and trigger a re-push.
- */
-const HOST_POLICY_SETTING_KEYS: readonly string[] = [
-	AgentHostCustomTerminalToolEnabledSettingId,
-	AgentHostSdkSandboxEnabledSettingId,
-];
-
-/**
- * Forwards the workbench user's sandbox setting values into every connected
- * agent host (local + remote) via `RootConfigChanged` actions, so the
- * agent-host terminal sandbox engine can mirror the user's preferences.
+ * Forwards the workbench user's applicable sandbox setting values into every
+ * connected agent host (local + remote) via `RootConfigChanged` actions, and
+ * syncs a host's assigned sandbox profile when this machine's copy is newer.
  *
  * The forwarder is deliberately one-directional: it pushes only when
  *  - a connection comes online (initial push, deferred until the host
- *    advertises the sandbox schema), or
- *  - a sandbox-related workbench setting changes.
+ *    advertises the sandbox schema),
+ *  - a sandbox-related workbench setting changes, or
+ *  - sandbox profiles are turned on (profile sync only).
  *
  * It does NOT react to agent-host root-state changes after the initial
  * push, so concurrent edits coming from the host (or from another client
@@ -60,14 +53,20 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ILogService private readonly _logService: ILogService,
+		@IStorageService private readonly _storageService: IStorageService,
 	) {
 		super();
 
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (SANDBOX_SETTING_KEYS.some(key => e.affectsConfiguration(key))
-				|| HOST_POLICY_SETTING_KEYS.some(key => e.affectsConfiguration(key))) {
+			if (SANDBOX_SETTING_KEYS.some(key => e.affectsConfiguration(key))) {
 				this._desired = undefined;
 				this._pushToAllConnections();
+			} else if (e.affectsConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled)) {
+				for (const info of this._connectionsService.connections) {
+					if (info.connection) {
+						this._trySyncAssignedProfile(info.connection);
+					}
+				}
 			}
 		}));
 
@@ -146,48 +145,31 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 				config: { [AgentHostSandboxConfigKey.Sandbox]: desired },
 			});
 		}
+		this._trySyncAssignedProfile(connection);
 		return true;
+	}
+
+	private _trySyncAssignedProfile(connection: IAgentConnection): void {
+		// While sandbox profiles are off, hosts keep applying their assigned profile but don't receive this machine's edits.
+		if (this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled) !== true) {
+			return;
+		}
+		const hostProfile = readHostSandboxProfile(connection);
+		if (!hostProfile) {
+			return;
+		}
+		const localProfile = readSandboxProfiles(this._storageService).find(profile => profile.id === hostProfile.id);
+		if (localProfile && shouldPushSandboxProfileToHost(hostProfile, localProfile)) {
+			this._logService.info(`[AgentHostSandboxForwarder] Syncing updated sandbox profile '${localProfile.name}' (${localProfile.id}) to host`);
+			assignHostSandboxProfile(connection, localProfile);
+		}
 	}
 
 	private _getDesired(): Record<string, unknown> {
 		if (this._desired === undefined) {
-			this._desired = this._computeDesired();
+			this._desired = readAgentHostSandboxValues(this._configurationService, this._logService);
 		}
 		return this._desired;
-	}
-
-	/**
-	 * Compute the sandbox config to forward to the Agent Host.
-	 *
-	 *  - When the Agent Host's own terminal sandbox engine is enabled
-	 *    (`chat.agentHost.customTerminalTool.enabled === true`), forward the
-	 *    user's full `chat.agent.sandbox.*` policy verbatim. The engine reads
-	 *    those values directly.
-	 *
-	 *  - Otherwise (the SDK runs the shell tool), gate on
-	 *    `chat.agentHost.sdkSandbox.enabled`:
-	 *      - `'off'` (the default) — forward an empty object so any
-	 *        previously-pushed values are cleared and the SDK runs commands
-	 *        unsandboxed.
-	 *      - `'on'` / `'allowNetwork'` — forward the user's policy but
-	 *        override both `enabled` and `enabled.windows` with the SDK
-	 *        sandbox value. The SDK sandbox mode is independent of the
-	 *        engine sandbox mode, so the user can run the SDK sandboxed
-	 *        even when the engine sandbox is off.
-	 */
-	private _computeDesired(): Record<string, unknown> {
-		const customTerminalToolEnabled = this._configurationService.getValue<boolean>(AgentHostCustomTerminalToolEnabledSettingId) === true;
-		const values = readAgentHostSandboxValues(this._configurationService, this._logService);
-		if (customTerminalToolEnabled) {
-			return values;
-		}
-		const sdkSandbox = this._configurationService.getValue<AgentSandboxEnabledValue>(AgentHostSdkSandboxEnabledSettingId) ?? AgentSandboxEnabledValue.Off;
-		if (sdkSandbox !== AgentSandboxEnabledValue.On && sdkSandbox !== AgentSandboxEnabledValue.AllowNetwork) {
-			return {};
-		}
-		values[AgentHostSandboxKey.Enabled] = sdkSandbox;
-		values[AgentHostSandboxKey.WindowsEnabled] = sdkSandbox;
-		return values;
 	}
 
 	override dispose(): void {

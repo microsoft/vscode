@@ -5,29 +5,80 @@
 
 import * as cp from 'child_process';
 import * as fsPromises from 'fs/promises';
+import type { Dirent } from 'fs';
 import { cp as copyFile } from '@vscode/fs-copyfile';
+import { distinct } from '../../../base/common/arrays.js';
+import { Schemas } from '../../../base/common/network.js';
 import * as path from '../../../base/common/path.js';
+import { extUriBiasedIgnorePathCase, normalizePath } from '../../../base/common/resources.js';
+import { isDefined } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { parse } from '../../../base/common/glob.js';
 import { generateUuid } from '../../../base/common/uuid.js';
+import { killTree } from '../../../base/node/processes.js';
 import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { IFileService } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
 import { FileEditKind, type ISessionFileDiff, type ISessionGitState } from '../common/state/sessionState.js';
 import { buildGitBlobUri } from './gitDiffContent.js';
-import { EMPTY_TREE_OBJECT, IAgentHostGitService, IBranch, IBranchDiffSafetyInfo, IRefQuery, IComputeSessionFileDiffsOptions, IDefaultBranch, IPullOptions, IPushOptions, GitRefType, IRemoteBranch, GitRef, ITag, Branch, IWorktreeFileProgress } from '../common/agentHostGitService.js';
+import { CheckoutBlockedByLocalChangesError, IAddWorktreeOptions, IAgentHostGitService, IAgentHostGitWorktree, IBranch, IBranchDiffSafetyInfo, ICommitOptions, IRefQuery, IComputeSessionFileDiffsOptions, IDefaultBranch, IGitRemote, IPullOptions, IPushOptions, GitRefType, IRemoteBranch, GitRef, ITag, Branch, IWorktreeFileProgress, IDetachedHead, BaseBranch, parseBaseBranchRef, WorktreeAddError, IAddWorktreeResult } from '../common/agentHostGitService.js';
 import { LRUCache } from '../../../base/common/map.js';
-import { Limiter, SequencerByKey } from '../../../base/common/async.js';
+import { isWindows } from '../../../base/common/platform.js';
+import { localize } from '../../../nls.js';
+import { firstParallel, Limiter, timeout } from '../../../base/common/async.js';
+import { derived, observableValueOpts, type IObservable } from '../../../base/common/observable.js';
+import { createWorktreeSymlink } from './worktreeSymlink.js';
+
+/**
+ * `git worktree remove`/`prune` can transiently fail — or, worse, exit 0 while
+ * leaving the `.git/worktrees/<id>` admin directory behind — when a concurrent
+ * git process in the worktree still holds an `index.lock`, so the admin
+ * directory is non-empty. That clears once the other process exits, so retry a
+ * few times with a capped exponential backoff and verify de-registration.
+ */
+const WORKTREE_REMOVAL_MAX_ATTEMPTS = 5;
+const WORKTREE_REMOVAL_RETRY_BASE_DELAY_MS = 100;
+const WORKTREE_REMOVAL_RETRY_MAX_DELAY_MS = 500;
+
+/** Budget for reading one blob; a timeout here drops a diff's original side. */
+const SHOW_BLOB_TIMEOUT_MS = 15_000;
+
+/**
+ * Budget for listing refs. Sorting by commit date reads every ref's tip commit, which can
+ * exceed the default timeout on a cold disk cache, e.g. on the first start after an update.
+ */
+const GET_REFS_TIMEOUT_MS = 30_000;
+
+/** Budget for a git command that doesn't set its own, so that an unresponsive remote can't hang a caller. */
+const GIT_COMMAND_TIMEOUT_MS = 30_000;
+
+/** Beyond this many changed paths, stat-ing them costs about as much as the diff the fingerprint would save. */
+const MAX_FINGERPRINTED_CHANGED_PATHS = 2000;
+
+/**
+ * An empty `process` driver turns off the `smudge` and `clean` commands too,
+ * and an optional filter lets git skip it rather than fail.
+ */
+const GIT_LFS_DISABLED_CONFIG = ['-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.required=false'];
+
+/** Another git process holds `index.lock` only briefly, so an index refresh retries a few times. */
+const INDEX_REFRESH_MAX_ATTEMPTS = 5;
+const INDEX_REFRESH_RETRY_DELAY_MS = 200;
 
 export class AgentHostGitService implements IAgentHostGitService {
 	declare readonly _serviceBrand: undefined;
 
+	/** The timeout of the git commands that don't set their own; tests shorten it to observe it quickly. */
+	protected readonly _defaultTimeoutMs: number = GIT_COMMAND_TIMEOUT_MS;
+
 	/**
-	 * A cache of repository roots that have already been discovered.
+	 * A cache of repository roots and confirmed non-repositories.
 	 */
-	private readonly _repositoryRoots = new LRUCache<string, URI>(100);
-	private readonly _repositoryRootSequencer = new SequencerByKey<string>();
+	private readonly _repositoryRoots = observableValueOpts({ owner: this, equalsFn: () => false }, new LRUCache<string, URI | undefined>(100));
+	private readonly _pendingRepositoryRoots = new Map<string, Promise<URI | undefined>>();
+	private readonly _indexPaths = new LRUCache<string, string>(100);
+	private readonly _emptyTrees = new LRUCache<string, string>(100);
+	private readonly _pendingBranches = new Map<string, Promise<Branch | undefined>>();
 
 	constructor(
 		@IFileService private readonly _fileService: IFileService,
@@ -41,26 +92,37 @@ export class AgentHostGitService implements IAgentHostGitService {
 			|| undefined;
 	}
 
-	async getCurrentBranchName(workingDirectory: URI): Promise<string | undefined> {
-		return (await this._runGit(workingDirectory, ['branch', '--show-current']))?.trim() || undefined;
+	async getHEAD(workingDirectory: URI, options?: { readonly nameOnly?: boolean }): Promise<IBranch | IDetachedHead | undefined> {
+		const headRef = await this._runGit(workingDirectory, ['symbolic-ref', 'HEAD']);
+		if (headRef) {
+			const ref = headRef.trim();
+			if (options?.nameOnly && ref.startsWith('refs/heads/')) {
+				return { kind: GitRefType.Head, ref, name: ref.substring('refs/heads/'.length) };
+			}
+			const branch = await this.getBranch(workingDirectory, ref);
+			return branch?.kind === GitRefType.Head ? branch : undefined;
+		}
+
+		// Detached HEAD
+		const result = await this._runGit(workingDirectory, ['rev-parse', 'HEAD']);
+		return result ? { kind: GitRefType.DetachedHead, name: result.trim() } : undefined;
+	}
+
+	async getCurrentBranchName(workingDirectory: URI, options?: { readonly throwOnError?: boolean }): Promise<string | undefined> {
+		return (await this._runGit(workingDirectory, ['branch', '--show-current'], options))?.trim() || undefined;
 	}
 
 	async getDefaultBranch(workingDirectory: URI): Promise<IDefaultBranch | undefined> {
 		// Try to read the default branch from the remote HEAD reference
-		const remoteRef = (await this._runGit(workingDirectory, ['symbolic-ref', 'refs/remotes/origin/HEAD']))?.trim();
+		const remoteRef = (await this._runGit(workingDirectory, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.trim();
 		if (remoteRef) {
 			if (!remoteRef.startsWith('refs/remotes/origin/')) {
 				return { name: remoteRef, startPoint: remoteRef };
 			}
 
 			const branch = remoteRef.substring('refs/remotes/origin/'.length);
-			// Prefer the remote-tracking ref ('origin/<branch>') over the local
-			// branch when both exist, so worktrees are based on the most
-			// up-to-date commit rather than a possibly stale local branch.
-			// This mirrors the extension-host CLI which resolves a branch's
-			// upstream and uses that as the worktree start point. Falls back
-			// to the local branch when the remote-tracking ref is missing
-			// (e.g. fresh clone with no remote-tracking refs yet).
+			// Retain the remote-tracking ref for consumers of the default branch's
+			// start point (e.g. the diff base); worktrees use the selected ref.
 			const hasRemoteRef = (await this._runGit(workingDirectory, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`])) !== undefined;
 			if (hasRemoteRef) {
 				return { name: branch, startPoint: `origin/${branch}` };
@@ -69,6 +131,41 @@ export class AgentHostGitService implements IAgentHostGitService {
 			return hasLocalBranch ? { name: branch, startPoint: branch } : undefined;
 		}
 		return undefined;
+	}
+
+	async getDefaultBranch2(workingDirectory: URI, remote?: string): Promise<Branch | undefined> {
+		const originHead = !remote ? this._runGit(workingDirectory, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']).catch(() => undefined) : undefined;
+		if (!remote) {
+			const remotes = await this.getFetchRemotes(workingDirectory) ?? [];
+			if (remotes.length === 0) {
+				return undefined;
+			}
+
+			// Prefer `origin` if present, otherwise pick the first remote name.
+			remote = remotes.find(remoteEntry => remoteEntry.name === 'origin')?.name ?? remotes[0].name;
+		}
+
+		const defaultBranchRef = remote === 'origin' && originHead
+			? await originHead
+			: await this._runGit(workingDirectory, ['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`]);
+		if (!defaultBranchRef) {
+			return undefined;
+		}
+
+		const remotePrefix = `refs/remotes/${remote}/`;
+		const defaultBranchRefName = defaultBranchRef.trim();
+		if (!defaultBranchRefName.startsWith(remotePrefix)) {
+			return undefined;
+		}
+
+		const defaultBranchName = defaultBranchRefName.substring(remotePrefix.length);
+		const localBranch = await this.getBranch(workingDirectory, defaultBranchName);
+		if (localBranch?.kind === GitRefType.Head) {
+			return localBranch;
+		}
+
+		const remoteBranch = await this.getBranch(workingDirectory, defaultBranchRefName);
+		return remoteBranch?.kind === GitRefType.RemoteHead ? remoteBranch : undefined;
 	}
 
 	async getRefs(workingDirectory: URI, query?: IRefQuery): Promise<GitRef[]> {
@@ -89,7 +186,7 @@ export class AgentHostGitService implements IAgentHostGitService {
 			}
 		}
 
-		const output = await this._runGit(workingDirectory, args);
+		const output = await this._runGit(workingDirectory, args, { timeout: GET_REFS_TIMEOUT_MS });
 		return parseGitRefs(output);
 	}
 
@@ -98,93 +195,348 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return refs.filter(r => r.kind === GitRefType.Head || r.kind === GitRefType.RemoteHead);
 	}
 
-	async getBranch(workingDirectory: URI, name: string): Promise<Branch | undefined> {
-		const refs = await this.getBranches(workingDirectory, { pattern: name });
-		return refs.length > 0 ? refs[0] : undefined;
+	getBranch(workingDirectory: URI, name: string): Promise<Branch | undefined> {
+		const key = JSON.stringify([extUriBiasedIgnorePathCase.getComparisonKey(workingDirectory), name]);
+		let pending = this._pendingBranches.get(key);
+		if (!pending) {
+			pending = this._readBranch(workingDirectory, name).finally(() => this._pendingBranches.delete(key));
+			this._pendingBranches.set(key, pending);
+		}
+		return pending;
 	}
 
-	async getRepositoryRoot(workingDirectory: URI): Promise<URI | undefined> {
-		const workingDirectoryKey = workingDirectory.toString();
+	private async _readBranch(workingDirectory: URI, name: string): Promise<Branch | undefined> {
+		const branchRefs = name.startsWith('refs/')
+			? [name]
+			: [`refs/heads/${name}`, `refs/remotes/${name}`];
+		const branches = await this.getBranches(workingDirectory, { pattern: branchRefs });
+		const branch = branchRefs
+			.map(ref => branches.find(branch => branch.ref === ref))
+			.find(branch => branch !== undefined);
+		if (branch?.kind !== GitRefType.RemoteHead) {
+			return branch;
+		}
 
-		return this._repositoryRootSequencer.queue(workingDirectoryKey, async () => {
-			let repositoryRoot = this._repositoryRoots.get(workingDirectoryKey);
-			if (repositoryRoot) {
-				return repositoryRoot;
+		const remotes = (await this._runGit(workingDirectory, ['remote']))
+			?.split(/\r?\n/)
+			.map(remote => remote.trim())
+			.filter(remote => remote.length > 0)
+			.sort((a, b) => b.length - a.length);
+		const remote = remotes?.find(remote => branch.name.startsWith(`${remote}/`));
+		return remote ? { ...branch, remote } : branch;
+	}
+
+	hasGitRoot(workingDirectory: URI): IObservable<boolean | undefined> {
+		const key = extUriBiasedIgnorePathCase.getComparisonKey(workingDirectory);
+		return derived(this, reader => {
+			const roots = this._repositoryRoots.read(reader);
+			if (roots.has(key)) {
+				return roots.peek(key) !== undefined;
 			}
-
-			try {
-				const repositoryRootPath = (await this._runGit(workingDirectory, ['rev-parse', '--show-toplevel']))?.trim();
-				if (repositoryRootPath) {
-					repositoryRoot = URI.file(repositoryRootPath);
-					this._repositoryRoots.set(workingDirectoryKey, repositoryRoot);
+			for (const root of roots.values()) {
+				if (root && extUriBiasedIgnorePathCase.isEqualOrParent(workingDirectory, root)) {
+					return true;
 				}
-
-				return repositoryRoot;
-			} catch (error) { }
-
+			}
 			return undefined;
 		});
 	}
 
-	async getWorktreeRoots(workingDirectory: URI): Promise<URI[]> {
-		const output = await this._runGit(workingDirectory, ['worktree', 'list', '--porcelain']);
-		if (!output) {
-			return [];
+	private _cacheRepositoryRoot(key: string, root: URI | undefined): void {
+		const roots = this._repositoryRoots.get();
+		if (roots.has(key) && roots.peek(key) === root) {
+			return;
 		}
-		return output.split(/\r?\n/g)
-			.filter(line => line.startsWith('worktree '))
-			.map(line => URI.file(line.substring('worktree '.length)));
+		roots.set(key, root);
+		if (root) {
+			roots.set(extUriBiasedIgnorePathCase.getComparisonKey(root), root);
+		}
+		this._repositoryRoots.set(roots, undefined);
 	}
 
-	async addWorktree(repositoryRoot: URI, worktree: URI, branchName: string, startPoint: string, track = false, onProgress?: (progress: IWorktreeFileProgress) => void): Promise<void> {
-		const resolvedStartPoint = await this._resolveRemoteTrackingBranch(repositoryRoot, startPoint) ?? startPoint;
+	/**
+	 * Forgets the cached repository roots of a removed worktree, so lookups stop resolving to a checkout that is gone.
+	 * Entries cached under the worktree's canonical path, which git reports as the root, are forgotten too.
+	 */
+	private async _forgetRepositoryRoots(worktree: URI): Promise<void> {
+		const removedRoots = [worktree, await this._canonicalizeWorktreePath(worktree)];
+		const roots = this._repositoryRoots.get();
+		const cachedRoot = roots.peek(extUriBiasedIgnorePathCase.getComparisonKey(worktree));
+		if (cachedRoot) {
+			removedRoots.push(cachedRoot);
+		}
+		const isRemoved = (resource: URI) => removedRoots.some(root => extUriBiasedIgnorePathCase.isEqualOrParent(resource, root));
+		// Collect the keys first: the cache throws when it is modified during iteration.
+		const keys = [...roots].filter(([key, root]) => isRemoved(URI.parse(key)) || (root !== undefined && isRemoved(root))).map(([key]) => key);
+		if (keys.length === 0) {
+			return;
+		}
+		for (const key of keys) {
+			roots.delete(key);
+		}
+		this._repositoryRoots.set(roots, undefined);
+	}
 
-		const args = ['-c', 'checkout.workers=0', 'worktree', 'add'];
-
-		if (!track) {
-			// Pass --no-track so the new agent branch never picks up upstream
-			// tracking from the start point (e.g. when starting from
-			// 'origin/main', without --no-track git would set the new branch's
-			// upstream to origin/main, which would mis-attribute pushes/pulls).
-			args.push('--no-track');
+	async getRepositoryRoot(workingDirectory: URI, options?: { readonly refreshIfNone?: boolean; readonly fresh?: boolean }): Promise<URI | undefined> {
+		if (workingDirectory.scheme !== Schemas.file) {
+			return undefined;
 		}
 
-		args.push('-b', branchName, worktree.fsPath, resolvedStartPoint);
+		const workingDirectoryKey = extUriBiasedIgnorePathCase.getComparisonKey(workingDirectory);
+
+		const pending = this._pendingRepositoryRoots.get(workingDirectoryKey);
+		if (pending) {
+			return pending;
+		}
+
+		const roots = this._repositoryRoots.get();
+		if (roots.has(workingDirectoryKey) && !options?.fresh) {
+			const repositoryRoot = roots.get(workingDirectoryKey);
+			if (repositoryRoot || !options?.refreshIfNone) {
+				return repositoryRoot;
+			}
+		}
+
+		const request = this._readRepositoryRoot(workingDirectory, workingDirectoryKey, !!options?.fresh)
+			.finally(() => this._pendingRepositoryRoots.delete(workingDirectoryKey));
+		this._pendingRepositoryRoots.set(workingDirectoryKey, request);
+		return request;
+	}
+
+	/** @param fresh whether a folder found missing or not in a repository replaces a cached root. */
+	private async _readRepositoryRoot(workingDirectory: URI, workingDirectoryKey: string, fresh = false): Promise<URI | undefined> {
+		const roots = this._repositoryRoots.get();
+		if (await this._isMissingDirectory(workingDirectory.fsPath)) {
+			this._logService.trace(`[agentHostGitService] Skipping repository root lookup for missing directory ${workingDirectory.fsPath}`);
+			if (fresh && roots.peek(workingDirectoryKey)) {
+				roots.delete(workingDirectoryKey);
+				this._repositoryRoots.set(roots, undefined);
+			}
+			return undefined;
+		}
+
+		try {
+			const repositoryRootPath = (await this._runGit(workingDirectory, ['rev-parse', '--show-toplevel'], { throwOnError: true, env: { LC_ALL: 'C' } }))?.trim();
+			if (repositoryRootPath) {
+				const repositoryRoot = URI.file(repositoryRootPath);
+				this._cacheRepositoryRoot(workingDirectoryKey, repositoryRoot);
+				return repositoryRoot;
+			}
+			throw new Error('Git repository root lookup returned no path');
+		} catch (error) {
+			if (error instanceof GitCommandError && /^fatal: (?:not a git repository\b|this operation must be run in a work tree\b)/m.test(error.stderr)) {
+				if (fresh || !roots.peek(workingDirectoryKey)) {
+					this._cacheRepositoryRoot(workingDirectoryKey, undefined);
+				}
+			} else {
+				if (roots.has(workingDirectoryKey) && !roots.peek(workingDirectoryKey)) {
+					roots.delete(workingDirectoryKey);
+					this._repositoryRoots.set(roots, undefined);
+				}
+				if (isSpawnEnoentError(error) && await this._isMissingDirectory(workingDirectory.fsPath)) {
+					this._logService.trace(`[agentHostGitService] Directory ${workingDirectory.fsPath} disappeared during repository root lookup`);
+				} else {
+					this._logService.warn(`[agentHostGitService] Failed to resolve repository root for ${workingDirectory.fsPath}`, error);
+				}
+			}
+		}
+
+		return undefined;
+	}
+
+	async getWorktreeRoots(workingDirectory: URI): Promise<URI[]> {
+		return parseGitWorktrees(await this._runGit(workingDirectory, ['worktree', 'list', '--porcelain', '-z']) ?? '').map(worktree => worktree.path);
+	}
+
+	async findRepositories(folder: URI, limit: number): Promise<readonly URI[]> {
+		if (folder.scheme !== Schemas.file || limit <= 0) {
+			return [];
+		}
+		let entries: Dirent[];
+		try {
+			entries = await fsPromises.readdir(folder.fsPath, { withFileTypes: true });
+		} catch {
+			return [];
+		}
+		const found: URI[] = [];
+		for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+			if (found.length >= limit) {
+				break;
+			}
+			// A symbolic link is not a directory entry here, so links are not followed
+			if (!entry.isDirectory() || entry.name.toLowerCase() === '.git') {
+				continue;
+			}
+			const child = path.join(folder.fsPath, entry.name);
+			if (await this._isCheckoutRoot(child)) {
+				found.push(URI.file(child));
+			}
+		}
+		return found;
+	}
+
+	/**
+	 * Whether `directory` has a `.git` entry and Git opens a checkout rooted there: not an empty or broken marker, nor one
+	 * Git skips for an enclosing checkout or refuses as unsafe (`safe.directory`).
+	 */
+	private async _isCheckoutRoot(directory: string): Promise<boolean> {
+		try {
+			await fsPromises.lstat(path.join(directory, '.git'));
+		} catch {
+			return false;
+		}
+		const cdup = await this._runGit(URI.file(directory), ['rev-parse', '--show-cdup'], { throwOnError: true, env: { LC_ALL: 'C' } }).catch(() => undefined);
+		if (cdup?.trim() === '') {
+			return true;
+		}
+		this._logService.trace(`[AgentHostGitService] Skipping ${directory}: it has a .git entry, but Git ${cdup === undefined ? 'did not open it' : 'opens an enclosing checkout'}`);
+		return false;
+	}
+
+	async getWorktrees(workingDirectory: URI): Promise<IAgentHostGitWorktree[]> {
+		return parseGitWorktrees(await this._runGit(workingDirectory, ['worktree', 'list', '--porcelain', '-z'], { throwOnError: true }) ?? '');
+	}
+
+	async addWorktree(repositoryRoot: URI, options: IAddWorktreeOptions): Promise<IAddWorktreeResult> {
+		const getArgs = (newBranchOption: '-b' | '-B') => {
+			const args = ['-c', 'checkout.workers=0', 'worktree', 'add'];
+
+			if (options.newBranchName) {
+				if (!options.track) {
+					// Pass --no-track so the new agent branch never picks up upstream
+					// tracking from the start point (e.g. when starting from
+					// 'origin/main', without --no-track git would set the new branch's
+					// upstream to origin/main, which would mis-attribute pushes/pulls).
+					args.push('--no-track');
+				}
+
+				args.push(newBranchOption, options.newBranchName);
+			}
+
+			// `--` ends the options: neither the path nor the commit-ish can be read as one.
+			args.push('--', options.path.fsPath, options.commitish);
+			return args;
+		};
 
 		// `git worktree add` forces progress reporting on its internal checkout
 		// even when stderr is a pipe, so `Updating files: N% (x/y)` can be
 		// parsed for live feedback. GIT_PROGRESS_DELAY=0 lifts git's default
 		// two-second suppression so the first sample arrives immediately.
-		const progressParser = onProgress ? new GitCheckoutProgressParser(onProgress) : undefined;
+		const progressParser = options.onProgress ? new GitCheckoutProgressParser(options.onProgress) : undefined;
 
-		await this._runGit(repositoryRoot, args, {
+		// Git creates the new branch before the checkout and keeps it when the
+		// checkout fails, so a retry resets that branch rather than creating it.
+		return this._runWorktreeAdd(repositoryRoot, options.path, getArgs('-b'), getArgs('-B'), {
 			timeout: 180_000,
 			throwOnError: true,
 			...(progressParser ? { env: { GIT_PROGRESS_DELAY: '0' }, onStderr: chunk => progressParser.push(chunk) } : {}),
 		});
 	}
 
-	async copyWorktreeIncludeFiles(repositoryRoot: URI, worktree: URI, globs: readonly string[], onProgress?: (progress: IWorktreeFileProgress) => void): Promise<void> {
+	/**
+	 * Runs `git worktree add`, replacing a failure with a well-known cause by a
+	 * {@link WorktreeAddError}. When `git-lfs` is missing, it checks Git LFS
+	 * files out as their pointer files instead of failing.
+	 */
+	private async _runWorktreeAdd(repositoryRoot: URI, worktree: URI, args: readonly string[], retryArgs: readonly string[], options: IRunGitOptions): Promise<IAddWorktreeResult> {
+		// The C locale keeps git's messages in English, which the failure and progress patterns match.
+		options = { ...options, env: { ...options.env, LANG: 'C', LC_ALL: 'C' } };
 		try {
-			const worktreeIncludePaths = await this._getWorktreeIncludePaths(repositoryRoot, worktree, globs);
+			await this._runGit(repositoryRoot, args, options);
+			return { gitLfsPointerFiles: false };
+		} catch (error) {
+			if (!isGitLfsMissingError(error)) {
+				throw toWorktreeAddError(error);
+			}
+			this._logService.warn(`[agentHostGitService] git-lfs is not available, so the worktree '${worktree.fsPath}' keeps Git LFS pointer files`);
+			// Git deletes the worktree when its checkout fails, but keeps it when
+			// only the post-checkout hook fails, as the one Git LFS installs does.
+			if (!await this._isCreatedWorktree(worktree)) {
+				try {
+					await this._runGit(repositoryRoot, [...GIT_LFS_DISABLED_CONFIG, ...retryArgs], options);
+				} catch (retryError) {
+					if (!isGitLfsMissingError(retryError) || !await this._isCreatedWorktree(worktree)) {
+						throw toWorktreeAddError(retryError);
+					}
+				}
+			}
+		}
+
+		await this._refreshPointerFileIndex(worktree);
+		return { gitLfsPointerFiles: true };
+	}
+
+	/**
+	 * Rewrites the index of a worktree with Git LFS pointer files without the
+	 * filter, then checks that an ordinary `git status` can read it. Git
+	 * rehashes files changed in the same second the index was written ("racily
+	 * clean") through the filter, so every later read fails until the index is
+	 * rewritten in a later second. `-q` is not passed: it also hides the error
+	 * when another git process holds `index.lock`.
+	 */
+	private async _refreshPointerFileIndex(worktree: URI): Promise<void> {
+		const options: IRunGitOptions = { throwOnError: true, env: { LANG: 'C', LC_ALL: 'C' } };
+		await timeout(1000 - Date.now() % 1000);
+		for (let attempt = 1; ; attempt++) {
+			try {
+				await this._runGit(worktree, [...GIT_LFS_DISABLED_CONFIG, 'update-index', '--refresh'], options);
+				break;
+			} catch (error) {
+				if (isIndexNeedsUpdateError(error)) {
+					break;
+				}
+				if (attempt === INDEX_REFRESH_MAX_ATTEMPTS || !isGitLockError(error)) {
+					throw toWorktreeAddError(error);
+				}
+				await timeout(INDEX_REFRESH_RETRY_DELAY_MS);
+			}
+		}
+		try {
+			await this._runGit(worktree, ['status', '--porcelain', '--untracked-files=no'], options);
+		} catch (error) {
+			throw toWorktreeAddError(error);
+		}
+	}
+
+	private _isCreatedWorktree(worktree: URI): Promise<boolean> {
+		return this._pathExists(path.join(worktree.fsPath, '.git'));
+	}
+
+	async copyWorktreeIncludeFiles(repositoryRoot: URI, worktree: URI, patterns: readonly string[], sessionId: string, onProgress?: (progress: IWorktreeFileProgress) => void, excludedFolders: readonly string[] = []): Promise<void> {
+		try {
+			const worktreeIncludePaths = await this._getWorktreeIncludePaths(repositoryRoot, worktree, patterns, sessionId, excludedFolders);
 			if (worktreeIncludePaths.length === 0) {
 				return;
 			}
 
 			const startTime = performance.now();
-			const limiter = new Limiter<void>(15);
+			const limiter = new Limiter<boolean>(15);
 			const filesTotal = worktreeIncludePaths.reduce((total, entry) => total + entry.fileCount, 0);
 			let filesDone = 0;
 			const results = await Promise.allSettled(worktreeIncludePaths.map(entry => limiter.queue(async () => {
 				const targetPath = path.join(worktree.fsPath, path.relative(repositoryRoot.fsPath, entry.sourcePath));
+
+				try {
+					await fsPromises.lstat(targetPath);
+					filesDone += entry.fileCount;
+					onProgress?.({ filesDone, filesTotal });
+					return false;
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+						throw error;
+					}
+				}
+
 				await fsPromises.mkdir(path.dirname(targetPath), { recursive: true });
 				await copyFile(entry.sourcePath, targetPath, { force: true, recursive: true, verbatimSymlinks: true });
 				filesDone += entry.fileCount;
 				onProgress?.({ filesDone, filesTotal });
+				return true;
 			})));
 
 			const failedOperations = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
-			this._logService.info(`[AgentHostGitService][copyWorktreeIncludeFiles] Copied ${worktreeIncludePaths.length - failedOperations.length}/${worktreeIncludePaths.length} folder(s)/file(s) to worktree ${worktree.fsPath}. [${(performance.now() - startTime).toFixed(2)}ms]`);
+			const copiedEntries = results.filter(result => result.status === 'fulfilled' && result.value).length;
+			this._logService.info(`[AgentHostGitService][copyWorktreeIncludeFiles] Copied ${copiedEntries}/${worktreeIncludePaths.length} folder(s)/file(s) to worktree ${worktree.fsPath}. [${(performance.now() - startTime).toFixed(2)}ms]`);
 
 			if (failedOperations.length > 0) {
 				this._logService.warn(`[AgentHostGitService][copyWorktreeIncludeFiles] Failed to copy ${failedOperations.length} folder(s)/file(s) to worktree ${worktree.fsPath}.`);
@@ -197,21 +549,238 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}
 	}
 
-	async addExistingWorktree(repositoryRoot: URI, worktree: URI, branchName: string): Promise<void> {
+	async symlinkWorktreeFolders(repositoryRoot: URI, worktree: URI, patterns: readonly string[], sessionId: string): Promise<readonly string[]> {
+		try {
+			const folders = await this._getWorktreeSymlinkFolders(repositoryRoot, patterns, sessionId);
+			if (folders.length === 0) {
+				return [];
+			}
+
+			const startTime = performance.now();
+			const limiter = new Limiter<boolean>(15);
+			const results = await Promise.allSettled(folders.map(folder => limiter.queue(() =>
+				createWorktreeSymlink(repositoryRoot, worktree, folder))));
+			const failedOperations = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+			const symlinkedFolders = results.filter(result => result.status === 'fulfilled' && result.value).length;
+			this._logService.info(`[AgentHostGitService][symlinkWorktreeFolders] Symlinked ${symlinkedFolders}/${folders.length} folder(s) to worktree ${worktree.fsPath}. [${(performance.now() - startTime).toFixed(2)}ms]`);
+
+			if (failedOperations.length > 0) {
+				this._logService.warn(`[AgentHostGitService][symlinkWorktreeFolders] Failed to symlink ${failedOperations.length} folder(s) to worktree ${worktree.fsPath}.`);
+				for (const error of failedOperations) {
+					this._logService.warn(`[AgentHostGitService][symlinkWorktreeFolders] ${error.reason}`);
+				}
+			}
+			return folders.filter((_, index) => {
+				const result = results[index];
+				return result?.status === 'fulfilled' && result.value;
+			});
+		} catch (error) {
+			this._logService.warn(`[AgentHostGitService][symlinkWorktreeFolders] Failed to symlink folders to worktree ${worktree.fsPath}: ${error}`);
+			return [];
+		}
+	}
+
+	async addExistingWorktree(repositoryRoot: URI, worktree: URI, branchName: string): Promise<IAddWorktreeResult> {
 		// `-f` (force) so recreation succeeds even when the worktree directory was
 		// deleted out-of-band but git still has it registered ("missing but
 		// already registered worktree"). This is our own managed per-session
 		// worktree/branch, so overriding git's safeguards here is safe.
-		await this._runGit(repositoryRoot, ['-c', 'checkout.workers=0', 'worktree', 'add', '-f', worktree.fsPath, branchName], { timeout: 180_000, throwOnError: true });
+		const args = ['-c', 'checkout.workers=0', 'worktree', 'add', '-f', '--', worktree.fsPath, branchName];
+		return this._runWorktreeAdd(repositoryRoot, worktree, args, args, { timeout: 180_000, throwOnError: true });
 	}
 
-	async removeWorktree(repositoryRoot: URI, worktree: URI, options?: { readonly force?: boolean }): Promise<void> {
-		const args = ['worktree', 'remove'];
-		if (options?.force) {
-			args.push('--force');
+	/**
+	 * Removes a session's git worktree, tolerating the teardown race where a
+	 * concurrent git process is still running inside it.
+	 *
+	 * `git worktree remove` deletes the working tree and then the admin directory
+	 * `.git/worktrees/<id>`. If another git process (our own status/diff probes,
+	 * or the agent's own git) re-created `index.lock` there, that last step fails
+	 * with "Directory not empty". And `git worktree prune` — which we use to
+	 * finish a partially-removed worktree — can even exit 0 while failing to
+	 * delete that directory, so a zero exit is not proof of success.
+	 *
+	 * Example the loop below handles:
+	 * ```
+	 *   attempt 1  `remove` deletes the tree, then can't rmdir .git/worktrees/<id>
+	 *              (a probe's index.lock is still there)                  -> throws
+	 *   wait ~100ms  the probe finishes and releases its lock
+	 *   attempt 2  tree already gone -> `prune` clears the stale entry
+	 *              -> verified de-registered                              -> done
+	 * ```
+	 *
+	 * So we: retry with a capped exponential backoff to let the racing process
+	 * finish; switch to `prune` once the working tree is already gone; only retry
+	 * transient lock / "directory not empty" failures (a dirty-tree "use --force"
+	 * still fails fast); finish forced removal directly when git no longer tracks
+	 * a residual directory; and verify the worktree is truly de-registered before
+	 * returning, so a silent `prune` no-op cannot mask a leaked entry.
+	 */
+	async removeWorktree(repositoryRoot: URI, worktree: URI, options?: { readonly force?: boolean; readonly discardChanges?: boolean }): Promise<void> {
+		if (options?.discardChanges && !options.force) {
+			throw new Error('Discarding worktree changes requires forced removal.');
 		}
-		args.push(worktree.fsPath);
-		await this._runGit(repositoryRoot, args, { timeout: 60_000, throwOnError: true });
+		if (options?.force && !options.discardChanges && await this._pathExists(worktree.fsPath) && await this.isWorktreeRegistered(repositoryRoot, worktree)) {
+			if (!await this._pathExists(path.join(worktree.fsPath, '.git'))) {
+				throw new Error(`Cannot preserve registered worktree '${worktree.fsPath}': its .git file is missing`);
+			}
+			// Preserve non-ignored work in the shared object store without changing the checkout's index or branch.
+			const tree = await this.captureWorkingTreeAsTree(worktree);
+			if (!tree) {
+				throw new Error(`Cannot preserve worktree '${worktree.fsPath}' before removal`);
+			}
+			if (tree !== await this.revParse(worktree, 'HEAD^{tree}')) {
+				const parent = await this.revParse(worktree, 'HEAD');
+				const message = `Preserving worktree before removal: ${worktree.fsPath}`;
+				let commit: string | undefined;
+				try {
+					commit = await this.commitTree(worktree, tree, parent, message);
+				} catch (error) {
+					// For example, the repository has no user identity configured.
+					this._logService.info(`[agentHostGitService] Retrying preservation commit for '${worktree.fsPath}' with the internal identity: ${error instanceof Error ? error.message : String(error)}`);
+					commit = await this.commitTree(worktree, tree, parent, message, { useInternalIdentity: true });
+				}
+				if (!commit) {
+					throw new Error(`Cannot create preservation commit for '${worktree.fsPath}'`);
+				}
+				const ref = `refs/vscode-preserved-worktrees/${generateUuid()}`;
+				await this.updateRef(repositoryRoot, ref, commit);
+				this._logService.warn(`[agentHostGitService] Preserved worktree '${worktree.fsPath}' at '${ref}'. Recover with: git branch recovered-worktree ${ref}`);
+			}
+		}
+		const removeArgs = ['worktree', 'remove'];
+		if (options?.force) {
+			removeArgs.push('--force');
+		}
+		removeArgs.push(worktree.fsPath);
+
+		let lastError: unknown;
+		for (let attempt = 0; attempt < WORKTREE_REMOVAL_MAX_ATTEMPTS; attempt++) {
+			if (attempt > 0) {
+				await timeout(Math.min(WORKTREE_REMOVAL_RETRY_MAX_DELAY_MS, WORKTREE_REMOVAL_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1)));
+			}
+			let gitCommandSucceeded = false;
+			try {
+				if (await this._pathExists(worktree.fsPath) && !(options?.force && !await this._pathExists(path.join(worktree.fsPath, '.git')))) {
+					await this._runGit(repositoryRoot, removeArgs, { timeout: 60_000, throwOnError: true });
+				} else {
+					// The checkout or its .git file is gone: prune, then verify Git released the exact path before removing residue.
+					await this._runGit(repositoryRoot, ['worktree', 'prune'], { timeout: 60_000, throwOnError: true });
+				}
+				gitCommandSucceeded = true;
+			} catch (error) {
+				lastError = error;
+				if (!isRetryableWorktreeRemovalError(error)) {
+					if (!await this.isWorktreeRegistered(repositoryRoot, worktree)) {
+						await this._removeResidualWorktreeDirectory(repositoryRoot, worktree, options?.force === true);
+						await this._forgetRepositoryRoots(worktree);
+						return;
+					}
+					throw error;
+				}
+			}
+			// A zero exit is not proof of success (see the doc above), so confirm de-registration.
+			if (!await this.isWorktreeRegistered(repositoryRoot, worktree)) {
+				await this._removeResidualWorktreeDirectory(repositoryRoot, worktree, options?.force === true);
+				await this._forgetRepositoryRoots(worktree);
+				return;
+			}
+			if (gitCommandSucceeded) {
+				lastError = new Error(`git worktree removal left '${worktree.fsPath}' registered (admin directory not deleted)`);
+			}
+			if (attempt < WORKTREE_REMOVAL_MAX_ATTEMPTS - 1) {
+				this._logService.warn(`[agentHostGitService] worktree removal attempt ${attempt + 1}/${WORKTREE_REMOVAL_MAX_ATTEMPTS} did not complete for '${worktree.fsPath}', retrying: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+			}
+		}
+		throw lastError;
+	}
+
+	private async _removeResidualWorktreeDirectory(repositoryRoot: URI, worktree: URI, force: boolean): Promise<void> {
+		if (!await this._pathExists(worktree.fsPath)) {
+			return;
+		}
+		if (!force) {
+			throw new Error(`Worktree '${worktree.fsPath}' is de-registered, but its directory remains and cannot be removed without force`);
+		}
+		const stat = await fsPromises.lstat(worktree.fsPath);
+		const root = await this._canonicalizeWorktreePath(repositoryRoot);
+		const target = await this._canonicalizeWorktreePath(worktree);
+		if (!stat.isDirectory() || stat.isSymbolicLink() || extUriBiasedIgnorePathCase.isEqualOrParent(root, target)) {
+			throw new Error(`Refusing to remove unsafe worktree residue '${worktree.fsPath}'`);
+		}
+
+		await fsPromises.rm(worktree.fsPath, {
+			recursive: true,
+			force: true,
+			maxRetries: WORKTREE_REMOVAL_MAX_ATTEMPTS,
+			retryDelay: WORKTREE_REMOVAL_RETRY_BASE_DELAY_MS,
+		});
+	}
+
+	/**
+	 * Whether `fsPath` is definitely not a directory: it does not exist, a parent is not a directory, or it is a file.
+	 * Other `stat` failures (e.g. `EACCES`) are not treated as missing, so git still runs and reports them.
+	 */
+	private async _isMissingDirectory(fsPath: string): Promise<boolean> {
+		try {
+			return !(await fsPromises.stat(fsPath)).isDirectory();
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException)?.code;
+			return code === 'ENOENT' || code === 'ENOTDIR';
+		}
+	}
+
+	private async _pathExists(fsPath: string): Promise<boolean> {
+		try {
+			await fsPromises.access(fsPath);
+			return true;
+		} catch (error) {
+			// Only a definitive "not found" means the path is gone. Treat any
+			// other error (e.g. EACCES/EPERM) as "exists" so we don't wrongly
+			// take the prune path for a still-present worktree.
+			return (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
+		}
+	}
+
+	/**
+	 * Whether `worktree` is still registered with git (its admin entry survives).
+	 * Fails closed (returns `true`) if the registry cannot be read, so an unrelated
+	 * `git worktree list` failure is never mistaken for a completed removal.
+	 */
+	async isWorktreeRegistered(repositoryRoot: URI, worktree: URI): Promise<boolean> {
+		let registered: URI[];
+		try {
+			registered = (await this.getWorktrees(repositoryRoot)).map(worktree => worktree.path);
+		} catch {
+			return true;
+		}
+		if (registered.length === 0) {
+			return false;
+		}
+		const target = await this._canonicalizeWorktreePath(worktree);
+		// Check every registered worktree in parallel and resolve as soon as one matches.
+		const matched = await firstParallel(
+			registered.map(async entry =>
+				extUriBiasedIgnorePathCase.isEqual(entry, worktree)
+				|| extUriBiasedIgnorePathCase.isEqual(await this._canonicalizeWorktreePath(entry), target)),
+			isMatch => isMatch,
+			false,
+		);
+		return matched ?? false;
+	}
+
+	/**
+	 * Resolves symlinks on the worktree's parent (which persists even after the
+	 * worktree directory itself is deleted) so a path we passed to git (e.g.
+	 * `/var/...`) matches the realpath'd form git reports (`/private/var/...`).
+	 */
+	private async _canonicalizeWorktreePath(worktree: URI): Promise<URI> {
+		try {
+			const parentReal = await fsPromises.realpath(path.dirname(worktree.fsPath));
+			return URI.file(path.join(parentReal, path.basename(worktree.fsPath)));
+		} catch {
+			return worktree;
+		}
 	}
 
 	async branchExists(repositoryRoot: URI, branchName: string): Promise<boolean> {
@@ -221,14 +790,101 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return output !== undefined;
 	}
 
-	async hasUncommittedChanges(workingDirectory: URI): Promise<boolean> {
-		const output = await this._runGit(workingDirectory, ['status', '--porcelain']);
-		return !!output && output.trim().length > 0;
+	async createBranch(workingDirectory: URI, branchName: string, options?: { readonly checkout?: boolean; readonly startPoint?: string; readonly track?: boolean }): Promise<void> {
+		// Both are positional, so a leading '-' would make git read them as options.
+		if (branchName.startsWith('-') || options?.startPoint?.startsWith('-')) {
+			throw new Error(`Invalid branch name or start point: '${branchName}', '${options?.startPoint}'`);
+		}
+		const tracking = options?.startPoint !== undefined && options.track ? '--track' : '--no-track';
+		const startPoint = options?.startPoint !== undefined ? [options.startPoint] : [];
+		const args = options?.checkout
+			? ['checkout', '-q', '-b', branchName, tracking, ...startPoint]
+			: ['branch', '-q', ...(startPoint.length ? [tracking] : []), branchName, ...startPoint];
+
+		await this._runGit(workingDirectory, args, { throwOnError: true });
+	}
+
+	async checkout(workingDirectory: URI, treeish: string): Promise<void> {
+		try {
+			await this._runGit(workingDirectory, ['checkout', '-q', treeish], {
+				throwOnError: true,
+				env: { LANG: 'C', LC_ALL: 'C' },
+			});
+		} catch (error) {
+			if (error instanceof GitCommandError && isCheckoutBlockedByLocalChanges(error.stderr)) {
+				throw new CheckoutBlockedByLocalChangesError(error.message, { cause: error });
+			}
+			throw error;
+		}
+	}
+
+	async hasUncommittedChanges(workingDirectory: URI, options?: { readonly strict?: boolean }): Promise<boolean> {
+		const output = await this._runGitStatus(workingDirectory, options?.strict ? ['--porcelain', '--untracked-files=all'] : ['--porcelain']);
+		return output === undefined ? options?.strict === true : output.trim().length > 0;
+	}
+
+	async createStash(workingDirectory: URI, options?: { readonly message?: string; readonly includeUntracked?: boolean; readonly staged?: boolean }): Promise<void> {
+		const args = ['stash', 'push'];
+
+		if (options?.includeUntracked) {
+			args.push('-u');
+		}
+
+		if (options?.staged) {
+			args.push('-S');
+		}
+
+		if (options?.message) {
+			args.push('-m', options.message);
+		}
+
+		await this._runGit(workingDirectory, args, { timeout: 60_000, throwOnError: true });
 	}
 
 	async commitAll(workingDirectory: URI, message: string): Promise<void> {
 		await this._runGit(workingDirectory, ['add', '-A', '--', ':/'], { throwOnError: true });
 		await this._runGit(workingDirectory, ['commit', '--no-verify', '-m', message], { timeout: 60_000, throwOnError: true });
+	}
+
+	async commit(workingDirectory: URI, message: string, options?: ICommitOptions): Promise<void> {
+		if (options?.all) {
+			await this._runGit(workingDirectory, ['add', options.all === 'tracked' ? '-u' : '-A', '--', ':/'], { throwOnError: true });
+		}
+
+		const args = ['commit'];
+
+		if (options?.noVerify) {
+			args.push('--no-verify');
+		}
+
+		if (options?.signCommit !== undefined) {
+			args.push(options.signCommit ? '-S' : '--no-gpg-sign');
+		}
+
+		args.push('-m', message);
+		await this._runGit(workingDirectory, args, { timeout: 60_000, throwOnError: true });
+	}
+
+	async mergeBranch(workingDirectory: URI, branchName: string): Promise<string> {
+		const existingMergeHead = await this._runGit(workingDirectory, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
+		if (existingMergeHead) {
+			throw new Error(`Cannot merge '${branchName}' because another merge is already in progress.`);
+		}
+		try {
+			return (await this._runGit(workingDirectory, ['merge', '--no-edit', '--', branchName], { timeout: 60_000, throwOnError: true }))?.trim() ?? '';
+		} catch (error) {
+			const mergeHead = await this._runGit(workingDirectory, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
+			if (mergeHead) {
+				try {
+					await this._runGit(workingDirectory, ['merge', '--abort'], { timeout: 60_000, throwOnError: true });
+				} catch (abortError) {
+					const mergeMessage = error instanceof Error ? error.message : String(error);
+					const abortMessage = abortError instanceof Error ? abortError.message : String(abortError);
+					throw new Error(`Merge failed and could not be aborted: ${mergeMessage}; ${abortMessage}`, { cause: error });
+				}
+			}
+			throw error;
+		}
 	}
 
 	async restore(workingDirectory: URI, paths: readonly string[], options?: { readonly staged?: boolean; readonly ref?: string }): Promise<void> {
@@ -252,6 +908,12 @@ export class AgentHostGitService implements IAgentHostGitService {
 	async hasUpstream(workingDirectory: URI, branchName: string): Promise<boolean> {
 		const output = await this._runGit(workingDirectory, ['rev-parse', '--abbrev-ref', `${branchName}@{upstream}`]);
 		return output !== undefined && output.trim().length > 0;
+	}
+
+	async fetch(workingDirectory: URI, branch: IRemoteBranch, options?: { readonly timeout?: number }): Promise<void> {
+		const branchName = branch.name.substring(branch.remote.length + 1);
+		const refspec = `+refs/heads/${branchName}:${branch.ref}`;
+		await this._runGit(workingDirectory, ['fetch', branch.remote, refspec], { timeout: options?.timeout, throwOnError: true });
 	}
 
 	async pull(workingDirectory: URI, options?: IPullOptions): Promise<void> {
@@ -283,10 +945,10 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}
 
 		// A ref can only be passed alongside a
-		// remote; default to `origin` when a ref
-		// is given without one.
+		// remote; resolve the branch's default
+		// push remote when a ref is given without one.
 		if (options?.remote || options?.ref) {
-			args.push(options.remote ?? 'origin');
+			args.push(options.remote ?? await this._resolveDefaultPushRemote(workingDirectory, options.ref) ?? 'origin');
 
 			if (options.ref) {
 				args.push(options.ref);
@@ -294,6 +956,15 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}
 
 		await this._runGit(workingDirectory, args, { timeout: 180_000, throwOnError: true });
+	}
+
+	private async _resolveDefaultPushRemote(workingDirectory: URI, ref: string | undefined): Promise<string | undefined> {
+		const branchName = ref?.split(':')[0];
+		const [configuredPushRemote, remotesOutput] = await Promise.all([
+			branchName ? this._getPushRemote(workingDirectory, branchName) : undefined,
+			this._runGit(workingDirectory, ['remote', '-v']),
+		]);
+		return selectDefaultPushRemote(remotesOutput, configuredPushRemote);
 	}
 
 	async computeSessionFileDiffs(workingDirectory: URI, options: IComputeSessionFileDiffsOptions): Promise<readonly ISessionFileDiff[] | undefined> {
@@ -305,14 +976,24 @@ export class AgentHostGitService implements IAgentHostGitService {
 			return undefined;
 		}
 
-		// Resolve the merge-base commit the Branch Changes diff is anchored on.
-		const mergeBaseCommit = await this._resolveBranchMergeBaseCommit(repositoryRoot, options.baseBranch);
+		// A fingerprint taken moments before already holds the merge base and status.
+		const fingerprinted = readBranchDiffFingerprint(options.fingerprint, options.baseBranch);
 
+		// Resolve the merge-base commit the Branch Changes diff is anchored on.
+		const mergeBaseCommit = fingerprinted?.mergeBaseCommit ?? await this._resolveBranchMergeBaseCommit(repositoryRoot, options.baseBranch);
+		if (!mergeBaseCommit) {
+			return undefined;
+		}
+
+		return this._computeWorkingTreeDiffs(repositoryRoot, mergeBaseCommit, options.sessionUri, fingerprinted?.statusOutput);
+	}
+
+	private async _computeWorkingTreeDiffs(repositoryRoot: URI, baseCommit: string, sessionUri: string, knownStatusOutput?: string): Promise<ISessionFileDiff[] | undefined> {
 		// Detect whether the working tree has any untracked files. If so we
 		// have to use the temp-index trick so the untracked content is
 		// included in `--cached --raw` output; otherwise a plain `git diff`
 		// is sufficient and avoids the temp-dir overhead.
-		const statusOut = await this._runGit(repositoryRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+		const statusOut = knownStatusOutput ?? await this._runGitStatus(repositoryRoot, ['--porcelain=v1', '-z', '--untracked-files=all']);
 		if (statusOut === undefined) {
 			return undefined;
 		}
@@ -320,17 +1001,90 @@ export class AgentHostGitService implements IAgentHostGitService {
 
 		let rawDiffOutput: string | undefined;
 		if (!hasUntracked) {
-			rawDiffOutput = await this._runGit(repositoryRoot, ['diff', '--raw', '--numstat', '--diff-filter=ADMR', '-z', mergeBaseCommit, '--']);
+			rawDiffOutput = await this._runGit(repositoryRoot, ['diff', '--raw', '--numstat', '--diff-filter=ADMR', '-z', baseCommit, '--']);
 		} else {
 			const changedPaths = parseChangedPaths(statusOut);
-			rawDiffOutput = await this._runWithTempIndex(repositoryRoot, mergeBaseCommit, changedPaths);
+			rawDiffOutput = await this._runWithTempIndex(repositoryRoot, baseCommit, changedPaths);
 		}
 
 		if (rawDiffOutput === undefined) {
 			return undefined;
 		}
 
-		return parseGitDiffRawNumstat(rawDiffOutput, repositoryRoot, options.sessionUri, mergeBaseCommit);
+		const diffs = parseGitDiffRawNumstat(rawDiffOutput, repositoryRoot, sessionUri, baseCommit);
+		const submodules = await this._getSubmodules(repositoryRoot);
+		if (!submodules.length) {
+			return diffs;
+		}
+
+		// Git reports a changed submodule as a single entry, if at all, so
+		// list the files changed inside each changed submodule instead.
+		const changedPaths = new Set(parseChangedPaths(statusOut));
+		const diffUris = new Set(diffs.map(diff => diff.after?.uri ?? diff.before?.uri));
+		const expanded = (await Promise.all(submodules.map(async submodule => {
+			if (!changedPaths.has(submodule.path) && !diffUris.has(submodule.root.toString())) {
+				return undefined;
+			}
+			// A submodule that is new since the base commit stays a single entry.
+			const submoduleBaseCommit = await this.revParse(repositoryRoot, `${baseCommit}:${submodule.path}`);
+			const submoduleDiffs = submoduleBaseCommit && await this._computeWorkingTreeDiffs(submodule.root, submoduleBaseCommit, sessionUri);
+			return submoduleDiffs ? { uri: submodule.root.toString(), diffs: submoduleDiffs } : undefined;
+		}))).filter(isDefined);
+		const expandedUris = new Set(expanded.map(submodule => submodule.uri));
+		return [
+			...diffs.filter(diff => !expandedUris.has(diff.after?.uri ?? diff.before?.uri ?? '')),
+			...expanded.flatMap(submodule => submodule.diffs),
+		];
+	}
+
+	/**
+	 * Returns the submodules that the repository's `.gitmodules` registers
+	 * inside it and that are checked out, in the order it registers them.
+	 */
+	private async _getSubmodules(repositoryRoot: URI): Promise<{ readonly path: string; readonly root: URI }[]> {
+		try {
+			await fsPromises.access(path.join(repositoryRoot.fsPath, '.gitmodules'));
+		} catch {
+			return [];
+		}
+		// Each `-z` entry is the key and the value, separated by a newline.
+		const output = await this._runGit(repositoryRoot, ['config', '-z', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']);
+		const submodules = (output?.split('\x00') ?? [])
+			.map(entry => entry.substring(entry.indexOf('\n') + 1))
+			.filter(Boolean)
+			.map(submodulePath => ({ path: submodulePath, root: URI.joinPath(repositoryRoot, submodulePath) }))
+			.filter(submodule => extUriBiasedIgnorePathCase.isEqualOrParent(submodule.root, repositoryRoot) && !extUriBiasedIgnorePathCase.isEqual(submodule.root, repositoryRoot));
+		// The folder of a submodule that isn't checked out has no `.git` and belongs to the repository itself.
+		// Git doesn't check out a submodule through a symlink, so a registered path that resolves anywhere
+		// but its place inside the repository isn't one of its submodules.
+		let realRepositoryRoot: URI;
+		try {
+			realRepositoryRoot = URI.file(await fsPromises.realpath(repositoryRoot.fsPath));
+		} catch {
+			return [];
+		}
+		const checkedOut = await Promise.all(submodules.map(async submodule => {
+			try {
+				const realRoot = await fsPromises.realpath(submodule.root.fsPath);
+				await fsPromises.access(path.join(realRoot, '.git'));
+				return extUriBiasedIgnorePathCase.isEqual(URI.file(realRoot), URI.joinPath(realRepositoryRoot, submodule.path));
+			} catch {
+				return false;
+			}
+		}));
+		return submodules.filter((_, index) => checkedOut[index]);
+	}
+
+	async getSubmoduleRoot(workingDirectory: URI, resource: URI): Promise<URI | undefined> {
+		const file = normalizePath(resource);
+		let submoduleRoot: URI | undefined;
+		let repositoryRoot = await this.getRepositoryRoot(workingDirectory);
+		while (repositoryRoot) {
+			const submodule = (await this._getSubmodules(repositoryRoot)).find(({ root }) => extUriBiasedIgnorePathCase.isEqualOrParent(file, root) && !extUriBiasedIgnorePathCase.isEqual(file, root));
+			submoduleRoot = submodule?.root ?? submoduleRoot;
+			repositoryRoot = submodule?.root;
+		}
+		return submoduleRoot;
 	}
 
 	async resolveBranchBaselineCommit(workingDirectory: URI, baseBranch?: string): Promise<string | undefined> {
@@ -342,27 +1096,93 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return this._resolveBranchMergeBaseCommit(repositoryRoot, baseBranch);
 	}
 
+	async getBranchDiffFingerprint(workingDirectory: URI, baseBranch?: string): Promise<string | undefined> {
+		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
+		if (!repositoryRoot) {
+			return undefined;
+		}
+		return this._computeBranchDiffFingerprint(repositoryRoot, baseBranch);
+	}
+
+	private async _computeBranchDiffFingerprint(repositoryRoot: URI, baseBranch: string | undefined): Promise<string | undefined> {
+		const [mergeBaseCommit, head, statusOut] = await Promise.all([
+			this._resolveBranchMergeBaseCommit(repositoryRoot, baseBranch),
+			this._runGit(repositoryRoot, ['rev-parse', 'HEAD']),
+			this._runGitStatus(repositoryRoot, ['--porcelain=v1', '-z', '--untracked-files=all']),
+		]);
+		if (statusOut === undefined) {
+			return undefined;
+		}
+		const changedPaths = parseChangedPaths(statusOut);
+		if (changedPaths.length > MAX_FINGERPRINTED_CHANGED_PATHS) {
+			return undefined;
+		}
+		const limiter = new Limiter<string>(16);
+		try {
+			const [files, submodules] = await Promise.all([
+				Promise.all(changedPaths.map(changedPath => limiter.queue(async () => {
+					try {
+						const stat = await fsPromises.lstat(path.join(repositoryRoot.fsPath, changedPath), { bigint: true });
+						return `${stat.size}:${stat.mtimeNs}`;
+					} catch {
+						return 'missing';
+					}
+				}))),
+				this._getSubmodules(repositoryRoot),
+			]);
+			// Edits inside a submodule leave its entry in the repository's status as it was.
+			const submoduleFingerprints = await Promise.all(submodules
+				.filter(submodule => changedPaths.includes(submodule.path))
+				.map(submodule => this._computeBranchDiffFingerprint(submodule.root, undefined)));
+			if (submoduleFingerprints.some(fingerprint => fingerprint === undefined)) {
+				return undefined;
+			}
+			// Read back by `readBranchDiffFingerprint`.
+			return JSON.stringify([baseBranch || null, mergeBaseCommit, head?.trim(), statusOut, files, submoduleFingerprints]);
+		} finally {
+			limiter.dispose();
+		}
+	}
+
+	async hasUnignoredPaths(workingDirectory: URI, resources: readonly URI[]): Promise<boolean | undefined> {
+		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
+		if (!repositoryRoot || resources.length === 0) {
+			return undefined;
+		}
+		const gitDirectory = path.join(repositoryRoot.fsPath, '.git');
+		const paths = resources.map(resource => resource.fsPath);
+		if (paths.some(candidate => candidate === gitDirectory || candidate.startsWith(gitDirectory + path.sep))) {
+			return true;
+		}
+		try {
+			// Tracked files are never reported, only untracked ones that an ignore rule covers.
+			const ignored = await this._runGit(repositoryRoot, ['check-ignore', '-z', '--stdin'], { throwOnError: true, input: paths.join('\0') + '\0' });
+			const ignoredPaths = new Set(ignored?.split('\0').filter(Boolean));
+			return paths.some(candidate => !ignoredPaths.has(candidate));
+		} catch (error) {
+			// Exit status 1 is `check-ignore` saying that no path is ignored.
+			return error instanceof GitCommandError && (error.cause as cp.ExecFileException | undefined)?.code === 1 ? true : undefined;
+		}
+	}
+
 	/**
 	 * Resolves the merge-base commit-ish the Branch Changes baseline is anchored
-	 * on. With a base branch, prefers the corresponding `origin/<base>`
-	 * remote-tracking ref when it exists so branch changes match a PR-style
-	 * comparison even if the local base branch is stale. Without a usable base,
-	 * falls back to `HEAD` (surfaces uncommitted work but no committed-on-branch
-	 * work). For empty repos with no `HEAD`, falls back to the empty-tree object.
-	 * Always resolves to a commit-ish (never `undefined`) once the repository
-	 * root is known.
+	 * on: the merge-base of `HEAD` and `baseBranch`, used exactly as given.
+	 * Without a usable base, falls back to `HEAD` (surfaces uncommitted work but
+	 * no committed-on-branch work). For empty repos with no `HEAD`, falls back
+	 * to the repository's empty tree. Only `undefined` when that can't be
+	 * resolved either.
 	 */
-	private async _resolveBranchMergeBaseCommit(repositoryRoot: URI, baseBranch?: string): Promise<string> {
+	private async _resolveBranchMergeBaseCommit(repositoryRoot: URI, baseBranch?: string): Promise<string | undefined> {
 		let mergeBaseCommit: string | undefined;
 		if (baseBranch) {
-			const resolvedBase = await this._resolveRemoteTrackingBranch(repositoryRoot, baseBranch) ?? baseBranch;
-			mergeBaseCommit = (await this._runGit(repositoryRoot, ['merge-base', 'HEAD', resolvedBase]))?.trim();
+			mergeBaseCommit = (await this._runGit(repositoryRoot, ['merge-base', 'HEAD', baseBranch]))?.trim();
 		}
 		if (!mergeBaseCommit) {
 			mergeBaseCommit = (await this._runGit(repositoryRoot, ['rev-parse', 'HEAD']))?.trim();
 		}
 
-		return mergeBaseCommit ?? EMPTY_TREE_OBJECT;
+		return mergeBaseCommit ?? await this.getEmptyTree(repositoryRoot);
 	}
 
 	private async _runWithTempIndex(repositoryRoot: URI, mergeBaseCommit: string, changedPaths: readonly string[]): Promise<string | undefined> {
@@ -385,7 +1205,10 @@ export class AgentHostGitService implements IAgentHostGitService {
 			const seeded = await this._runGit(repositoryRoot, ['read-tree', 'HEAD'], { env });
 			if (seeded === undefined) {
 				// Empty repo (no HEAD yet) - `read-tree` of the empty tree always succeeds.
-				await this._runGit(repositoryRoot, ['read-tree', EMPTY_TREE_OBJECT], { env });
+				const emptyTree = await this.getEmptyTree(repositoryRoot);
+				if (emptyTree) {
+					await this._runGit(repositoryRoot, ['read-tree', emptyTree], { env });
+				}
 			}
 			if (!(await this._stageChangedPaths(repositoryRoot, tempDir, changedPaths, env))) {
 				return undefined;
@@ -393,6 +1216,45 @@ export class AgentHostGitService implements IAgentHostGitService {
 			return await this._runGit(repositoryRoot, ['diff', '--cached', '--raw', '--numstat', '--diff-filter=ADMR', '-z', mergeBaseCommit, '--'], { env });
 		} finally {
 			try { await this._fileService.del(tempDir, { recursive: true, useTrash: false }); } catch { /* best-effort */ }
+		}
+	}
+
+	private async _stageAndWriteTree(repositoryRoot: URI, tempDir: URI, changedPaths: readonly string[], env: Record<string, string>): Promise<string | undefined> {
+		if (!(await this._stageChangedPaths(repositoryRoot, tempDir, changedPaths, env))) {
+			return undefined;
+		}
+		return (await this._runGit(repositoryRoot, ['write-tree'], { env }))?.trim() || undefined;
+	}
+
+	/**
+	 * Resolves the absolute path of the repository's index file, which lives
+	 * under `.git/worktrees/<name>/` for linked worktrees.
+	 */
+	private async _getIndexPath(repositoryRoot: URI): Promise<string | undefined> {
+		const key = repositoryRoot.toString();
+		const cached = this._indexPaths.get(key);
+		if (cached) {
+			return cached;
+		}
+		const indexPath = (await this._runGit(repositoryRoot, ['rev-parse', '--git-path', 'index']))?.trim();
+		if (!indexPath) {
+			return undefined;
+		}
+		const absoluteIndexPath = path.isAbsolute(indexPath) ? indexPath : path.join(repositoryRoot.fsPath, indexPath);
+		this._indexPaths.set(key, absoluteIndexPath);
+		return absoluteIndexPath;
+	}
+
+	private async _tryCopyIndex(source: string, target: string): Promise<boolean> {
+		try {
+			const stat = await fsPromises.stat(source);
+			await fsPromises.copyFile(source, target);
+			// A newer index timestamp can make Git miss racily clean, same-size working-tree edits.
+			await fsPromises.utimes(target, stat.atime, stat.mtime);
+			return true;
+		} catch (error) {
+			this._logService.debug('[agentHostGitService] Copying the index failed; seeding the temp index from HEAD', error);
+			return false;
 		}
 	}
 
@@ -413,111 +1275,114 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}) !== undefined;
 	}
 
-	private async _resolveRemoteTrackingBranch(repositoryRoot: URI, branch: string): Promise<string | undefined> {
-		const remoteBranch = `origin/${branch}`;
-		const output = await this._runGit(repositoryRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/${remoteBranch}`]);
-		return output !== undefined ? remoteBranch : undefined;
+	/**
+	 * Resolves the git-ignored paths to copy into a worktree. `patterns` are
+	 * matched by git using `.gitignore` semantics.
+	 */
+	private async _getWorktreeIncludePaths(repositoryRoot: URI, worktreeRoot: URI, patterns: readonly string[], sessionId: string, excludedFolders: readonly string[]): Promise<IWorktreeIncludeEntry[]> {
+		// Each setting entry must stay a single `.gitignore` line; an embedded
+		// line break would inject additional patterns (e.g. a `!` negation).
+		const includePatterns = sanitizeWorktreePatterns(patterns);
+		if (includePatterns.length !== patterns.length) {
+			this._logService.warn(`[AgentHostGitService][copyWorktreeIncludeFiles] Ignoring ${patterns.length - includePatterns.length} pattern(s) containing line breaks.`);
+		}
+		if (includePatterns.length === 0) {
+			return [];
+		}
+
+		// Git reads the patterns from a file so that they are parsed exactly
+		// like a `.gitignore` file (comments, blank lines, trailing spaces).
+		const tempDir = URI.joinPath(this._environmentService.tmpDir, `agent-host-worktree-include-${toFileNameSafeSessionId(sessionId)}`);
+		const includePatternsFile = URI.joinPath(tempDir, 'patterns');
+		await this._fileService.createFolder(tempDir);
+
+		try {
+			await this._fileService.writeFile(includePatternsFile, VSBuffer.fromString(includePatterns.join('\n') + '\n'));
+
+			// List the git-ignored (but untracked) files: `--others` selects
+			// untracked files, `--ignored` restricts to those matched by an exclude
+			// source, and `--exclude-standard` uses the standard sources (.gitignore,
+			// .git/info/exclude, core.excludesFile). `-z` NUL-separates entries so
+			// paths containing spaces or other special characters survive intact.
+			//
+			// The `--directory` variant additionally collapses a *wholly*-ignored
+			// directory (one containing no tracked files) into a single `dir/`
+			// entry. It is enumerated in parallel and used below to copy such
+			// directories as one recursive unit rather than file-by-file.
+			//
+			// The `--exclude-from` variant uses *only* the include patterns as the
+			// exclude source (no standard sources), so it lists the untracked files
+			// matching `git.worktreeIncludeFiles`. Passing both sources to a single
+			// invocation would yield their union, hence the separate call.
+			const baseArgs = ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'];
+			const [filesOutput, directoryOutput, includedOutput, worktreeOutput] = await Promise.all([
+				this._runGit(repositoryRoot, baseArgs, { timeout: 60_000 }),
+				this._runGit(repositoryRoot, [...baseArgs, '--directory', '--no-empty-directory'], { timeout: 60_000 }),
+				this._runGit(repositoryRoot, ['ls-files', '--others', '--ignored', `--exclude-from=${includePatternsFile.fsPath}`, '-z'], { timeout: 60_000 }),
+				this._runGit(worktreeRoot, ['ls-files', '-z'], { timeout: 60_000 }),
+			]);
+			if (!filesOutput || !includedOutput) {
+				return [];
+			}
+
+			// git emits repository-relative, forward-slash paths.
+			const ignoredFiles = filesOutput.split('\x00').filter(entry => entry.length > 0);
+			if (ignoredFiles.length === 0) {
+				return [];
+			}
+
+			return resolveWorktreeIncludeEntries(repositoryRoot, ignoredFiles, includedOutput, directoryOutput, worktreeOutput, excludedFolders);
+		} finally {
+			try { await this._fileService.del(tempDir, { recursive: true, useTrash: false }); } catch { /* best-effort */ }
+		}
 	}
 
-	/**
-	 * Resolves the git-ignored paths to copy into a worktree.
-	 */
-	private async _getWorktreeIncludePaths(repositoryRoot: URI, worktreeRoot: URI, globs: readonly string[]): Promise<IWorktreeIncludeEntry[]> {
-		if (globs.length === 0) {
+	private async _getWorktreeSymlinkFolders(repositoryRoot: URI, patterns: readonly string[], sessionId: string): Promise<string[]> {
+		const symlinkPatterns = sanitizeWorktreePatterns(patterns);
+		if (symlinkPatterns.length !== patterns.length) {
+			this._logService.warn(`[AgentHostGitService][symlinkWorktreeFolders] Ignoring ${patterns.length - symlinkPatterns.length} pattern(s) containing line breaks.`);
+		}
+		if (symlinkPatterns.length === 0) {
 			return [];
 		}
 
-		// List the git-ignored (but untracked) files: `--others` selects
-		// untracked files, `--ignored` restricts to those matched by an exclude
-		// source, and `--exclude-standard` uses the standard sources (.gitignore,
-		// .git/info/exclude, core.excludesFile). `-z` NUL-separates entries so
-		// paths containing spaces or other special characters survive intact.
-		//
-		// The `--directory` variant additionally collapses a *wholly*-ignored
-		// directory (one containing no tracked files) into a single `dir/`
-		// entry. It is enumerated in parallel and used below to copy such
-		// directories as one recursive unit rather than file-by-file.
-		const baseArgs = ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'];
-		const [filesOutput, directoryOutput, worktreeOutput] = await Promise.all([
-			this._runGit(repositoryRoot, baseArgs, { timeout: 60_000 }),
-			this._runGit(repositoryRoot, [...baseArgs, '--directory', '--no-empty-directory'], { timeout: 60_000 }),
-			this._runGit(worktreeRoot, ['ls-files', '-z'], { timeout: 60_000 }),
-		]);
-		if (!filesOutput) {
-			return [];
-		}
+		const tempDir = URI.joinPath(this._environmentService.tmpDir, `agent-host-worktree-symlink-${toFileNameSafeSessionId(sessionId)}`);
+		const patternsFile = URI.joinPath(tempDir, 'patterns');
+		const matcherRoot = URI.joinPath(tempDir, 'matcher');
+		await this._fileService.createFolder(matcherRoot);
 
-		// git emits repository-relative, forward-slash paths.
-		const ignoredFiles = filesOutput.split('\x00').filter(entry => entry.length > 0);
-		if (ignoredFiles.length === 0) {
-			return [];
-		}
+		try {
+			await this._fileService.writeFile(patternsFile, VSBuffer.fromString(symlinkPatterns.join('\n') + '\n'));
 
-		// Keep only the ignored files that match one of the configured
-		// `git.worktreeIncludeFiles` glob patterns (VS Code glob semantics),
-		// and — in the same pass — tally which wholly-ignored directories
-		// contain an ignored file that cannot be copied (and therefore cannot be
-		// collapsed). `git ls-files --directory` reports a wholly-ignored
-		// directory as a single `dir/` entry and never nests these entries
-		// (it stops descending once a directory is wholly ignored), so each
-		// file has at most one containing directory and no de-duplication of
-		// the directory set is required.
-		const matchers = globs.map(pattern => parse(pattern));
-		const wholeDirectories = new Set((directoryOutput ?? '')
-			.split('\x00').filter(entry => entry.endsWith('/')));
-		const worktreeFiles = new Set((worktreeOutput ?? '')
-			.split('\x00').filter(entry => entry.length > 0));
-
-		// Every ancestor directory of a tracked path, with the trailing `/` used
-		// by `git ls-files --directory`, so a source path can be checked against
-		// the shape (file vs directory) of its destination.
-		const worktreeDirectories = new Set<string>();
-		for (const file of worktreeFiles) {
-			let index = file.indexOf('/');
-			while (index !== -1) {
-				worktreeDirectories.add(file.slice(0, index + 1));
-				index = file.indexOf('/', index + 1);
+			const baseArgs = ['ls-files', '--others', '--ignored', '-z'];
+			const [ignoredOutput, matchedOutput, directoryOutput] = await Promise.all([
+				this._runGit(repositoryRoot, [...baseArgs, '--exclude-standard'], { timeout: 60_000 }),
+				this._runGit(repositoryRoot, [...baseArgs, `--exclude-from=${patternsFile.fsPath}`], { timeout: 60_000 }),
+				this._runGit(repositoryRoot, [...baseArgs, '--exclude-standard', '--directory'], { timeout: 60_000 }),
+			]);
+			if (ignoredOutput === undefined || matchedOutput === undefined || directoryOutput === undefined) {
+				return [];
 			}
-		}
 
-		const matchedFiles: string[] = [];
-		const nonCollapsibleDirectories = new Set<string>();
-		for (const file of ignoredFiles) {
-			if (
-				matchers.some(matcher => matcher(file)) &&
-				!hasWorktreePathCollision(file, worktreeFiles, worktreeDirectories)
-			) {
-				matchedFiles.push(file);
-			} else if (wholeDirectories.size > 0) {
-				const containingDirectory = findContainingDirectory(file, wholeDirectories);
-				if (containingDirectory !== undefined) {
-					nonCollapsibleDirectories.add(containingDirectory);
-				}
+			const candidates = getWorktreeSymlinkFolderCandidates(ignoredOutput, matchedOutput);
+			if (candidates.length === 0) {
+				return [];
 			}
-		}
 
-		if (matchedFiles.length === 0) {
-			return [];
-		}
-
-		// Collapse matched files into their containing directory when the whole
-		// directory can be copied as a single recursive unit — i.e. it is
-		// wholly ignored (so it has no tracked files a recursive copy would
-		// clobber) and every ignored file it contains matched a glob (so
-		// nothing unwanted is copied, tracked by `nonCollapsibleDirectories` above).
-		// This turns a large tree such as `node_modules/` into one copy instead
-		// of one per file, while a partially-matched or partially-tracked
-		// directory falls back to its individual matched files. `--directory`
-		// with `--no-empty-directory` never reports an empty directory, so every
-		// entry in `wholeDirectories` is known to contain at least one ignored file.
-		const collapsedDirectories = new Set<string>();
-		for (const dir of wholeDirectories) {
-			if (!nonCollapsibleDirectories.has(dir)) {
-				collapsedDirectories.add(dir);
+			if (await this._runGit(matcherRoot, ['init', '--quiet'], { timeout: 60_000 }) === undefined) {
+				return [];
 			}
-		}
 
-		return toWorktreeIncludeEntries(repositoryRoot, matchedFiles, collapsedDirectories);
+			const candidateInput = candidates.map(candidate => `${candidate}/`).join('\0');
+			const [ignoredFoldersOutput, matchedFoldersOutput] = await Promise.all([
+				this._runGit(repositoryRoot, ['check-ignore', '--no-index', '-z', '--stdin'], { timeout: 60_000, input: candidateInput }),
+				this._runGit(matcherRoot, ['-c', `core.excludesFile=${patternsFile.fsPath}`, 'check-ignore', '--no-index', '-z', '--stdin'], { timeout: 60_000, input: candidateInput }),
+			]);
+
+			return filterWorktreeSymlinkFolders(candidates, ignoredFoldersOutput ?? '', matchedFoldersOutput ?? '', directoryOutput);
+		} finally {
+			try { await this._fileService.del(tempDir, { recursive: true, useTrash: false }); } catch { /* best-effort */ }
+		}
 	}
 
 	async showBlob(workingDirectory: URI, ref: string, repoRelativePath: string): Promise<VSBuffer | undefined> {
@@ -526,12 +1391,16 @@ export class AgentHostGitService implements IAgentHostGitService {
 			return undefined;
 		}
 
-		// `git show` exits non-zero when the path didn't exist at that
-		// ref; `_runGit` swallows that into `undefined` which is exactly
-		// the contract callers want.
+		const args = ['show', `${ref}:${repoRelativePath}`];
+		this._logService.trace(`[agentHostGitService] > git ${args.join(' ')}`);
+
+		// Callers only get `undefined`, which surfaces as "git blob not found"
+		// whatever actually went wrong, so log the real reason.
 		return new Promise((resolve) => {
-			cp.execFile('git', ['show', `${ref}:${repoRelativePath}`], { cwd: workingDirectory.fsPath, timeout: 5000, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+			cp.execFile('git', args, { cwd: workingDirectory.fsPath, timeout: SHOW_BLOB_TIMEOUT_MS, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
 				if (error) {
+					// The timeout above is the only thing that kills this process.
+					this._logService.warn(`[agentHostGitService] > git ${args.join(' ')} failed: ${formatGitError(args, SHOW_BLOB_TIMEOUT_MS, error.killed === true, error, (stderr as Buffer).toString())}`);
 					resolve(undefined);
 					return;
 				}
@@ -540,8 +1409,78 @@ export class AgentHostGitService implements IAgentHostGitService {
 		});
 	}
 
-	async getSessionGitState(workingDirectory: URI): Promise<ISessionGitState | undefined> {
-		return this._computeSessionGitState(workingDirectory);
+	async getSessionGitState(workingDirectory: URI, baseBranch?: string): Promise<ISessionGitState | undefined> {
+		return this._computeSessionGitState(workingDirectory, baseBranch);
+	}
+
+	async resolveBaseBranch(workingDirectory: URI, baseBranch: string): Promise<BaseBranch | undefined> {
+		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
+		if (!repositoryRoot) {
+			return undefined;
+		}
+		return this._parseBaseBranch(repositoryRoot, baseBranch, await this._runGit(repositoryRoot, ['remote', '-v']));
+	}
+
+	async resolveMergeTargetBranch(workingDirectory: URI, baseBranch: BaseBranch): Promise<string | undefined> {
+		if (baseBranch.kind === 'local') {
+			return baseBranch.branch;
+		}
+		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
+		return repositoryRoot ? (await this._resolveMergeTarget(repositoryRoot, baseBranch))?.branch : undefined;
+	}
+
+	/** Parses a recorded base branch with the remotes `git remote -v` reported; see {@link resolveBaseBranch}. */
+	private async _parseBaseBranch(repositoryRoot: URI, baseBranch: string, remotesOutput: string | undefined): Promise<BaseBranch | undefined> {
+		const fetchRemotes = parseFetchRemotes(remotesOutput);
+		if (!fetchRemotes) {
+			// Without the remotes, only the full ref of a local branch says what it is.
+			return baseBranch.startsWith('refs/') ? parseBaseBranchRef(baseBranch, []) : undefined;
+		}
+		const remotes = distinct(fetchRemotes.map(remote => remote.name));
+		return parseBaseBranchRef(await this._toBaseBranchRef(repositoryRoot, baseBranch, remotes), remotes);
+	}
+
+	/**
+	 * Returns the full ref of a recorded base branch. A short name resolves like git resolves it, which prefers a
+	 * local branch over a remote-tracking branch of the same name (a local `origin/main` shadows the remote's
+	 * `main`). A remote's branch stays one when it has been pruned.
+	 */
+	private async _toBaseBranchRef(repositoryRoot: URI, baseBranch: string, remotes: readonly string[]): Promise<string> {
+		if (baseBranch.startsWith('refs/')) {
+			return baseBranch;
+		}
+		if (await this.branchExists(repositoryRoot, baseBranch)) {
+			return `refs/heads/${baseBranch}`;
+		}
+		return remotes.some(remote => baseBranch.startsWith(`${remote}/`)) ? `refs/remotes/${baseBranch}` : `refs/heads/${baseBranch}`;
+	}
+
+	/**
+	 * Resolves the local branch Merge merges into for a remote base, see {@link resolveMergeTargetBranch}: preferring
+	 * the branch of the same name when several track it. `undefined` when the local branches cannot be read.
+	 */
+	private async _resolveMergeTarget(repositoryRoot: URI, baseBranch: Extract<BaseBranch, { readonly kind: 'remote' }>): Promise<{ readonly branch: string | undefined } | undefined> {
+		const output = await this._runGit(repositoryRoot, ['for-each-ref', '--format=%(refname)%00%(upstream)', 'refs/heads']);
+		if (output === undefined) {
+			return undefined;
+		}
+		const localPrefix = 'refs/heads/';
+		const branches = new Set<string>();
+		const tracking: string[] = [];
+		for (const line of output.split(/\r?\n/)) {
+			const [ref, upstream] = line.split('\0');
+			if (ref.startsWith(localPrefix)) {
+				const branch = ref.substring(localPrefix.length);
+				branches.add(branch);
+				if (upstream === baseBranch.ref) {
+					tracking.push(branch);
+				}
+			}
+		}
+		if (tracking.length) {
+			return { branch: tracking.includes(baseBranch.branch) ? baseBranch.branch : tracking[0] };
+		}
+		return { branch: branches.has(baseBranch.branch) ? baseBranch.branch : undefined };
 	}
 
 	async getFetchRemoteUrls(workingDirectory: URI, preferredRemote?: string): Promise<readonly string[] | undefined> {
@@ -552,12 +1491,20 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return parseFetchRemoteUrls(await this._runGit(repositoryRoot, ['remote', '-v']), preferredRemote);
 	}
 
+	async getFetchRemotes(workingDirectory: URI): Promise<readonly IGitRemote[] | undefined> {
+		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
+		if (!repositoryRoot) {
+			return undefined;
+		}
+		return parseFetchRemotes(await this._runGit(repositoryRoot, ['remote', '-v']));
+	}
+
 	async getUntrackedPaths(workingDirectory: URI): Promise<readonly string[] | undefined> {
 		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
 		if (!repositoryRoot) {
 			return undefined;
 		}
-		const status = await this._runGit(repositoryRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+		const status = await this._runGitStatus(repositoryRoot, ['--porcelain=v1', '-z', '--untracked-files=all']);
 		return status === undefined ? undefined : parseUntrackedPaths(status);
 	}
 
@@ -567,38 +1514,64 @@ export class AgentHostGitService implements IAgentHostGitService {
 			return undefined;
 		}
 
-		const statusOut = await this._runGit(repositoryRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+		// `git status` dominates this capture, so resolve HEAD's tree and the
+		// repository's index path alongside it.
+		const [statusOut, headTree, indexPath] = await Promise.all([
+			this._runGitStatus(repositoryRoot, ['--porcelain=v1', '-z', '--untracked-files=all']),
+			this.revParse(repositoryRoot, 'HEAD^{tree}'),
+			this._getIndexPath(repositoryRoot),
+		]);
 		if (statusOut === undefined) {
 			return undefined;
 		}
 		const changedPaths = parseChangedPaths(statusOut);
+		// Seeding a temp index from HEAD and staging no paths writes exactly
+		// HEAD's tree, so a clean working tree with a HEAD needs no temp index
+		// or further git processes. An unborn repository still goes through
+		// `write-tree` so the empty tree uses the repository's object format.
+		if (changedPaths.length === 0 && headTree) {
+			return headTree;
+		}
 		const tempDir = URI.joinPath(this._environmentService.tmpDir, `agent-host-checkpoint-${generateUuid()}`);
 		await this._fileService.createFolder(tempDir);
 		const indexFile = URI.joinPath(tempDir, 'index').fsPath;
 		const env: Record<string, string> = { GIT_INDEX_FILE: indexFile, COMMAND_HOOK_LOCK: '1' };
 		try {
+			// Copying a HEAD-equivalent index avoids read-tree without trusting cached metadata for staged blobs.
+			if (indexPath && canRestageOntoIndexCopy(statusOut) && await this._tryCopyIndex(indexPath, indexFile)) {
+				const tree = await this._stageAndWriteTree(repositoryRoot, tempDir, changedPaths, env);
+				if (tree) {
+					return tree;
+				}
+				this._logService.debug('[agentHostGitService] Capturing from a copy of the index failed; seeding the temp index from HEAD');
+			}
 			// Seed the temp index from HEAD; for empty repos seed from the empty tree.
-			const seeded = await this._runGit(repositoryRoot, ['read-tree', 'HEAD'], { env });
+			const seeded = await this._runGit(repositoryRoot, ['read-tree', headTree ?? 'HEAD'], { env });
 			if (seeded === undefined) {
-				await this._runGit(repositoryRoot, ['read-tree', EMPTY_TREE_OBJECT], { env });
+				const emptyTree = await this.getEmptyTree(repositoryRoot);
+				if (emptyTree) {
+					await this._runGit(repositoryRoot, ['read-tree', emptyTree], { env });
+				}
 			}
-			if (!(await this._stageChangedPaths(repositoryRoot, tempDir, changedPaths, env))) {
-				return undefined;
-			}
-			const tree = (await this._runGit(repositoryRoot, ['write-tree'], { env }))?.trim();
-			return tree || undefined;
+			return await this._stageAndWriteTree(repositoryRoot, tempDir, changedPaths, env);
 		} finally {
 			try { await this._fileService.del(tempDir, { recursive: true, useTrash: false }); } catch { /* best-effort */ }
 		}
 	}
 
-	async commitTree(repositoryRoot: URI, treeOid: string, parentOid: string | undefined, message: string): Promise<string | undefined> {
+	async commitTree(repositoryRoot: URI, treeOid: string, parentOid: string | undefined, message: string, options?: { readonly useInternalIdentity?: boolean }): Promise<string | undefined> {
 		const args = ['commit-tree', treeOid];
 		if (parentOid) {
 			args.push('-p', parentOid);
 		}
 		args.push('-m', message);
-		const out = await this._runGit(repositoryRoot, args, { throwOnError: true });
+		const env = options?.useInternalIdentity ? {
+			GIT_AUTHOR_NAME: 'VS Code',
+			GIT_AUTHOR_EMAIL: 'vscode@localhost',
+			GIT_COMMITTER_NAME: 'VS Code',
+			GIT_COMMITTER_EMAIL: 'vscode@localhost',
+		} : undefined;
+		const out = await this._runGit(repositoryRoot, args, { throwOnError: true, ...(env ? { env } : {}) });
 		return out?.trim() || undefined;
 	}
 
@@ -619,6 +1592,9 @@ export class AgentHostGitService implements IAgentHostGitService {
 				// Tolerate non-zero exits — missing refs are not fatal for cleanup.
 				resolve();
 			});
+			// git can exit before it reads stdin (e.g. not a repository); without a
+			// handler the resulting EPIPE is an uncaught error.
+			proc.stdin?.on('error', () => { });
 			proc.stdin?.end(stdin);
 		});
 	}
@@ -628,8 +1604,22 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return out?.trim() || undefined;
 	}
 
-	async listRefNamesWithOids(repositoryRoot: URI, pattern: string): Promise<Array<{ readonly ref: string; readonly oid: string }>> {
-		const out = await this._runGit(repositoryRoot, ['for-each-ref', '--format=%(refname)%00%(objectname)', pattern]);
+	async getEmptyTree(repositoryRoot: URI): Promise<string | undefined> {
+		const key = repositoryRoot.toString();
+		const cached = this._emptyTrees.get(key);
+		if (cached) {
+			return cached;
+		}
+		const emptyTree = (await this._runGit(repositoryRoot, ['hash-object', '-t', 'tree', '--stdin'], { input: '' }))?.trim();
+		if (!emptyTree) {
+			return undefined;
+		}
+		this._emptyTrees.set(key, emptyTree);
+		return emptyTree;
+	}
+
+	async listRefNamesWithOids(repositoryRoot: URI, pattern: string, options?: { readonly throwOnError?: boolean }): Promise<Array<{ readonly ref: string; readonly oid: string }>> {
+		const out = await this._runGit(repositoryRoot, ['for-each-ref', '--format=%(refname)%00%(objectname)', pattern], options);
 		if (!out) {
 			return [];
 		}
@@ -762,7 +1752,7 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}
 	}
 
-	private async _computeSessionGitState(workingDirectory: URI): Promise<ISessionGitState | undefined> {
+	private async _computeSessionGitState(workingDirectory: URI, configuredBaseBranch?: string): Promise<ISessionGitState | undefined> {
 		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
 		if (!repositoryRoot) {
 			return undefined;
@@ -770,22 +1760,62 @@ export class AgentHostGitService implements IAgentHostGitService {
 
 		// Run all probes in parallel. Each handles its own errors and returns
 		// undefined on failure so we can populate fields independently.
+		// `origin/HEAD` is always probed: besides the fallback base branch, it
+		// reports the repository's default branch.
 		const [
 			statusOutput,
 			remotesOutput,
 			defaultBranchRef,
 		] = await Promise.all([
-			this._runGit(repositoryRoot, ['status', '-b', '--porcelain=v2']),
+			this._runGitStatus(repositoryRoot, ['-b', '--porcelain=v2']),
 			this._runGit(repositoryRoot, ['remote', '-v']),
 			this._runGit(repositoryRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']),
 		]);
 
+		// `git status` is the only probe that reports the branch, so a state
+		// computed without it is not merely incomplete — it is misleading.
+		// Callers persist the result wholesale, so returning a branch-less
+		// object here would overwrite the last known good branch and strand
+		// every consumer that keys off it (Agent Merge binds its pull request
+		// by branch). Report the failure instead and let callers keep what
+		// they already had.
+		if (statusOutput === undefined) {
+			this._logService.warn(`[agentHostGitService] Not reporting session git state because git status failed: ${repositoryRoot.fsPath}`);
+			return undefined;
+		}
+
 		const status = parseGitStatusV2(statusOutput);
+		const hasGitRemote = remotesOutput !== undefined ? remotesOutput.trim().length > 0 : undefined;
 		const hasGitHubRemote = parseHasGitHubRemote(remotesOutput);
-		const baseBranchName = parseDefaultBranchRef(defaultBranchRef);
+		const defaultBranch = parseDefaultRemoteBranchRef(defaultBranchRef);
+		// `origin/HEAD` can outlive its target (e.g. after the remote renames its default branch).
+		const hasDefaultRemoteBranch = defaultBranch
+			? this._runGit(repositoryRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/${defaultBranch.remoteBranchName}`]).then(output => output !== undefined)
+			: Promise.resolve(false);
+		// Without a recorded base, compare against the default branch's start point: its remote-tracking
+		// branch when it exists, so a stale local default branch does not show unrelated upstream commits.
+		const baseBranch = configuredBaseBranch || (defaultBranch
+			? (await hasDefaultRemoteBranch ? `refs/remotes/${defaultBranch.remoteBranchName}` : `refs/heads/${defaultBranch.branchName}`)
+			: parseDefaultBranchRef(defaultBranchRef));
+		const parsedBaseBranch = baseBranch ? await this._parseBaseBranch(repositoryRoot, baseBranch, remotesOutput) : undefined;
+		const baseBranchName = parsedBaseBranch?.branch;
 		const githubRepo = parseGitHubRepoFromRemote(remotesOutput);
 		const upstreamRemote = status.upstreamBranchName?.split('/')[0];
-		const githubHeadRepo = upstreamRemote ? parseGitHubRepoFromRemote(remotesOutput, upstreamRemote) : undefined;
+		// `gh pr checkout` can create a local branch whose head lives on a fork but
+		// has no upstream tracking ref; Git still reports the branch's push remote,
+		// which can be a remote name or the literal fork URL.
+		const [pushRemote, baseBranchDivergence, defaultRemoteBranchExists] = await Promise.all([
+			!upstreamRemote && status.branchName
+				? this._getPushRemote(repositoryRoot, status.branchName)
+				: undefined,
+			parsedBaseBranch && status.branchName && status.branchName !== parsedBaseBranch.branch
+				? this._computeBaseBranchDivergence(repositoryRoot, parsedBaseBranch, status.outgoingChanges === undefined)
+				: undefined,
+			hasDefaultRemoteBranch,
+		]);
+		const githubHeadRepo = upstreamRemote
+			? parseGitHubRepoFromRemote(remotesOutput, upstreamRemote)
+			: parseGitHubHeadRepoFromRemoteSelection(remotesOutput, pushRemote);
 
 		// `git status -b --porcelain=v2` only emits ahead/behind counts when the
 		// branch has an upstream tracking ref. For agent-host worktrees the
@@ -795,22 +1825,26 @@ export class AgentHostGitService implements IAgentHostGitService {
 		// commits relative to the base branch — that matches what the user
 		// actually cares about for "is there work to PR?".
 		let outgoingChanges = status.outgoingChanges;
-		if (outgoingChanges === undefined && baseBranchName && status.branchName && status.branchName !== baseBranchName) {
-			const ahead = await this._runGit(repositoryRoot, ['rev-list', '--count', `${baseBranchName}..HEAD`]);
-			const parsed = ahead === undefined ? NaN : Number(ahead.trim());
-			if (Number.isFinite(parsed)) {
-				outgoingChanges = parsed;
-			}
+		if (outgoingChanges === undefined) {
+			outgoingChanges = baseBranchDivergence?.count;
 		}
 
 		const result: ISessionGitState = {
+			hasGitRemote,
 			hasGitHubRemote,
 			branchName: status.branchName,
+			isDetachedHead: status.isDetachedHead,
 			baseBranchName,
+			baseBranchRef: parsedBaseBranch?.ref ?? (baseBranch?.startsWith('refs/') ? baseBranch : undefined),
 			upstreamBranchName: status.upstreamBranchName,
+			defaultBranchName: defaultBranch?.branchName,
+			defaultRemoteBranchName: defaultRemoteBranchExists
+				? defaultBranch?.remoteBranchName
+				: undefined,
 			incomingChanges: status.incomingChanges,
 			outgoingChanges,
 			uncommittedChanges: status.uncommittedChanges,
+			hasBaseBranchChanges: baseBranchDivergence?.hasChanges,
 			githubOwner: githubRepo?.owner,
 			githubHeadOwner: githubHeadRepo?.owner,
 			githubRepo: githubRepo?.repo,
@@ -820,12 +1854,47 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return stripUndefined(result);
 	}
 
-	private _runGit(workingDirectory: URI, args: readonly string[], options?: { readonly timeout?: number; readonly throwOnError?: boolean; readonly env?: Record<string, string>; readonly maxBuffer?: number; readonly onStderr?: (chunk: string) => void }): Promise<string | undefined> {
+	private async _getPushRemote(repositoryRoot: URI, branchName: string): Promise<string | undefined> {
+		return (await this._runGit(repositoryRoot, ['for-each-ref', '--format=%(push:remotename)', `refs/heads/${branchName}`]))?.trim() || undefined;
+	}
+
+	/**
+	 * Compares `HEAD` with the base branch. With `countCommits`, counts the commits `HEAD` has that `baseBranch`
+	 * lacks, the ref Branch Changes compares against. Whether `HEAD` has changes is relative to the local branch Merge
+	 * merges into when there is one: an upstream still lacks the commits a local merge added.
+	 */
+	private async _computeBaseBranchDivergence(repositoryRoot: URI, baseBranch: BaseBranch, countCommits: boolean): Promise<{ readonly hasChanges: boolean; readonly count?: number } | undefined> {
+		const mergeTarget = baseBranch.kind === 'local' ? { branch: baseBranch.branch } : await this._resolveMergeTarget(repositoryRoot, baseBranch);
+		if (!mergeTarget) {
+			return undefined;
+		}
+		const mergeTargetRef = mergeTarget.branch !== undefined ? `refs/heads/${mergeTarget.branch}` : baseBranch.ref;
+		const [unmerged, ahead] = await Promise.all([
+			this._runGit(repositoryRoot, ['rev-list', '--max-count=1', `${mergeTargetRef}..HEAD`]),
+			countCommits ? this._runGit(repositoryRoot, ['rev-list', '--count', `${baseBranch.ref}..HEAD`]) : undefined,
+		]);
+		if (unmerged === undefined) {
+			return undefined;
+		}
+		const count = Number(ahead?.trim());
+		return { hasChanges: unmerged.trim().length > 0, ...(Number.isFinite(count) ? { count } : {}) };
+	}
+
+	private _runGitStatus(workingDirectory: URI, args: readonly string[]): Promise<string | undefined> {
+		// Background status probes must not contend with mutating git commands for index.lock.
+		return this._runGit(workingDirectory, ['status', ...args], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+	}
+
+	protected _runGit(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions): Promise<string | undefined> {
+		return this._spawnGit(workingDirectory, args, options);
+	}
+
+	protected _spawnGit(workingDirectory: URI, args: readonly string[], options?: IRunGitOptions): Promise<string | undefined> {
 		this._logService.trace(`[agentHostGitService] > git ${args.join(' ')}`);
 
 		return new Promise((resolve, reject) => {
 			const env = options?.env ? { ...process.env, ...options.env } : undefined;
-			const timeoutMs = options?.timeout ?? 5000;
+			const timeoutMs = options?.timeout ?? this._defaultTimeoutMs;
 			// Use our own timer rather than execFile's `timeout` option so
 			// we can definitively flag the timeout case in the error
 			// message — execFile only surfaces signal/killed, which can
@@ -835,15 +1904,26 @@ export class AgentHostGitService implements IAgentHostGitService {
 			// easy to exceed for diff output in large repos. Exceeding it
 			// causes execFile to error and we'd silently drop the diff.
 			const child = cp.execFile('git', [...args], { cwd: workingDirectory.fsPath, env, maxBuffer: options?.maxBuffer ?? 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+				clearTimeout(timer);
 				if (error) {
 					// stderr is summarized in the thrown error message to keep
 					// it readable; log the full unmodified output here so the
 					// raw progress/diagnostic text is still available.
 					if (stderr) {
 						this._logService.warn(`[agentHostGitService] > git ${args.join(' ')} failed; full stderr:\n${stderr}`);
+					} else if (didTimeOut || error.killed) {
+						// A timed-out or signalled git writes nothing to stderr,
+						// so this is the only trace such a failure ever leaves.
+						// Callers that degrade quietly on `undefined` are then
+						// impossible to diagnose from logs alone.
+						this._logService.warn(`[agentHostGitService] > git ${args.join(' ')} failed: ${formatGitError(args, timeoutMs, didTimeOut, error, stderr)}`);
+					} else {
+						// A silent non-zero exit is how the `--quiet` probes
+						// report "not found", so this stays below `warn`.
+						this._logService.trace(`[agentHostGitService] > git ${args.join(' ')} failed: ${formatGitError(args, timeoutMs, didTimeOut, error, stderr)}`);
 					}
 					if (options?.throwOnError) {
-						reject(new Error(formatGitError(args, timeoutMs, didTimeOut, error, stderr), { cause: error }));
+						reject(new GitCommandError(formatGitError(args, timeoutMs, didTimeOut, error, stderr), stderr, error));
 						return;
 					}
 					resolve(undefined);
@@ -857,13 +1937,44 @@ export class AgentHostGitService implements IAgentHostGitService {
 			if (onStderr) {
 				child.stderr?.on('data', (chunk: Buffer | string) => onStderr(chunk.toString()));
 			}
+			if (options?.input !== undefined) {
+				child.stdin?.end(options.input, 'utf8');
+			}
 			const timer = setTimeout(() => {
 				didTimeOut = true;
-				child.kill();
+				if (child.pid === undefined) {
+					child.kill();
+					return;
+				}
+				void killTree(child.pid, true, message => this._logService.debug(`[agentHostGitService] ${message}`)).catch(() => child.kill('SIGKILL'));
 			}, timeoutMs);
 			child.on('exit', () => clearTimeout(timer));
 		});
 	}
+}
+
+interface IRunGitOptions {
+	readonly timeout?: number;
+	readonly throwOnError?: boolean;
+	readonly env?: Record<string, string>;
+	readonly maxBuffer?: number;
+	readonly onStderr?: (chunk: string) => void;
+	readonly input?: string;
+}
+
+class GitCommandError extends Error {
+	constructor(message: string, readonly stderr: string, cause: cp.ExecFileException) {
+		super(message, { cause });
+	}
+}
+
+/** Whether spawning git failed with `ENOENT`, raised both for a missing git executable and for a missing working directory. */
+function isSpawnEnoentError(error: unknown): boolean {
+	return error instanceof GitCommandError && (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
+function isCheckoutBlockedByLocalChanges(stderr: string): boolean {
+	return /(?:local changes to the following files|untracked working tree files) would be overwritten by checkout:/i.test(stderr);
 }
 
 /**
@@ -955,6 +2066,144 @@ function toWorktreeIncludeEntries(repositoryRoot: URI, matchedFiles: readonly st
 }
 
 /**
+ * Replaces characters that are not safe in a file name so a session id can
+ * be embedded in a temporary directory name without escaping `tmpDir`.
+ */
+function toFileNameSafeSessionId(sessionId: string): string {
+	return sessionId.replace(/[^\w.-]/g, '_');
+}
+
+function sanitizeWorktreePatterns(patterns: readonly string[]): string[] {
+	return patterns.filter(pattern => !/[\r\n]/.test(pattern));
+}
+
+function getWorktreeSymlinkFolderCandidates(ignoredOutput: string, matchedOutput: string): string[] {
+	const matchedFiles = new Set(splitNulSeparated(matchedOutput));
+	const candidates = new Set<string>();
+
+	for (const file of splitNulSeparated(ignoredOutput)) {
+		if (!matchedFiles.has(file)) {
+			continue;
+		}
+
+		let index = file.lastIndexOf('/');
+		while (index !== -1) {
+			candidates.add(file.slice(0, index));
+			index = file.lastIndexOf('/', index - 1);
+		}
+	}
+
+	return Array.from(candidates);
+}
+
+function filterWorktreeSymlinkFolders(candidates: readonly string[], ignoredOutput: string, matchedOutput: string, directoryOutput: string): string[] {
+	const ignoredFolders = new Set(splitNulSeparated(ignoredOutput));
+	const matchedFolders = new Set(splitNulSeparated(matchedOutput));
+	const whollyIgnoredFolders = new Set(splitNulSeparated(directoryOutput).filter(folder => folder.endsWith('/')));
+
+	const folders = candidates.filter(folder =>
+		ignoredFolders.has(`${folder}/`) &&
+		matchedFolders.has(`${folder}/`) &&
+		hasContainingFolder(folder, whollyIgnoredFolders)
+	);
+	const folderSet = new Set(folders.map(folder => `${folder}/`));
+
+	return folders.filter(folder =>
+		!hasContainingFolder(folder, folderSet, false)
+	);
+}
+
+function splitNulSeparated(output: string): string[] {
+	return output.split('\x00').filter(entry => entry.length > 0);
+}
+
+function hasContainingFolder(folder: string, folders: ReadonlySet<string>, includeSelf = true): boolean {
+	let index = includeSelf ? folder.length : folder.lastIndexOf('/');
+	while (index > 0) {
+		if (folders.has(`${folder.slice(0, index)}/`)) {
+			return true;
+		}
+		index = folder.lastIndexOf('/', index - 1);
+	}
+	return false;
+}
+
+/**
+ * Selects the ignored files to copy into a worktree from the NUL-separated
+ * `git ls-files` outputs, collapsing wholly-ignored directories whose every
+ * ignored file is included into a single recursive entry.
+ */
+function resolveWorktreeIncludeEntries(repositoryRoot: URI, ignoredFiles: readonly string[], includedOutput: string, directoryOutput: string | undefined, worktreeOutput: string | undefined, excludedFolders: readonly string[] = []): IWorktreeIncludeEntry[] {
+	// Keep only the ignored files that also match one of the configured
+	// `git.worktreeIncludeFiles` patterns, and — in the same pass — tally
+	// which wholly-ignored directories contain an ignored file that cannot
+	// be copied (and therefore cannot be collapsed). `git ls-files
+	// --directory` reports a wholly-ignored directory as a single `dir/`
+	// entry and never nests these entries (it stops descending once a
+	// directory is wholly ignored), so each file has at most one containing
+	// directory and no de-duplication of the directory set is required.
+	const includedFiles = new Set(includedOutput
+		.split('\x00').filter(entry => entry.length > 0));
+	const wholeDirectories = new Set((directoryOutput ?? '')
+		.split('\x00').filter(entry => entry.endsWith('/')));
+	const worktreeFiles = new Set((worktreeOutput ?? '')
+		.split('\x00').filter(entry => entry.length > 0));
+	const excludedDirectories = new Set(excludedFolders.map(folder => folder.endsWith('/') ? folder : `${folder}/`));
+
+	// Every ancestor directory of a tracked path, with the trailing `/` used
+	// by `git ls-files --directory`, so a source path can be checked against
+	// the shape (file vs directory) of its destination.
+	const worktreeDirectories = new Set<string>();
+	for (const file of worktreeFiles) {
+		let index = file.indexOf('/');
+		while (index !== -1) {
+			worktreeDirectories.add(file.slice(0, index + 1));
+			index = file.indexOf('/', index + 1);
+		}
+	}
+
+	const matchedFiles: string[] = [];
+	const nonCollapsibleDirectories = new Set<string>();
+	for (const file of ignoredFiles) {
+		if (
+			includedFiles.has(file) &&
+			findContainingDirectory(file, excludedDirectories) === undefined &&
+			!hasWorktreePathCollision(file, worktreeFiles, worktreeDirectories)
+		) {
+			matchedFiles.push(file);
+		} else if (wholeDirectories.size > 0) {
+			const containingDirectory = findContainingDirectory(file, wholeDirectories);
+			if (containingDirectory !== undefined) {
+				nonCollapsibleDirectories.add(containingDirectory);
+			}
+		}
+	}
+
+	if (matchedFiles.length === 0) {
+		return [];
+	}
+
+	// Collapse matched files into their containing directory when the whole
+	// directory can be copied as a single recursive unit — i.e. it is
+	// wholly ignored (so it has no tracked files a recursive copy would
+	// clobber) and every ignored file it contains matched a pattern (so
+	// nothing unwanted is copied, tracked by `nonCollapsibleDirectories` above).
+	// This turns a large tree such as `node_modules/` into one copy instead
+	// of one per file, while a partially-matched or partially-tracked
+	// directory falls back to its individual matched files. `--directory`
+	// with `--no-empty-directory` never reports an empty directory, so every
+	// entry in `wholeDirectories` is known to contain at least one ignored file.
+	const collapsedDirectories = new Set<string>();
+	for (const dir of wholeDirectories) {
+		if (!nonCollapsibleDirectories.has(dir)) {
+			collapsedDirectories.add(dir);
+		}
+	}
+
+	return toWorktreeIncludeEntries(repositoryRoot, matchedFiles, collapsedDirectories);
+}
+
+/**
  * Returns the shallowest directory from `directories` that contains `file`, or
  * `undefined` if none does. `file` is a repository-relative, forward-slash path
  * and every entry in `directories` is expected to end with a trailing `/` (as
@@ -1000,6 +2249,26 @@ function hasWorktreePathCollision(file: string, worktreeFiles: ReadonlySet<strin
 }
 
 /**
+ * Whether a `git worktree remove`/`prune` failure is a transient filesystem or
+ * lock race — a concurrent git process in the worktree left the
+ * `.git/worktrees/<id>` admin directory non-empty — and is worth retrying.
+ * Genuine failures (a dirty tree needing `--force`, a missing worktree, or any
+ * other fatal git error) are not retryable.
+ */
+export function isRetryableWorktreeRemovalError(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return /directory not empty/i.test(message) || isGitLockError(error);
+}
+
+/** Whether a git command failed because another git process holds a lock file. */
+function isGitLockError(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return /\bindex\.lock\b/i.test(message)
+		|| /unable to (?:create|write|append)[^\n]*\.lock/i.test(message)
+		|| /could not lock/i.test(message);
+}
+
+/**
  * Builds a diagnostic error message for a failed `git` invocation that
  * preserves the reason (timeout / signal / exit code) instead of just
  * surfacing whatever happened to be on stderr. When `git` is killed by
@@ -1010,7 +2279,8 @@ function hasWorktreePathCollision(file: string, worktreeFiles: ReadonlySet<strin
  * Exported for tests.
  */
 export function formatGitError(args: readonly string[], timeoutMs: number, didTimeOut: boolean, error: cp.ExecFileException, stderr: string): string {
-	const subcommand = args[0] ?? '(unknown)';
+	// Skip leading `-c <name>=<value>` options to name the subcommand.
+	const subcommand = args.find((arg, index) => !arg.startsWith('-') && args[index - 1] !== '-c') ?? '(unknown)';
 	let reason: string;
 	if (didTimeOut) {
 		reason = `git ${subcommand} timed out after ${timeoutMs}ms`;
@@ -1029,7 +2299,7 @@ export function formatGitError(args: readonly string[], timeoutMs: number, didTi
  * Squashes multi-line / carriage-return-heavy stderr (e.g. git progress
  * meters that emit `Updating files:   0% (149/14834)\r...` repeatedly)
  * into a single short line suitable for a one-liner error message.
- * Keeps the most recent non-empty line and caps total length.
+ * Prefers actionable diagnostics over trailing advice and caps total length.
  *
  * Exported for tests.
  */
@@ -1042,12 +2312,64 @@ export function summarizeStderrForError(stderr: string): string {
 		return '';
 	}
 	const MAX = 200;
-	const gitLfsMissing = lines.find(line =>
-		/\bgit-lfs\b/i.test(line) &&
-		/(command not found|not recognized|no such file)/i.test(line)
-	);
-	const summary = gitLfsMissing ?? lines[lines.length - 1];
+	const summary = lines.find(isGitLfsMissing) ?? lines.find(line => /^fatal:/i.test(line)) ?? lines[lines.length - 1];
 	return summary.length > MAX ? `${summary.slice(0, MAX - 1)}…` : summary;
+}
+
+/**
+ * Whether a stderr line reports that `git-lfs` is required but can't be run, as
+ * bash, dash (`: not found`) or Windows report a missing filter command, or as
+ * the hooks Git LFS installs report themselves.
+ */
+function isGitLfsMissing(line: string): boolean {
+	return /\bgit-lfs\b/i.test(line) && /(command not found|: not found|not recognized|no such file|was not found)/i.test(line);
+}
+
+function isGitLfsMissingError(error: unknown): boolean {
+	return error instanceof GitCommandError && error.stderr.split(/[\r\n]+/).some(isGitLfsMissing);
+}
+
+/** Whether `git update-index --refresh` exited only because files differ from the index, which it still rewrites. */
+function isIndexNeedsUpdateError(error: unknown): boolean {
+	return error instanceof GitCommandError && (error.cause as cp.ExecFileException | undefined)?.code === 1;
+}
+
+function toWorktreeAddError(error: unknown): unknown {
+	const message = error instanceof GitCommandError ? getWorktreeAddFailureMessage(error.stderr) : undefined;
+	return message ? new WorktreeAddError(message, { cause: error }) : error;
+}
+
+/**
+ * Explains a `git worktree add` failure with a well-known cause, or returns
+ * `undefined`. Git reports the cause before a generic closing `fatal:` line,
+ * so this reads all of stderr instead of its summary.
+ *
+ * Exported for tests.
+ */
+export function getWorktreeAddFailureMessage(stderr: string): string | undefined {
+	// "File name too long" on macOS and Linux, "Filename too long" in Git for Windows.
+	if (/\bfile ?name too long\b/i.test(stderr)) {
+		return isWindows
+			? localize('agentHostGit.worktreeAdd.pathTooLongWindows', "A file path in the worktree is too long for Windows. If the full path is longer than 260 characters, run `git config --global core.longpaths true` to allow long paths in Git. If a file or folder name is longer than 255 characters, shorten it in the repository.")
+			: localize('agentHostGit.worktreeAdd.pathTooLong', "A file path in the worktree is too long for the file system.");
+	}
+	if (stderr.split(/[\r\n]+/).some(isGitLfsMissing)) {
+		return localize('agentHostGit.worktreeAdd.gitLfsMissing', "The repository uses Git LFS, but Git LFS isn't installed or can't be found on the PATH.");
+	}
+	const lockFile = /Unable to create '(?<lockFile>[^']+\.lock)': File exists/.exec(stderr)?.groups?.lockFile;
+	if (lockFile) {
+		return localize('agentHostGit.worktreeAdd.locked', "Another Git process is using the repository. If no Git process is running, delete the lock file '{0}'.", lockFile);
+	}
+	return undefined;
+}
+
+export function parseGitWorktrees(output: string): IAgentHostGitWorktree[] {
+	const branchPrefix = 'branch refs/heads/';
+	return output.split('\0\0').filter(record => record.startsWith('worktree ')).map(record => {
+		const fields = record.split('\0');
+		const branch = fields.find(field => field.startsWith(branchPrefix));
+		return { path: URI.file(fields[0].slice('worktree '.length)), branchName: branch?.slice(branchPrefix.length) };
+	});
 }
 
 /**
@@ -1063,10 +2385,50 @@ export function parseUntrackedPaths(output: string | undefined): string[] {
 }
 
 /**
+ * Reads the merge base and `git status` output back from what `getBranchDiffFingerprint` returned for
+ * `baseBranch`. `undefined` when there is no fingerprint, it was taken for another base branch, or it
+ * cannot be read.
+ */
+function readBranchDiffFingerprint(fingerprint: string | undefined, baseBranch: string | undefined): { readonly mergeBaseCommit: string; readonly statusOutput: string } | undefined {
+	if (!fingerprint) {
+		return undefined;
+	}
+	try {
+		const parsed: unknown = JSON.parse(fingerprint);
+		if (Array.isArray(parsed) && parsed[0] === (baseBranch || null) && typeof parsed[1] === 'string' && typeof parsed[3] === 'string') {
+			return { mergeBaseCommit: parsed[1], statusOutput: parsed[3] };
+		}
+	} catch {
+		// Not a fingerprint: compute everything.
+	}
+	return undefined;
+}
+
+/** Allows index copying only when changed paths have no staged blobs or unmatched pathspecs. */
+export function canRestageOntoIndexCopy(output: string): boolean {
+	for (const segment of output.split('\x00')) {
+		if (!segment) {
+			continue;
+		}
+		const index = segment[0];
+		const workingTree = segment[1];
+		if (index !== ' ' && index !== '?') {
+			return false;
+		}
+		if (workingTree === 'U' || workingTree === 'R' || workingTree === 'C') {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
  * Parses NUL-separated `git status --porcelain=v1 -z --untracked-files=all`
  * output and returns all changed repo-relative paths. Rename/copy entries
  * include both the destination and source paths so scoped `git add -A`
- * stages both sides of the change.
+ * stages both sides of the change. Paths added to the index and then deleted
+ * from the worktree are omitted because they do not exist in either HEAD or
+ * the worktree.
  *
  * Exported for tests.
  */
@@ -1092,7 +2454,10 @@ export function parseChangedPaths(output: string | undefined, includeStatus: (st
 		const path = seg.substring(3);
 		const isRenameOrCopy = status[0] === 'R' || status[1] === 'R' || status[0] === 'C' || status[1] === 'C';
 		if (includeStatus(status)) {
-			addPath(path);
+			const isDeletedIndexAddition = status[1] === 'D' && (status[0] === 'A' || status[0] === 'R' || status[0] === 'C');
+			if (!isDeletedIndexAddition) {
+				addPath(path);
+			}
 			if (isRenameOrCopy) {
 				const sourcePath = segments[++i];
 				if (sourcePath) {
@@ -1262,6 +2627,7 @@ export function parseGitDiffRawNumstat(output: string, repositoryRoot: URI, sess
  */
 export function parseGitStatusV2(output: string | undefined): {
 	branchName?: string;
+	isDetachedHead?: boolean;
 	upstreamBranchName?: string;
 	outgoingChanges?: number;
 	incomingChanges?: number;
@@ -1271,6 +2637,7 @@ export function parseGitStatusV2(output: string | undefined): {
 		return {};
 	}
 	let branchName: string | undefined;
+	let isDetachedHead: boolean | undefined;
 	let upstreamBranchName: string | undefined;
 	let outgoingChanges: number | undefined;
 	let incomingChanges: number | undefined;
@@ -1280,8 +2647,11 @@ export function parseGitStatusV2(output: string | undefined): {
 		if (!line) { continue; }
 		if (line.startsWith('# branch.head ')) {
 			const head = line.substring('# branch.head '.length).trim();
-			// `(detached)` is what git emits for a detached HEAD. Treat as no branch.
-			branchName = head === '(detached)' ? undefined : head;
+			// `(detached)` is what git emits for a detached HEAD. Treat as no
+			// branch, but report why so consumers can tell an intentionally
+			// branch-less checkout from a status probe that never ran.
+			isDetachedHead = head === '(detached)' ? true : undefined;
+			branchName = isDetachedHead ? undefined : head;
 		} else if (line.startsWith('# branch.upstream ')) {
 			upstreamBranchName = line.substring('# branch.upstream '.length).trim();
 		} else if (line.startsWith('# branch.ab ')) {
@@ -1294,7 +2664,7 @@ export function parseGitStatusV2(output: string | undefined): {
 			uncommittedChanges++;
 		}
 	}
-	return { branchName, upstreamBranchName, outgoingChanges, incomingChanges, uncommittedChanges };
+	return { branchName, isDetachedHead, upstreamBranchName, outgoingChanges, incomingChanges, uncommittedChanges };
 }
 
 /** Exported for tests. */
@@ -1329,9 +2699,10 @@ function parseFetchRemotes(remotesOutput: string | undefined): { name: string; u
 	}
 	const candidates: { name: string; url: string }[] = [];
 	for (const rawLine of remotesOutput.split(/\r?\n/)) {
-		const match = /^(\S+)\s+(\S+)\s+\(fetch\)$/.exec(rawLine.trim());
-		if (match) {
-			candidates.push({ name: match[1], url: match[2] });
+		// Partial clones append the object filter, e.g. `origin <url> (fetch) [blob:none]`.
+		const match = /^(?<name>\S+)\s+(?<url>\S+)\s+\(fetch\)(?:\s+\[[^\]]*\])?$/.exec(rawLine.trim());
+		if (match?.groups) {
+			candidates.push({ name: match.groups.name, url: match.groups.url });
 		}
 	}
 	return candidates;
@@ -1360,11 +2731,39 @@ export function parseGitHubRepoFromRemote(remotesOutput: string | undefined, rem
 }
 
 /**
+ * Selects the remote to push a branch to when the caller does not name one:
+ * the branch's configured push remote (`branch.<name>.pushRemote`,
+ * `remote.pushDefault` or `branch.<name>.remote`), else the remote the GitHub
+ * repository is resolved from (preferring `origin`), else `origin`, else the
+ * only remote.
+ *
+ * Exported for tests.
+ */
+export function selectDefaultPushRemote(remotesOutput: string | undefined, configuredPushRemote: string | undefined): string | undefined {
+	if (configuredPushRemote) {
+		return configuredPushRemote;
+	}
+	const remotes = parseFetchRemotes(remotesOutput) ?? [];
+	const origin = remotes.find(remote => remote.name === 'origin');
+	const ordered = origin ? [origin, ...remotes.filter(remote => remote !== origin)] : remotes;
+	return ordered.find(remote => parseGitHubOwnerRepoFromUrl(remote.url))?.name
+		?? origin?.name
+		?? (remotes.length === 1 ? remotes[0].name : undefined);
+}
+
+function parseGitHubHeadRepoFromRemoteSelection(remotesOutput: string | undefined, remoteSelection: string | undefined): { owner: string; repo: string } | undefined {
+	if (!remoteSelection) {
+		return undefined;
+	}
+	return parseGitHubRepoFromRemote(remotesOutput, remoteSelection) ?? parseGitHubOwnerRepoFromUrl(remoteSelection);
+}
+
+/**
  * Extract `{owner, repo}` from a GitHub remote URL. Handles the common
  * forms: `git@github.com:owner/repo(.git)?`, `https://github.com/owner/repo(.git)?`,
  * `ssh://git@github.com/owner/repo(.git)?`, `git://github.com/owner/repo(.git)?`.
  */
-function parseGitHubOwnerRepoFromUrl(url: string): { owner: string; repo: string } | undefined {
+export function parseGitHubOwnerRepoFromUrl(url: string): { owner: string; repo: string } | undefined {
 	// SCP-like: git@github.com:owner/repo(.git)?
 	let m = /^[^@\s]+@github\.com:([^/\s]+)\/([^/\s]+?)(?:\.git)?$/i.exec(url);
 	if (m) {
@@ -1384,6 +2783,23 @@ export function parseDefaultBranchRef(symbolicRefOutput: string | undefined): st
 	if (!ref) { return undefined; }
 	const prefix = 'refs/remotes/origin/';
 	return ref.startsWith(prefix) ? ref.substring(prefix.length) : ref;
+}
+
+/**
+ * Parses the target of `refs/remotes/origin/HEAD` (e.g. `refs/remotes/origin/main`)
+ * into the default branch name (`main`) and its remote-tracking branch
+ * (`origin/main`). Returns `undefined` for targets outside `refs/remotes/origin/`.
+ */
+export function parseDefaultRemoteBranchRef(symbolicRefOutput: string | undefined): { readonly branchName: string; readonly remoteBranchName: string } | undefined {
+	const ref = symbolicRefOutput?.trim();
+	const prefix = 'refs/remotes/origin/';
+	if (!ref?.startsWith(prefix) || ref.length === prefix.length) {
+		return undefined;
+	}
+	return {
+		branchName: ref.substring(prefix.length),
+		remoteBranchName: ref.substring('refs/remotes/'.length),
+	};
 }
 
 export function parseRemoteBranchRef(ref: string): { ref: string; name: string; remote: string } | undefined {

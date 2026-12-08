@@ -4,21 +4,101 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
+import { ResourceSet } from '../../../../base/common/map.js';
 import { isEqual } from '../../../../base/common/resources.js';
-import { ICodeEditor, IDiffEditor } from '../../../../editor/browser/editorBrowser.js';
+import { ICodeEditor, IDiffEditor, IOverlayWidgetPosition } from '../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
+import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
+import { IPosition } from '../../../../editor/common/core/position.js';
 import { IRange } from '../../../../editor/common/core/range.js';
+import { localize } from '../../../../nls.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../../workbench/common/editor.js';
-import { isIChatSessionFileChange2 } from '../../../../workbench/contrib/chat/common/chatSessionsService.js';
-import { ISessionsManagementService } from '../../../services/sessions/common/sessionsManagement.js';
 import { MultiDiffEditorInput } from '../../../../workbench/contrib/multiDiffEditor/browser/multiDiffEditorInput.js';
-import { ISessionFileChange } from '../../../services/sessions/common/session.js';
-import { SessionChangesEditorInput } from '../../changes/browser/sessionChangesEditorInput.js';
+import { ISessionFileChange, IGitHubPullRequestRef } from '../../../../workbench/services/sessions/common/session.js';
+import { SessionChangesEditorInput } from '../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
+import { type IAgentFeedbackService, IAgentFeedbackContext } from '../../../../workbench/contrib/sessions/browser/agentFeedback.js';
+import { isIChatSessionFileChange2 } from '../../../../workbench/common/chatSessionFileChange.js';
+import { type IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { type ICodeReviewService } from '../../../../workbench/contrib/sessions/browser/codeReviewService.js';
 
-export interface IAgentFeedbackContext {
-	readonly codeSelection?: string;
-	readonly diffHunks?: string;
+export const AGENTS_WINDOW_PR_COMMENTS_SETTING = 'chat.experimental.agentsWindowPRComments';
+
+/**
+ * The pull requests that a comment on a file of a session can be added to as a review comment, rather than as agent
+ * feedback. None unless {@link AGENTS_WINDOW_PR_COMMENTS_SETTING} offers pull request comments.
+ */
+export function getPRCommentPullRequests(
+	configurationService: IConfigurationService,
+	codeReviewService: ICodeReviewService,
+	sessionResource: URI,
+	resource: URI,
+): readonly IGitHubPullRequestRef[] {
+	if (configurationService.getValue<boolean>(AGENTS_WINDOW_PR_COMMENTS_SETTING) !== true) {
+		return [];
+	}
+	return codeReviewService.getPRReviewCommentPullRequests(sessionResource, resource);
+}
+
+/**
+ * What adding a comment on a file is called: feedback when the file's session has changes for the agent to act on, and
+ * otherwise a comment.
+ */
+export function getAddFeedbackLabel(agentFeedbackService: IAgentFeedbackService, resource: URI): string {
+	const session = agentFeedbackService.getSessionForFile(resource);
+	const hasChanges = !!session && agentFeedbackService.getChatChanges(session.resource).length > 0;
+	return hasChanges
+		? localize('agentFeedback.addFeedback', "Add Feedback")
+		: localize('agentFeedback.addComment', "Add Comment");
+}
+
+/**
+ * Where an overlay widget about a selection goes in an editor: next to the line of the selection's anchor position,
+ * below it when that is preferred and the widget fits, and otherwise above it. `null` when the anchor position is not
+ * in view.
+ */
+export function getSelectionOverlayWidgetPosition(editor: ICodeEditor, anchorPosition: IPosition, preferBelow: boolean, widgetWidth: number, widgetHeight: number): IOverlayWidgetPosition | null {
+	const scrolledPosition = editor.getScrolledVisiblePosition(anchorPosition);
+	if (!scrolledPosition) {
+		return null;
+	}
+
+	const lineHeight = editor.getOption(EditorOption.lineHeight);
+	const layoutInfo = editor.getLayoutInfo();
+
+	// Compute vertical position, flipping if out of bounds
+	let top: number;
+	if (preferBelow) {
+		// Cursor at end (bottom) of selection → prefer below the cursor line
+		top = scrolledPosition.top + lineHeight;
+		if (top + widgetHeight > layoutInfo.height) {
+			// Not enough space below → place above the cursor line
+			top = scrolledPosition.top - widgetHeight;
+		}
+	} else {
+		// Cursor at start (top) of selection → prefer above the cursor line
+		top = scrolledPosition.top - widgetHeight;
+		if (top < 0) {
+			// Not enough space above → place below the cursor line
+			top = scrolledPosition.top + lineHeight;
+		}
+	}
+
+	// Clamp vertical position within editor bounds
+	top = Math.max(0, Math.min(top, layoutInfo.height - widgetHeight));
+
+	// Clamp horizontal position so the widget stays within the editor and
+	// never renders on top of the line numbers/glyph margin (content left).
+	// When the editor is scrolled horizontally the cursor position can fall
+	// behind the content area, so stick the widget to the content left edge.
+	// Guard that the left edge (content left) never exceeds the right-most
+	// valid position, otherwise the widget would overflow the editor's right
+	// edge on very narrow editors or with a wide widget.
+	const minLeft = layoutInfo.contentLeft;
+	const maxLeft = Math.max(minLeft, layoutInfo.width - widgetWidth);
+	const left = Math.max(minLeft, Math.min(scrolledPosition.left, maxLeft));
+
+	return { preference: { top, left } };
 }
 
 export function changeMatchesResource(change: ISessionFileChange, resourceUri: URI): boolean {
@@ -35,19 +115,13 @@ export function changeMatchesResource(change: ISessionFileChange, resourceUri: U
 export function getSessionChangeForResource(
 	sessionResource: URI | undefined,
 	resourceUri: URI,
-	sessionsManagementService: ISessionsManagementService,
+	agentFeedbackService: IAgentFeedbackService,
 ): ISessionFileChange | undefined {
 	if (!sessionResource) {
 		return undefined;
 	}
 
-	const sessionData = sessionsManagementService.getSession(sessionResource);
-	if (sessionData) {
-		const changes = sessionData.changes.get();
-		return changes.find(change => changeMatchesResource(change, resourceUri));
-	}
-
-	return undefined;
+	return agentFeedbackService.getChatChanges(sessionResource).find(change => changeMatchesResource(change, resourceUri));
 }
 
 export function createAgentFeedbackContext(
@@ -321,4 +395,31 @@ export function getActiveResourceCandidates(input: Parameters<typeof EditorResou
 	}
 
 	return result;
+}
+
+/** A resource candidate paired with the feedback session it is scoped to. */
+export interface IFeedbackSessionCandidate {
+	/** The first candidate resource that resolved to {@link sessionResource}. */
+	readonly resource: URI;
+	readonly sessionResource: URI;
+}
+
+/**
+ * Maps resource candidates to their feedback session, yielding every distinct
+ * session at most once. A Changes multi-diff contributes an original and a
+ * modified URI per file and can hold thousands of files, so session-scoped work
+ * (resolving the backend, reading feedback, building comments) must run once per
+ * session rather than once per file. Iteration stays lazy so callers keep their
+ * early exit once a session with comments is found.
+ */
+export function* getFeedbackSessionCandidates(candidates: Iterable<URI>, resolveSessionResource: (resource: URI) => URI | undefined): Iterable<IFeedbackSessionCandidate> {
+	const seenSessions = new ResourceSet();
+	for (const resource of candidates) {
+		const sessionResource = resolveSessionResource(resource);
+		if (!sessionResource || seenSessions.has(sessionResource)) {
+			continue;
+		}
+		seenSessions.add(sessionResource);
+		yield { resource, sessionResource };
+	}
 }

@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-.monaco-action-bar .action-item.tunnel-host-toggle {
+.monaco-action-bar .tunnel-host-toggle {
+	position: relative;
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -14,12 +15,6 @@
 	cursor: pointer;
 	color: var(--vscode-icon-foreground);
 	border-radius: var(--vscode-cornerRadius-small);
-}
-
-.tunnel-host-toggle:has(.tunnel-host-toast.visible) {
-	gap: 4px;
-	width: auto;
-	padding: 4px 6px;
 }
 
 .tunnel-host-toggle:hover {
@@ -44,6 +39,56 @@
 	animation: tunnel-host-pulse 1.5s ease-in-out infinite;
 }
 
+/* The number of connected devices, over the lower right of the icon. */
+.tunnel-host-toggle .tunnel-host-badge {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	box-sizing: border-box;
+	min-width: 13px;
+	height: 13px;
+	padding: 0 var(--vscode-spacing-size20);
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	font-size: var(--vscode-fontSize-label3);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	font-variant-numeric: tabular-nums;
+	line-height: 11px;
+	text-align: center;
+	pointer-events: none;
+}
+
+.tunnel-host-toggle .tunnel-host-badge.hidden {
+	display: none;
+}
+
+.remote-connections-picker .action-list-footer {
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size60) var(--vscode-spacing-size40);
+	overflow-wrap: anywhere;
+}
+
+.remote-connections-picker .actionList .monaco-list-row.action .detail {
+	padding-left: var(--vscode-spacing-size400);
+}
+
+/* Preview is a neutral tag, the same recipe as the Customizations editor's inline badge, not an accent pill. */
+.remote-connections-picker .monaco-list-row.action.remote-connections-preview .action-item-badge {
+	padding: 0 var(--vscode-spacing-size40);
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-xSmall);
+	background-color: var(--vscode-toolbar-hoverBackground);
+	/* The small text on the tag's fill needs the full foreground to reach 4.5:1. */
+	color: var(--vscode-foreground);
+	font-size: var(--vscode-fontSize-label3);
+	line-height: 16px;
+}
+
+.remote-connections-picker .monaco-list-row.action.remote-connections-preview.focused .action-item-badge {
+	color: inherit;
+}
+
 @keyframes tunnel-host-pulse {
 	0%, 100% {
 		opacity: 1;
@@ -57,18 +102,4 @@
 	.tunnel-host-toggle.connecting .tunnel-host-icon .codicon {
 		animation: none;
 	}
-}
-
-.tunnel-host-toast {
-	max-width: 0;
-	overflow: hidden;
-	white-space: nowrap;
-	opacity: 0;
-	font-size: var(--vscode-agents-fontSize-label2, 11px);
-	transition: max-width 0.3s ease-out, opacity 0.3s ease-out;
-}
-
-.tunnel-host-toast.visible {
-	max-width: 300px;
-	opacity: 1;
 }

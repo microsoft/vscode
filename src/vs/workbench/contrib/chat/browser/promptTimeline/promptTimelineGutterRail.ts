@@ -6,13 +6,17 @@
 import { $, addDisposableListener, append, clearNode, EventType, getWindow } from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { Gesture, EventType as TouchEventType } from '../../../../../base/browser/touch.js';
+import { Button } from '../../../../../base/browser/ui/button/button.js';
+import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
+import { RunOnceScheduler } from '../../../../../base/common/async.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
-import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
 import { MIN_HOST_WIDTH } from './promptTimelineLayout.js';
-import { PromptDiffStat, PromptFileDiff, PromptTick, IPromptScrollLayout } from './promptTimelineModel.js';
-import { IPromptReviewFileEvent, IPromptTimelineRail } from './promptTimelineRail.js';
+import { PromptTick } from './promptTimelineModel.js';
+import { IPromptTimelineRail } from './promptTimelineRail.js';
 import './media/promptTimeline.css';
 
 /**
@@ -22,62 +26,97 @@ import './media/promptTimeline.css';
  * a real prompt, so the "you are here" dot always exists) and a trailing marker signals the sampling.
  */
 const MAX_REST_DOTS = 50;
+/** Never sample below this: two dots are the fewest that can still span the session's start and end. */
+const MIN_REST_DOTS = 2;
+const WHEEL_GESTURE_GAP_MS = 120;
+/**
+ * How long the pointer must rest on the handle before the flyout opens. The handle sits right beside
+ * the transcript, so a pointer on its way to the content crosses it constantly; it leaves again before
+ * this elapses and never opens the flyout over what the reader was heading for.
+ */
+const HOVER_REVEAL_DELAY = 300;
+/**
+ * Resting-dot geometry, mirrored from the `--prompt-timeline-gutter-*` variables in
+ * `promptTimeline.css` so {@link restDotCount} can size the column without measuring it (which would
+ * force a reflow per render). Keep the two in sync.
+ */
+const DOT_SIZE = 4;
+const DOT_GAP = 4;
+const HANDLE_PADDING_Y = 8;
+const MORE_MARKER_HEIGHT = 8;
+/** Clearance kept between the handle and the transcript's top/bottom edges (`--prompt-timeline-gutter-inset`). */
+const GUTTER_INSET = 12;
+
+/** How many resting dots fit for `promptCount` prompts in a rail `railHeight` px tall (0 when unmeasured). */
+export function restDotCount(promptCount: number, railHeight: number): number {
+	const capped = Math.min(promptCount, MAX_REST_DOTS);
+	if (promptCount <= MIN_REST_DOTS || railHeight <= 0) {
+		return capped;
+	}
+	const available = railHeight - 2 * (GUTTER_INSET + HANDLE_PADDING_Y);
+	const step = DOT_SIZE + DOT_GAP;
+	// Skip the marker's reservation only if the fixed cap left every prompt its own dot.
+	if (capped === promptCount && Math.floor((available + DOT_GAP) / step) >= promptCount) {
+		return capped;
+	}
+	return Math.max(MIN_REST_DOTS, Math.min(capped, Math.floor((available - MORE_MARKER_HEIGHT) / step)));
+}
+
+/** Where a row preview came from — see {@link PromptTimelineGutterRail._setPreview}. */
+type PreviewSource = 'dot' | 'row';
 
 interface IRowEntry {
 	tick: PromptTick;
-	readonly button: HTMLButtonElement;
+	readonly container: HTMLElement;
+	readonly jump: HTMLButtonElement;
 	readonly label: HTMLElement;
-	readonly stat: HTMLElement;
 }
 
 /** Unique-per-instance suffix so the flyout's id (referenced by the handle's `aria-controls`) never collides. */
 let gutterIdSeq = 0;
 
-/**
- * A minimal, left-edge prompt timeline. At rest it is only a small handle in the transcript's left
- * gutter (one dot per prompt, the current prompt's dot accented) — no per-prompt marks, no diff
- * colour — so the transcript stays calm. Hovering, tapping, or focusing the handle expands a flyout
- * listing every prompt (its text and a diff badge) to the *right* of the dots, so the dots stay
- * visible and keep working as a scrubber: hovering an individual dot previews its prompt in the
- * flyout. Activating a row reveals that prompt and closes the flyout. Because the list is evenly
- * spaced and never derived from response heights, it stays stable under virtualization.
- *
- * The handle is an accessible disclosure button (`aria-expanded`/`aria-controls`) wired for mouse,
- * touch (via {@link Gesture}) and keyboard; the flyout is a single-tab-stop toolbar whose rows are
- * reached with Arrow/Home/End and dismissed with Escape.
- *
- * It implements the same {@link IPromptTimelineRail} contract as the overview-ruler rail so the two
- * are interchangeable behind the `sessions.chatTimeline.display` setting; the scroll-driven and
- * fisheye affordances the ruler needs (hard-wheel bloom, proportional scroll layout) are no-ops here.
- */
+/** A left-edge handle that opens a list of prompt titles for navigating the transcript. */
 export class PromptTimelineGutterRail extends Disposable implements IPromptTimelineRail {
 
 	private readonly _domNode: HTMLElement;
 	private readonly _rest: HTMLButtonElement;
 	private readonly _list: HTMLElement;
 	private readonly _rowDisposables = this._register(new DisposableStore());
+	/** Held separately from {@link _rowDisposables}: the dots are re-rendered on resize, without the rows. */
+	private readonly _dotDisposables = this._register(new DisposableStore());
 	private readonly _rows: IRowEntry[] = [];
 	/** The resting dots, in order; `_dotTicks[i]` is the tick index dot `i` stands for. */
 	private readonly _dots: HTMLElement[] = [];
 	private readonly _dotTicks: number[] = [];
 	private _activeRequestId: string | undefined;
 	private _hostWidth = Number.POSITIVE_INFINITY;
+	/** Cached rail height; only changes on resize (observed), so rendering never forces a reflow to read it. */
+	private _railHeight = 0;
+	private _resizeObserverReady = false;
+	/** Prompt count of the last {@link setTicks}, so a resize can re-sample the dots without new ticks. */
+	private _tickCount = 0;
 	/** Disclosure held open by explicit activation (handle click/tap/keyboard, or a row focused via keyboard). */
 	private _open = false;
-	/** Pointer is over the rail; reveals the flyout transiently (independent of {@link _open}). */
+	/** Pointer has settled on the rail; reveals the flyout transiently (independent of {@link _open}). */
 	private _hovering = false;
+	/** Turns a pointer resting on the handle into {@link _hovering}; cancelled if it leaves first. */
+	private readonly _hoverReveal = this._register(new RunOnceScheduler(() => this._setHovering(true), HOVER_REVEAL_DELAY));
 	/** Tick index previewed by the dot currently under the pointer, or `-1` when no dot is hovered. */
 	private _previewIndex = -1;
+	/** Row currently showing the full-width preview band, or `-1`; only dot-driven previews band. */
+	private _previewBand = -1;
+	/** Tick index of the prompt the transcript is scrolled to, or `-1`; re-applied when the dots re-render. */
+	private _activeIndex = -1;
+	/** Row holding the flyout's single tab stop. */
+	private _focusRow = 0;
+	private _loadOlder: (() => Promise<void>) | undefined;
+	private _loadingOlder: (() => Promise<void>) | undefined;
+	private _olderButton: Button | undefined;
+	private _loadingFromButton = false;
+	private _historyError: HTMLElement | undefined;
 
 	private readonly _onDidSelect = this._register(new Emitter<string>());
 	readonly onDidSelect: Event<string> = this._onDidSelect.event;
-
-	// The gutter rail lists prompts and jumps to them; it never opens the review drill-down the ruler's hover
-	// card offers, so these stay unused. They are kept to satisfy the shared rail contract.
-	private readonly _onDidReview = this._register(new Emitter<PromptTick>());
-	readonly onDidReview: Event<PromptTick> = this._onDidReview.event;
-	private readonly _onDidReviewFile = this._register(new Emitter<IPromptReviewFileEvent>());
-	readonly onDidReviewFile: Event<IPromptReviewFileEvent> = this._onDidReviewFile.event;
 
 	get domNode(): HTMLElement { return this._domNode; }
 
@@ -102,31 +141,68 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 
 		this._list = append(this._domNode, $('.prompt-timeline-gutter-panel'));
 		this._list.id = panelId;
+		this._register(addDisposableListener(this._list, EventType.SCROLL, () => {
+			if (this._loadOlder || this._loadingFromButton) {
+				this._updateOlderHistoryChevron();
+			}
+		}));
+		let lastWheelTime = -Infinity;
+		let pagedInGesture = false;
+		this._register(addDisposableListener(this._list, 'wheel', e => {
+			if (e.timeStamp - lastWheelTime > WHEEL_GESTURE_GAP_MS || e.deltaY > 0) {
+				pagedInGesture = false;
+			}
+			lastWheelTime = e.timeStamp;
+			if (!pagedInGesture && this._loadOlder && e.deltaY < 0 && !e.ctrlKey && !e.shiftKey && this._atHistoryStart()) {
+				pagedInGesture = true;
+				void this._requestOlder();
+			}
+		}));
+		let touchY: number | undefined;
+		this._register(addDisposableListener(this._list, 'touchstart', (e: TouchEvent) => {
+			touchY = e.touches.length === 1 ? e.touches[0].clientY : undefined;
+		}, { passive: true }));
+		this._register(addDisposableListener(this._list, 'touchmove', (e: TouchEvent) => {
+			if (touchY !== undefined && e.touches.length === 1 && e.touches[0].clientY > touchY && this._atHistoryStart()) {
+				touchY = undefined;
+				void this._requestOlder();
+			}
+		}, { passive: true }));
 
-		// Mouse: reveal while the pointer is over the rail subtree. The rail element is
-		// pointer-transparent (its children opt back in), so `mouseenter` never fires on it — bubble
-		// `mouseover`/`mouseout` from the handle and flyout instead, and only collapse once the pointer
-		// truly leaves the rail subtree. The handle and the flyout are laid out flush (the flyout starts
-		// exactly at the handle's right edge — see the shared `--prompt-timeline-gutter-handle-*` vars), so
-		// they form one contiguous hover region: travelling between them keeps `relatedTarget` inside the
-		// rail and never collapses, which means a leave here is always a real leave.
-		this._register(addDisposableListener(this._domNode, EventType.MOUSE_OVER, () => {
-			this._hovering = true;
-			this._updateRevealed();
+		// Mouse: reveal once the pointer rests on the handle, and for as long as it stays over the rail
+		// subtree. The rail element is pointer-transparent (its children opt back in), so `mouseenter`
+		// never fires on it — bubble `mouseover`/`mouseout` from the handle and flyout instead, and only
+		// collapse once the pointer truly leaves the rail subtree. The handle and the flyout are laid out
+		// flush (the flyout starts exactly at the handle's right edge — see the shared
+		// `--prompt-timeline-gutter-handle-*` vars), so they form one contiguous hover region: travelling
+		// between them keeps `relatedTarget` inside the rail and never collapses, which means a leave
+		// here is always a real leave.
+		this._register(addDisposableListener(this._domNode, EventType.MOUSE_OVER, e => {
+			if (this._hovering) {
+				return;
+			}
+			if (this._list.contains(e.target as Node | null)) {
+				// The flyout only takes pointer events while it is revealed, so there is nothing to
+				// wait for: the delay gates the resting handle alone.
+				this._setHovering(true);
+			} else if (!this._hoverReveal.isScheduled()) {
+				// `mouseover` bubbles from every dot the pointer crosses. Restarting the countdown for
+				// each would keep a pointer scrubbing along the dots from ever opening the flyout.
+				this._hoverReveal.schedule();
+			}
 		}));
 		this._register(addDisposableListener(this._domNode, EventType.MOUSE_OUT, (e: MouseEvent) => {
 			if (!this._domNode.contains(e.relatedTarget as Node | null)) {
-				this._hovering = false;
 				this._setPreview(-1);
-				this._updateRevealed();
+				this._setHovering(false);
 			}
 		}));
 
 		// Keep row and dot feedback paired whichever side of the gutter rail the pointer enters from.
 		this._register(addDisposableListener(this._list, EventType.MOUSE_OVER, e => {
 			const target = e.target as Node | null;
-			const rowIndex = target === null ? -1 : this._rows.findIndex(row => row.button.contains(target));
-			this._setPreview(rowIndex);
+			const rowIndex = target === null ? -1 : this._rows.findIndex(row => row.container.contains(target));
+			this._setPreview(rowIndex, 'row');
 		}));
 
 		// Touch + click + keyboard toggle on the handle (iOS needs both click and tap per Sessions guidance).
@@ -139,10 +215,13 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 				event.preventDefault();
 				event.stopPropagation();
 				this._toggleOpen();
+			} else if (event.keyCode === KeyCode.UpArrow && this._open && this._rows.length === 0) {
+				event.preventDefault();
+				event.stopPropagation();
+				void this._requestOlder();
 			}
 		}));
 
-		// Keyboard: one Tab stop into the flyout; Arrow/Home/End move between rows, Escape dismisses.
 		this._register(addDisposableListener(this._list, EventType.KEY_DOWN, e => this._onListKeyDown(e)));
 
 		// Focus fully leaving the rail collapses the disclosure (covers Shift+Tab off the handle,
@@ -153,6 +232,12 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 				this._updateRevealed();
 			}
 		}));
+	}
+
+	private _setHovering(hovering: boolean): void {
+		this._hoverReveal.cancel();
+		this._hovering = hovering;
+		this._updateRevealed();
 	}
 
 	/** Reveal whenever the disclosure is open OR the pointer is hovering; keep `aria-expanded` in sync. */
@@ -169,36 +254,123 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 		} else {
 			this._open = true;
 			this._updateRevealed();
-			this._focusActiveRow();
+			this._focusPrompt(this._focusRow);
+			if (!this._rows.length) {
+				void this._requestOlder();
+			}
 		}
 	}
 
-	/** Collapse the disclosure and return focus to the handle (shared close path for activation and Escape). */
+	setOlderHistoryLoader(loadOlder: (() => Promise<void>) | undefined): void {
+		if (this._loadOlder !== loadOlder) {
+			this._loadOlder = loadOlder;
+			if (loadOlder && !this._olderButton) {
+				this._olderButton = this._createOlderButton();
+			}
+			if (loadOlder && this._loadingOlder !== loadOlder) {
+				this._loadingFromButton = false;
+				this._setOlderButtonLoading(false);
+			}
+			this._historyError?.remove();
+			this._historyError = undefined;
+			this._rest.classList.toggle('has-older-prompts', !!loadOlder);
+			this._rest.ariaDescription = loadOlder ? localize('promptTimeline.gutter.olderPromptsHint', "Press Up Arrow on the first prompt to load earlier prompts.") : null;
+			this._updateOlderHistoryChevron();
+		}
+	}
+
+	private _createOlderButton(): Button {
+		const label = localize('promptTimeline.gutter.loadEarlier', "Load Earlier Prompts");
+		const button = this._register(new Button(this._list, { ariaLabel: label, title: label }));
+		button.element.classList.add('prompt-timeline-gutter-older');
+		this._list.prepend(button.element);
+		this._register(addDisposableListener(button.element, EventType.FOCUS, () => {
+			this._open = true;
+			this._updateRevealed();
+		}));
+		this._register(button.onDidClick(() => {
+			button.focus();
+			void this._requestOlder(true);
+		}));
+		this._register(button.onDidEscape(() => this._close()));
+		return button;
+	}
+
+	private _setOlderButtonLoading(loading: boolean): void {
+		const button = this._olderButton;
+		if (button) {
+			const icon = renderIcon(loading ? Codicon.ellipsis : Codicon.chevronUpCompact);
+			icon.ariaHidden = 'true';
+			button.element.replaceChildren(icon);
+			button.element.ariaBusy = String(loading);
+			button.enabled = !loading;
+		}
+	}
+
+	private _atHistoryStart(): boolean {
+		return this._list.scrollTop <= 1;
+	}
+
+	private _updateOlderHistoryChevron(): void {
+		// The final cursor can disappear before all the prompts from that page have been inserted.
+		const hasOlder = !!this._loadOlder || (this._loadingFromButton && !!this._olderButton?.hasFocus());
+		const show = hasOlder && this._atHistoryStart();
+		if (!show && this._olderButton?.hasFocus()) {
+			const target = this._rows[hasOlder ? this._focusRow : 0]?.jump;
+			(target ?? this._rest).focus({ preventScroll: true });
+		}
+		this._list.classList.toggle('has-older-prompts', hasOlder);
+		this._list.classList.toggle('show-older-prompts-chevron', show);
+	}
+
+	private async _requestOlder(fromButton = false): Promise<void> {
+		const load = this._loadOlder;
+		if (!load || this._loadingOlder === load || (!this._open && !this._hovering)) {
+			return;
+		}
+		this._loadingOlder = load;
+		this._loadingFromButton = fromButton;
+		this._setOlderButtonLoading(true);
+		this._historyError?.remove();
+		this._historyError = undefined;
+		try {
+			await load();
+		} catch {
+			if (load === this._loadOlder && !this._store.isDisposed && (this._open || this._hovering)) {
+				this._historyError = $('span.prompt-timeline-gutter-error', { role: 'status' });
+				this._list.prepend(this._historyError);
+				this._historyError.textContent = localize('promptTimeline.gutter.historyError', "Could not load earlier prompts. Try again.");
+			}
+		} finally {
+			if (this._loadingOlder === load) {
+				this._loadingOlder = undefined;
+				this._loadingFromButton = false;
+				if (!this._store.isDisposed) {
+					this._setOlderButtonLoading(false);
+					this._updateOlderHistoryChevron();
+				}
+			}
+		}
+	}
+
 	private _close(): void {
 		this._open = false;
 		this._updateRevealed();
 		this._rest.focus();
 	}
 
-	private _focusActiveRow(): void {
-		const activeIndex = this._rows.findIndex(r => r.button.tabIndex === 0);
-		this._rows[activeIndex >= 0 ? activeIndex : 0]?.button.focus();
-	}
-
-	setFilesProvider(_provider: (tick: PromptTick) => readonly PromptFileDiff[]): void {
-		// The gutter rail does not surface per-file changes; the ruler rail's hover card does.
-	}
-
 	/**
-	 * Rebuilds the resting handle's dots. There is one dot per prompt up to {@link MAX_REST_DOTS};
-	 * beyond that the dots are evenly sampled across the session so every dot still stands for a real
-	 * prompt (and the active prompt always maps to one), with a trailing marker signalling the sampling.
+	 * Rebuilds the resting handle's dots. There is one dot per prompt as long as they fit — capped by
+	 * {@link MAX_REST_DOTS} and by the room the rail actually has (see {@link restDotCount}); beyond
+	 * that the dots are evenly sampled across the session so every dot still stands for a real prompt
+	 * (and the active prompt always maps to one), with a trailing marker signalling the sampling.
 	 */
 	private _renderDots(count: number): void {
+		this._dotDisposables.clear();
 		clearNode(this._rest);
 		this._dots.length = 0;
 		this._dotTicks.length = 0;
-		const dots = Math.min(count, MAX_REST_DOTS);
+		const dots = restDotCount(count, this._railHeight);
 		for (let i = 0; i < dots; i++) {
 			const dot = append(this._rest, $('.prompt-timeline-gutter-dot'));
 			const tickIndex = dots === count ? i : Math.round(i * (count - 1) / (dots - 1));
@@ -206,29 +378,72 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 			this._dotTicks.push(tickIndex);
 			// Hovering a dot previews the prompt it stands for: the flyout is already revealed by the
 			// bubbling `mouseover`, so this just brings that row into view and highlights it.
-			this._rowDisposables.add(addDisposableListener(dot, EventType.MOUSE_OVER, () => this._setPreview(tickIndex)));
+			this._dotDisposables.add(addDisposableListener(dot, EventType.MOUSE_OVER, () => this._setPreview(tickIndex)));
 		}
 		// The dots are sampled rather than one-per-prompt: a small trailing marker signals the elision.
-		if (count > MAX_REST_DOTS) {
+		if (count > dots) {
 			append(this._rest, $('.prompt-timeline-gutter-dot-more'));
 		}
+		this._updateDotHighlights();
 	}
 
-	/** Previews the prompt a hovered dot stands for by highlighting its row and scrolling it into view. */
-	private _setPreview(index: number): void {
-		if (this._previewIndex === index) {
+	/**
+	 * Observes the rail so the dot column keeps fitting when the transcript's height changes — the
+	 * window resizing, the chat input growing, a split view. The rail is only mounted once, so the
+	 * observer is created on the first render and lives for the rail's lifetime.
+	 */
+	private _ensureResizeObserver(): void {
+		if (this._resizeObserverReady) {
+			return;
+		}
+		const ResizeObserverCtor = getWindow(this._domNode).ResizeObserver;
+		if (!ResizeObserverCtor) {
+			return;
+		}
+		this._resizeObserverReady = true;
+		const observer = new ResizeObserverCtor(() => {
+			// Ignore the zero height the rail reports while hidden, so the last real measurement (and
+			// with it the dot count) survives until it is shown again.
+			const height = this._domNode.clientHeight;
+			if (height <= 0 || height === this._railHeight) {
+				return;
+			}
+			this._railHeight = height;
+			if (restDotCount(this._tickCount, height) !== this._dots.length) {
+				this._renderDots(this._tickCount);
+			}
+		});
+		observer.observe(this._domNode);
+		this._register(toDisposable(() => observer.disconnect()));
+	}
+
+	/** A dot previews its corresponding row; a row under the pointer already has a hover highlight. */
+	private _setPreview(index: number, source: PreviewSource = 'dot'): void {
+		const band = source === 'dot' ? index : -1;
+		if (this._previewIndex === index && this._previewBand === band) {
 			return;
 		}
 		this._previewIndex = index;
+		this._previewBand = band;
 		for (let i = 0; i < this._rows.length; i++) {
-			this._rows[i].button.classList.toggle('preview', i === index);
+			this._rows[i].container.classList.toggle('preview', i === band);
 		}
-		const previewDot = this._findNearestDotIndex(index);
-		for (let i = 0; i < this._dots.length; i++) {
-			this._dots[i].classList.toggle('preview', i === previewDot);
-		}
+		this._updateDotHighlights();
 		if (index >= 0) {
 			this._revealRow(index);
+		}
+	}
+
+	/**
+	 * Accents the dots standing for the active ("you are here") and previewed prompts. Once the dots
+	 * are sampled the nearest dot stands in, so both accents survive a re-sampling on resize.
+	 */
+	private _updateDotHighlights(): void {
+		const activeDot = this._findNearestDotIndex(this._activeIndex);
+		const previewDot = this._findNearestDotIndex(this._previewIndex);
+		for (let i = 0; i < this._dots.length; i++) {
+			this._dots[i].classList.toggle('active', i === activeDot);
+			this._dots[i].classList.toggle('preview', i === previewDot);
 		}
 	}
 
@@ -253,12 +468,12 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 	 * hover can never scroll the transcript (or any other ancestor) behind the rail.
 	 */
 	private _revealRow(index: number): void {
-		const button = this._rows[index]?.button;
-		if (!button) {
+		const container = this._rows[index]?.container;
+		if (!container) {
 			return;
 		}
-		const top = button.offsetTop;
-		const bottom = top + button.offsetHeight;
+		const top = index === 0 && this._loadOlder ? 0 : container.offsetTop;
+		const bottom = container.offsetTop + container.offsetHeight;
 		const viewTop = this._list.scrollTop;
 		const viewBottom = viewTop + this._list.clientHeight;
 		if (top < viewTop) {
@@ -269,44 +484,64 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 	}
 
 	setTicks(ticks: readonly PromptTick[]): void {
+		this._tickCount = ticks.length;
+		// The rail is displayed by the time ticks arrive, so this is the first chance to measure it.
+		this._ensureResizeObserver();
+		if (this._railHeight <= 0) {
+			this._railHeight = this._domNode.clientHeight;
+		}
+		const start = this._rows.length && ticks.length > this._rows.length ? ticks.findIndex(t => t.requestId === this._rows[0].tick.requestId) : -1;
+		if (start >= 0 && this._rows.every((r, i) => r.tick.requestId === ticks[start + i]?.requestId)) {
+			const first = this._rows[0].container;
+			const showButtonPage = start > 0 && this._loadingFromButton && this._olderButton?.hasFocus() && this._atHistoryStart();
+			const preserveScroll = start > 0 && !showButtonPage && (this._open || this._hovering);
+			const relativeTop = preserveScroll ? first.offsetTop - this._list.scrollTop : 0;
+			this._setPreview(-1);
+			const prefix = ticks.slice(0, start).map(t => this._createRow(t));
+			if (prefix.length) {
+				first.before(...prefix.map(r => r.container));
+				this._rows.unshift(...prefix);
+				this._focusRow += start;
+			}
+			for (let i = this._rows.length; i < ticks.length; i++) {
+				const row = this._createRow(ticks[i]);
+				this._list.appendChild(row.container);
+				this._rows.push(row);
+			}
+			this._renderDots(ticks.length);
+			if (showButtonPage) {
+				this._list.scrollTop = 0;
+			} else if (preserveScroll) {
+				this._list.scrollTop = first.offsetTop - relativeTop;
+			}
+		}
 		const sameStructure = ticks.length === this._rows.length
 			&& ticks.every((t, i) => this._rows[i]?.tick.requestId === t.requestId);
 		if (sameStructure) {
-			// Only the stats changed (streaming edits); update them in place so focus/hover are kept.
 			for (let i = 0; i < ticks.length; i++) {
-				this._renderRow(this._rows[i], ticks[i]);
+				const row = this._rows[i];
+				if (row.tick.text !== ticks[i].text || row.tick.ariaLabel !== ticks[i].ariaLabel) {
+					this._renderRow(row, ticks[i]);
+				}
 			}
+			this._updateTabStops(this._focusRow);
 			this._updateActiveClasses();
 			return;
 		}
 
 		this._rowDisposables.clear();
+		for (const row of this._rows) {
+			row.container.remove();
+		}
 		this._rows.length = 0;
 		this._previewIndex = -1;
-		clearNode(this._list);
+		this._previewBand = -1;
 		// The resting dots preview how many prompts the flyout holds and where the transcript is.
 		this._renderDots(ticks.length);
 
 		for (const tick of ticks) {
-			const button = append(this._list, $<HTMLButtonElement>('button.prompt-timeline-gutter-row'));
-			button.tabIndex = -1;
-			const label = append(button, $('span.prompt-timeline-gutter-row-label'));
-			const stat = append(button, $('span.prompt-timeline-gutter-row-stat'));
-			const entry: IRowEntry = { tick, button, label, stat };
-			this._renderRow(entry, tick);
-			const requestId = tick.requestId;
-			// Activating a row jumps to the prompt and closes the flyout (focus returns to the handle),
-			// so it does not linger over the transcript.
-			this._rowDisposables.add(addDisposableListener(button, EventType.CLICK, () => {
-				this._onDidSelect.fire(requestId);
-				this._close();
-			}));
-			this._rowDisposables.add(addDisposableListener(button, EventType.FOCUS, () => {
-				// Keyboard-focusing a row (e.g. Tab in from the handle) counts as opening the disclosure.
-				this._open = true;
-				this._updateRevealed();
-				this._updateTabStops(this._rows.indexOf(entry));
-			}));
+			const entry = this._createRow(tick);
+			this._list.appendChild(entry.container);
 			this._rows.push(entry);
 		}
 
@@ -315,29 +550,44 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 		this._updateActiveClasses();
 	}
 
+	private _createRow(tick: PromptTick): IRowEntry {
+		const container = $('.prompt-timeline-gutter-row');
+		const jump = append(container, $<HTMLButtonElement>('button.prompt-timeline-gutter-row-jump'));
+		jump.tabIndex = -1;
+		const label = append(jump, $('span.prompt-timeline-gutter-row-label'));
+		const entry: IRowEntry = { tick, container, jump, label };
+		this._renderRow(entry, tick);
+		this._rowDisposables.add(addDisposableListener(jump, EventType.CLICK, () => {
+			this._onDidSelect.fire(entry.tick.requestId);
+			this._close();
+		}));
+		this._rowDisposables.add(addDisposableListener(jump, EventType.FOCUS, () => {
+			this._open = true;
+			this._updateRevealed();
+			this._updateTabStops(this._rows.indexOf(entry));
+		}));
+		return entry;
+	}
+
 	private _renderRow(entry: IRowEntry, tick: PromptTick): void {
 		entry.tick = tick;
-		entry.button.setAttribute('aria-label', tick.ariaLabel);
+		entry.jump.setAttribute('aria-label', tick.ariaLabel);
 		entry.label.textContent = tick.text;
 		entry.label.title = tick.text;
-		this._renderStat(entry.stat, tick.stat);
 	}
 
-	private _renderStat(container: HTMLElement, stat: PromptDiffStat | undefined): void {
-		clearNode(container);
-		if (!stat || stat.added + stat.removed === 0) {
-			container.classList.add('hidden');
-			return;
-		}
-		container.classList.remove('hidden');
-		append(container, $('span.added')).textContent = `+${stat.added}`;
-		append(container, $('span.removed')).textContent = `\u2212${stat.removed}`;
-	}
-
-	/** Roving tabindex: exactly one row is tabbable so the flyout is a single Tab stop. */
 	private _updateTabStops(focusIndex: number): void {
+		this._focusRow = Math.max(0, Math.min(this._rows.length - 1, focusIndex));
 		for (let i = 0; i < this._rows.length; i++) {
-			this._rows[i].button.tabIndex = i === focusIndex ? 0 : -1;
+			this._rows[i].jump.tabIndex = i === this._focusRow ? 0 : -1;
+		}
+	}
+
+	private _focusPrompt(rowIndex: number): void {
+		this._updateTabStops(rowIndex);
+		this._rows[this._focusRow]?.jump.focus();
+		if (this._loadOlder && this._focusRow === 0) {
+			this._list.scrollTop = 0;
 		}
 	}
 
@@ -352,19 +602,34 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 			this._close();
 			return;
 		}
-		const currentIndex = this._rows.findIndex(r => r.button === getWindow(this._domNode).document.activeElement);
-		let nextIndex: number;
+		const activeElement = getWindow(this._domNode).document.activeElement;
+		const currentIndex = this._rows.findIndex(r => r.jump === activeElement);
+		if (event.keyCode === KeyCode.Enter) {
+			// Activate the row button here: unhandled, Enter reaches workbench keybindings scoped to the
+			// chat widget (e.g. editing requests), which consume it before the button's native click.
+			if (currentIndex !== -1) {
+				event.preventDefault();
+				event.stopPropagation();
+				this._rows[currentIndex].jump.click();
+			}
+			return;
+		}
+		let nextIndex = currentIndex;
 		switch (event.keyCode) {
 			case KeyCode.DownArrow: nextIndex = Math.min(this._rows.length - 1, currentIndex + 1); break;
-			case KeyCode.UpArrow: nextIndex = Math.max(0, currentIndex - 1); break;
+			case KeyCode.UpArrow:
+				if (currentIndex === 0) {
+					void this._requestOlder();
+				}
+				nextIndex = Math.max(0, currentIndex - 1);
+				break;
 			case KeyCode.Home: nextIndex = 0; break;
 			case KeyCode.End: nextIndex = this._rows.length - 1; break;
 			default: return;
 		}
 		event.preventDefault();
 		event.stopPropagation();
-		this._updateTabStops(nextIndex);
-		this._rows[nextIndex]?.button.focus();
+		this._focusPrompt(nextIndex);
 	}
 
 	setActive(requestId: string | undefined): void {
@@ -376,36 +641,30 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 		let activeIndex = -1;
 		for (let i = 0; i < this._rows.length; i++) {
 			const row = this._rows[i];
-			const active = this._activeRequestId !== undefined
-				&& (row.tick.requestId === this._activeRequestId || row.tick.allRequestIds.includes(this._activeRequestId));
+			const active = row.tick.requestId === this._activeRequestId;
 			if (active) {
 				activeIndex = i;
 			}
-			row.button.classList.toggle('active', active);
-			// Expose the current prompt to assistive tech, mirroring the overview-ruler rail.
+			row.container.classList.toggle('active', active);
+			// Expose the current prompt to assistive tech, mirroring the overview-ruler rail. It marks
+			// the jump button, which is the one that names the prompt.
 			if (active) {
-				row.button.setAttribute('aria-current', 'location');
+				row.jump.setAttribute('aria-current', 'location');
 			} else {
-				row.button.removeAttribute('aria-current');
+				row.jump.removeAttribute('aria-current');
 			}
 		}
-		this._updateActiveDot(activeIndex);
-	}
-
-	/**
-	 * Accents the dot standing for the prompt the transcript is scrolled to, so the resting handle
-	 * reads as a "you are here" and tracks scrolling. Once the dots are sampled
-	 * ({@link MAX_REST_DOTS}) the nearest dot stands in for the active prompt.
-	 */
-	private _updateActiveDot(activeIndex: number): void {
-		const activeDot = activeIndex >= 0 ? this._findNearestDotIndex(activeIndex) : -1;
-		for (let i = 0; i < this._dots.length; i++) {
-			this._dots[i].classList.toggle('active', i === activeDot);
-		}
+		// Accent the dot standing for the prompt the transcript is scrolled to, so the resting handle
+		// reads as a "you are here" and tracks scrolling.
+		this._activeIndex = activeIndex;
+		this._updateDotHighlights();
 	}
 
 	focusTick(requestId: string): void {
-		this._rows.find(r => r.tick.requestId === requestId || r.tick.allRequestIds.includes(requestId))?.button.focus();
+		const index = this._rows.findIndex(r => r.tick.requestId === requestId);
+		if (index >= 0) {
+			this._focusPrompt(index);
+		}
 	}
 
 	setHostWidth(width: number): void {
@@ -416,8 +675,4 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 		}
 	}
 
-	// The ruler blooms its fan on a hard scroll and scatters marks by scroll position; the gutter rail is a
-	// static, evenly-spaced list, so both are intentionally no-ops.
-	notifyHardWheel(): void { }
-	setScrollLayout(_layout: IPromptScrollLayout | undefined): void { }
 }

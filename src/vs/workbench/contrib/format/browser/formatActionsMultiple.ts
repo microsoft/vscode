@@ -17,8 +17,7 @@ import { Range } from '../../../../editor/common/core/range.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry, IWorkbenchContribution } from '../../../common/contributions.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IExtensionService, toExtension } from '../../../services/extensions/common/extensions.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -37,6 +36,8 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 type FormattingEditProvider = DocumentFormattingEditProvider | DocumentRangeFormattingEditProvider;
 
 export class DefaultFormatter extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.defaultFormatter';
 
 	static readonly configName = 'editor.defaultFormatter';
 
@@ -268,10 +269,7 @@ export class DefaultFormatter extends Disposable implements IWorkbenchContributi
 	}
 }
 
-Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench).registerWorkbenchContribution(
-	DefaultFormatter,
-	LifecyclePhase.Restored
-);
+registerWorkbenchContribution2(DefaultFormatter.ID, DefaultFormatter, WorkbenchPhase.AfterRestored);
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	...editorConfigurationBaseNode,
@@ -348,6 +346,15 @@ async function showFormatterPick(accessor: ServicesAccessor, model: ITextModel, 
 
 }
 
+
+interface FormatDocumentMultipleArgs {
+	formatter: string;
+}
+
+function isFormatDocumentMultipleArgs(args: unknown): args is FormatDocumentMultipleArgs {
+	return typeof args === 'object' && args !== null && 'formatter' in args && typeof args.formatter === 'string';
+}
+
 registerEditorAction(class FormatDocumentMultipleAction extends EditorAction {
 
 	constructor() {
@@ -370,11 +377,23 @@ registerEditorAction(class FormatDocumentMultipleAction extends EditorAction {
 		const instaService = accessor.get(IInstantiationService);
 		const languageFeaturesService = accessor.get(ILanguageFeaturesService);
 		const model = editor.getModel();
-		const provider = getRealAndSyntheticDocumentFormattersOrdered(languageFeaturesService.documentFormattingEditProvider, languageFeaturesService.documentRangeFormattingEditProvider, model);
-		const pick = await instaService.invokeFunction(showFormatterPick, model, provider);
-		if (typeof pick === 'number') {
-			await instaService.invokeFunction(formatDocumentWithProvider, provider[pick], editor, FormattingMode.Explicit, CancellationToken.None);
+		const providers = getRealAndSyntheticDocumentFormattersOrdered(languageFeaturesService.documentFormattingEditProvider, languageFeaturesService.documentRangeFormattingEditProvider, model);
+
+		let provider;
+		if (isFormatDocumentMultipleArgs(args)) {
+			provider = providers.find(provider => ExtensionIdentifier.equals(provider.extensionId, args.formatter));
+			if (!provider) {
+				return;
+			}
+		} else {
+			const pick = await instaService.invokeFunction(showFormatterPick, model, providers);
+			if (typeof pick !== 'number') {
+				return;
+			}
+			provider = providers[pick];
 		}
+
+		await instaService.invokeFunction(formatDocumentWithProvider, provider, editor, FormattingMode.Explicit, CancellationToken.None);
 	}
 });
 

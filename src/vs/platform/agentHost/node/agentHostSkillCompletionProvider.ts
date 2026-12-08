@@ -6,13 +6,18 @@
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
-import { SYNCED_CUSTOMIZATION_SCHEME } from '../common/agentHostFileSystemService.js';
-import type { IAgent } from '../common/agentService.js';
+import { localize } from '../../../nls.js';
+import { readMcpServerDisplayName } from '../common/meta/mcpCustomizationMeta.js';
+import { SYNCED_CUSTOMIZATION_SCHEME } from '../common/agentHostCustomizationUri.js';
+import type { IAgent, IAgentChatContext } from '../common/agent.js';
+import { getSkillCustomizations, isCustomizationEnabled, isSkillContainerEnabled, isSkillEligibleForUserInvocation } from '../common/customizationEnablement.js';
+import { ISessionDataService } from '../common/sessionDataService.js';
 import { CompletionItem, CompletionItemKind, CompletionsParams } from '../common/state/protocol/commands.js';
 import { MessageAttachmentKind } from '../common/state/protocol/state.js';
-import { toSkillCompletionAttachmentMeta } from '../common/meta/agentCompletionAttachmentMeta.js';
-import { CustomizationType, DirectoryCustomization, PluginCustomization, SkillCustomization } from '../common/state/sessionState.js';
-import { CompletionTriggerCharacter, IAgentHostCompletionItemProvider } from './agentHostCompletions.js';
+import { readSkillArgumentHint } from '../common/meta/skillCustomizationMeta.js';
+import { CustomizationType, PluginCustomization, SkillCustomization, type Customization } from '../common/state/sessionState.js';
+import { CompletionTriggerCharacter, IAgentHostCompletionItemProvider, type IAgentHostCompletionContext } from './agentHostCompletions.js';
+import { readMcpSkillCache } from './shared/mcpSkillCache.js';
 import { extractWhitespaceDelimitedSlashToken, matchesSlashCompletion } from './agentHostSlashCompletion.js';
 
 
@@ -27,11 +32,14 @@ export class AgentHostSkillCompletionProvider extends Disposable implements IAge
 
 	constructor(
 		private readonly _getAgent: (session: URI | string) => IAgent | undefined,
+		/** The session's recorded default chat, whose customizations the completions offer, with the host-built context for it. */
+		private readonly _getDefaultChat: (session: URI) => Promise<{ readonly chat: URI; readonly context: IAgentChatContext } | undefined>,
+		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
 	) {
 		super();
 	}
 
-	async provideCompletionItems(params: CompletionsParams, token: CancellationToken): Promise<readonly CompletionItem[]> {
+	async provideCompletionItems(params: CompletionsParams, context: IAgentHostCompletionContext, token: CancellationToken): Promise<readonly CompletionItem[]> {
 		const leading = extractWhitespaceDelimitedSlashToken(params.text, params.offset);
 		if (!leading) {
 			return [];
@@ -42,19 +50,20 @@ export class AgentHostSkillCompletionProvider extends Disposable implements IAge
 		if (!agent) {
 			return [];
 		}
-		const candidates = await this._getCandidates(agent, sessionUri);
+		const candidates = await this._getCandidates(agent, sessionUri, context.customizations);
 		if (token.isCancellationRequested || candidates.length === 0) {
 			return [];
 		}
 
 		// `/abc` → typed = 'abc'; empty after just '/' → typed = ''.
 		const typed = leading.typed;
+		// A skill's synced-bundle copy has a different URI than its on-disk file, so dedupe by name + description, not URI.
 		const skillsSeen = new Set<string>();
 		return candidates
 			.filter(skill => {
-				const uri = skill.uri;
-				if (matchesSlashCompletion(typed, skill.slashCommandName) && !skillsSeen.has(uri)) {
-					skillsSeen.add(uri);
+				const identity = `${skill.slashCommandName}\0${skill.description ?? ''}`;
+				if (matchesSlashCompletion(typed, skill.slashCommandName) && !skillsSeen.has(identity)) {
+					skillsSeen.add(identity);
 					return true;
 				}
 				return false;
@@ -64,47 +73,66 @@ export class AgentHostSkillCompletionProvider extends Disposable implements IAge
 				rangeStart: leading.rangeStart,
 				rangeEnd: leading.rangeEnd,
 				attachment: {
-					type: MessageAttachmentKind.Simple,
+					type: MessageAttachmentKind.Resource,
+					uri: skill.uri,
 					label: '/' + skill.slashCommandName,
-					_meta: toSkillCompletionAttachmentMeta({
-						uri: skill.uri,
-						name: skill.name,
-						displayName: skill.slashCommandName,
-						description: skill.description,
-					}),
+					displayKind: 'skill',
+					...(skill.description !== undefined || skill.argumentHint !== undefined ? {
+						_meta: {
+							...(skill.description !== undefined ? { description: skill.description } : {}),
+							...(skill.argumentHint !== undefined ? { argumentHint: skill.argumentHint } : {}),
+						},
+					} : {}),
 				},
 			}));
 	}
 
-	private async _getCandidates(agent: IAgent, session: URI): Promise<readonly SlashCommmandCandidate[]> {
-		if (!agent.getSessionCustomizations) {
+	private async _getCandidates(agent: IAgent, session: URI, published: readonly Customization[] | undefined): Promise<readonly SlashCommmandCandidate[]> {
+		const defaultChat = await this._getDefaultChat(session);
+		if (!defaultChat) {
 			return [];
 		}
-		const customizations = await agent.getSessionCustomizations(session);
+		const customizations = published ?? await agent.getChatCustomizations(defaultChat.chat, defaultChat.context);
 		const result: SlashCommmandCandidate[] = [];
-		for (const c of customizations) {
-			if (c.type === CustomizationType.McpServer || !c.enabled || !c.children) {
-				continue;
+		for (const { skill, container, containerEnabled } of getSkillCustomizations(customizations)) {
+			if (containerEnabled && isSkillEligibleForUserInvocation(skill)) {
+				result.push(this._toSlashCommandCandidate(container, skill, readSkillArgumentHint(skill)));
 			}
-			for (const child of c.children) {
-				if (child.type === CustomizationType.Skill) {
-					result.push(this._toSlashCommandCandidate(c, child));
+		}
+		const undiscoveredServers = customizations.flatMap(customization => {
+			if (!isSkillContainerEnabled(customization)) {
+				return [];
+			}
+			const servers = customization.type === CustomizationType.McpServer ? [customization]
+				: (customization.children ?? []).filter(child => child.type === CustomizationType.McpServer);
+			return servers.filter(server => server.children === undefined && isCustomizationEnabled(server));
+		});
+		if (undiscoveredServers.length) {
+			const cached = await readMcpSkillCache(defaultChat.context.resource, this._sessionDataService);
+			for (const server of undiscoveredServers) {
+				for (const skill of cached.get(server.name) ?? []) {
+					if (skill.enabled && skill.userInvocable) {
+						result.push(this._toSlashCommandCandidate(server, skill));
+					}
 				}
 			}
 		}
 		return result;
 	}
 
-	private _toSlashCommandCandidate(container: PluginCustomization | DirectoryCustomization, skill: SkillCustomization): SlashCommmandCandidate {
+	private _toSlashCommandCandidate(container: Customization, skill: Pick<SkillCustomization, 'name' | 'description' | 'uri'>, argumentHint?: string): SlashCommmandCandidate {
 		// see getCanonicalPluginCommandId
 		let slashCommandName = skill.name;
 		if (container.type === CustomizationType.Plugin && !isSyncedCustomization(container) && skill.name !== container.name) {
 			slashCommandName = `${container.name}:${skill.name}`;
 		}
+		const isMcpSkill = container.type === CustomizationType.McpServer;
 		return {
 			slashCommandName: slashCommandName,
-			name: skill.name,
-			description: skill.description,
+			description: isMcpSkill
+				? localize('mcpSkillDescription', "{0} (MCP: {1})", skill.description ?? skill.name, readMcpServerDisplayName(container) ?? container.name)
+				: skill.description,
+			argumentHint,
 			uri: skill.uri,
 		};
 	}
@@ -116,7 +144,7 @@ function isSyncedCustomization(container: PluginCustomization): boolean {
 
 interface SlashCommmandCandidate {
 	readonly slashCommandName: string;
-	readonly name: string;
 	readonly description: string | undefined;
+	readonly argumentHint: string | undefined;
 	readonly uri: string;
 }

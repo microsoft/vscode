@@ -8,11 +8,14 @@ import { isEqual } from '../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { Range, type IRange } from '../../../../editor/common/core/range.js';
 import { localize } from '../../../../nls.js';
+import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
-import { AgentFeedbackReviewCommandId, IChatAgentFeedbackReviewComment } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
-import { ISessionsManagementService } from '../../../services/sessions/common/sessionsManagement.js';
-import { ICodeReviewService } from '../../codeReview/browser/codeReviewService.js';
-import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedbackService } from './agentFeedbackService.js';
+import { AgentFeedbackReviewCommandId, IChatAgentFeedbackPullRequestThreadLink, IChatAgentFeedbackReviewComment } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IFocusedSessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { ICodeReviewService } from '../../../../workbench/contrib/sessions/browser/codeReviewService.js';
+import { IAgentFeedbackService } from '../../../../workbench/contrib/sessions/browser/agentFeedback.js';
+import { AgentFeedbackKind, AgentFeedbackState } from '../../../../workbench/contrib/sessions/browser/agentFeedbackModel.js';
 
 /**
  * Feedback kinds that originate from a review the user triages (a pull request
@@ -40,6 +43,19 @@ function getOwningSessionResource(sessionsManagementService: ISessionsManagement
 	return sessionsManagementService.getSessionForChatResource(resource)?.session.resource ?? resource;
 }
 
+function resolvePullRequestThreadSessionResource(
+	sessionsManagementService: ISessionsManagementService,
+	agentHostConnectionsService: IAgentHostConnectionsService,
+	sessionOrChatResource: UriComponents | string,
+): URI | undefined {
+	const raw = typeof sessionOrChatResource === 'string' ? URI.parse(sessionOrChatResource) : URI.revive(sessionOrChatResource);
+	if (sessionsManagementService.getSession(raw) || sessionsManagementService.getSessionForChatResource(raw) || agentHostConnectionsService.resolveSessionResourceIdentity(raw)) {
+		return getOwningSessionResource(sessionsManagementService, raw);
+	}
+	const mapped = agentHostConnectionsService.getSessionResource(raw);
+	return mapped ? getOwningSessionResource(sessionsManagementService, mapped) : undefined;
+}
+
 /**
  * Registers the commands the chat `viewUnreviewedComments` confirmation
  * renderer (in `vs/workbench/contrib/chat`) uses to fetch unreviewed comments
@@ -60,6 +76,16 @@ export function registerAgentFeedbackReviewCommands(): IDisposable {
 				text: item.text,
 				fileUri: item.resourceUri,
 			}));
+	}));
+
+	registrations.add(CommandsRegistry.registerCommand(AgentFeedbackReviewCommandId.GetPullRequestThreadLinks, (accessor, sessionOrChatResource: UriComponents): IChatAgentFeedbackPullRequestThreadLink[] => {
+		const feedbackService = accessor.get(IAgentFeedbackService);
+		const resource = getOwningSessionResource(accessor.get(ISessionsManagementService), URI.revive(sessionOrChatResource));
+		// Every state is linkable: a thread the agent already addressed should
+		// still reveal its comment, unlike the `created`-only review list.
+		return feedbackService.getFeedback(resource)
+			.filter(item => item.kind === AgentFeedbackKind.PRReview && !!item.sourcePRReviewCommentId)
+			.map(item => ({ pullRequestThreadId: item.sourcePRReviewCommentId!, commentId: item.id }));
 	}));
 
 	registrations.add(CommandsRegistry.registerCommand(AgentFeedbackReviewCommandId.Reveal, async (accessor, sessionOrChatResource: UriComponents, commentId: string): Promise<void> => {
@@ -91,6 +117,23 @@ export function registerAgentFeedbackReviewCommands(): IDisposable {
 		} else {
 			await feedbackService.revealSessionComment(sessionResource, '', resource, range);
 		}
+	}));
+
+	registrations.add(CommandsRegistry.registerCommand(AgentFeedbackReviewCommandId.RevealPullRequestThread, async (accessor, pullRequestThreadId: string, sessionOrChatResource?: UriComponents | string): Promise<boolean> => {
+		if (typeof pullRequestThreadId !== 'string' || !pullRequestThreadId) {
+			return false;
+		}
+		const feedbackService = accessor.get(IAgentFeedbackService);
+		const sessionResource = sessionOrChatResource !== undefined
+			? resolvePullRequestThreadSessionResource(accessor.get(ISessionsManagementService), accessor.get(IAgentHostConnectionsService), sessionOrChatResource)
+			: accessor.get(IFocusedSessionHostService).getFocusedHost().session.get()?.resource;
+		const mirror = sessionResource && feedbackService.getFeedback(sessionResource)
+			.find(item => item.kind === AgentFeedbackKind.PRReview && item.sourcePRReviewCommentId === pullRequestThreadId);
+		if (!sessionResource || !mirror) {
+			return false;
+		}
+		await feedbackService.revealFeedback(sessionResource, mirror.id);
+		return true;
 	}));
 
 	registrations.add(CommandsRegistry.registerCommand(AgentFeedbackReviewCommandId.Delete, (accessor, sessionOrChatResource: UriComponents, commentId: string): void => {

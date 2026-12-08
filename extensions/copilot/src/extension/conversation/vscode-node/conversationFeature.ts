@@ -16,6 +16,7 @@ import { IGitCommitMessageService } from '../../../platform/git/common/gitCommit
 import { ILogService } from '../../../platform/log/common/logService';
 import { ISettingsEditorSearchService } from '../../../platform/settingsEditor/common/settingsEditorSearchService';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry';
+import { buildGitCommitCommand } from '../../../platform/terminal/common/shellQuoting';
 import { ChatExtGlobalPerfMark, markChatExtGlobal } from '../../../util/common/performance';
 import { isUri } from '../../../util/common/types';
 import { DeferredPromise } from '../../../util/vs/base/common/async';
@@ -27,7 +28,6 @@ import { ContributionCollection, IExtensionContribution } from '../../common/con
 import { vscodeNodeChatContributions } from '../../extension/vscode-node/contributions';
 import { IMergeConflictService } from '../../git/common/mergeConflictService';
 import { registerInlineChatCommands } from '../../inlineChat/vscode-node/inlineChatCommands';
-import { INewWorkspacePreviewContentManager } from '../../intents/node/newIntent';
 import { FindInFilesArgs } from '../../intents/node/searchIntent';
 import { TerminalExplainIntent } from '../../intents/node/terminalExplainIntent';
 import { ILinkifyService } from '../../linkify/common/linkifyService';
@@ -39,7 +39,6 @@ import { IntentDetector } from '../../prompt/node/intentDetector';
 import { SemanticSearchTextSearchProvider } from '../../workspaceSemanticSearch/node/semanticSearchTextSearchProvider';
 import { GitHubPullRequestProviders } from '../node/githubPullRequestProviders';
 import { startFeedbackCollection } from './feedbackCollection';
-import { registerNewWorkspaceIntentCommand } from './newWorkspaceFollowup';
 import { generateTerminalFixes, setLastCommandMatchResult } from './terminalFixGenerator';
 
 /**
@@ -78,7 +77,6 @@ export class ConversationFeature implements IExtensionContribution {
 		@IMergeConflictService private readonly mergeConflictService: IMergeConflictService,
 		@ILinkifyService private readonly linkifyService: ILinkifyService,
 		@IVSCodeExtensionContext private readonly extensionContext: IVSCodeExtensionContext,
-		@INewWorkspacePreviewContentManager private readonly newWorkspacePreviewContentManager: INewWorkspacePreviewContentManager,
 		@ISettingsEditorSearchService private readonly settingsEditorSearchService: ISettingsEditorSearchService,
 	) {
 		this._enabled = false;
@@ -137,12 +135,20 @@ export class ConversationFeature implements IExtensionContribution {
 		// Always unblock activation when the identity settles; chat enablement is driven by `reevaluate` independently.
 		// Without this, BYOK-only sessions can deadlock (the BYOK query needs this extension fully activated,
 		// while activation waits for the BYOK query to set `hasByokModels`).
-		this._disposables.add(authenticationService.onDidAuthenticationChange(() => {
+		const unblockActivation = () => {
 			reevaluate();
 			if (!activationBlockerDeferred.isSettled) {
 				activationBlockerDeferred.complete();
 			}
-		}));
+		};
+		this._disposables.add(authenticationService.onDidAuthenticationChange(unblockActivation));
+
+		// A signed-out startup has no identity change, so also unblock once the first token request settles.
+		void authenticationService.getCopilotToken().then(undefined, () => { }).then(() => {
+			if (!this._disposables.isDisposed) {
+				unblockActivation();
+			}
+		});
 
 		reevaluate();
 	}
@@ -294,11 +300,12 @@ export class ConversationFeature implements IExtensionContribution {
 				}
 
 				const commitMessage = await this.gitCommitMessageService.generateCommitMessage(repository, CancellationToken.None);
-				if (commitMessage) {
-					// Sanitize the message by escaping double quotes, backslashes, and $ characters
-					const sanitizedMessage = commitMessage.replace(/"/g, '\\"').replace(/\\/g, '\\\\').replace(/\$/g, '\\$'); // CodeQL [SM02383] Backslashes are escaped as part of the second replace.
-					const message = `git commit -m "${sanitizedMessage}"`;
-					vscode.window.activeTerminal?.sendText(message, false);
+				const terminal = vscode.window.activeTerminal;
+				if (commitMessage && terminal) {
+					const command = buildGitCommitCommand(commitMessage, terminal.state.shell);
+					if (command) {
+						terminal.sendText(command, false);
+					}
 				}
 			}),
 			vscode.commands.registerCommand('github.copilot.git.generateCommitMessage', async (rootUri: vscode.Uri | undefined, _: unknown, cancellationToken: vscode.CancellationToken | undefined) => {
@@ -345,7 +352,6 @@ export class ConversationFeature implements IExtensionContribution {
 			}),
 			this.instantiationService.invokeFunction(registerInlineChatCommands),
 			this.registerTerminalQuickFixProviders(),
-			registerNewWorkspaceIntentCommand(this.newWorkspacePreviewContentManager, this.logService, options),
 			registerGitHubPullRequestTitleAndDescriptionProvider(this.instantiationService),
 			registerSearchIntentCommand(),
 		].forEach(d => disposables.add(d));

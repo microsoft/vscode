@@ -4,7 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../base/common/codicons.js';
+import { asGitHubAccount, asShownAccount, IDefaultAccount } from '../../base/common/defaultAccount.js';
+import { FileAccess } from '../../base/common/network.js';
 import { ThemeIcon } from '../../base/common/themables.js';
+import { URI } from '../../base/common/uri.js';
 import { localize } from '../../nls.js';
 import { ChatEntitlement, IChatSentiment, IQuotaSnapshot } from '../../workbench/services/chat/common/chatEntitlementService.js';
 import { IDefaultAccountService } from '../../platform/defaultAccount/common/defaultAccount.js';
@@ -14,6 +17,11 @@ export interface IResolvedAccountInfo {
 	readonly accountName: string;
 	readonly accountProviderId: string;
 	readonly accountProviderLabel: string;
+	/**
+	 * The icon (avatar) supplied by the authentication provider for this
+	 * account, if any.
+	 */
+	readonly accountIcon?: URI;
 }
 
 /**
@@ -21,17 +29,19 @@ export interface IResolvedAccountInfo {
  * first, then falling back to raw GitHub sessions from the authentication
  * service. The fallback covers the window between session creation and
  * {@link IDefaultAccountService} initialization.
+ * A Microsoft account with a linked GitHub account is resolved as that GitHub account.
  */
 export async function resolveAccountInfo(
 	defaultAccountService: IDefaultAccountService,
 	authenticationService: IAuthenticationService,
 ): Promise<IResolvedAccountInfo | undefined> {
-	const account = await defaultAccountService.getDefaultAccount();
+	const account = asShownAccount(await defaultAccountService.getDefaultAccount());
 	if (account) {
 		return {
 			accountName: account.accountName,
 			accountProviderId: account.authenticationProvider.id,
 			accountProviderLabel: account.authenticationProvider.name,
+			accountIcon: await getSessionAccountIcon(authenticationService, account.authenticationProvider.id, account.sessionId),
 		};
 	}
 
@@ -42,6 +52,7 @@ export async function resolveAccountInfo(
 				accountName: sessions[0].account.label,
 				accountProviderId: 'github',
 				accountProviderLabel: 'GitHub',
+				accountIcon: sessions[0].account.icon,
 			};
 		}
 	} catch {
@@ -49,6 +60,20 @@ export async function resolveAccountInfo(
 	}
 
 	return undefined;
+}
+
+/**
+ * Looks up the icon (avatar) that the authentication provider supplied for the
+ * session backing the default account, if any.
+ */
+async function getSessionAccountIcon(authenticationService: IAuthenticationService, providerId: string, sessionId: string): Promise<URI | undefined> {
+	try {
+		const sessions = await authenticationService.getSessions(providerId);
+		return sessions.find(session => session.id === sessionId)?.account.icon;
+	} catch {
+		// Provider not available yet
+		return undefined;
+	}
 }
 
 export type AccountTitleBarStateSource = 'account' | 'copilot';
@@ -64,14 +89,6 @@ export interface IAccountTitleBarStateContext {
 		readonly chat?: IQuotaSnapshot;
 		readonly completions?: IQuotaSnapshot;
 	};
-	/**
-	 * Whether at least one registered session type is usable without GitHub
-	 * right now (the conditional-auth opt-in is on and a usable type exists).
-	 * When true, a signed-out account shows a calm opt-in sign-in instead of the
-	 * alarming "Agents Signed Out". Defaults to `false`, so the opt-in being off
-	 * keeps today's behavior.
-	 */
-	readonly usableWithoutGitHub: boolean;
 }
 
 export interface IAccountTitleBarState {
@@ -85,12 +102,24 @@ export interface IAccountTitleBarState {
 	readonly revealLabelOnHover?: boolean;
 }
 
-export function getAccountProfileImageUrl(accountProviderId: string | undefined, accountName: string | undefined): string | undefined {
+export function getAccountProfileImageUrl(accountProviderId: string | undefined, accountName: string | undefined, accountIcon?: URI): string | undefined {
+	if (accountIcon) {
+		return FileAccess.uriToBrowserUri(accountIcon).toString(true);
+	}
+
 	if (accountProviderId !== 'github' || !accountName?.trim()) {
 		return undefined;
 	}
 
 	return `https://github.com/${encodeURIComponent(accountName.trim())}.png?size=64`;
+}
+
+/**
+ * Whether the GitHub Copilot details (GitHub mark, plan and usage row, dashboard) apply to the default account.
+ * They apply unless there is a default account without a GitHub credential, so they also apply while no default account is known.
+ */
+export function showsGitHubCopilotDetails(defaultAccount: IDefaultAccount | null): boolean {
+	return !defaultAccount || !!asGitHubAccount(defaultAccount);
 }
 
 export function getAccountTitleBarBadgeKey(state: IAccountTitleBarState): string | undefined {
@@ -113,7 +142,7 @@ export function getAccountTitleBarState(context: IAccountTitleBarStateContext): 
 		};
 	}
 
-	const copilotState = getCopilotPresentation(context.entitlement, context.sentiment, context.quotas, context.usableWithoutGitHub);
+	const copilotState = getCopilotPresentation(context.entitlement, context.sentiment, context.quotas);
 	if (copilotState) {
 		return copilotState;
 	}
@@ -144,30 +173,18 @@ function getCopilotPresentation(
 	entitlement: ChatEntitlement,
 	sentiment: IChatSentiment,
 	quotas: { readonly chat?: IQuotaSnapshot; readonly completions?: IQuotaSnapshot },
-	usableWithoutGitHub: boolean
 ): IAccountTitleBarState | undefined {
 	if (sentiment.hidden) {
 		return undefined;
 	}
 
 	if (entitlement === ChatEntitlement.Unknown) {
-		if (usableWithoutGitHub) {
-			// A session type is usable without GitHub, so signing in is optional:
-			// present a calm opt-in affordance rather than alarming the user.
-			return {
-				source: 'copilot',
-				kind: 'default',
-				icon: Codicon.account,
-				label: localize('agentsSignInOptional', "Sign In"),
-				ariaLabel: localize('agentsSignInOptionalAria', "Sign in to GitHub to use more agents"),
-			};
-		}
 		return {
 			source: 'copilot',
-			kind: 'prominent',
+			kind: 'default',
 			icon: Codicon.account,
-			label: localize('agentsSignedOut', "Agents Signed Out"),
-			ariaLabel: localize('agentsSignedOutAria', "Agents is signed out"),
+			label: localize('agentsSignInOptional', "Sign In"),
+			ariaLabel: localize('agentsSignInOptionalAria', "Sign in to GitHub to use more agents"),
 		};
 	}
 

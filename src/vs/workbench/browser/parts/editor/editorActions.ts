@@ -39,6 +39,7 @@ import { IProgressService, ProgressLocation } from '../../../../platform/progres
 import { resolveCommandsContext } from './editorCommandsContext.js';
 import { IListService } from '../../../../platform/list/browser/listService.js';
 import { prepareMoveCopyEditors } from './editor.js';
+import { getEditorsTransferVeto, getGroupTransferVeto, showEditorTransferVeto, transferToNewWindow } from './editorTransferVeto.js';
 
 class ExecuteCommandAction extends Action2 {
 
@@ -453,7 +454,7 @@ export class CloseEditorTabAction extends Action {
 		label: string,
 		@IEditorGroupsService private readonly editorGroupService: IEditorGroupsService
 	) {
-		super(id, label, ThemeIcon.asClassName(Codicon.close));
+		super(id, label, ThemeIcon.asClassName(Codicon.closeSmall));
 	}
 
 	override async run(context?: IEditorCommandsContext): Promise<void> {
@@ -480,6 +481,38 @@ export class CloseEditorTabAction extends Action {
 		for (const editor of editors) {
 			await group.closeEditor(editor, { preserveFocus: context?.preserveFocus });
 		}
+	}
+}
+
+// The alt-hold alternative to CloseEditorTabAction (see MultiEditorTabsControl), not the multi-select-aware closeOtherEditors command.
+export class CloseOtherEditorTabsInGroupAction extends Action {
+
+	static readonly ID = 'workbench.action.closeOtherEditorTabInGroup';
+	static readonly LABEL = localize('closeOthers', "Close Others");
+
+	constructor(
+		id: string,
+		label: string,
+		@IEditorGroupsService private readonly editorGroupService: IEditorGroupsService
+	) {
+		super(id, label, ThemeIcon.asClassName(Codicon.closeAll));
+	}
+
+	override async run(context?: IEditorCommandsContext): Promise<void> {
+		const group = context ? this.editorGroupService.getGroup(context.groupId) : this.editorGroupService.activeGroup;
+		if (!group) {
+			// group mentioned in context does not exist
+			return;
+		}
+
+		const targetEditor = context?.editorIndex !== undefined ? group.getEditorByIndex(context.editorIndex) : group.activeEditor;
+		if (!targetEditor) {
+			// No editor open or editor at index does not exist
+			return;
+		}
+
+		const editorsToClose = group.getEditors(EditorsOrder.SEQUENTIAL, { excludeSticky: true }).filter(editor => editor !== targetEditor);
+		await group.closeEditors(editorsToClose, { preserveFocus: context?.preserveFocus });
 	}
 }
 
@@ -1109,7 +1142,12 @@ export class ResetGroupSizesAction extends Action2 {
 			id: 'workbench.action.evenEditorWidths',
 			title: localize2('evenEditorGroups', 'Reset Editor Group Sizes'),
 			f1: true,
-			category: Categories.View
+			category: Categories.View,
+			keybinding: {
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.Equal),
+				weight: KeybindingWeight.WorkbenchContrib,
+				when: EditorPartMultipleEditorGroupsContext
+			}
 		});
 	}
 
@@ -2592,22 +2630,31 @@ abstract class BaseMoveCopyEditorToNewWindowAction extends Action2 {
 		const editorService = accessor.get(IEditorService);
 		const listService = accessor.get(IListService);
 
+		const dialogService = accessor.get(IDialogService);
+
 		const resolvedContext = resolveCommandsContext(args, editorService, editorGroupsService, listService);
 		if (!resolvedContext.groupedEditors.length) {
 			return;
 		}
 
-		const auxiliaryEditorPart = await editorGroupsService.createAuxiliaryEditorPart();
-
+		// Only the selected editors are asked whether they can go: others of the group stay where they are
 		const { group, editors } = resolvedContext.groupedEditors[0]; // only single group supported for move/copy for now
-		const editorsWithOptions = prepareMoveCopyEditors(group, editors, resolvedContext.preserveFocus);
-		if (this.move) {
-			group.moveEditors(editorsWithOptions, auxiliaryEditorPart.activeGroup);
-		} else {
-			group.copyEditors(editorsWithOptions, auxiliaryEditorPart.activeGroup);
-		}
+		await transferToNewWindow({
+			getVeto: target => getEditorsTransferVeto(editors, group.id, target, { copy: !this.move }),
+			showVeto: veto => showEditorTransferVeto(dialogService, veto),
+			createPart: () => editorGroupsService.createAuxiliaryEditorPart(),
+			isSourceAlive: () => editorGroupsService.getGroup(group.id) === group,
+			transfer: auxiliaryEditorPart => {
+				const editorsWithOptions = prepareMoveCopyEditors(group, editors, resolvedContext.preserveFocus);
+				if (this.move) {
+					group.moveEditors(editorsWithOptions, auxiliaryEditorPart.activeGroup);
+				} else {
+					group.copyEditors(editorsWithOptions, auxiliaryEditorPart.activeGroup);
+				}
 
-		auxiliaryEditorPart.activeGroup.focus();
+				auxiliaryEditorPart.activeGroup.focus();
+			},
+		});
 	}
 }
 
@@ -2658,15 +2705,22 @@ abstract class BaseMoveCopyEditorGroupToNewWindowAction extends Action2 {
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
 		const editorGroupService = accessor.get(IEditorGroupsService);
+		const dialogService = accessor.get(IDialogService);
 		const activeGroup = editorGroupService.activeGroup;
 
-		const auxiliaryEditorPart = await editorGroupService.createAuxiliaryEditorPart();
+		await transferToNewWindow({
+			getVeto: target => getGroupTransferVeto(activeGroup, target, { copy: !this.move }),
+			showVeto: veto => showEditorTransferVeto(dialogService, veto),
+			createPart: () => editorGroupService.createAuxiliaryEditorPart(),
+			isSourceAlive: () => editorGroupService.getGroup(activeGroup.id) === activeGroup,
+			transfer: auxiliaryEditorPart => {
+				editorGroupService.mergeGroup(activeGroup, auxiliaryEditorPart.activeGroup, {
+					mode: this.move ? MergeGroupMode.MOVE_EDITORS : MergeGroupMode.COPY_EDITORS
+				});
 
-		editorGroupService.mergeGroup(activeGroup, auxiliaryEditorPart.activeGroup, {
-			mode: this.move ? MergeGroupMode.MOVE_EDITORS : MergeGroupMode.COPY_EDITORS
+				auxiliaryEditorPart.activeGroup.focus();
+			},
 		});
-
-		auxiliaryEditorPart.activeGroup.focus();
 	}
 }
 

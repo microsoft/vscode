@@ -5,7 +5,10 @@
 
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CopilotServiceKind } from '../../../../../base/common/defaultAccount.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import product from '../../../../../platform/product/common/product.js';
@@ -18,6 +21,8 @@ const defaultChat = {
 	chatRefreshTokenCommand: product.defaultChatAgent?.chatRefreshTokenCommand ?? '',
 	providerExtensionId: product.defaultChatAgent?.providerExtensionId ?? '',
 };
+
+export const ChatSetupDialogVisibleContext = new RawContextKey<boolean>('chatSetupDialogVisible', false);
 
 export type InstallChatClassification = {
 	owner: 'bpasero';
@@ -52,16 +57,25 @@ export enum ChatSetupStrategy {
 	SetupWithoutEnterpriseProvider = 2,
 	SetupWithEnterpriseProvider = 3,
 	SetupWithGoogleProvider = 4,
-	SetupWithAppleProvider = 5
+	SetupWithAppleProvider = 5,
+	SetupWithMicrosoftProvider = 6
 }
 
 export type ChatSetupResultValue = boolean /* success */ | undefined /* canceled */;
+
+/** A Copilot service a Microsoft account can use, under the name the agent host publishes. */
+export interface IChatSetupCopilotService {
+	readonly service: CopilotServiceKind;
+	readonly label: string;
+}
 
 export interface IChatSetupResult {
 	readonly success: ChatSetupResultValue;
 	readonly dialogSkipped: boolean;
 	readonly error?: Error;
 	readonly errorAlreadyHandled?: boolean;
+	/** The Copilot services to choose from, the default first, when setup ended for the caller to ask. */
+	readonly copilotServices?: readonly IChatSetupCopilotService[];
 }
 
 export class ChatSetupError extends Error {
@@ -74,9 +88,30 @@ export class ChatSetupError extends Error {
 	}
 }
 
+export enum ChatSetupSource {
+	Unknown = 'unknown',
+	Command = 'command',
+	AnonymousCommand = 'anonymousCommand',
+	ForcedSignInCommand = 'forcedSignInCommand',
+	Accounts = 'accounts',
+	TitleBar = 'titleBar',
+	Url = 'url',
+	Chat = 'chat',
+	InlineRename = 'inlineRename',
+	SessionsSetup = 'sessionsSetup',
+	AgentHost = 'agentHost',
+	Scm = 'scm',
+	CodeReview = 'codeReview',
+}
+
 export interface IChatSetupRunOptions {
+	/** Categorical setup entry point, used only for dialog impression telemetry. */
+	readonly telemetrySource?: ChatSetupSource;
 	readonly disableChatViewReveal?: boolean;
 	readonly forceSignInDialog?: boolean;
+	/** Continue setup with the default account if sign-in completes while the dialog is open. */
+	readonly autoDismissOnSignIn?: boolean;
+	readonly cancellationToken?: CancellationToken;
 	readonly additionalScopes?: readonly string[];
 	readonly forceAnonymous?: ChatSetupAnonymous;
 	readonly dialogIcon?: ThemeIcon;
@@ -84,8 +119,14 @@ export interface IChatSetupRunOptions {
 	readonly setupStrategy?: ChatSetupStrategy;
 	readonly disableCloseButton?: boolean;
 	readonly dialogExtraClasses?: readonly string[];
+	readonly allowContinueWithoutSignIn?: boolean;
 	readonly renderDialogFooter?: (container: HTMLElement) => IDisposable | undefined;
+	readonly onDidDismissDialog?: () => void;
 	readonly onSignInStarted?: (cancel: () => void) => void;
+	/** Ends setup at the Copilot service question and returns the offered services, for a caller that asks itself. */
+	readonly returnCopilotServices?: boolean;
+	/** The Copilot service to set up for a Microsoft account offered more than one, without asking. */
+	readonly copilotService?: CopilotServiceKind;
 }
 
 export interface IChatSetupCommandOptions extends IChatSetupRunOptions {

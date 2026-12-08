@@ -68,6 +68,14 @@ export class JsonRpcError extends Error {
 	}
 }
 
+/**
+ * A {@link JsonRpcError} that the Codex server actually returned in a
+ * response envelope, so the request is known to have been answered and
+ * rejected. Transport failures (exit, write failure) reject with a plain
+ * {@link JsonRpcError} instead because the server's outcome is unknown.
+ */
+export class JsonRpcResponseError extends JsonRpcError { }
+
 // #region Typed method projections
 //
 // Extract `<method>` → `params` / `result` for each direction. The
@@ -75,7 +83,8 @@ export class JsonRpcError extends Error {
 // }`, so a discriminated-union pick works as a method-keyed lookup.
 
 type MethodOf<U> = U extends { method: infer M } ? M : never;
-type ParamsOf<U, M> = U extends { method: M; params: infer P } ? P : never;
+// Index the selected member to preserve optional params without making required params optional.
+type ParamsOf<U, M> = U extends { method: M } ? U[Extract<keyof U, 'params'>] : never;
 
 export type ClientRequestMethod = MethodOf<ClientRequest>;
 export type ClientNotificationMethod = MethodOf<ClientNotification>;
@@ -210,7 +219,12 @@ export class CodexAppServerClient extends Disposable implements ICodexAppServerC
 
 	private _exited = false;
 	private _disposed = false;
-	private _buf = '';
+	/**
+	 * Fragments of the current, not yet newline-terminated line. Large
+	 * responses arrive in many chunks; keeping the fragments and joining them
+	 * once avoids rescanning and recopying the growing partial line per chunk.
+	 */
+	private readonly _pendingFragments: string[] = [];
 
 	constructor(
 		private readonly _transport: ICodexAppServerTransport,
@@ -226,11 +240,16 @@ export class CodexAppServerClient extends Disposable implements ICodexAppServerC
 	private _listenToStdout(): IDisposable {
 		const onData = (chunk: string | Buffer) => {
 			const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-			this._buf += text;
+			let start = 0;
 			let nl: number;
-			while ((nl = this._buf.indexOf('\n')) >= 0) {
-				const line = this._buf.slice(0, nl);
-				this._buf = this._buf.slice(nl + 1);
+			while ((nl = text.indexOf('\n', start)) >= 0) {
+				let line = text.slice(start, nl);
+				start = nl + 1;
+				if (this._pendingFragments.length > 0) {
+					this._pendingFragments.push(line);
+					line = this._pendingFragments.join('');
+					this._pendingFragments.length = 0;
+				}
 				const trimmed = line.trim();
 				if (trimmed.length === 0) {
 					continue;
@@ -243,6 +262,9 @@ export class CodexAppServerClient extends Disposable implements ICodexAppServerC
 					continue;
 				}
 				this._dispatch(parsed);
+			}
+			if (start < text.length) {
+				this._pendingFragments.push(text.slice(start));
 			}
 		};
 		this._transport.stdout.on('data', onData);
@@ -266,7 +288,7 @@ export class CodexAppServerClient extends Disposable implements ICodexAppServerC
 			}
 			this._pending.delete(id);
 			if (hasKey(msg, { error: true }) && msg.error) {
-				pending.reject(new JsonRpcError(msg.error.code, msg.error.message, msg.error.data));
+				pending.reject(new JsonRpcResponseError(msg.error.code, msg.error.message, msg.error.data));
 			} else {
 				pending.resolve((msg as IWireResponseSuccess).result);
 			}

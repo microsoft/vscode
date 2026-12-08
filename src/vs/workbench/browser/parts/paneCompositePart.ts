@@ -8,14 +8,16 @@ import { Event } from '../../../base/common/event.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { IProgressIndicator } from '../../../platform/progress/common/progress.js';
 import { PaneComposite, PaneCompositeDescriptor, PaneCompositeRegistry } from '../panecomposite.js';
+import { ViewTitleBadgeWidget } from './views/viewTitleBadge.js';
 import { IPaneComposite } from '../../common/panecomposite.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../common/views.js';
-import { DisposableStore, MutableDisposable } from '../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, MutableDisposable } from '../../../base/common/lifecycle.js';
 import { IView } from '../../../base/browser/ui/grid/grid.js';
-import { IWorkbenchLayoutService, Parts, SINGLE_WINDOW_PARTS, FLOATING_PANEL_INNER_MARGIN, FLOATING_PANEL_MARGIN, getFloatingOuterGutterEdges, getFloatingPaneCompositeVerticalMargins } from '../../services/layout/browser/layoutService.js';
+import { IWorkbenchLayoutService, Parts, SINGLE_WINDOW_PARTS, getFloatingOuterGutterEdges, getFloatingPaneCompositeHorizontalMargins, getFloatingPaneCompositeVerticalMargins, getFloatingPaneCompositeVerticalOuterEdges } from '../../services/layout/browser/layoutService.js';
 import { CompositePart, ICompositePartOptions, ICompositeTitleLabel } from './compositePart.js';
-import { IPaneCompositeBarOptions, PaneCompositeBar } from './paneCompositeBar.js';
-import { Dimension, EventHelper, trackFocus, $, addDisposableListener, EventType, prepend, getWindow } from '../../../base/browser/dom.js';
+import { getPinnedViewContainers, IPaneCompositeBarOptions, onDidChangePinnedViewContainers, PaneCompositeBar, setWindowPinnedViewContainers } from './paneCompositeBar.js';
+import { IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
+import { Dimension, EventHelper, trackFocus, $, addDisposableListener, EventType, prepend, getWindow, scheduleAtNextAnimationFrame, computeScreenAwareSize } from '../../../base/browser/dom.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
 import { INotificationService } from '../../../platform/notification/common/notification.js';
 import { IStorageService } from '../../../platform/storage/common/storage.js';
@@ -54,6 +56,11 @@ export interface IPaneCompositePart extends IView {
 
 	readonly onDidPaneCompositeOpen: Event<IPaneComposite>;
 	readonly onDidPaneCompositeClose: Event<IPaneComposite>;
+
+	/**
+	 * Fires when the pinned view containers of the bar change (see {@link getPinnedViewContainers}), in this or in another window.
+	 */
+	readonly onDidChangePinnedViewContainers: Event<void>;
 
 	/**
 	 * Opens a viewlet with the given identifier and pass keyboard focus to it if specified.
@@ -104,6 +111,16 @@ export interface IPaneCompositePart extends IView {
 	 * Returns id of all view containers following the visual order.
 	 */
 	getPaneCompositeIds(): string[];
+
+	/**
+	 * Returns the view containers of the bar in their order, with whether they are pinned (see `IPaneCompositePartService.getPinnedViewContainers`).
+	 */
+	getPinnedViewContainers(): IPinnedViewContainerState[];
+
+	/**
+	 * Gives this window its own pinned view containers for the bar, or shares those of the profile again (see `IPaneCompositePartService.setWindowPinnedViewContainers`).
+	 */
+	setWindowPinnedViewContainers(pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void;
 }
 
 export abstract class AbstractPaneCompositePart extends CompositePart<PaneComposite> implements IPaneCompositePart {
@@ -119,11 +136,19 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 	get onDidPaneCompositeOpen(): Event<IPaneComposite> { return Event.map(this.onDidCompositeOpen.event, compositeEvent => <IPaneComposite>compositeEvent.composite); }
 	readonly onDidPaneCompositeClose = this.onDidCompositeClose.event as Event<IPaneComposite>;
 
+	private _onDidChangePinnedViewContainers: Event<void> | undefined;
+	get onDidChangePinnedViewContainers(): Event<void> {
+		// Created once used, as the options of the bar are not there yet while the part is constructed
+		this._onDidChangePinnedViewContainers ??= onDidChangePinnedViewContainers(this.storageService, this.getCompositeBarOptions().pinnedViewContainersKey, this._store);
+		return this._onDidChangePinnedViewContainers;
+	}
+
 	private titleContainer: HTMLElement | undefined;
 	private headerFooterCompositeBarContainer: HTMLElement | undefined;
 	protected readonly headerFooterCompositeBarDispoables = this._register(new DisposableStore());
 	private paneCompositeBarContainer: HTMLElement | undefined;
 	private readonly paneCompositeBar = this._register(new MutableDisposable<PaneCompositeBar>());
+	private readonly pendingCompositeBarLayout = this._register(new MutableDisposable<IDisposable>());
 	private compositeBarPosition: CompositeBarPosition | undefined = undefined;
 	private emptyPaneMessageElement: HTMLElement | undefined;
 
@@ -365,6 +390,19 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 			}
 		));
 
+		// The separator after the composite's actions separates them from the part's, so it shows only while the part has
+		// any (see `no-global-actions` in paneCompositePart.css). Hidden, it takes no width, which the overflow follows.
+		const globalToolBar = this.globalToolBar;
+		const updateGlobalActions = () => {
+			const empty = globalToolBar.isEmpty();
+			if (titleArea.classList.contains('no-global-actions') !== empty) {
+				titleArea.classList.toggle('no-global-actions', empty);
+				this.toolBar?.relayout();
+			}
+		};
+		updateGlobalActions();
+		this._register(globalToolBar.onDidChangeMenuItems(updateGlobalActions));
+
 		return titleArea;
 	}
 
@@ -379,7 +417,37 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		};
 		this._register(CompositeDragAndDropObserver.INSTANCE.registerDraggable(this.titleLabelElement!, draggedItemProvider, {}));
 
-		return titleLabel;
+		// While its only view shows its title here, so does the badge of that view
+		const titleLabelElement = this.titleLabelElement!;
+		const titleLabelContainer = titleLabelElement.parentElement!;
+		const badgeWidget = this._register(this.instantiationService.createInstance(ViewTitleBadgeWidget, undefined));
+		titleLabelContainer.appendChild(badgeWidget.element);
+		const updateBadgeLabel = () => {
+			const badge = badgeWidget.badge;
+			titleLabelContainer.classList.toggle('has-title-badge', !!badge);
+			if (badge) {
+				titleLabelElement.setAttribute('aria-label', localize('titleWithBadge', "{0}, {1}", titleLabelElement.textContent ?? '', badge.ariaLabel));
+			} else {
+				titleLabelElement.removeAttribute('aria-label');
+			}
+		};
+		const updateBadge = () => {
+			const composite = this.getActivePaneComposite();
+			const viewPaneContainer = composite instanceof PaneComposite ? composite.getViewPaneContainer() : undefined;
+			badgeWidget.setViewId(viewPaneContainer?.isViewMergedWithContainer() ? viewPaneContainer.panes[0]?.id : undefined);
+			updateBadgeLabel();
+		};
+		this._register(badgeWidget.onDidChange(updateBadgeLabel));
+		this._register(this.onDidPaneCompositeOpen(updateBadge));
+		this._register(this.onDidPaneCompositeClose(updateBadge));
+
+		return {
+			updateTitle: (id, title, keybinding) => {
+				titleLabel.updateTitle(id, title, keybinding);
+				updateBadge();
+			},
+			updateStyles: () => titleLabel.updateStyles()
+		};
 	}
 
 	protected updateCompositeBar(updateCompositeBarOption: boolean = false): void {
@@ -492,8 +560,12 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 	protected override onTitleAreaUpdate(compositeId: string): void {
 		super.onTitleAreaUpdate(compositeId);
 
-		// If title actions change, relayout the composite bar
-		this.layoutCompositeBar();
+		if (!this.pendingCompositeBarLayout.value) {
+			this.pendingCompositeBarLayout.value = scheduleAtNextAnimationFrame(getWindow(this.element), () => {
+				this.pendingCompositeBarLayout.clear();
+				this.layoutCompositeBar();
+			});
+		}
 	}
 
 	async openPaneComposite(id?: string, focus?: boolean): Promise<PaneComposite | undefined> {
@@ -571,6 +643,14 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		return this.paneCompositeBar.value?.getPaneCompositeIds() ?? [];
 	}
 
+	getPinnedViewContainers(): IPinnedViewContainerState[] {
+		return getPinnedViewContainers(this.storageService, this.getCompositeBarOptions().pinnedViewContainersKey);
+	}
+
+	setWindowPinnedViewContainers(pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+		setWindowPinnedViewContainers(this.storageService, this.getCompositeBarOptions().pinnedViewContainersKey, pinnedViewContainers);
+	}
+
 	getActivePaneComposite(): IPaneComposite | undefined {
 		return <IPaneComposite>this.getActiveComposite();
 	}
@@ -604,6 +684,9 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		// When the floating panels experiment is enabled, shrink the content to
 		// leave room for the card margin and border applied via CSS on the part.
 		const floatingInset = this.getFloatingInset();
+		this.element.style.height = this.layoutService.isFloatingPanelsEnabled()
+			? `calc(100% - ${floatingInset.verticalMargin}px)`
+			: '';
 		if (floatingInset.width > 0 || floatingInset.height > 0) {
 			width = Math.max(0, width - floatingInset.width);
 			height = Math.max(0, height - floatingInset.height);
@@ -611,15 +694,18 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 
 		this.contentDimension = new Dimension(width, height);
 
-		// Reflect which window edges this part is the outermost floating card on so the
-		// matching doubled outer gutter can be applied in CSS (kept in sync with
+		// Reflect which cluster edges this part is the outermost floating card on so the
+		// matching outer gutter and corner radius can be applied in CSS (kept in sync with
 		// `getFloatingInset`).
 		const outerGutter = this.getFloatingOuterGutterEdges();
+		const verticalOuterEdges = getFloatingPaneCompositeVerticalOuterEdges(this.layoutService, this.partId, getWindow(this.element));
 		this.element.classList.toggle('floating-part-outer-left', outerGutter.left);
 		this.element.classList.toggle('floating-part-outer-right', outerGutter.right);
+		this.element.classList.toggle('floating-part-outer-top', verticalOuterEdges.top);
+		this.element.classList.toggle('floating-part-outer-bottom', verticalOuterEdges.bottom);
 
 		// Mirror the panel's outer-edge state onto the workbench container so the
-		// horizontal grid sash highlight can match the panel card's doubled outer
+		// horizontal grid sash highlight can match the panel card's outer
 		// gutter by selecting a direct class, rather than a `:has()` query on the
 		// workbench root (which would force selector invalidation across the whole
 		// workbench on every DOM change). Updated here in lockstep with the part-level
@@ -641,8 +727,8 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 	}
 
 	/**
-	 * The window edges on which this part is the outermost floating card and therefore
-	 * adopts a doubled outer gutter, so its contents do not hug the window edge. Applies
+	 * The horizontal cluster edges on which this part is the outermost floating card and
+	 * therefore adopts the density-specific outer gutter. Applies
 	 * to the primary side bar, the secondary side bar and the panel; a horizontal panel
 	 * can own both edges at once.
 	 */
@@ -654,32 +740,36 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		return this.floatingLayoutDimension ?? super.getRelayoutDimension();
 	}
 
+	protected getFloatingBorderWidth(): number {
+		return computeScreenAwareSize(getWindow(this.element), 1);
+	}
+
 	/**
 	 * Amount (in pixels) to subtract from each axis when the floating panels
 	 * experiment is enabled: a margin on each side plus a 1px border on each side
 	 * (the border is drawn inside the box, as `.monaco-workbench .part` is
-	 * `box-sizing: border-box` in `part.css`). On each window edge this part is the outermost
-	 * floating card on (see {@link getFloatingOuterGutterEdges}) it gets a doubled outer
+	 * `box-sizing: border-box` in `part.css`). On each cluster edge this part is the outermost
+	 * floating card on (see {@link getFloatingOuterGutterEdges}) it gets the outer
 	 * margin, so its width inset is larger on that side.
 	 */
-	private getFloatingInset(): { width: number; height: number } {
+	private getFloatingInset(): { width: number; height: number; verticalMargin: number } {
 		if (!this.layoutService.isFloatingPanelsEnabled()) {
-			return { width: 0, height: 0 };
+			return { width: 0, height: 0, verticalMargin: 0 };
 		}
 
-		const borderTotal = 2; // 1px border on each side
-		const margin = FLOATING_PANEL_MARGIN;
+		const borderTotal = this.getFloatingBorderWidth() * 2;
 		const { top, bottom } = getFloatingPaneCompositeVerticalMargins(this.layoutService, this.partId, getWindow(this.element));
-		const outerGutter = this.getFloatingOuterGutterEdges();
-		const leftMargin = outerGutter.left ? margin * 2 : margin;
-		const rightMargin = outerGutter.right ? margin * 2 : FLOATING_PANEL_INNER_MARGIN;
+		const { left, right } = getFloatingPaneCompositeHorizontalMargins(this.layoutService, this.partId);
 		return {
-			width: leftMargin + rightMargin + borderTotal,
-			height: top + bottom + borderTotal
+			width: left + right + borderTotal,
+			height: top + bottom + borderTotal,
+			verticalMargin: top + bottom
 		};
 	}
 
 	private layoutCompositeBar(): void {
+		this.pendingCompositeBarLayout.clear();
+
 		if (this.contentDimension && this.dimension && this.paneCompositeBar.value) {
 			const padding = this.compositeBarPosition === CompositeBarPosition.TITLE ? 16 : 8;
 			const borderWidth = this.partId === Parts.PANEL_PART ? 0 : 1;

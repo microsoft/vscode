@@ -4,10 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
+import * as dom from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
 import { Position } from '../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
@@ -15,7 +19,7 @@ import { createTestCodeEditor } from '../../../../../editor/test/browser/testCod
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ChatDictationSurface, ChatSpeechToTextState, IChatDictationTranscript, IChatSpeechToTextService, isDictationActiveOnSurface } from '../../browser/speechToText/chatSpeechToTextService.js';
-import { isDictating, startDictation, stopDictation, stopDictationForEditor } from '../../browser/speechToText/dictationSession.js';
+import { isDictating, isDictationActiveForEditor, onDidChangeDictationEditor, startDictation, stopDictation, stopDictationForEditor } from '../../browser/speechToText/dictationSession.js';
 
 suite('DictationSession', () => {
 
@@ -92,6 +96,16 @@ suite('DictationSession', () => {
 			.map(decoration => Range.lift(decoration.range).toString());
 	}
 
+	test('does not restore the previous session’s sandbox placeholder after switching sessions', async () => {
+		const { service } = createService('', true);
+		const editor = store.add(createTestCodeEditor(store.add(createTextModel(''))));
+		editor.updateOptions({ placeholder: 'Session A (sandbox enabled)' });
+		await startDictation(service, editor, mainWindow, new NullLogService());
+		editor.updateOptions({ placeholder: 'Session B' });
+		await stopDictation();
+		assert.strictEqual(editor.getOption(EditorOption.placeholder), 'Session B');
+	});
+
 	test('does not restore dictated text deleted before stopping', async () => {
 		const transcript = 'hello world';
 		const { service, onDidUpdateTranscript } = createService(transcript, true);
@@ -120,6 +134,69 @@ suite('DictationSession', () => {
 		assert.deepStrictEqual([interimValue, editor.getValue()], ['', transcript]);
 	});
 
+	test('stopping does not pull focus back from another editor or chat input the user moved into', async () => {
+		const { service } = createService('hello', true);
+		const editor = store.add(createTestCodeEditor(store.add(createTextModel(''))));
+		const focus = sinon.spy(editor, 'focus');
+		// Another chat input: its editor, and a toolbar button activated from the keyboard.
+		const otherInput = mainWindow.document.body.appendChild(dom.$('.interactive-input-part', undefined, dom.$('.monaco-editor', undefined, dom.$('textarea')), dom.$('button')));
+		store.add(toDisposable(() => otherInput.remove()));
+
+		for (const target of [otherInput.querySelector('textarea')!, otherInput.querySelector('button')!]) {
+			await startDictation(service, editor, mainWindow, new NullLogService());
+			target.focus();
+			await stopDictation();
+		}
+		otherInput.remove();
+		await startDictation(service, editor, mainWindow, new NullLogService());
+		await stopDictation();
+
+		assert.strictEqual(focus.callCount, 1);
+	});
+
+	test('stops and inserts the final transcript after 20 minutes', async () => {
+		const transcript = 'hello world';
+		const { service } = createService(transcript, false);
+		const model = store.add(createTextModel(''));
+		const editor = store.add(createTestCodeEditor(model));
+		const clock = sinon.useFakeTimers();
+
+		try {
+			await startDictation(service, editor, mainWindow, new NullLogService());
+			await clock.tickAsync(20 * 60 * 1000);
+
+			assert.deepStrictEqual({
+				isDictating: isDictating(),
+				value: editor.getValue(),
+			}, {
+				isDictating: false,
+				value: transcript,
+			});
+		} finally {
+			clock.restore();
+		}
+	});
+
+	test('clears the active editor when startup ends without recording', async () => {
+		const { service } = createService('', true);
+		const editor = store.add(createTestCodeEditor(store.add(createTextModel(''))));
+		let starts = 0;
+		service.start = async () => { starts++; };
+
+		await startDictation(service, editor, mainWindow, new NullLogService());
+		await startDictation(service, editor, mainWindow, new NullLogService());
+
+		assert.deepStrictEqual({
+			starts,
+			isDictating: isDictating(),
+			isActiveForEditor: isDictationActiveForEditor(editor),
+		}, {
+			starts: 2,
+			isDictating: false,
+			isActiveForEditor: false,
+		});
+	});
+
 	test('stops only when the submitted editor owns dictation', async () => {
 		const { service } = createService('hello world', true);
 		const dictationEditor = store.add(createTestCodeEditor(store.add(createTextModel(''))));
@@ -145,13 +222,18 @@ suite('DictationSession', () => {
 		const { service, onDidUpdateTranscript, blockStop } = createService('hello world', true);
 		const model = store.add(createTextModel(''));
 		const editor = store.add(createTestCodeEditor(model));
+		const otherEditor = store.add(createTestCodeEditor(store.add(createTextModel(''))));
 
 		await startDictation(service, editor, mainWindow, new NullLogService());
 		onDidUpdateTranscript.fire({ text: 'hello world', finalizedText: '' });
+		const ownershipChanges: boolean[] = [];
+		store.add(onDidChangeDictationEditor(() => ownershipChanges.push(isDictationActiveForEditor(editor))));
 
 		// The first submit begins finalizing but blocks inside stopAndTranscribe.
 		const release = blockStop();
 		const firstStop = stopDictationForEditor(editor);
+		const ownsFinalizingDictation = isDictationActiveForEditor(editor);
+		const otherOwnsFinalizingDictation = isDictationActiveForEditor(otherEditor);
 		// A second submit for the same editor arrives mid-finalization; it must
 		// await the in-flight finalization rather than returning early.
 		let secondResolved = false;
@@ -163,12 +245,20 @@ suite('DictationSession', () => {
 		await Promise.all([firstStop, secondStop]);
 
 		assert.deepStrictEqual({
+			ownsFinalizingDictation,
+			otherOwnsFinalizingDictation,
+			ownershipChanges,
 			secondResolvedWhileBlocked,
 			secondResolvedAfterFinal: secondResolved,
+			ownsCompletedDictation: isDictationActiveForEditor(editor),
 			value: editor.getValue(),
 		}, {
+			ownsFinalizingDictation: true,
+			otherOwnsFinalizingDictation: false,
+			ownershipChanges: [false, true, false],
 			secondResolvedWhileBlocked: false,
 			secondResolvedAfterFinal: true,
+			ownsCompletedDictation: false,
 			value: 'hello world',
 		});
 	});

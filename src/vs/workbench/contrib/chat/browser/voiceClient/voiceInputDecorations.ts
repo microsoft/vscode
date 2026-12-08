@@ -18,7 +18,7 @@ import { IThemeService } from '../../../../../platform/theme/common/themeService
 import { isDark } from '../../../../../platform/theme/common/theme.js';
 import { IMicCaptureService } from './micCaptureService.js';
 import { ITtsPlaybackService } from './ttsPlaybackService.js';
-import { isGlowingVoiceState, readVoiceGlowIntensity, resolveVoiceGlowColors } from './voiceGlow.js';
+import { readVoiceGlowIntensity, resolveVoiceGlowColors, shouldRenderVoiceInputGlow } from './voiceGlow.js';
 import { createVoiceGlowController, IVoiceGlowController } from './voiceGlowController.js';
 import { IVoiceSessionController } from './voiceSessionController.js';
 
@@ -41,12 +41,12 @@ export interface IVoiceInputDecorationsOptions {
 	readonly glowContainer?: HTMLElement;
 	/** Whether this surface is active/visible. */
 	readonly isActive: IObservable<boolean>;
-	/** Explicit ownership for surfaces such as omni that do not yet have a resource. */
+	/** Current text in the input. Voice placeholders are hidden while it is non-empty. */
+	readonly inputValue?: IObservable<string>;
+	/** Explicit ownership for surfaces that do not yet have a resource. */
 	readonly isOwner?: IObservable<boolean>;
-	/** Confirmation or question waiting on this surface. */
-	readonly confirmationPending?: IObservable<boolean>;
 	/** Surface resource, compared with the voice target to avoid misrouting. */
-	readonly getCurrentResource?: () => URI | undefined;
+	readonly getCurrentResource?: (reader: IReader) => URI | undefined;
 	/**
 	 * The single chat input voice mode is bound to. Only the surface whose
 	 * {@link getCurrentResource} matches this renders the glow/transcript, so
@@ -71,15 +71,11 @@ export function setupVoiceInputDecorations(services: IVoiceInputDecorationsServi
 			return options.isOwner.read(reader);
 		}
 		const owner = options.currentVoiceInputResource?.read(reader);
-		const current = options.getCurrentResource?.();
+		const current = options.getCurrentResource?.(reader);
 		return !!current && !!owner && isEqual(current, owner);
 	};
 
 	const store = new DisposableStore();
-	const getPushToTalkKeybindingLabel = () => (
-		keybindingService.lookupKeybinding('workbench.action.chat.voiceInputMode.holdToTalk')
-		?? keybindingService.lookupKeybinding('agentsVoice.pushToTalk')
-	)?.getLabel();
 
 	inputContainerEl.style.position = 'relative';
 
@@ -116,14 +112,13 @@ export function setupVoiceInputDecorations(services: IVoiceInputDecorationsServi
 		const animate = () => {
 			animFrameId = win.requestAnimationFrame(animate);
 			const voiceState = voiceSessionController.voiceState.get();
-			const effectiveState = options.confirmationPending?.get() ? 'confirmation' : voiceState;
 
 			const analyser = ttsPlaybackService.analyserNode
-				?? (effectiveState === 'listening' ? micCaptureService.analyserNode : null)
+				?? (voiceState === 'listening' && !voiceSessionController.isMuted.get() ? micCaptureService.analyserNode : null)
 				?? null;
 			const intensity = readVoiceGlowIntensity(analyser, glowDataArrayRef);
 
-			glowController.render(effectiveState, intensity, accessibilityService.isMotionReduced());
+			glowController.render(intensity, accessibilityService.isMotionReduced());
 		};
 		animFrameId = win.requestAnimationFrame(animate);
 	};
@@ -137,11 +132,9 @@ export function setupVoiceInputDecorations(services: IVoiceInputDecorationsServi
 
 	store.add(autorun(reader => {
 		const connected = voiceSessionController.isConnected.read(reader);
-		const voiceState = voiceSessionController.voiceState.read(reader);
 		const active = isActive.read(reader);
 		const ownsVoice = isSurfaceOwner(reader);
-		const confirmationPending = options.confirmationPending?.read(reader) ?? false;
-		if (confirmationPending || (connected && active && ownsVoice && isGlowingVoiceState(voiceState))) {
+		if (shouldRenderVoiceInputGlow(connected, active, ownsVoice)) {
 			startGlowAnimation();
 		} else {
 			stopGlowAnimation();
@@ -155,6 +148,7 @@ export function setupVoiceInputDecorations(services: IVoiceInputDecorationsServi
 		const connected = voiceSessionController.isConnected.read(reader);
 		const voiceState = voiceSessionController.voiceState.read(reader);
 		const active = isActive.read(reader);
+		const hasInput = (options.inputValue?.read(reader).length ?? 0) > 0;
 		const showTranscript = configurationService.getValue<boolean>('agents.voice.showTranscript') !== false;
 		const visible = turns.filter(t => t.text.length > 0 || (t.speaker === 'user' && t.isPartial));
 
@@ -165,38 +159,30 @@ export function setupVoiceInputDecorations(services: IVoiceInputDecorationsServi
 		}
 
 		if (visible.length === 0 || !showTranscript) {
+			if (hasInput) {
+				transcriptOverlayNode.style.display = 'none';
+				transcriptOverlayNode.classList.remove('has-transcript');
+				return;
+			}
 			const handsFree = configurationService.getValue<boolean>('agents.voice.handsFree') === true;
-			if (!showTranscript && voiceState === 'listening') {
-				// Transcript is disabled: surface a minimal "Listening..." overlay
-				// while listening so the user has feedback. Cleared in any other state.
+			if (!showTranscript && voiceState === 'listening' && voiceSessionController.isMuted.read(reader)) {
 				transcriptOverlayNode.style.display = '';
 				transcriptOverlayNode.classList.remove('has-transcript');
 				transcriptOverlay.replaceChildren();
 				const listening = dom.$('span.listening');
-				listening.textContent = localize('voiceMode.listening', "Listening...");
+				listening.textContent = localize('voiceMode.mutedUnmuteToSpeak', "Unmute to speak...");
 				transcriptOverlay.append(listening);
-				transcriptScrollable.scanDomNode();
-			} else if (!showTranscript && voiceState === 'speaking') {
-				// Transcript is disabled: hint that the user can interrupt playback.
-				transcriptOverlayNode.style.display = '';
-				transcriptOverlayNode.classList.remove('has-transcript');
-				transcriptOverlay.replaceChildren();
-				const hint = dom.$('span.partial');
-				const kbLabel = getPushToTalkKeybindingLabel();
-				hint.textContent = kbLabel
-					? localize('voiceMode.bargeInHint', "Speak or use {0}", kbLabel)
-					: localize('voiceMode.bargeInHintNoKb', "Speak to barge in");
-				transcriptOverlay.append(hint);
 				transcriptScrollable.scanDomNode();
 			} else if (voiceState === 'idle' && visible.length === 0 && showTranscript && !handsFree) {
 				transcriptOverlayNode.style.display = '';
 				transcriptOverlayNode.classList.remove('has-transcript');
 				transcriptOverlay.replaceChildren();
 				const hint = dom.$('span.partial');
-				const kbLabel = getPushToTalkKeybindingLabel();
+				const kb = keybindingService.lookupKeybinding('workbench.action.chat.voiceInputMode.holdToTalk');
+				const kbLabel = kb?.getLabel();
 				hint.textContent = kbLabel
-					? localize('voiceMode.pttOrBargeInHint', "Press {0} to talk or barge in", kbLabel)
-					: localize('voiceMode.clickMicOrBargeInHint', "Click voice mode to talk or barge in");
+					? localize('voiceMode.pttHint', "Hold {0} to talk", kbLabel)
+					: localize('voiceMode.clickMicHint', "Click voice mode to talk");
 				transcriptOverlay.append(hint);
 				transcriptScrollable.scanDomNode();
 			} else {

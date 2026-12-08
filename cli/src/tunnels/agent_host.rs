@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -31,12 +32,12 @@ use crate::async_pipe::{
 use crate::constants::VSCODE_CLI_QUALITY;
 use crate::download_cache::DownloadCache;
 use crate::log;
-use crate::options::Quality;
+use crate::options::{Quality, TelemetryLevel};
 use crate::state::LauncherPaths;
 use crate::update_service::{
 	unzip_downloaded_release, Platform, Release, TargetKind, UpdateService,
 };
-use crate::util::command::{kill_tree, new_script_command};
+use crate::util::command::{kill_tree, new_script_command, DetachFromParent};
 use crate::util::errors::{wrap, AnyError, CodeError};
 use crate::util::http::{self, BoxedHttp};
 use crate::util::http::{empty_body, full_body, HyperBody};
@@ -47,6 +48,7 @@ use super::agent_host_registry::{
 	self, AgentHostEndpointAddress, AgentHostEndpointIdentity, AgentHostEndpointMetadata,
 	AgentHostServerType, AGENT_HOST_PROTOCOL_VERSION,
 };
+use super::agent_host_wake;
 use super::idle_timeout;
 use super::paths::{get_server_folder_name, SERVER_FOLDER_NAME};
 use super::shutdown_signal::ShutdownSignal;
@@ -57,11 +59,50 @@ pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// How long to wait for the server to signal readiness.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Max error output lines kept to explain why a server exited before it was ready.
+const STARTUP_ERROR_LINES: usize = 20;
+/// Max time to read the rest of the error output of a server that exited
+/// before it was ready. Its descendants can keep the pipe open.
+const STARTUP_ERROR_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// Environment variable carrying the path of the management control
 /// socket the CLI is listening on. Read by the agent host server at
 /// startup; its presence is what tells the server that it has a managing
 /// CLI and may therefore advertise the management RPC method to clients.
 pub const MANAGEMENT_SOCKET_ENV: &str = "VSCODE_AGENT_HOST_MANAGEMENT_SOCKET";
+const GITHUB_ENVIRONMENT_OPTIONS_ENV: &str = "VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS";
+/// Set to `1` for the server of an agent host started with
+/// `--client-forwarding`, and removed otherwise, so only the flag turns
+/// forwarding on. Read and removed by the agent host the server starts.
+const AGENT_HOST_CLIENT_FORWARDING_ENV: &str = "VSCODE_AGENT_HOST_CLIENT_FORWARDING";
+const GITHUB_ENVIRONMENT_READY_PREFIX: &str = "__VSCODE_GITHUB_ENVIRONMENT_READY__:";
+/// Printed by the server, before it exits, when the GitHub environment
+/// cannot run, for example because enterprise policy prohibits it.
+const GITHUB_ENVIRONMENT_ERROR_PREFIX: &str = "__VSCODE_GITHUB_ENVIRONMENT_ERROR__:";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubEnvironmentConfig {
+	pub base_url: String,
+	pub account_id: String,
+	pub credential: String,
+	pub roots: Vec<String>,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub optional_roots: Vec<String>,
+	pub projects: Vec<String>,
+	pub default_directory: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+	pub live: bool,
+}
+
+impl std::fmt::Debug for GithubEnvironmentConfig {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("GithubEnvironmentConfig")
+			.field("name", &self.name)
+			.field("roots", &self.roots)
+			.finish_non_exhaustive()
+	}
+}
 
 /// Environment variable holding a commit SHA used to override the agent
 /// host version the *first* time it is resolved. When set, the agent host
@@ -98,15 +139,54 @@ const UPGRADE_KILL_DELAY: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug)]
 pub struct AgentHostConfig {
 	pub server_data_dir: Option<String>,
+	pub github_environment: Option<GithubEnvironmentConfig>,
+	pub telemetry_level: Option<TelemetryLevel>,
 	pub without_connection_token: bool,
 	pub connection_token: Option<String>,
 	pub connection_token_file: Option<String>,
+	/// Whether the agent host forwards what clients offer to the processes
+	/// it starts, see `code agent host --client-forwarding`.
+	pub client_forwarding: bool,
+	/// Directory in which each running server is marked for supervisors that
+	/// share its server data directory; see
+	/// [`agent_host_wake::any_backend_running`]. `None` doesn't mark it.
+	pub backend_marker_dir: Option<PathBuf>,
 }
 
-/// State of the running VS Code server process.
+/// State of the running VS Code server process. The process itself is
+/// owned by `AgentHostManager::run_server` for its whole life, which also
+/// performs kills: only it reaps the process, so it can kill it before its
+/// PID is released and possibly reused.
 struct RunningServer {
-	child: tokio::process::Child,
 	commit: String,
+	/// Opens once the server process has exited.
+	exited: Barrier<()>,
+	/// Asks the task that owns the process to kill its process tree,
+	/// escalating to a forced kill if it hasn't exited within the given
+	/// duration.
+	kill: oneshot::Sender<Duration>,
+}
+
+/// The process exit signal and its activity hold. A wake observer retains
+/// this hold through its post-exit read before handing off to pending work.
+#[derive(Clone)]
+pub(super) struct BackendLifetime {
+	exited: Barrier<()>,
+	_activity: Option<Arc<idle_timeout::ClientGuard>>,
+}
+
+impl BackendLifetime {
+	pub(super) async fn wait_for_exit(&mut self) {
+		if !self.exited.is_open() {
+			let _ = self.exited.wait().await;
+		}
+	}
+}
+
+#[derive(Default)]
+struct BackendLifetimes {
+	current: Option<BackendLifetime>,
+	observer: Option<mpsc::UnboundedSender<BackendLifetime>>,
 }
 
 /// Manages the VS Code server lifecycle: on-demand start, auto-restart
@@ -119,8 +199,12 @@ pub struct AgentHostManager {
 	update_service: UpdateService,
 	/// The latest known release, with the time it was checked.
 	latest_release: Mutex<Option<(Instant, Release)>>,
+	starting: Mutex<()>,
 	/// The currently running server, if any.
 	running: Mutex<Option<RunningServer>>,
+	/// Includes startup before readiness; snapshotting and subscribing share
+	/// one lock, and queued lifetimes keep the exit-to-wake idle handoff held.
+	backend_lifetimes: Mutex<BackendLifetimes>,
 	/// Barrier that opens when a server is ready (socket path available).
 	/// Reset each time a new server is started.
 	ready: Mutex<Option<Barrier<Result<PathBuf, String>>>>,
@@ -136,6 +220,17 @@ pub struct AgentHostManager {
 	/// other. Set once download completes and the kill is scheduled;
 	/// cleared by the spawned task once the restart attempt finishes.
 	upgrade_in_progress: AtomicBool,
+	/// Reports each server process as `--idle-timeout` activity for as long
+	/// as it runs, or `None` when idle-timeout is disabled. The server is
+	/// started with `--enable-remote-auto-shutdown` and only exits on its
+	/// own once no agent session has a turn in progress and no client is
+	/// connected, so this keeps the supervisor from killing in-flight
+	/// sessions after the last client disconnects. The wake observer retains
+	/// the same guard until its first post-exit intent read finishes.
+	activity: Option<idle_timeout::ActivityTracker>,
+	/// Why the GitHub environment server stopped for good, for example
+	/// because enterprise policy prohibits it; such a stop is not restarted.
+	github_environment_error: std::sync::Mutex<Option<String>>,
 }
 
 impl AgentHostManager {
@@ -145,6 +240,7 @@ impl AgentHostManager {
 		cache: DownloadCache,
 		http: BoxedHttp,
 		config: AgentHostConfig,
+		activity: Option<idle_timeout::ActivityTracker>,
 	) -> Arc<Self> {
 		Arc::new(Self {
 			update_service: UpdateService::new(log.clone(), http),
@@ -153,16 +249,39 @@ impl AgentHostManager {
 			platform,
 			cache,
 			latest_release: Mutex::new(None),
+			starting: Mutex::new(()),
 			running: Mutex::new(None),
+			backend_lifetimes: Mutex::new(BackendLifetimes::default()),
 			ready: Mutex::new(None),
 			management_socket_path: get_socket_name(),
 			management_listener_started: AtomicBool::new(false),
 			upgrade_in_progress: AtomicBool::new(false),
+			activity,
+			github_environment_error: std::sync::Mutex::new(None),
 		})
 	}
 
+	fn record_github_environment_error(&self, message: &str) {
+		error!(self.log, "GitHub environment stopped: {}", message);
+		*self.github_environment_error.lock().unwrap() = Some(message.to_string());
+	}
+
+	/// The stop is latched for the supervisor's lifetime, so no caller can
+	/// start a fresh server that has forgotten why the last one stopped.
+	fn github_environment_stopped(&self) -> Option<CodeError> {
+		self.github_environment_error
+			.lock()
+			.unwrap()
+			.clone()
+			.map(CodeError::GitHubEnvironmentStopped)
+	}
+
 	/// Returns an endpoint to a running agent host, starting one if needed.
-	async fn ensure_server(self: &Arc<Self>) -> Result<PathBuf, CodeError> {
+	pub async fn ensure_server(self: &Arc<Self>) -> Result<PathBuf, CodeError> {
+		let _starting = self.starting.lock().await;
+		if let Some(error) = self.github_environment_stopped() {
+			return Err(error);
+		}
 		// Fast path: if we already have a barrier, wait on it
 		{
 			let ready = self.ready.lock().await;
@@ -170,13 +289,16 @@ impl AgentHostManager {
 				if barrier.is_open() {
 					// Check if the process is still running
 					let running = self.running.lock().await;
-					if running.is_some() {
+					if running
+						.as_ref()
+						.is_some_and(|server| !server.exited.is_open())
+					{
 						return barrier
 							.clone()
 							.wait()
 							.await
 							.unwrap()
-							.map_err(CodeError::ServerDownloadError);
+							.map_err(CodeError::AgentHostServerStartFailed);
 					}
 				} else {
 					// Still starting up, wait for it
@@ -186,18 +308,142 @@ impl AgentHostManager {
 						.wait()
 						.await
 						.unwrap()
-						.map_err(CodeError::ServerDownloadError);
+						.map_err(CodeError::AgentHostServerStartFailed);
 				}
 			}
 		}
 
+		// The previous server can have stopped for good while this caller
+		// waited on the locks above.
+		if let Some(error) = self.github_environment_stopped() {
+			return Err(error);
+		}
+
 		// Need to start a new server
-		self.start_server().await
+		let marker = if let Some(dir) = self.config.backend_marker_dir.as_deref() {
+			Some(
+				agent_host_wake::mark_backend_running(dir)
+					.await
+					.map_err(CodeError::AgentHostStartupReservationFailed)?,
+			)
+		} else {
+			None
+		};
+		self.start_server(marker).await
+	}
+
+	/// Starts a backend only if none sharing its storage has reserved or started.
+	/// Returns `None` when skipped, which must not count as a successful wake.
+	pub async fn ensure_server_for_wake(self: &Arc<Self>) -> Result<Option<PathBuf>, CodeError> {
+		let _starting = self.starting.lock().await;
+		if self.is_server_running().await {
+			return Ok(None);
+		}
+		let dir = self.config.backend_marker_dir.as_deref().ok_or_else(|| {
+			CodeError::AgentHostStartupReservationFailed(std::io::Error::new(
+				std::io::ErrorKind::InvalidInput,
+				"backend marker directory is not configured",
+			))
+		})?;
+		let Some(marker) = agent_host_wake::reserve_backend_for_wake(dir)
+			.await
+			.map_err(CodeError::AgentHostStartupReservationFailed)?
+		else {
+			return Ok(None);
+		};
+		self.start_server(Some(marker)).await.map(Some)
+	}
+
+	/// Returns whether a server process is running.
+	pub async fn is_server_running(&self) -> bool {
+		self.running
+			.lock()
+			.await
+			.as_ref()
+			.is_some_and(|server| !server.exited.is_open())
+	}
+
+	/// Subscribes the scheduled-wake observer, including any current backend.
+	/// The queued lifetime retains activity even if the backend exits before
+	/// the observer receives it or starts waiting on its exit barrier.
+	pub(super) async fn observe_backend_lifetimes(
+		&self,
+	) -> mpsc::UnboundedReceiver<BackendLifetime> {
+		let (observer, receiver) = mpsc::unbounded_channel();
+		let mut lifetimes = self.backend_lifetimes.lock().await;
+		if let Some(current) = &lifetimes.current {
+			observer.send(current.clone()).unwrap();
+		}
+		lifetimes.observer = Some(observer);
+		receiver
+	}
+
+	async fn begin_backend_lifetime(&self) -> (BackendLifetime, BarrierOpener<()>) {
+		let (exited, opener) = new_barrier();
+		let lifetime = BackendLifetime {
+			exited,
+			_activity: self
+				.activity
+				.as_ref()
+				.map(|activity| Arc::new(activity.client_connected())),
+		};
+		let mut lifetimes = self.backend_lifetimes.lock().await;
+		lifetimes.current = Some(lifetime.clone());
+		if let Some(observer) = &lifetimes.observer {
+			// The observer is dropped when the supervisor shuts down.
+			let _ = observer.send(lifetime.clone());
+		}
+		(lifetime, opener)
+	}
+
+	async fn finish_backend_lifetime(&self, exited: BarrierOpener<()>) {
+		// Open before locking `running`: kill_running_server holds that lock
+		// while it waits for this same exit barrier.
+		exited.open(());
+		{
+			let mut lifetimes = self.backend_lifetimes.lock().await;
+			if lifetimes
+				.current
+				.as_ref()
+				.is_some_and(|l| l.exited.is_open())
+			{
+				lifetimes.current = None;
+			}
+		}
+		let mut running = self.running.lock().await;
+		if running
+			.as_ref()
+			.is_some_and(|server| server.exited.is_open())
+		{
+			*running = None;
+		}
+	}
+
+	pub async fn maintain_server(self: &Arc<Self>) -> Result<(), CodeError> {
+		loop {
+			self.ensure_server().await?;
+			let exited = self
+				.running
+				.lock()
+				.await
+				.as_ref()
+				.map(|server| server.exited.clone());
+			if let Some(mut exited) = exited {
+				let _ = exited.wait().await;
+			}
+			if let Some(error) = self.github_environment_stopped() {
+				return Err(error);
+			}
+			warning!(self.log, "GitHub environment server exited; restarting");
+		}
 	}
 
 	/// Starts the server with the latest already-downloaded version.
 	/// Only blocks on a network fetch if no version has been downloaded yet.
-	async fn start_server(self: &Arc<Self>) -> Result<PathBuf, CodeError> {
+	async fn start_server(
+		self: &Arc<Self>,
+		backend_marker: Option<agent_host_wake::BackendMarker>,
+	) -> Result<PathBuf, CodeError> {
 		// Every managed agent host gets a management listener: the
 		// listener is what makes server upgrades possible, and every
 		// AgentHostManager-managed server can be upgraded. Idempotent so
@@ -216,23 +462,39 @@ impl AgentHostManager {
 		let release_clone = release.clone();
 		tokio::spawn(async move {
 			self_clone
-				.run_server(release_clone, server_dir, opener)
+				.run_server(release_clone, server_dir, opener, backend_marker)
 				.await;
 		});
 
-		barrier
-			.wait()
-			.await
-			.unwrap()
-			.map_err(CodeError::ServerDownloadError)
+		barrier.wait().await.unwrap().map_err(|e| {
+			self.github_environment_stopped()
+				.unwrap_or(CodeError::AgentHostServerStartFailed(e))
+		})
 	}
 
-	/// Runs the server process to completion, handling readiness signaling.
+	/// Runs the server process to completion: signals readiness through
+	/// `opener`, then waits for the process to exit, carrying out kill
+	/// requests from [`Self::kill_running_server`] and holding its reservation.
 	async fn run_server(
 		self: &Arc<Self>,
 		release: Release,
 		server_dir: PathBuf,
 		opener: BarrierOpener<Result<PathBuf, String>>,
+		backend_marker: Option<agent_host_wake::BackendMarker>,
+	) {
+		let (lifetime, exited) = self.begin_backend_lifetime().await;
+		self.run_server_process(release, server_dir, opener, lifetime.exited.clone())
+			.await;
+		drop(backend_marker);
+		self.finish_backend_lifetime(exited).await;
+	}
+
+	async fn run_server_process(
+		self: &Arc<Self>,
+		release: Release,
+		server_dir: PathBuf,
+		opener: BarrierOpener<Result<PathBuf, String>>,
+		exited: Barrier<()>,
 	) {
 		let executable = if let Some(p) = option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH") {
 			PathBuf::from(p)
@@ -245,22 +507,36 @@ impl AgentHostManager {
 
 		let agent_host_socket = get_socket_name();
 		let mut cmd = new_script_command(&executable);
-		cmd.stdin(std::process::Stdio::null());
+		if self.config.github_environment.is_some() {
+			cmd.stdin(std::process::Stdio::piped());
+			cmd.detach_from_parent();
+		} else {
+			cmd.stdin(std::process::Stdio::null());
+		}
 		cmd.stderr(std::process::Stdio::piped());
 		cmd.stdout(std::process::Stdio::piped());
 		cmd.arg("--socket-path");
 		cmd.arg(get_socket_name());
 		cmd.arg("--agent-host-path");
 		cmd.arg(&agent_host_socket);
-		cmd.args([
-			"--start-server",
-			"--accept-server-license-terms",
-			"--enable-remote-auto-shutdown",
-		]);
+		cmd.args(["--start-server", "--accept-server-license-terms"]);
+		if let Some(options) = &self.config.github_environment {
+			cmd.env(
+				GITHUB_ENVIRONMENT_OPTIONS_ENV,
+				serde_json::to_string(options).unwrap(),
+			);
+		} else {
+			cmd.arg("--enable-remote-auto-shutdown");
+			cmd.env_remove(GITHUB_ENVIRONMENT_OPTIONS_ENV);
+		}
 
 		if let Some(a) = &self.config.server_data_dir {
 			cmd.arg("--server-data-dir");
 			cmd.arg(a);
+		}
+		if let Some(level) = self.config.telemetry_level {
+			cmd.arg("--telemetry-level");
+			cmd.arg(level.to_string());
 		}
 		if self.config.without_connection_token {
 			cmd.arg("--without-connection-token");
@@ -268,6 +544,11 @@ impl AgentHostManager {
 		if let Some(ct) = &self.config.connection_token_file {
 			cmd.arg("--connection-token-file");
 			cmd.arg(ct);
+		}
+		if self.config.client_forwarding {
+			cmd.env(AGENT_HOST_CLIENT_FORWARDING_ENV, "1");
+		} else {
+			cmd.env_remove(AGENT_HOST_CLIENT_FORWARDING_ENV);
 		}
 		cmd.env(MANAGEMENT_SOCKET_ENV, &self.management_socket_path);
 		cmd.env_remove("VSCODE_DEV");
@@ -279,6 +560,8 @@ impl AgentHostManager {
 				return;
 			}
 		};
+		// Child::wait closes child.stdin, even when its future is cancelled by select!.
+		let mut stdin = child.stdin.take();
 
 		let commit_prefix = &release.commit[..release.commit.len().min(7)];
 		let (mut stdout, mut stderr) = (
@@ -289,36 +572,93 @@ impl AgentHostManager {
 		// Wait for readiness with a timeout
 		let mut opener = Some(opener);
 		let socket_path = agent_host_socket.clone();
-		let startup_deadline = tokio::time::sleep(STARTUP_TIMEOUT);
+		let startup_timeout = if self.config.github_environment.is_some() {
+			Duration::from_secs(5 * 60)
+		} else {
+			STARTUP_TIMEOUT
+		};
+		let startup_deadline = tokio::time::sleep(startup_timeout);
 		tokio::pin!(startup_deadline);
 
 		let mut ready = false;
+		// Explains why the server exited if it does so before it's ready, such
+		// as the dynamic loader's errors when the system's libraries are too old.
+		let mut startup_errors = VecDeque::with_capacity(STARTUP_ERROR_LINES);
+		// Why a GitHub environment server refused to run, such as enterprise policy.
+		let mut startup_error = None;
 		loop {
 			tokio::select! {
 				Ok(Some(l)) = stdout.next_line() => {
 					debug!(self.log, "[{} stdout]: {}", commit_prefix, l);
-					if !ready && l.contains("Agent host server listening on") {
-						ready = true;
-						if let Some(o) = opener.take() {
-							o.open(Ok(socket_path.clone()));
+					let is_ready = if self.config.github_environment.is_some() {
+						if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+							self.record_github_environment_error(message);
+							startup_error = Some(message.to_string());
+							false
+						} else if let Some(id) = l.strip_prefix(GITHUB_ENVIRONMENT_READY_PREFIX) {
+							info!(self.log, "GitHub environment ready (ID {})", id);
+							true
+						} else {
+							false
 						}
+					} else {
+						l.contains("Agent host server listening on")
+					};
+					if !ready && is_ready {
+						ready = true;
 					}
 				}
 				Ok(Some(l)) = stderr.next_line() => {
 					debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
+					push_startup_error(&mut startup_errors, l);
 				}
 				_ = &mut startup_deadline, if !ready => {
+					if self.config.github_environment.is_some() {
+						if let Some(pid) = child.id() {
+							let _ = kill_tree(pid).await;
+						}
+						let _ = child.start_kill();
+						let _ = child.wait().await;
+						if let Some(o) = opener.take() {
+							o.open(Err("GitHub environment did not become ready within 5 minutes; check the agent host supervisor log".into()));
+						}
+						return;
+					}
 					warning!(self.log, "[{}]: Server did not become ready within {}s", commit_prefix, STARTUP_TIMEOUT.as_secs());
 					// Don't fail — the server may still start up, just slowly
-					if let Some(o) = opener.take() {
-						o.open(Ok(socket_path.clone()));
-					}
 					ready = true;
 				}
 				e = child.wait() => {
 					info!(self.log, "[{} process]: exited: {:?}", commit_prefix, e);
+					// The exit can be observed before the last lines it wrote are read.
+					let github_environment = self.config.github_environment.is_some();
+					let _ = tokio::time::timeout(STARTUP_ERROR_DRAIN_TIMEOUT, async {
+						tokio::join!(
+							async {
+								while let Ok(Some(l)) = stderr.next_line().await {
+									debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
+									push_startup_error(&mut startup_errors, l);
+								}
+							},
+							async {
+								if !github_environment || startup_error.is_some() {
+									return;
+								}
+								while let Ok(Some(l)) = stdout.next_line().await {
+									if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+										self.record_github_environment_error(message);
+										startup_error = Some(message.to_string());
+										break;
+									}
+								}
+							},
+						)
+					})
+					.await;
 					if let Some(o) = opener.take() {
-						o.open(Err(format!("Server exited before ready: {e:?}")));
+						o.open(Err(startup_error
+							.take()
+							.unwrap_or_else(|| format_exit_before_ready(&e, &startup_errors))));
 					}
 					// Child has already exited; don't store it in `running`,
 					// otherwise the manager would be wedged with a dead child
@@ -333,42 +673,98 @@ impl AgentHostManager {
 		}
 
 		// Store the running server state
+		let (kill, mut kill_rx) = oneshot::channel::<Duration>();
 		{
 			let mut running = self.running.lock().await;
 			*running = Some(RunningServer {
-				child,
 				commit: release.commit.clone(),
+				exited,
+				kill,
 			});
+		}
+		if let Some(opener) = opener.take() {
+			opener.open(Ok(socket_path));
 		}
 
 		info!(self.log, "[{}]: Server ready", commit_prefix);
 
-		// Continue reading output until the process exits
+		// Keep logging output until the pipes close. Descendants of the server
+		// can inherit the pipes and keep them open after it exits, so this is
+		// not used to detect the exit; the process is waited on below.
 		let log = self.log.clone();
-		let commit_prefix = commit_prefix.to_string();
-		let self_clone = self.clone();
-		tokio::spawn(async move {
+		let output_prefix = commit_prefix.to_string();
+		let manager = self.clone();
+		let output = tokio::spawn(async move {
 			loop {
 				tokio::select! {
 					Ok(Some(l)) = stdout.next_line() => {
-						debug!(log, "[{} stdout]: {}", commit_prefix, l);
+						if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+							manager.record_github_environment_error(message);
+						} else {
+							debug!(log, "[{} stdout]: {}", output_prefix, l);
+						}
 					}
 					Ok(Some(l)) = stderr.next_line() => {
-						debug!(log, "[{} stderr]: {}", commit_prefix, l);
+						debug!(log, "[{} stderr]: {}", output_prefix, l);
 					}
 					else => break,
 				}
 			}
+		});
 
-			// Server process has exited (auto-shutdown or crash)
-			info!(log, "[{}]: Server process ended", commit_prefix);
-			let mut running = self_clone.running.lock().await;
-			if let Some(r) = &*running {
-				if r.commit == commit_prefix || r.commit.starts_with(&commit_prefix) {
-					*running = None;
+		// Either the process exits on its own and is reaped here, or a kill
+		// request arrives first and is carried out before the process is
+		// reaped, so `kill_tree` never signals a PID the OS could reuse.
+		let status = tokio::select! {
+			status = child.wait() => status,
+			Ok(reap_timeout) = &mut kill_rx => {
+				let graceful_status = if self.config.github_environment.is_some() {
+					drop(stdin.take());
+					match tokio::time::timeout(reap_timeout, child.wait()).await {
+						Ok(status) => Some(status),
+						Err(_) => {
+							warning!(self.log, "GitHub environment did not shut down gracefully; terminating it");
+							None
+						}
+					}
+				} else {
+					None
+				};
+				if let Some(status) = graceful_status {
+					status
+				} else {
+					if let Some(pid) = child.id() {
+						let _ = kill_tree(pid).await;
+					}
+					// Bound the wait so a process that ignores SIGTERM can't
+					// wedge the supervisor's shutdown or upgrade path.
+					match tokio::time::timeout(reap_timeout, child.wait()).await {
+						Ok(status) => status,
+						Err(_) => {
+							warning!(
+								self.log,
+								"Server did not exit within {:?} after kill_tree; escalating to SIGKILL",
+								reap_timeout
+							);
+							let _ = child.start_kill();
+							child.wait().await
+						}
+					}
 				}
 			}
-		});
+		};
+
+		// Server process has exited (auto-shutdown, crash, or kill)
+		info!(
+			self.log,
+			"[{}]: Server process exited: {:?}", commit_prefix, status
+		);
+		if self.config.github_environment.is_some() {
+			// Let the reader record why the server stopped before the
+			// maintainer decides whether to restart it. Descendants can keep
+			// the pipes open, so the wait is bounded.
+			let _ = tokio::time::timeout(Duration::from_secs(1), output).await;
+		}
 	}
 
 	/// Returns a release and its local directory. Prefers the latest known
@@ -577,29 +973,30 @@ impl AgentHostManager {
 	/// `child.kill()` only terminates the shim and reparents the node child to
 	/// PID 1, leaking it. `kill_tree` signals the shim and its descendants so
 	/// the node process is reaped along with the launcher. See issue #319516.
+	/// The kill is carried out by the task that owns the process, before it
+	/// is reaped, so it can't target a PID the OS has already reused.
 	pub async fn kill_running_server(&self) {
+		let timeout = if self.config.github_environment.is_some() {
+			Duration::from_secs(25)
+		} else {
+			Duration::from_secs(5)
+		};
+		self.kill_running_server_within(timeout).await
+	}
+
+	/// [`Self::kill_running_server`], escalating to a forced kill if the
+	/// server hasn't exited within `reap_timeout`. Tests pass a short timeout
+	/// so they don't have to wait out the default.
+	async fn kill_running_server_within(&self, reap_timeout: Duration) {
 		let mut running = self.running.lock().await;
-		if let Some(mut server) = running.take() {
-			if let Some(pid) = server.child.id() {
-				let _ = kill_tree(pid).await;
-			}
-			// Reap the child so we don't leave a zombie. Bound the wait so a
-			// process that ignores SIGTERM can't wedge the supervisor's
-			// shutdown or upgrade path; escalate to SIGKILL via Child::kill if
-			// the graceful shutdown doesn't land in time.
-			const REAP_TIMEOUT: Duration = Duration::from_secs(5);
-			if tokio::time::timeout(REAP_TIMEOUT, server.child.wait())
-				.await
-				.is_err()
-			{
-				warning!(
-					self.log,
-					"Server did not exit within {}s after kill_tree; escalating to SIGKILL",
-					REAP_TIMEOUT.as_secs()
-				);
-				let _ = server.child.kill().await;
-				let _ = server.child.wait().await;
-			}
+		if let Some(RunningServer {
+			kill, mut exited, ..
+		}) = running.take()
+		{
+			// Ignored if the process already exited on its own; either way
+			// `exited` opens once the owning task has reaped it.
+			let _ = kill.send(reap_timeout);
+			let _ = exited.wait().await;
 		}
 	}
 
@@ -815,7 +1212,7 @@ impl AgentHostManager {
 			self_clone.kill_running_server().await;
 			// Eagerly spin up the new server so the next dial sees a
 			// ready endpoint instead of paying for startup again.
-			match self_clone.start_server().await {
+			match self_clone.ensure_server().await {
 				Ok(_) => info!(self_clone.log, "Restarted agent host on {}", release_commit),
 				Err(e) => warning!(
 					self_clone.log,
@@ -875,6 +1272,35 @@ fn json_response<T: Serialize>(status: u16, body: &T) -> Response<HyperBody> {
 		.unwrap()
 }
 
+/// Keeps the last [`STARTUP_ERROR_LINES`] lines of a starting server's error output.
+fn push_startup_error(lines: &mut VecDeque<String>, line: String) {
+	if lines.len() == STARTUP_ERROR_LINES {
+		lines.pop_front();
+	}
+	lines.push_back(line);
+}
+
+/// Describes a server that exited before it was ready with its exit status
+/// and error output, which clients show to explain the failure.
+fn format_exit_before_ready(
+	status: &std::io::Result<std::process::ExitStatus>,
+	errors: &VecDeque<String>,
+) -> String {
+	let status = match status {
+		Ok(status) => status.to_string(),
+		Err(e) => e.to_string(),
+	};
+	if errors.is_empty() {
+		format!("it exited before it was ready ({status})")
+	} else {
+		let output = errors.iter().map(String::as_str).collect::<Vec<_>>();
+		format!(
+			"it exited before it was ready ({status}). Error output:\n{}",
+			output.join("\n")
+		)
+	}
+}
+
 // ---- HTTP/WebSocket proxy ---------------------------------------------------
 
 /// Proxies an incoming HTTP/WebSocket request to the agent host's Unix socket.
@@ -886,9 +1312,10 @@ pub async fn handle_request(
 		Ok(p) => p,
 		Err(e) => {
 			error!(manager.log, "Error starting agent host: {:?}", e);
+			// Clients show the body to explain the failure, so it's readable rather than debug output.
 			return Ok(Response::builder()
 				.status(503)
-				.body(full_body(format!("Error starting agent host: {e:?}")))
+				.body(full_body(e.to_string()))
 				.unwrap());
 		}
 	};
@@ -1032,11 +1459,6 @@ pub struct AgentHostSidecar {
 	listener: TcpListener,
 	bound_addr: SocketAddr,
 	public_token: Option<String>,
-	/// The host label published to the registry for this sidecar (see
-	/// [`Self::bind_tcp`]'s `host_label` parameter). Kept so
-	/// [`Self::active_agent_host`] can hand back exactly the identity
-	/// this sidecar published, without re-deriving it from `bound_addr`.
-	host_label: String,
 	user_data_path: PathBuf,
 	instance_id: String,
 	pid: u32,
@@ -1081,7 +1503,6 @@ impl AgentHostSidecar {
 		addr: SocketAddr,
 		host_label: Option<String>,
 		loopback_auth: LoopbackAuth,
-		tunnel_name: Option<String>,
 		user_data_path: PathBuf,
 		instance_id: String,
 		activity: Option<idle_timeout::ActivityTracker>,
@@ -1104,12 +1525,12 @@ impl AgentHostSidecar {
 		let entry = AgentHostEndpointMetadata::new_standalone(
 			pid,
 			instance_id.clone(),
-			host.clone(),
+			host,
 			bound_addr.port(),
 			public_token.clone().unwrap_or_default(),
 			AGENT_HOST_PROTOCOL_VERSION.to_string(),
 			VSCODE_CLI_QUALITY.map(str::to_string),
-			tunnel_name,
+			None,
 		);
 
 		// Registry publish does blocking filesystem I/O (write a temp file and
@@ -1147,40 +1568,12 @@ impl AgentHostSidecar {
 			listener,
 			bound_addr,
 			public_token,
-			host_label: host,
 			user_data_path,
 			instance_id,
 			pid,
 			registry_cleaned_up: AtomicBool::new(false),
 			activity,
 		}))
-	}
-
-	/// This sidecar's identity in the same shape as
-	/// [`super::control_server::SharedActiveAgentHost`]'s resolved value,
-	/// exactly matching what [`Self::bind_tcp`] published to the shared
-	/// endpoint registry (pid, host, port, token). Lets a caller that
-	/// already *is* the running supervisor (e.g. `code agent host
-	/// --tunnel` routing its own tunneled `/agent-host` port) build a
-	/// ready [`super::control_server::SharedActiveAgentHost`] -- see
-	/// [`super::control_server::ready_active_agent_host`] -- without going
-	/// through `ensure_supervisor_running`'s registry lookup/spawn path,
-	/// which exists for callers that do *not* already know whether a
-	/// supervisor is running.
-	pub fn active_agent_host(&self) -> crate::commands::agent_host::ActiveAgentHost {
-		crate::commands::agent_host::ActiveAgentHost {
-			pid: self.pid,
-			host: Some(self.host_label.clone()),
-			port: self.bound_addr.port(),
-			token: self.public_token.clone(),
-		}
-	}
-
-	/// Returns the wrapped manager, e.g. so callers can pre-fetch the latest
-	/// release, run an update loop, or directly serve tunnel-relayed
-	/// connections that bypass the public connection token.
-	pub fn manager(&self) -> Arc<AgentHostManager> {
-		self.manager.clone()
 	}
 
 	/// The address the local TCP listener is bound to.
@@ -1204,13 +1597,17 @@ impl AgentHostSidecar {
 					};
 					let mgr = self.manager.clone();
 					let token = self.public_token.clone();
-					// Held for the connection task's whole lifetime so
+					// Attached to the stream (not held by this task) so
 					// `--idle-timeout` bookkeeping (when enabled) sees
-					// exactly one Connected/Disconnected pair per
-					// accepted connection.
-					let activity_guard = self.activity.as_ref().map(|a| a.client_connected());
+					// exactly one Connected/Disconnected pair spanning
+					// the connection's *whole* life, including after a
+					// WebSocket upgrade hands the transport off. See
+					// `idle_timeout::GuardedStream`.
+					let stream = idle_timeout::GuardedStream::new(
+						stream,
+						self.activity.as_ref().map(|a| a.client_connected()),
+					);
 					tokio::spawn(async move {
-						let _activity_guard = activity_guard;
 						let io = TokioIo::new(stream);
 						let svc = service_fn(move |req| {
 							let mgr = mgr.clone();
@@ -1227,32 +1624,6 @@ impl AgentHostSidecar {
 					});
 				}
 			}
-		}
-	}
-
-	/// Serves a single connection coming from the dev tunnel. The relay
-	/// authenticates the caller, so this path bypasses the public connection
-	/// token check used by [`serve`](Self::serve).
-	pub async fn serve_tunnel_connection<RW>(&self, rw: RW)
-	where
-		RW: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-	{
-		debug!(self.log, "Serving tunnel agent host connection");
-		// Held for this connection's whole lifetime, same as the local
-		// accept loop in `serve`, so a tunnel-relayed client also counts
-		// as activity for `--idle-timeout` bookkeeping.
-		let _activity_guard = self.activity.as_ref().map(|a| a.client_connected());
-		let mgr = self.manager.clone();
-		let svc = service_fn(move |req| {
-			let mgr = mgr.clone();
-			async move { handle_request(mgr, req).await }
-		});
-		let io = TokioIo::new(rw);
-		if let Err(e) = ServerBuilder::new(TokioExecutor::new())
-			.serve_connection_with_upgrades(io, svc)
-			.await
-		{
-			debug!(self.log, "Tunnel agent host connection ended: {:?}", e);
 		}
 	}
 
@@ -1351,10 +1722,7 @@ impl LoopbackAuth {
 	}
 }
 
-/// Wraps [`handle_request`] with public connection-token enforcement. Used by
-/// the local TCP accept loop; tunnel connections served through
-/// [`AgentHostSidecar::serve_tunnel_connection`] bypass this check because
-/// the relay provides its own authentication.
+/// Wraps [`handle_request`] with public connection-token enforcement for the local TCP accept loop.
 async fn handle_request_with_auth(
 	manager: Arc<AgentHostManager>,
 	req: Request<Incoming>,
@@ -1396,7 +1764,7 @@ pub enum AgentHostReuseDecision {
 	/// A live standalone agent host supervisor owns a registry entry.
 	/// Tunnel callers should forward to `127.0.0.1:port` instead of
 	/// binding a second listener / publishing a conflicting entry. `host`
-	/// and `tunnel_name` expose the supervisor's effective config so
+	/// exposes the supervisor's effective config so
 	/// foreground callers can detect a configuration conflict and refuse
 	/// to silently reuse.
 	Reuse {
@@ -1404,7 +1772,6 @@ pub enum AgentHostReuseDecision {
 		host: Option<String>,
 		port: u16,
 		token: Option<String>,
-		tunnel_name: Option<String>,
 		/// This entry's stable identity within the registry, used by
 		/// `--replace` to scope removal to exactly this instance.
 		instance_id: String,
@@ -1420,11 +1787,11 @@ pub enum AgentHostReuseDecision {
 /// Code windows and must remain invisible to (and unkillable by) the
 /// standalone CLI's discovery/`--replace` path. See
 /// [`agent_host_registry::select_live_standalone_endpoint`].
-pub fn classify_agent_host(
+pub async fn classify_agent_host(
 	log: &log::Logger,
 	user_data_path: &std::path::Path,
 ) -> AgentHostReuseDecision {
-	match agent_host_registry::select_live_standalone_endpoint(log, user_data_path) {
+	match agent_host_registry::select_live_standalone_endpoint(log, user_data_path).await {
 		Some(selected) => AgentHostReuseDecision::Reuse {
 			pid: selected.pid,
 			host: Some(selected.host),
@@ -1434,7 +1801,6 @@ pub fn classify_agent_host(
 			} else {
 				Some(selected.connection_token)
 			},
-			tunnel_name: selected.tunnel_name,
 			instance_id: selected.instance_id,
 		},
 		None => AgentHostReuseDecision::SpawnFresh,
@@ -1454,29 +1820,21 @@ pub fn classify_agent_host(
 /// only an actual legacy request does, so a tunnel that nobody connects
 /// to never spawns a standalone supervisor by itself.
 ///
-/// This is the single request router shared by every caller that hosts
-/// the forwarded agent-host tunnel port, regardless of who owns
-/// `active_agent_host`: `code tunnel`'s `control_server` passes a lazily
-/// `ensure_supervisor_running`-backed future (it may not know of a live
-/// supervisor yet), while `code agent host --tunnel` passes an
-/// already-resolved [`super::control_server::ready_active_agent_host`]
-/// pointing at its own running sidecar (see
-/// [`AgentHostSidecar::active_agent_host`]) -- it already *is* the
-/// supervisor, so it must never call `ensure_supervisor_running` (which
-/// could spawn or reuse an unrelated one) from this path.
-///
 /// `user_data_path` is passed in explicitly (rather than re-resolved
 /// internally) so it reflects whatever `--user-data-dir` (if any) the
 /// caller's own supervisor is actually using -- this must match the
 /// directory [`AgentHostSidecar::bind_tcp`] published its registry entry
 /// under, or the selection gateway's inventory would look at the wrong
-/// registry file.
+/// registry file. When `delegate_to_editor` is set, protocol-v6 serves only
+/// the live editor endpoint and protocol-v5 requests are rejected so they
+/// cannot spawn or reuse an unrelated standalone supervisor.
 pub async fn serve_agent_host_tunnel_connection<RW>(
 	log: log::Logger,
 	rw: RW,
 	active_agent_host: super::control_server::SharedActiveAgentHost,
 	launcher_paths: LauncherPaths,
 	user_data_path: PathBuf,
+	delegate_to_editor: bool,
 ) where
 	RW: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -1493,8 +1851,23 @@ pub async fn serve_agent_host_tunnel_connection<RW>(
 					log,
 					"Agent-host tunnel: dispatching {} to protocol-v6 selection gateway", path
 				);
-				return handle_gateway_select_request(log, launcher_paths, user_data_path, req)
-					.await;
+				return handle_gateway_select_request(
+					log,
+					launcher_paths,
+					user_data_path,
+					delegate_to_editor,
+					req,
+				)
+				.await;
+			}
+
+			if delegate_to_editor {
+				return Ok(Response::builder()
+					.status(503)
+					.body(full_body(
+						"This tunnel serves a specific agent host; upgrade required".to_string(),
+					))
+					.unwrap());
 			}
 
 			let active = match active_agent_host.await {
@@ -1683,6 +2056,10 @@ impl From<&AgentHostEndpointMetadata> for AgentHostGatewayEndpoint {
 struct GatewayInventory {
 	user_data_path: String,
 	endpoints: Vec<AgentHostGatewayEndpoint>,
+	/// Set when this tunnel is bound to one specific agent host instance:
+	/// the inventory lists only that endpoint and no dedicated host can be spawned.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	delegated_instance_id: Option<String>,
 }
 
 /// The client's one-time selection message: either an existing live
@@ -1773,6 +2150,7 @@ async fn handle_gateway_select_request(
 	log: log::Logger,
 	launcher_paths: LauncherPaths,
 	user_data_path: PathBuf,
+	delegate_to_editor: bool,
 	mut req: Request<Incoming>,
 ) -> Result<Response<HyperBody>, Infallible> {
 	let key = match req.headers().get(::http::header::SEC_WEBSOCKET_KEY) {
@@ -1802,7 +2180,14 @@ async fn handle_gateway_select_request(
 			Ok(upgraded) => {
 				let io = TokioIo::new(upgraded);
 				let ws = WebSocketStream::from_raw_socket(io, Role::Server, None).await;
-				run_gateway_session(svc_log, launcher_paths, user_data_path, ws).await;
+				run_gateway_session(
+					svc_log,
+					launcher_paths,
+					user_data_path,
+					delegate_to_editor,
+					ws,
+				)
+				.await;
 			}
 			Err(e) => {
 				warning!(
@@ -1832,16 +2217,55 @@ async fn run_gateway_session<S>(
 	log: log::Logger,
 	launcher_paths: LauncherPaths,
 	user_data_path: PathBuf,
+	delegate_to_editor: bool,
 	mut client: WebSocketStream<S>,
 ) where
 	S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+	let live_endpoints = agent_host_registry::list_live_endpoints(&log, &user_data_path).await;
+	let (endpoints, delegated_instance_id) = if delegate_to_editor {
+		// `list_live_endpoints` returns newest-first entries, so prefer the
+		// editor that most recently published its endpoint.
+		let mut editor_endpoints: Vec<_> = live_endpoints
+			.into_iter()
+			.filter(|endpoint| endpoint.server_type == AgentHostServerType::Editor)
+			.collect();
+		if editor_endpoints.is_empty() {
+			send_gateway_error(
+				&log,
+				&mut client,
+				"This tunnel serves the editor's agent host, but no live editor agent host was found"
+					.to_string(),
+			)
+			.await;
+			return;
+		}
+		if editor_endpoints.len() > 1 {
+			warning!(
+				log,
+				"Multiple live editor agent host endpoints were found; selecting instance {}",
+				editor_endpoints[0].instance_id
+			);
+		}
+		let endpoint = editor_endpoints.remove(0);
+		let delegated_instance_id = endpoint.instance_id.clone();
+		(
+			vec![AgentHostGatewayEndpoint::from(&endpoint)],
+			Some(delegated_instance_id),
+		)
+	} else {
+		(
+			live_endpoints
+				.iter()
+				.map(AgentHostGatewayEndpoint::from)
+				.collect(),
+			None,
+		)
+	};
 	let inventory = GatewayInventory {
 		user_data_path: user_data_path.to_string_lossy().to_string(),
-		endpoints: agent_host_registry::list_live_endpoints(&log, &user_data_path)
-			.iter()
-			.map(AgentHostGatewayEndpoint::from)
-			.collect(),
+		endpoints,
+		delegated_instance_id: delegated_instance_id.clone(),
 	};
 	let inventory_json = match serde_json::to_string(&inventory) {
 		Ok(j) => j,
@@ -1901,6 +2325,35 @@ async fn run_gateway_session<S>(
 		}
 	};
 
+	// A delegated tunnel serves exactly one agent host, so resolve whatever
+	// the client asked for to that endpoint instead of failing. Clients that
+	// do not understand `delegatedInstanceId` -- including any editor older
+	// than this one on the far side of the tunnel -- legitimately ask for a
+	// dedicated host, and every background reconnect does so unconditionally.
+	// Rejecting them would break cross-version connections for no benefit:
+	// there is only one endpoint to hand out either way, and the ready
+	// acknowledgement reports the endpoint's real `type` and `instanceId`, so
+	// the client is never misled about what it got.
+	let selection = match &delegated_instance_id {
+		Some(delegated) => {
+			let already_bound = matches!(
+				&selection,
+				GatewaySelection::Existing { instance_id } if instance_id == delegated
+			);
+			if !already_bound {
+				debug!(
+					log,
+					"Delegated tunnel: resolving client selection to the bound agent host {}",
+					delegated
+				);
+			}
+			GatewaySelection::Existing {
+				instance_id: delegated.clone(),
+			}
+		}
+		None => selection,
+	};
+
 	let (endpoint, lifecycle) = match selection {
 		GatewaySelection::Existing { instance_id } => {
 			// Reread the registry fresh here -- never reuse the inventory
@@ -1908,6 +2361,7 @@ async fn run_gateway_session<S>(
 			// If it disappeared, fail clearly instead of silently
 			// switching to a different one.
 			match agent_host_registry::list_live_endpoints(&log, &user_data_path)
+				.await
 				.into_iter()
 				.find(|e| e.instance_id == instance_id)
 			{
@@ -1982,8 +2436,8 @@ async fn run_gateway_session<S>(
 	}
 
 	match target {
-		GatewayTargetWs::Tcp(t) => proxy_gateway_frames(&log, client, t).await,
-		GatewayTargetWs::Socket(t) => proxy_gateway_frames(&log, client, t).await,
+		GatewayTargetWs::Tcp(t) => proxy_gateway_frames(&log, client, *t).await,
+		GatewayTargetWs::Socket(t) => proxy_gateway_frames(&log, client, *t).await,
 	}
 }
 
@@ -2012,8 +2466,11 @@ where
 /// `Socket`; [`proxy_gateway_frames`] is generic so each variant is
 /// proxied via its own monomorphization.
 enum GatewayTargetWs {
-	Tcp(WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>),
-	Socket(WebSocketStream<AsyncPipe>),
+	// Both variants are boxed: these streams carry large inline buffers (and a
+	// TLS state for TCP), so leaving either unboxed makes every value of this
+	// enum as large as the biggest one.
+	Tcp(Box<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>>),
+	Socket(Box<WebSocketStream<AsyncPipe>>),
 }
 
 /// Opens a raw WebSocket connection to a selected registry endpoint,
@@ -2040,7 +2497,7 @@ async fn dial_gateway_target(
 			let (ws, _) = tokio_tungstenite::connect_async(url)
 				.await
 				.map_err(|e| wrap(e, "Failed to connect to selected agent host"))?;
-			Ok(GatewayTargetWs::Tcp(ws))
+			Ok(GatewayTargetWs::Tcp(Box::new(ws)))
 		}
 		AgentHostEndpointAddress::Socket { path } => {
 			let pipe = get_socket_rw_stream(std::path::Path::new(path))
@@ -2062,7 +2519,7 @@ async fn dial_gateway_target(
 						),
 					)
 				})?;
-			Ok(GatewayTargetWs::Socket(ws))
+			Ok(GatewayTargetWs::Socket(Box::new(ws)))
 		}
 	}
 }
@@ -2071,49 +2528,96 @@ async fn dial_gateway_target(
 /// and the selected target until either side closes or errors. Generic
 /// over both stream types so it is shared between the `Tcp` and `Socket`
 /// [`GatewayTargetWs`] variants.
+///
+/// Each direction is forwarded independently so that a slow write to one
+/// side never stops reads from it. With a single loop, a large frame
+/// being written to the client blocks reading from the client; once the
+/// tunnel's bounded buffers fill with client data, neither side can make
+/// progress.
+///
+/// When one side closes, both directions stop before the close is passed
+/// on, so a failure in the other direction cannot cancel it.
 async fn proxy_gateway_frames<A, B>(
 	log: &log::Logger,
-	mut client: WebSocketStream<A>,
-	mut target: WebSocketStream<B>,
+	client: WebSocketStream<A>,
+	target: WebSocketStream<B>,
 ) where
 	A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 	B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+	let (mut client_tx, mut client_rx) = client.split();
+	let (mut target_tx, mut target_rx) = target.split();
+	let closed = tokio::select! {
+		closed = forward_gateway_frames(log, &mut client_rx, &mut target_tx, "client", "target") => closed.then_some(GatewayPeer::Client),
+		closed = forward_gateway_frames(log, &mut target_rx, &mut client_tx, "target", "client") => closed.then_some(GatewayPeer::Target),
+	};
+	match closed {
+		Some(GatewayPeer::Client) => send_gateway_close(log, &mut target_tx, "target").await,
+		Some(GatewayPeer::Target) => send_gateway_close(log, &mut client_tx, "client").await,
+		None => {}
+	}
+}
+
+/// A side of a [`proxy_gateway_frames`] session.
+enum GatewayPeer {
+	Client,
+	Target,
+}
+
+/// How long to wait for a peer to accept a close frame when the other
+/// side of a gateway session closes.
+const GATEWAY_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Forwards frames from `from` to `to` until `from` closes or either side
+/// errors. Returns `true` when `from` closed, in which case the caller
+/// passes the close on to the other side.
+async fn forward_gateway_frames<R, W>(
+	log: &log::Logger,
+	from: &mut R,
+	to: &mut W,
+	from_name: &str,
+	to_name: &str,
+) -> bool
+where
+	R: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+	W: futures::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
 	loop {
-		tokio::select! {
-			msg = client.next() => match msg {
-				Some(Ok(Message::Close(_))) | None => {
-					let _ = target.close(None).await;
-					return;
-				}
-				Some(Ok(m)) => {
-					if let Err(e) = target.send(m).await {
-						debug!(log, "Gateway proxy: failed forwarding client frame to target: {:?}", e);
-						return;
-					}
-				}
-				Some(Err(e)) => {
-					debug!(log, "Gateway proxy: client connection error: {:?}", e);
-					return;
-				}
-			},
-			msg = target.next() => match msg {
-				Some(Ok(Message::Close(_))) | None => {
-					let _ = client.close(None).await;
-					return;
-				}
-				Some(Ok(m)) => {
-					if let Err(e) = client.send(m).await {
-						debug!(log, "Gateway proxy: failed forwarding target frame to client: {:?}", e);
-						return;
-					}
-				}
-				Some(Err(e)) => {
-					debug!(log, "Gateway proxy: target connection error: {:?}", e);
-					return;
+		match from.next().await {
+			Some(Ok(Message::Close(_))) | None => return true,
+			Some(Ok(m)) => {
+				if let Err(e) = to.send(m).await {
+					debug!(
+						log,
+						"Gateway proxy: failed forwarding {} frame to {}: {:?}",
+						from_name,
+						to_name,
+						e
+					);
+					return false;
 				}
 			}
+			Some(Err(e)) => {
+				debug!(
+					log,
+					"Gateway proxy: {} connection error: {:?}", from_name, e
+				);
+				return false;
+			}
 		}
+	}
+}
+
+/// Sends and flushes a close frame to `to`, giving up after
+/// [`GATEWAY_CLOSE_TIMEOUT`] if it does not accept it.
+async fn send_gateway_close<W>(log: &log::Logger, to: &mut W, to_name: &str)
+where
+	W: futures::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+	match tokio::time::timeout(GATEWAY_CLOSE_TIMEOUT, to.send(Message::Close(None))).await {
+		Ok(Ok(())) => {}
+		Ok(Err(e)) => debug!(log, "Gateway proxy: failed closing {}: {:?}", to_name, e),
+		Err(_) => debug!(log, "Gateway proxy: timed out closing {}", to_name),
 	}
 }
 
@@ -2122,8 +2626,71 @@ mod tests {
 	use super::*;
 	use crate::util::http::ReqwestSimpleHttp;
 	use std::path::Path;
+	use tokio::sync::watch;
+
+	struct WakeTestSleeper {
+		polls: mpsc::UnboundedSender<oneshot::Sender<()>>,
+	}
+
+	impl idle_timeout::IdleSleeper for WakeTestSleeper {
+		fn sleep(
+			&self,
+			_: Duration,
+		) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+			let polls = self.polls.clone();
+			Box::pin(async move {
+				let (elapsed, wait) = oneshot::channel();
+				polls.send(elapsed).unwrap();
+				wait.await.unwrap();
+			})
+		}
+	}
+
+	struct ImmediateIdleSleeper;
+
+	impl idle_timeout::IdleSleeper for ImmediateIdleSleeper {
+		fn sleep(
+			&self,
+			_: Duration,
+		) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+			Box::pin(std::future::ready(()))
+		}
+	}
+
+	async fn next_wake_poll(
+		waking: &mut (impl std::future::Future<Output = ()> + Unpin),
+		polls: &mut mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+	) -> oneshot::Sender<()> {
+		tokio::time::timeout(Duration::from_secs(5), async {
+			tokio::select! {
+				_ = waking => panic!("wake loop must keep running"),
+				poll = polls.recv() => poll.unwrap(),
+			}
+		})
+		.await
+		.expect("wake evaluation must finish without waiting for a poll interval")
+	}
+
+	async fn write_wake_test_configuration(file: &Path, enabled: bool) {
+		tokio::fs::create_dir_all(file.parent().unwrap())
+			.await
+			.unwrap();
+		tokio::fs::write(
+			file.with_file_name("agent-host-config.json"),
+			format!(r#"{{"automationsEnabled":true,"automationsRunInBackground":{enabled}}}"#),
+		)
+		.await
+		.unwrap();
+	}
 
 	fn make_test_manager(cache_dir: &Path) -> Arc<AgentHostManager> {
+		make_test_manager_with_activity(cache_dir, None)
+	}
+
+	fn make_test_manager_with_activity(
+		cache_dir: &Path,
+		activity: Option<idle_timeout::ActivityTracker>,
+	) -> Arc<AgentHostManager> {
 		AgentHostManager::new(
 			log::Logger::test(),
 			Platform::LinuxX64,
@@ -2131,11 +2698,884 @@ mod tests {
 			Arc::new(ReqwestSimpleHttp::new()),
 			AgentHostConfig {
 				server_data_dir: None,
+				github_environment: None,
+				telemetry_level: None,
 				without_connection_token: true,
 				connection_token: None,
 				connection_token_file: None,
+				client_forwarding: false,
+				backend_marker_dir: None,
 			},
+			activity,
 		)
+	}
+
+	#[tokio::test]
+	async fn wake_loop_does_not_poll_while_its_backend_is_running() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let (backend, _exit) = manager.begin_backend_lifetime().await;
+		let (kill, _kill) = oneshot::channel();
+		*manager.running.lock().await = Some(RunningServer {
+			commit: "test".into(),
+			exited: backend.exited.clone(),
+			kill,
+		});
+		let file = agent_host_wake::next_wake_file(dir.path());
+		tokio::fs::create_dir_all(file.parent().unwrap())
+			.await
+			.unwrap();
+		tokio::fs::write(
+			file.with_file_name("agent-host-config.json"),
+			r#"{"automationsEnabled":true,"automationsRunInBackground":true}"#,
+		)
+		.await
+		.unwrap();
+		tokio::fs::write(&file, "2099-01-01T00:00:00Z")
+			.await
+			.unwrap();
+		let (polls, mut polled) = mpsc::unbounded_channel();
+		let sleeper = WakeTestSleeper { polls };
+		let (pending, hold) = watch::channel(false);
+		let mut waking = Box::pin(agent_host_wake::run_wake_loop(
+			log::Logger::test(),
+			manager,
+			file,
+			Some(pending),
+			&sleeper,
+		));
+		let polled_while_running = tokio::select! {
+			_ = &mut waking => panic!("wake loop must keep running"),
+			Some(_) = polled.recv() => true,
+			_ = tokio::time::sleep(Duration::from_millis(100)) => false,
+		};
+		assert_eq!((polled_while_running, *hold.borrow()), (false, false));
+	}
+
+	#[tokio::test]
+	async fn wake_loop_rereads_changed_configuration_and_intent_immediately_after_exit() {
+		let mut results = Vec::new();
+		for (enabled, deadline, malformed) in [
+			(true, Some("2099-01-01T00:00:00Z"), false),
+			(false, Some("2099-01-01T00:00:00Z"), false),
+			(true, None, false),
+			(true, Some("2099-01-01T00:00:00Z"), true),
+		] {
+			let dir = tempfile::tempdir().unwrap();
+			let (activity, events) = idle_timeout::new_activity_channel();
+			let manager = make_test_manager_with_activity(dir.path(), Some(activity));
+			let file = agent_host_wake::next_wake_file(dir.path());
+			write_wake_test_configuration(&file, false).await;
+			let (backend, exit) = manager.begin_backend_lifetime().await;
+			let (polls, mut polled) = mpsc::unbounded_channel();
+			let sleeper = WakeTestSleeper { polls };
+			let (pending, hold) = watch::channel(true);
+			let mut idle = Box::pin(idle_timeout::wait_for_idle_timeout_unless_held(
+				Duration::ZERO,
+				events,
+				hold.clone(),
+				&ImmediateIdleSleeper,
+			));
+			let mut waking = Box::pin(agent_host_wake::run_wake_loop(
+				log::Logger::test(),
+				manager.clone(),
+				file.clone(),
+				Some(pending),
+				&sleeper,
+			));
+			assert!(futures::poll!(&mut waking).is_pending());
+			write_wake_test_configuration(&file, enabled).await;
+			if malformed {
+				tokio::fs::write(file.with_file_name("agent-host-config.json"), "{")
+					.await
+					.unwrap();
+			}
+			if let Some(deadline) = deadline {
+				tokio::fs::write(&file, deadline).await.unwrap();
+			}
+			manager.finish_backend_lifetime(exit).await;
+			drop(backend);
+			let _poll = next_wake_poll(&mut waking, &mut polled).await;
+			results.push((*hold.borrow(), futures::poll!(&mut idle).is_ready()));
+		}
+		assert_eq!(
+			results,
+			[(true, false), (false, true), (false, true), (false, true)]
+		);
+	}
+
+	#[tokio::test]
+	async fn wake_loop_without_a_backend_polls_persisted_changes_even_with_a_sibling() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let file = agent_host_wake::next_wake_file(dir.path());
+		write_wake_test_configuration(&file, true).await;
+		let _sibling = agent_host_wake::mark_backend_running(file.parent().unwrap())
+			.await
+			.unwrap();
+		let (polls, mut polled) = mpsc::unbounded_channel();
+		let sleeper = WakeTestSleeper { polls };
+		let (pending, hold) = watch::channel(true);
+		let mut waking = Box::pin(agent_host_wake::run_wake_loop(
+			log::Logger::test(),
+			manager,
+			file.clone(),
+			Some(pending),
+			&sleeper,
+		));
+		let first_poll = next_wake_poll(&mut waking, &mut polled).await;
+		let initial = *hold.borrow();
+		tokio::fs::write(&file, "2099-01-01T00:00:00Z")
+			.await
+			.unwrap();
+		first_poll.send(()).unwrap();
+		let second_poll = next_wake_poll(&mut waking, &mut polled).await;
+		let scheduled = *hold.borrow();
+		write_wake_test_configuration(&file, false).await;
+		second_poll.send(()).unwrap();
+		let _third_poll = next_wake_poll(&mut waking, &mut polled).await;
+		assert_eq!((initial, scheduled, *hold.borrow()), (false, true, false));
+	}
+
+	#[tokio::test]
+	async fn backend_exit_between_polls_holds_idle_until_fresh_intent_is_evaluated() {
+		let dir = tempfile::tempdir().unwrap();
+		let (activity, events) = idle_timeout::new_activity_channel();
+		let manager = make_test_manager_with_activity(dir.path(), Some(activity));
+		let file = agent_host_wake::next_wake_file(dir.path());
+		write_wake_test_configuration(&file, true).await;
+		let (polls, mut polled) = mpsc::unbounded_channel();
+		let sleeper = WakeTestSleeper { polls };
+		let (pending, hold) = watch::channel(true);
+		let mut idle = Box::pin(idle_timeout::wait_for_idle_timeout_unless_held(
+			Duration::ZERO,
+			events,
+			hold.clone(),
+			&ImmediateIdleSleeper,
+		));
+		assert!(futures::poll!(&mut idle).is_pending());
+		let mut waking = Box::pin(agent_host_wake::run_wake_loop(
+			log::Logger::test(),
+			manager.clone(),
+			file.clone(),
+			Some(pending),
+			&sleeper,
+		));
+		let offline_poll = next_wake_poll(&mut waking, &mut polled).await;
+		let (backend, exit) = manager.begin_backend_lifetime().await;
+		tokio::fs::write(&file, "2099-01-01T00:00:00Z")
+			.await
+			.unwrap();
+		manager.finish_backend_lifetime(exit).await;
+		drop(backend);
+		assert_eq!(
+			(*hold.borrow(), futures::poll!(&mut idle).is_pending()),
+			(false, true),
+			"the queued lifetime must bridge exit to reevaluation even before it is received"
+		);
+		let after_exit_poll = next_wake_poll(&mut waking, &mut polled).await;
+		assert_eq!(
+			(
+				offline_poll.is_closed(),
+				*hold.borrow(),
+				futures::poll!(&mut idle).is_pending(),
+			),
+			(true, true, true),
+			"exit must interrupt the old poll timer and hand activity to fresh pending work"
+		);
+		tokio::fs::remove_file(&file).await.unwrap();
+		after_exit_poll.send(()).unwrap();
+		let _next_poll = next_wake_poll(&mut waking, &mut polled).await;
+		assert_eq!(
+			(*hold.borrow(), futures::poll!(&mut idle).is_ready()),
+			(false, true),
+			"no obsolete lifetime hold may remain after the pending work is cleared"
+		);
+	}
+
+	#[tokio::test]
+	async fn backend_exit_after_snapshot_before_wait_is_not_missed() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let (backend, exit) = manager.begin_backend_lifetime().await;
+		let mut observer = manager.observe_backend_lifetimes().await;
+		let mut observed = observer.recv().await.unwrap();
+		manager.finish_backend_lifetime(exit).await;
+		drop(backend);
+		tokio::time::timeout(Duration::from_secs(5), observed.wait_for_exit())
+			.await
+			.expect("an exit before waiting must still be observed");
+	}
+
+	#[tokio::test]
+	async fn cancelled_backend_start_releases_its_reservation_before_download() {
+		assert!(option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH").is_none());
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let storage = dir.path().join("storage");
+		let marker = agent_host_wake::mark_backend_running(&storage)
+			.await
+			.unwrap();
+		let _latest_release = manager.latest_release.lock().await;
+		let mut start = Box::pin(manager.start_server(Some(marker)));
+		assert!(futures::poll!(&mut start).is_pending());
+		let reserved = agent_host_wake::reserve_backend_for_wake(&storage)
+			.await
+			.unwrap()
+			.is_none();
+		drop(start);
+		let released = agent_host_wake::reserve_backend_for_wake(&storage)
+			.await
+			.unwrap()
+			.is_some();
+		assert_eq!((reserved, released), (true, true));
+	}
+
+	#[tokio::test]
+	async fn failed_backend_start_releases_its_startup_reservation() {
+		assert!(option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH").is_none());
+		for scheduled in [false, true] {
+			let dir = tempfile::tempdir().unwrap();
+			let mut manager = make_test_manager(dir.path());
+			let storage = dir.path().join("storage");
+			Arc::get_mut(&mut manager)
+				.unwrap()
+				.config
+				.backend_marker_dir = Some(storage.clone());
+			let release = Release {
+				name: String::new(),
+				commit: "0123456789abcdef".into(),
+				platform: Platform::LinuxX64,
+				target: TargetKind::Server,
+				quality: Quality::Insiders,
+			};
+			std::fs::create_dir(
+				dir.path()
+					.join(get_server_folder_name(release.quality, &release.commit)),
+			)
+			.unwrap();
+			*manager.latest_release.lock().await = Some((Instant::now(), release));
+			let mut lifetimes = manager.observe_backend_lifetimes().await;
+			let result = if scheduled {
+				manager.ensure_server_for_wake().await
+			} else {
+				manager.ensure_server().await.map(Some)
+			};
+			let mut lifetime = lifetimes.recv().await.unwrap();
+			tokio::time::timeout(Duration::from_secs(5), lifetime.wait_for_exit())
+				.await
+				.expect("failed startup must signal its lifetime's exit");
+			assert_eq!(
+				(
+					result.is_err(),
+					manager.is_server_running().await,
+					agent_host_wake::reserve_backend_for_wake(&storage)
+						.await
+						.unwrap()
+						.is_some(),
+				),
+				(true, false, true)
+			);
+		}
+	}
+
+	/// Installs a fake server release under `dir` whose entrypoint is `script`.
+	#[cfg(unix)]
+	fn install_fake_server(dir: &Path, script: &str) -> (Release, PathBuf) {
+		use std::os::unix::fs::PermissionsExt;
+
+		let release = Release {
+			name: String::new(),
+			commit: "0123456789abcdef".to_string(),
+			platform: Platform::LinuxX64,
+			target: TargetKind::Server,
+			quality: Quality::Insiders,
+		};
+		let server_dir = dir.join("server-install");
+		let bin_dir = server_dir.join(SERVER_FOLDER_NAME).join("bin");
+		std::fs::create_dir_all(&bin_dir).unwrap();
+		let entrypoint = bin_dir.join(release.quality.server_entrypoint());
+		std::fs::write(&entrypoint, script).unwrap();
+		std::fs::set_permissions(&entrypoint, std::fs::Permissions::from_mode(0o755)).unwrap();
+		(release, server_dir)
+	}
+
+	/// Installs a fake server release under `dir` whose entrypoint reports
+	/// readiness and then runs `body`, and starts it the way `start_server`
+	/// does: `run_server` owns the process until it exits, so it is spawned
+	/// and only its readiness is awaited here. The returned handle completes
+	/// once the process has exited.
+	///
+	/// The process does not exit before its readiness has been observed: a
+	/// server that exits right after printing its readiness line races
+	/// `run_server`, which may observe the exit first and report that the
+	/// server exited before it was ready.
+	#[cfg(unix)]
+	async fn start_fake_server(
+		manager: &Arc<AgentHostManager>,
+		dir: &Path,
+		body: &str,
+	) -> tokio::task::JoinHandle<()> {
+		let ready_observed = dir.join("ready-observed");
+		let (release, server_dir) = install_fake_server(
+			dir,
+			&format!(
+				"#!/bin/sh\necho 'Agent host server listening on test'\n{body}\n\
+				 i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
+				ready_observed.display()
+			),
+		);
+
+		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
+		let marker = if let Some(dir) = manager.config.backend_marker_dir.as_deref() {
+			Some(agent_host_wake::mark_backend_running(dir).await.unwrap())
+		} else {
+			None
+		};
+		let manager = manager.clone();
+		let server = tokio::spawn(async move {
+			manager
+				.run_server(release, server_dir, opener, marker)
+				.await
+		});
+		assert!(ready.wait().await.unwrap().is_ok());
+		std::fs::write(&ready_observed, b"").unwrap();
+		server
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn backend_lifetime_observer_retains_activity_after_real_process_exit() {
+		let dir = tempfile::tempdir().unwrap();
+		let (activity, mut events) = idle_timeout::new_activity_channel();
+		let manager = make_test_manager_with_activity(dir.path(), Some(activity));
+		let mut lifetimes = manager.observe_backend_lifetimes().await;
+		let server = start_fake_server(&manager, dir.path(), "").await;
+		server.await.unwrap();
+		let mut lifetime = lifetimes.recv().await.unwrap();
+		tokio::time::timeout(Duration::from_secs(5), lifetime.wait_for_exit())
+			.await
+			.expect("the observer must receive the real process exit");
+		let connected = events.try_recv().unwrap();
+		let before_read = events.try_recv();
+		drop(lifetime);
+		assert_eq!(
+			(connected, before_read, events.try_recv()),
+			(
+				idle_timeout::ActivityEvent::Connected,
+				Err(mpsc::error::TryRecvError::Empty),
+				Ok(idle_timeout::ActivityEvent::Disconnected),
+			)
+		);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn server_exiting_before_ready_reports_its_error_output() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let (release, server_dir) = install_fake_server(
+			dir.path(),
+			"#!/bin/sh\necho 'starting' \
+			 \necho 'Error relocating /server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found' >&2\
+			 \nexit 127\n",
+		);
+		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
+		manager.run_server(release, server_dir, opener, None).await;
+		assert_eq!(
+			ready.wait().await.unwrap(),
+			Err("it exited before it was ready (exit status: 127). Error output:\n\
+				 Error relocating /server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found"
+				.to_string())
+		);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn backend_reservation_survives_readiness_until_the_process_exits() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut manager = make_test_manager(dir.path());
+		let storage = dir.path().join("storage");
+		Arc::get_mut(&mut manager)
+			.unwrap()
+			.config
+			.backend_marker_dir = Some(storage.clone());
+		let stop = dir.path().join("stop");
+		let server = start_fake_server(
+			&manager,
+			dir.path(),
+			&format!(
+				"i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
+				stop.display()
+			),
+		)
+		.await;
+		let reserved = agent_host_wake::reserve_backend_for_wake(&storage)
+			.await
+			.unwrap()
+			.is_none();
+		std::fs::write(stop, b"").unwrap();
+		server.await.unwrap();
+		let released = agent_host_wake::reserve_backend_for_wake(&storage)
+			.await
+			.unwrap()
+			.is_some();
+		assert_eq!((reserved, released), (true, true));
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn standalone_server_forwards_server_data_dir_without_user_data_dir() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut manager = make_test_manager(dir.path());
+		let server_data_dir = dir.path().join("server-data");
+		Arc::get_mut(&mut manager).unwrap().config.server_data_dir =
+			Some(server_data_dir.to_string_lossy().into_owned());
+		let argv = dir.path().join("argv");
+		let server = start_fake_server(
+			&manager,
+			dir.path(),
+			&format!("printf '%s\\n' \"$@\" > '{}'", argv.display()),
+		)
+		.await;
+		server.await.unwrap();
+		let argv = std::fs::read_to_string(argv).unwrap();
+		assert!(argv.contains(&format!(
+			"--server-data-dir\n{}\n",
+			server_data_dir.display()
+		)));
+		assert!(!argv.contains("--user-data-dir\n"));
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn client_forwarding_reaches_only_the_server_of_a_forwarding_agent_host() {
+		let mut seen = Vec::new();
+		for client_forwarding in [true, false] {
+			let dir = tempfile::tempdir().unwrap();
+			let mut manager = make_test_manager(dir.path());
+			Arc::get_mut(&mut manager).unwrap().config.client_forwarding = client_forwarding;
+			let env = dir.path().join("env");
+			let server = start_fake_server(
+				&manager,
+				dir.path(),
+				&format!(
+					"printf '%s' \"${{{AGENT_HOST_CLIENT_FORWARDING_ENV}-unset}}\" > '{}'",
+					env.display()
+				),
+			)
+			.await;
+			server.await.unwrap();
+			seen.push(std::fs::read_to_string(env).unwrap());
+		}
+		assert_eq!(seen, ["1", "unset"]);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn github_environment_waits_for_remote_readiness_and_forwards_bootstrap() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut manager = make_test_manager_with_activity(dir.path(), None);
+		let options = GithubEnvironmentConfig {
+			base_url: "https://api.github.com".into(),
+			account_id: "123".into(),
+			credential: "test-credential".into(),
+			roots: vec![dir.path().to_string_lossy().into_owned()],
+			optional_roots: vec![],
+			projects: vec![dir.path().to_string_lossy().into_owned()],
+			default_directory: dir.path().to_string_lossy().into_owned(),
+			name: Some("build-machine".into()),
+			live: true,
+		};
+		let config = &mut Arc::get_mut(&mut manager).unwrap().config;
+		config.github_environment = Some(options.clone());
+		let gate = dir.path().join("relay-ready");
+		let bootstrap = dir.path().join("bootstrap.json");
+		let argv = dir.path().join("argv");
+		let manager_for_start = manager.clone();
+		let path = dir.path().to_path_buf();
+		let body = format!(
+			"printf '%s' \"$VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS\" > '{}'\n\
+			 printf '%s\\n' \"$@\" > '{}'\n\
+			 i=0; while [ ! -e '{}' ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done\n\
+			 echo '{}environment-123'",
+			bootstrap.display(),
+			argv.display(),
+			gate.display(),
+			GITHUB_ENVIRONMENT_READY_PREFIX,
+		);
+		let mut start =
+			tokio::spawn(async move { start_fake_server(&manager_for_start, &path, &body).await });
+		let early = tokio::time::timeout(Duration::from_millis(200), &mut start).await;
+		std::fs::write(&gate, b"").unwrap();
+		let server = tokio::time::timeout(Duration::from_secs(5), start)
+			.await
+			.unwrap()
+			.unwrap();
+		server.await.unwrap();
+		assert!(
+			early.is_err(),
+			"local listener must not report GitHub environment readiness"
+		);
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(bootstrap).unwrap())
+				.unwrap(),
+			serde_json::to_value(&options).unwrap()
+		);
+		let argv = std::fs::read_to_string(argv).unwrap();
+		assert!(!argv.contains("--user-data-dir\n"));
+		assert!(!argv.contains("--enable-remote-auto-shutdown"));
+		assert!(!argv.contains("test-credential"));
+		assert!(!format!("{options:?}").contains("test-credential"));
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn github_environment_shuts_down_by_closing_parent_stdin() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut manager = make_test_manager_with_activity(dir.path(), None);
+		Arc::get_mut(&mut manager)
+			.unwrap()
+			.config
+			.github_environment = Some(GithubEnvironmentConfig {
+			base_url: "https://api.github.com".into(),
+			account_id: "123".into(),
+			credential: "test-credential".into(),
+			roots: vec![dir.path().to_string_lossy().into_owned()],
+			optional_roots: vec![],
+			projects: vec![dir.path().to_string_lossy().into_owned()],
+			default_directory: dir.path().to_string_lossy().into_owned(),
+			name: None,
+			live: true,
+		});
+		let stopped = dir.path().join("graceful-stop");
+		let server = start_fake_server(
+			&manager,
+			dir.path(),
+			&format!(
+				"echo '{}environment-123'\nread ignored\nprintf 'withdrawn' > '{}'",
+				GITHUB_ENVIRONMENT_READY_PREFIX,
+				stopped.display(),
+			),
+		)
+		.await;
+		tokio::time::timeout(Duration::from_secs(3), manager.kill_running_server())
+			.await
+			.unwrap();
+		server.await.unwrap();
+		assert_eq!(std::fs::read_to_string(stopped).unwrap(), "withdrawn");
+	}
+
+	#[cfg(unix)]
+	async fn make_cached_github_environment_manager(
+		dir: &Path,
+		body: &str,
+	) -> Arc<AgentHostManager> {
+		use std::os::unix::fs::PermissionsExt;
+
+		let mut manager = make_test_manager(dir);
+		Arc::get_mut(&mut manager)
+			.unwrap()
+			.config
+			.github_environment = Some(GithubEnvironmentConfig {
+			base_url: "https://api.github.com".into(),
+			account_id: "123".into(),
+			credential: "test-credential".into(),
+			roots: vec![dir.to_string_lossy().into_owned()],
+			optional_roots: vec![],
+			projects: vec![dir.to_string_lossy().into_owned()],
+			default_directory: dir.to_string_lossy().into_owned(),
+			name: None,
+			live: true,
+		});
+		let release = Release {
+			name: String::new(),
+			commit: "0123456789abcdef".into(),
+			platform: Platform::LinuxX64,
+			target: TargetKind::Server,
+			quality: Quality::Insiders,
+		};
+		let bin = dir
+			.join(get_server_folder_name(release.quality, &release.commit))
+			.join(SERVER_FOLDER_NAME)
+			.join("bin");
+		std::fs::create_dir_all(&bin).unwrap();
+		let script = bin.join(release.quality.server_entrypoint());
+		std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+		std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+		*manager.latest_release.lock().await = Some((Instant::now(), release));
+		manager
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_reports_why_the_server_exited_before_ready() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"echo '{}Disabled by policy'\nexit 1",
+				GITHUB_ENVIRONMENT_ERROR_PREFIX
+			),
+		)
+		.await;
+		let error = tokio::time::timeout(Duration::from_secs(5), manager.ensure_server())
+			.await
+			.unwrap()
+			.unwrap_err();
+		assert!(
+			error.to_string().contains("Disabled by policy"),
+			"got: {error}"
+		);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_readiness_waits_for_running_server_state() {
+		let dir = tempfile::tempdir().unwrap();
+		let emitted = dir.path().join("readiness-emitted");
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"echo '{}environment-123'\nprintf 'ready' > '{}'\nread ignored",
+				GITHUB_ENVIRONMENT_READY_PREFIX,
+				emitted.display(),
+			),
+		)
+		.await;
+		let running = manager.running.lock().await;
+		let manager_for_start = manager.clone();
+		let start = tokio::spawn(async move { manager_for_start.ensure_server().await });
+		tokio::time::timeout(Duration::from_secs(5), async {
+			while !emitted.exists() {
+				tokio::time::sleep(Duration::from_millis(10)).await;
+			}
+		})
+		.await
+		.unwrap();
+		let mut ready = manager.ready.lock().await.as_ref().unwrap().clone();
+		let early = tokio::time::timeout(Duration::from_millis(100), ready.wait()).await;
+		drop(running);
+		tokio::time::timeout(Duration::from_secs(5), start)
+			.await
+			.unwrap()
+			.unwrap()
+			.unwrap();
+		let recorded = manager.running.lock().await.is_some();
+		manager.kill_running_server().await;
+		assert!(
+			early.is_err(),
+			"readiness must wait until the process is tracked"
+		);
+		assert!(recorded);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_maintainer_stops_when_policy_withdraws_the_environment() {
+		let dir = tempfile::tempdir().unwrap();
+		let starts = dir.path().join("starts");
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"printf 'start\\n' >> '{}'\n\
+			 echo '{}environment-123'\n\
+			 sleep 0.2\n\
+			 echo '{}Disabled by policy'\n\
+			 exit 1",
+				starts.display(),
+				GITHUB_ENVIRONMENT_READY_PREFIX,
+				GITHUB_ENVIRONMENT_ERROR_PREFIX,
+			),
+		)
+		.await;
+		let error = tokio::time::timeout(Duration::from_secs(5), manager.maintain_server())
+			.await
+			.unwrap()
+			.unwrap_err();
+		assert_eq!(error.to_string(), "Disabled by policy");
+		let error = manager.ensure_server().await.unwrap_err();
+		assert_eq!(error.to_string(), "Disabled by policy");
+		assert_eq!(std::fs::read_to_string(starts).unwrap(), "start\n");
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_maintainer_restarts_then_stops_without_orphaning_server() {
+		let dir = tempfile::tempdir().unwrap();
+		let starts = dir.path().join("starts");
+		let crash = dir.path().join("crash");
+		let stopped = dir.path().join("stopped");
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"echo '{}environment-123'\n\
+			 if [ ! -e '{}' ]; then\n\
+			 printf 'first\\n' > '{}'\n\
+			 while [ ! -e '{}' ]; do sleep 0.01; done\n\
+			 exit 1\n\
+			 fi\n\
+			 printf 'second\\n' >> '{}'\n\
+			 read ignored\n\
+			 printf 'withdrawn' > '{}'",
+				GITHUB_ENVIRONMENT_READY_PREFIX,
+				starts.display(),
+				starts.display(),
+				crash.display(),
+				starts.display(),
+				stopped.display(),
+			),
+		)
+		.await;
+		let manager_for_maintenance = manager.clone();
+		let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
+		let maintenance = tokio::spawn(async move {
+			tokio::select! {
+				result = manager_for_maintenance.maintain_server() => result.unwrap(),
+				_ = &mut shutdown_rx => {},
+			}
+		});
+		manager.ensure_server().await.unwrap();
+		std::fs::write(crash, b"").unwrap();
+		tokio::time::timeout(Duration::from_secs(5), async {
+			while !starts.exists() || std::fs::read_to_string(&starts).unwrap() != "first\nsecond\n"
+			{
+				tokio::time::sleep(Duration::from_millis(10)).await;
+			}
+		})
+		.await
+		.unwrap();
+		shutdown.send(()).unwrap();
+		maintenance.await.unwrap();
+		tokio::time::timeout(Duration::from_secs(3), manager.kill_running_server())
+			.await
+			.unwrap();
+		assert_eq!(std::fs::read_to_string(starts).unwrap(), "first\nsecond\n");
+		assert_eq!(std::fs::read_to_string(stopped).unwrap(), "withdrawn");
+		assert!(manager.running.lock().await.is_none());
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_serializes_upgrade_restart_with_maintenance() {
+		let dir = tempfile::tempdir().unwrap();
+		let starts = dir.path().join("starts");
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"printf 'started\\n' >> '{}'\necho '{}environment-123'\nread ignored",
+				starts.display(),
+				GITHUB_ENVIRONMENT_READY_PREFIX,
+			),
+		)
+		.await;
+		let manager_for_maintenance = manager.clone();
+		let maintenance =
+			tokio::spawn(async move { manager_for_maintenance.maintain_server().await });
+		manager.ensure_server().await.unwrap();
+		manager.kill_running_server().await;
+		tokio::time::timeout(Duration::from_secs(5), manager.ensure_server())
+			.await
+			.unwrap()
+			.unwrap();
+		maintenance.abort();
+		let _ = maintenance.await;
+		manager.kill_running_server().await;
+		assert_eq!(
+			std::fs::read_to_string(starts).unwrap(),
+			"started\nstarted\n"
+		);
+		assert!(manager.running.lock().await.is_none());
+	}
+
+	/// Regression test for managed agent hosts losing in-flight sessions
+	/// 300s after the last client disconnects: `--idle-timeout` only
+	/// counted connected clients, so it killed the server even while a
+	/// turn was still running. The server process must count as activity
+	/// until it exits on its own (it stays up while any turn is active),
+	/// and no longer once it has, even if a descendant still holds its
+	/// output pipes open.
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn run_server_reports_activity_until_server_exits() {
+		let dir = tempfile::tempdir().unwrap();
+		let (tracker, mut activity_rx) = idle_timeout::new_activity_channel();
+		let manager = make_test_manager_with_activity(dir.path(), Some(tracker));
+
+		// Leaves behind a child holding the server's stdout/stderr, then keeps
+		// running until the test creates `stop_file`. Both are bounded so a
+		// failed test can't leak them.
+		let stop_file = dir.path().join("stop");
+		let lingering_pid_file = dir.path().join("lingering.pid");
+		let server = start_fake_server(
+			&manager,
+			dir.path(),
+			&format!(
+				"sleep 30 &\necho $! > '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
+				lingering_pid_file.display(),
+				stop_file.display()
+			),
+		)
+		.await;
+
+		let connected = tokio::time::timeout(Duration::from_secs(5), activity_rx.recv())
+			.await
+			.expect("did not observe a Connected activity event in time");
+		assert_eq!(connected, Some(idle_timeout::ActivityEvent::Connected));
+		assert!(
+			activity_rx.try_recv().is_err(),
+			"server activity must not end while the server is still running"
+		);
+
+		std::fs::write(&stop_file, b"").unwrap();
+
+		let disconnected = tokio::time::timeout(Duration::from_secs(10), activity_rx.recv()).await;
+		if let Ok(pid) = std::fs::read_to_string(&lingering_pid_file) {
+			let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+		}
+		assert_eq!(
+			disconnected.expect("did not observe a Disconnected activity event in time"),
+			Some(idle_timeout::ActivityEvent::Disconnected)
+		);
+		assert!(manager.running.lock().await.is_none());
+		server.await.unwrap();
+	}
+
+	/// `kill_running_server` must end a server that ignores SIGTERM by
+	/// escalating to a forced kill, and its activity must end with it.
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn kill_running_server_escalates_when_server_ignores_sigterm() {
+		let dir = tempfile::tempdir().unwrap();
+		let (tracker, mut activity_rx) = idle_timeout::new_activity_channel();
+		let manager = make_test_manager_with_activity(dir.path(), Some(tracker));
+		let server = start_fake_server(
+			&manager,
+			dir.path(),
+			"trap '' TERM\ni=0\nwhile [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
+		)
+		.await;
+		assert_eq!(
+			activity_rx.recv().await,
+			Some(idle_timeout::ActivityEvent::Connected)
+		);
+
+		tokio::time::timeout(
+			Duration::from_secs(10),
+			manager.kill_running_server_within(Duration::from_millis(200)),
+		)
+		.await
+		.expect("kill_running_server did not finish");
+		assert!(manager.running.lock().await.is_none());
+
+		let disconnected = tokio::time::timeout(Duration::from_secs(5), activity_rx.recv())
+			.await
+			.expect("did not observe a Disconnected activity event in time");
+		assert_eq!(
+			disconnected,
+			Some(idle_timeout::ActivityEvent::Disconnected)
+		);
+		server.await.unwrap();
 	}
 
 	#[tokio::test]
@@ -2239,7 +3679,6 @@ mod tests {
 			SocketAddr::from(([127, 0, 0, 1], 0)),
 			Some("localhost".to_string()),
 			LoopbackAuth::Token("tok".to_string()),
-			Some("my-tunnel".to_string()),
 			user_data_path.clone(),
 			"instance-a".to_string(),
 			None,
@@ -2255,7 +3694,7 @@ mod tests {
 		assert_eq!(entry.pid, std::process::id());
 		assert_eq!(entry.instance_id, "instance-a");
 		assert_eq!(entry.connection_token, "tok");
-		assert_eq!(entry.tunnel_name.as_deref(), Some("my-tunnel"));
+		assert_eq!(entry.tunnel_name, None);
 		assert_eq!(entry.protocol_version, AGENT_HOST_PROTOCOL_VERSION);
 		match &entry.endpoint {
 			AgentHostEndpointAddress::Tcp { host, port } => {
@@ -2280,7 +3719,6 @@ mod tests {
 			SocketAddr::from(([127, 0, 0, 1], 0)),
 			None,
 			LoopbackAuth::Disabled,
-			None,
 			user_data_path.clone(),
 			"instance-activity".to_string(),
 			Some(tracker),
@@ -2318,6 +3756,115 @@ mod tests {
 		serve_task.await.unwrap().unwrap();
 	}
 
+	/// Regression test for the ~5-minute agent host recycle: the
+	/// `--idle-timeout` activity guard must span a connection's *whole*
+	/// life, including after it upgrades to a WebSocket.
+	///
+	/// `serve_connection_with_upgrades` resolves as soon as the upgrade is
+	/// handed off, so a guard held by the task awaiting it reported a
+	/// disconnect within milliseconds of a WebSocket starting. The idle
+	/// timer then saw zero clients, armed, and 300s later killed a
+	/// supervisor that was actively serving that WebSocket -- taking the
+	/// agent host server process tree (and any in-flight turn) with it.
+	/// Mirrors `AgentHostSidecar::serve`'s accept loop, including its use
+	/// of `idle_timeout::GuardedStream`.
+	#[tokio::test]
+	async fn activity_guard_spans_whole_websocket_session_not_just_the_upgrade() {
+		let (tracker, mut activity_rx) = idle_timeout::new_activity_channel();
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+
+		tokio::spawn(async move {
+			loop {
+				let (stream, _) = listener.accept().await.unwrap();
+				let stream =
+					idle_timeout::GuardedStream::new(stream, Some(tracker.client_connected()));
+				tokio::spawn(async move {
+					let io = TokioIo::new(stream);
+					let svc = service_fn(move |mut req: Request<Incoming>| async move {
+						let key = req
+							.headers()
+							.get("sec-websocket-key")
+							.map(|k| {
+								tokio_tungstenite::tungstenite::handshake::derive_accept_key(
+									k.as_bytes(),
+								)
+							})
+							.unwrap();
+						tokio::spawn(async move {
+							if let Ok(upgraded) = hyper::upgrade::on(&mut req).await {
+								let mut ws = WebSocketStream::from_raw_socket(
+									TokioIo::new(upgraded),
+									Role::Server,
+									None,
+								)
+								.await;
+								while let Some(Ok(m)) = ws.next().await {
+									if m.is_text() {
+										let _ = ws.send(m).await;
+									}
+								}
+							}
+						});
+						Ok::<_, Infallible>(
+							Response::builder()
+								.status(101)
+								.header("connection", "Upgrade")
+								.header("upgrade", "websocket")
+								.header("sec-websocket-accept", key)
+								.body(empty_body())
+								.unwrap(),
+						)
+					});
+					let _ = ServerBuilder::new(TokioExecutor::new())
+						.serve_connection_with_upgrades(io, svc)
+						.await;
+				});
+			}
+		});
+
+		let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+		let (mut client_ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+			.await
+			.expect("ws upgrade should succeed");
+
+		assert_eq!(
+			activity_rx.recv().await,
+			Some(idle_timeout::ActivityEvent::Connected)
+		);
+
+		// Prove the WebSocket is genuinely alive and carrying traffic.
+		client_ws
+			.send(Message::Text("still here".into()))
+			.await
+			.unwrap();
+		match client_ws.next().await {
+			Some(Ok(Message::Text(t))) => assert_eq!(t.as_str(), "still here"),
+			other => panic!("expected echo, got {other:?}"),
+		}
+
+		// A bounded wait is used only to prove no disconnect is reported
+		// while the session is demonstrably in use; it is not a timing
+		// dependency, since the pre-fix disconnect arrived immediately on
+		// upgrade (long before this point) and is already queued.
+		let premature = tokio::time::timeout(Duration::from_millis(500), activity_rx.recv()).await;
+		assert!(
+			premature.is_err(),
+			"no activity event may be reported while the websocket is still open, got {premature:?}"
+		);
+
+		// Closing the connection must still report the disconnect, so the
+		// idle timer can arm once the client is genuinely gone.
+		drop(client_ws);
+		let disconnected = tokio::time::timeout(Duration::from_secs(2), activity_rx.recv())
+			.await
+			.expect("did not observe a Disconnected activity event in time");
+		assert_eq!(
+			disconnected,
+			Some(idle_timeout::ActivityEvent::Disconnected)
+		);
+	}
+
 	#[tokio::test]
 	async fn drop_removes_registry_entry_matching_our_identity_without_blocking_worker() {
 		let dir = tempfile::tempdir().unwrap();
@@ -2331,7 +3878,6 @@ mod tests {
 				SocketAddr::from(([127, 0, 0, 1], 0)),
 				None,
 				LoopbackAuth::Disabled,
-				None,
 				user_data_path.clone(),
 				"instance-fallback".to_string(),
 				None,
@@ -2378,7 +3924,6 @@ mod tests {
 			SocketAddr::from(([127, 0, 0, 1], 0)),
 			None,
 			LoopbackAuth::Disabled,
-			None,
 			user_data_path.clone(),
 			"instance-c".to_string(),
 			None,
@@ -2426,7 +3971,6 @@ mod tests {
 			SocketAddr::from(([127, 0, 0, 1], 0)),
 			None,
 			LoopbackAuth::Disabled,
-			None,
 			user_data_path.clone(),
 			"instance-shutdown-then-drop".to_string(),
 			None,
@@ -2475,27 +4019,29 @@ mod tests {
 		assert_eq!(entries[0].instance_id, "instance-shutdown-then-drop");
 	}
 
-	#[test]
-	fn classify_agent_host_returns_spawn_fresh_when_registry_empty() {
+	#[tokio::test]
+	async fn classify_agent_host_returns_spawn_fresh_when_registry_empty() {
 		let dir = tempfile::tempdir().unwrap();
 		let user_data_path = dir.path().join("user-data");
 
-		let decision = classify_agent_host(&log::Logger::test(), &user_data_path);
+		let decision = classify_agent_host(&log::Logger::test(), &user_data_path).await;
 
 		assert_eq!(decision, AgentHostReuseDecision::SpawnFresh);
 	}
 
-	#[test]
-	fn classify_agent_host_prefers_live_registry_standalone_entry() {
+	#[tokio::test]
+	async fn classify_agent_host_prefers_live_registry_standalone_entry() {
 		let dir = tempfile::tempdir().unwrap();
 		let user_data_path = dir.path().join("user-data");
 		let pid = std::process::id();
+		let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+		let port = listener.local_addr().unwrap().port();
 
 		let entry = AgentHostEndpointMetadata::new_standalone(
 			pid,
 			"instance-registry".to_string(),
 			"127.0.0.1".to_string(),
-			4321,
+			port,
 			"registry-tok".to_string(),
 			AGENT_HOST_PROTOCOL_VERSION.to_string(),
 			None,
@@ -2508,23 +4054,22 @@ mod tests {
 		)
 		.unwrap();
 
-		let decision = classify_agent_host(&log::Logger::test(), &user_data_path);
+		let decision = classify_agent_host(&log::Logger::test(), &user_data_path).await;
 
 		assert_eq!(
 			decision,
 			AgentHostReuseDecision::Reuse {
 				pid,
 				host: Some("127.0.0.1".to_string()),
-				port: 4321,
+				port,
 				token: Some("registry-tok".to_string()),
-				tunnel_name: None,
 				instance_id: "instance-registry".to_string(),
 			}
 		);
 	}
 
-	#[test]
-	fn classify_agent_host_never_selects_an_editor_registry_entry() {
+	#[tokio::test]
+	async fn classify_agent_host_never_selects_an_editor_registry_entry() {
 		let dir = tempfile::tempdir().unwrap();
 		let user_data_path = dir.path().join("user-data");
 
@@ -2552,7 +4097,7 @@ mod tests {
 		// With only an (ignored) editor entry present, the caller must be
 		// told to spawn a fresh standalone supervisor rather than ever
 		// touching the editor entry.
-		let decision = classify_agent_host(&log::Logger::test(), &user_data_path);
+		let decision = classify_agent_host(&log::Logger::test(), &user_data_path).await;
 
 		assert_eq!(decision, AgentHostReuseDecision::SpawnFresh);
 	}
@@ -2626,6 +4171,54 @@ mod tests {
 			Some("stable".to_string()),
 			Some("my-tunnel".to_string()),
 		)
+	}
+
+	async fn spawn_fake_editor_endpoint(instance_id: &str) -> AgentHostEndpointMetadata {
+		let socket_path = get_socket_name();
+		let mut listener = listen_socket_rw_stream(&socket_path).await.unwrap();
+		tokio::spawn(async move {
+			loop {
+				let _connection = listener.accept().await.unwrap();
+			}
+		});
+
+		AgentHostEndpointMetadata {
+			schema_version:
+				crate::tunnels::agent_host_registry::AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION,
+			server_type: AgentHostServerType::Editor,
+			pid: std::process::id(),
+			instance_id: instance_id.to_string(),
+			protocol_version: AGENT_HOST_PROTOCOL_VERSION.to_string(),
+			connection_token: "editor-token".to_string(),
+			endpoint: AgentHostEndpointAddress::Socket {
+				path: socket_path.to_string_lossy().to_string(),
+			},
+			quality: Some("stable".to_string()),
+			tunnel_name: None,
+		}
+	}
+
+	/// Publishes an `editor` endpoint backed by a TCP listener that completes a
+	/// real WebSocket handshake, so the gateway's dial path can be exercised.
+	/// [`spawn_fake_editor_endpoint`] only accepts raw connections and is for
+	/// tests that never get as far as dialing.
+	async fn spawn_dialable_editor_endpoint(instance_id: &str) -> AgentHostEndpointMetadata {
+		let port = spawn_fake_target_endpoint().await;
+		AgentHostEndpointMetadata {
+			schema_version:
+				crate::tunnels::agent_host_registry::AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION,
+			server_type: AgentHostServerType::Editor,
+			pid: std::process::id(),
+			instance_id: instance_id.to_string(),
+			protocol_version: AGENT_HOST_PROTOCOL_VERSION.to_string(),
+			connection_token: "editor-token".to_string(),
+			endpoint: AgentHostEndpointAddress::Tcp {
+				host: "127.0.0.1".to_string(),
+				port,
+			},
+			quality: Some("stable".to_string()),
+			tunnel_name: None,
+		}
 	}
 
 	#[test]
@@ -2739,12 +4332,17 @@ mod tests {
 		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
 		let port = listener.local_addr().unwrap().port();
 		tokio::spawn(async move {
-			let (stream, _) = listener.accept().await.unwrap();
-			let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-			if let Some(Ok(msg)) = ws.next().await {
-				let _ = ws.send(msg).await;
+			loop {
+				let (stream, _) = listener.accept().await.unwrap();
+				tokio::spawn(async move {
+					if let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await {
+						if let Some(Ok(msg)) = ws.next().await {
+							let _ = ws.send(msg).await;
+						}
+						let _ = ws.close(None).await;
+					}
+				});
 			}
-			let _ = ws.close(None).await;
 		});
 		port
 	}
@@ -2758,6 +4356,7 @@ mod tests {
 	async fn start_gateway_session_with_registry(
 		user_data_path: PathBuf,
 		launcher_paths: LauncherPaths,
+		delegate_to_editor: bool,
 	) -> (WebSocketStream<tokio::io::DuplexStream>, serde_json::Value) {
 		let (client_io, server_io) = tokio::io::duplex(64 * 1024);
 		tokio::spawn(async move {
@@ -2766,6 +4365,7 @@ mod tests {
 				log::Logger::test(),
 				launcher_paths,
 				user_data_path,
+				delegate_to_editor,
 				server_ws,
 			)
 			.await;
@@ -2794,10 +4394,11 @@ mod tests {
 		.unwrap();
 
 		let (mut client_ws, inventory) =
-			start_gateway_session_with_registry(user_data_path, launcher_paths).await;
+			start_gateway_session_with_registry(user_data_path, launcher_paths, false).await;
 		let endpoints = inventory["endpoints"].as_array().unwrap();
 		assert_eq!(endpoints.len(), 1);
 		assert_eq!(endpoints[0]["instanceId"], "instance-existing");
+		assert!(inventory.get("delegatedInstanceId").is_none());
 
 		client_ws
 			.send(Message::Text(
@@ -2827,6 +4428,129 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn delegate_to_editor_gateway_inventory_contains_only_the_editor_endpoint() {
+		let dir = tempfile::tempdir().unwrap();
+		let user_data_path = dir.path().join("user-data");
+		let launcher_paths = LauncherPaths::new_without_replacements(dir.path().to_path_buf());
+		let delegated = spawn_fake_editor_endpoint("editor-instance").await;
+		let other = make_tcp_endpoint("other-instance", 12346, "");
+		agent_host_registry::publish_agent_host_endpoint(
+			&log::Logger::test(),
+			&user_data_path,
+			&delegated,
+		)
+		.unwrap();
+		agent_host_registry::publish_agent_host_endpoint(
+			&log::Logger::test(),
+			&user_data_path,
+			&other,
+		)
+		.unwrap();
+
+		let (_client_ws, inventory) =
+			start_gateway_session_with_registry(user_data_path, launcher_paths, true).await;
+		assert_eq!(inventory["delegatedInstanceId"], "editor-instance");
+		assert_eq!(
+			inventory["endpoints"],
+			serde_json::json!([{
+				"type": "editor",
+				"pid": std::process::id(),
+				"instanceId": "editor-instance",
+				"quality": "stable",
+				"endpointKind": "socket",
+				"endpointLabel": delegated.address_label(),
+			}])
+		);
+	}
+
+	#[tokio::test]
+	async fn delegated_gateway_serves_bound_host_for_new_dedicated_selection() {
+		let dir = tempfile::tempdir().unwrap();
+		let user_data_path = dir.path().join("user-data");
+		let launcher_paths = LauncherPaths::new_without_replacements(dir.path().to_path_buf());
+		let delegated = spawn_dialable_editor_endpoint("editor-instance").await;
+		agent_host_registry::publish_agent_host_endpoint(
+			&log::Logger::test(),
+			&user_data_path,
+			&delegated,
+		)
+		.unwrap();
+
+		let (mut client_ws, _inventory) =
+			start_gateway_session_with_registry(user_data_path, launcher_paths, true).await;
+		client_ws
+			.send(Message::Text(r#"{"newDedicated":true}"#.into()))
+			.await
+			.unwrap();
+		let response = match client_ws.next().await {
+			Some(Ok(Message::Text(text))) => text,
+			other => panic!("expected ready acknowledgement, got {other:?}"),
+		};
+		// Clients that predate `delegatedInstanceId` -- and every background
+		// reconnect -- ask for a dedicated host unconditionally. A delegated
+		// tunnel must serve them its bound endpoint rather than failing, or
+		// cross-version connections break.
+		assert!(response.contains(r#""ok":true"#), "got: {response}");
+		assert!(response.contains("editor-instance"), "got: {response}");
+	}
+
+	#[tokio::test]
+	async fn delegated_gateway_serves_bound_host_for_a_different_instance_selection() {
+		let dir = tempfile::tempdir().unwrap();
+		let user_data_path = dir.path().join("user-data");
+		let launcher_paths = LauncherPaths::new_without_replacements(dir.path().to_path_buf());
+		let delegated = spawn_dialable_editor_endpoint("editor-instance").await;
+		agent_host_registry::publish_agent_host_endpoint(
+			&log::Logger::test(),
+			&user_data_path,
+			&delegated,
+		)
+		.unwrap();
+
+		let (mut client_ws, _inventory) =
+			start_gateway_session_with_registry(user_data_path, launcher_paths, true).await;
+		client_ws
+			.send(Message::Text(r#"{"instanceId":"other-instance"}"#.into()))
+			.await
+			.unwrap();
+		let response = match client_ws.next().await {
+			Some(Ok(Message::Text(text))) => text,
+			other => panic!("expected ready acknowledgement, got {other:?}"),
+		};
+		assert!(response.contains(r#""ok":true"#), "got: {response}");
+		assert!(response.contains("editor-instance"), "got: {response}");
+	}
+
+	#[tokio::test]
+	async fn delegate_to_editor_gateway_errors_without_a_live_editor_endpoint() {
+		let dir = tempfile::tempdir().unwrap();
+		let user_data_path = dir.path().join("user-data");
+		let launcher_paths = LauncherPaths::new_without_replacements(dir.path().to_path_buf());
+		let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+		tokio::spawn(async move {
+			let server_ws = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+			run_gateway_session(
+				log::Logger::test(),
+				launcher_paths,
+				user_data_path,
+				true,
+				server_ws,
+			)
+			.await;
+		});
+		let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+		let response = match client_ws.next().await {
+			Some(Ok(Message::Text(text))) => text,
+			other => panic!("expected error response, got {other:?}"),
+		};
+		assert!(response.contains(r#""ok":false"#), "got: {response}");
+		assert!(
+			response.contains("no live editor agent host was found"),
+			"got: {response}"
+		);
+	}
+
+	#[tokio::test]
 	async fn gateway_session_errors_clearly_when_selected_instance_disappeared() {
 		let dir = tempfile::tempdir().unwrap();
 		let user_data_path = dir.path().join("user-data");
@@ -2836,7 +4560,7 @@ mod tests {
 		// must fail with a clear error rather than silently switching to a
 		// different (nonexistent) target.
 		let (mut client_ws, inventory) =
-			start_gateway_session_with_registry(user_data_path, launcher_paths).await;
+			start_gateway_session_with_registry(user_data_path, launcher_paths, false).await;
 		assert!(inventory["endpoints"].as_array().unwrap().is_empty());
 
 		client_ws
@@ -2858,7 +4582,7 @@ mod tests {
 		let launcher_paths = LauncherPaths::new_without_replacements(dir.path().to_path_buf());
 
 		let (mut client_ws, _inventory) =
-			start_gateway_session_with_registry(user_data_path, launcher_paths).await;
+			start_gateway_session_with_registry(user_data_path, launcher_paths, false).await;
 
 		client_ws
 			.send(Message::Text("not json".into()))
@@ -2871,24 +4595,126 @@ mod tests {
 		assert!(ack.contains(r#""ok":false"#), "got: {ack}");
 	}
 
-	// ---- Direct-hosted tunnel router (`serve_agent_host_tunnel_connection`) --
-	//
-	// These exercise the exact request router `code agent host --tunnel`'s
-	// `run_supervisor` now dispatches its dev-tunnel-hosted `AGENT_HOST_PORT`
-	// connections through -- previously it called
-	// `AgentHostSidecar::serve_tunnel_connection` unconditionally, which
-	// never looked at the request path, so a renderer's `/agent-host/select`
-	// upgrade (sent because the tunnel is tagged with the current
-	// `PROTOCOL_VERSION_TAG`, see `constants::PROTOCOL_VERSION`'s doc
-	// comment) fell straight through to the AH backend and no inventory was
-	// ever sent.
+	/// The client keeps sending while a large target frame is still being
+	/// written to it, and only reads once its own sends complete. The proxy
+	/// must keep reading from the client while that write is blocked;
+	/// otherwise both sides wait on each other forever.
+	#[tokio::test]
+	async fn gateway_proxy_reads_client_while_writing_large_target_frame() {
+		const PIPE_CAPACITY: usize = 16 * 1024;
+		const LARGE_FRAME_LEN: usize = 1024 * 1024;
+		const CLIENT_FRAME_COUNT: usize = 64;
+		const CLIENT_FRAME_LEN: usize = 4 * 1024;
 
-	/// Accepts exactly one raw TCP connection, reads until the request's
-	/// header terminator, and replies with a fixed HTTP/1.1 body -- a
-	/// minimal stand-in for "the current sidecar's own local accept loop"
-	/// so tests can assert the direct-hosted-tunnel router's root/default
-	/// route reaches *this* fake endpoint specifically, without needing a
-	/// real `AgentHostManager`-backed server.
+		let (client_io, client_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		let (target_io, target_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		tokio::spawn(async move {
+			let client =
+				WebSocketStream::from_raw_socket(client_proxy_io, Role::Server, None).await;
+			let target =
+				WebSocketStream::from_raw_socket(target_proxy_io, Role::Client, None).await;
+			proxy_gateway_frames(&log::Logger::test(), client, target).await;
+		});
+		let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+		let mut target_ws = WebSocketStream::from_raw_socket(target_io, Role::Server, None).await;
+
+		let target_task = tokio::spawn(async move {
+			target_ws
+				.send(Message::Binary(vec![7u8; LARGE_FRAME_LEN].into()))
+				.await
+				.unwrap();
+			let mut received = 0;
+			while received < CLIENT_FRAME_COUNT {
+				match target_ws.next().await {
+					Some(Ok(Message::Binary(b))) => {
+						assert_eq!(b.len(), CLIENT_FRAME_LEN);
+						received += 1;
+					}
+					other => panic!("expected client frame at target, got {other:?}"),
+				}
+			}
+		});
+
+		let exchange = async {
+			// Let the proxy start writing the large frame before the client sends.
+			tokio::time::sleep(Duration::from_millis(100)).await;
+			for _ in 0..CLIENT_FRAME_COUNT {
+				client_ws
+					.send(Message::Binary(vec![1u8; CLIENT_FRAME_LEN].into()))
+					.await
+					.unwrap();
+			}
+			match client_ws.next().await {
+				Some(Ok(Message::Binary(b))) => assert_eq!(b.len(), LARGE_FRAME_LEN),
+				other => panic!("expected large target frame at client, got {other:?}"),
+			}
+			target_task.await.unwrap();
+		};
+		tokio::time::timeout(Duration::from_secs(10), exchange)
+			.await
+			.expect("gateway proxy deadlocked forwarding frames in both directions");
+	}
+
+	/// The client closes while the target's pipe is full, so the proxy
+	/// cannot deliver the close yet. A frame from the target then fails to
+	/// reach the closing client. That failure must not cancel the pending
+	/// close: the target still receives it once it drains its pipe.
+	#[tokio::test]
+	async fn gateway_proxy_delivers_close_when_other_direction_fails() {
+		const PIPE_CAPACITY: usize = 16 * 1024;
+		// Masked client-role frame header: 2 bytes, 16-bit length, 4-byte mask.
+		const FILL_FRAME_LEN: usize = PIPE_CAPACITY - 8;
+
+		let (client_io, client_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		let (target_io, target_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		tokio::spawn(async move {
+			let client =
+				WebSocketStream::from_raw_socket(client_proxy_io, Role::Server, None).await;
+			let target =
+				WebSocketStream::from_raw_socket(target_proxy_io, Role::Client, None).await;
+			proxy_gateway_frames(&log::Logger::test(), client, target).await;
+		});
+		let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+		let mut target_ws = WebSocketStream::from_raw_socket(target_io, Role::Server, None).await;
+
+		let exchange = async {
+			// Fill the target pipe exactly, then close from the client.
+			client_ws
+				.send(Message::Binary(vec![1u8; FILL_FRAME_LEN].into()))
+				.await
+				.unwrap();
+			tokio::time::sleep(Duration::from_millis(100)).await;
+			client_ws.send(Message::Close(None)).await.unwrap();
+			tokio::time::sleep(Duration::from_millis(100)).await;
+			// Forwarding this to the closing client fails.
+			target_ws.send(Message::Text("late".into())).await.unwrap();
+			tokio::time::sleep(Duration::from_millis(100)).await;
+
+			match target_ws.next().await {
+				Some(Ok(Message::Binary(b))) => assert_eq!(b.len(), FILL_FRAME_LEN),
+				other => panic!("expected client frame at target, got {other:?}"),
+			}
+			match target_ws.next().await {
+				Some(Ok(Message::Close(_))) => {}
+				other => panic!("expected close at target, got {other:?}"),
+			}
+		};
+		tokio::time::timeout(Duration::from_secs(10), exchange)
+			.await
+			.expect("gateway proxy did not deliver the close");
+	}
+
+	fn ready_active_agent_host(
+		active: crate::commands::agent_host::ActiveAgentHost,
+	) -> super::super::control_server::SharedActiveAgentHost {
+		use futures::FutureExt;
+
+		futures::future::ready(Ok(Arc::new(active)))
+			.boxed()
+			.shared()
+	}
+
+	/// Replies to one HTTP request with a fixed body to test the legacy tunnel route.
 	async fn spawn_fake_http_endpoint(body: &'static str) -> u16 {
 		use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2918,33 +4744,20 @@ mod tests {
 		port
 	}
 
-	/// The root/default route of the direct-hosted-tunnel router must
-	/// resolve to exactly the `ActiveAgentHost` the caller already handed
-	/// it -- mirroring how `run_supervisor` builds one from its own
-	/// running sidecar's published identity (see
-	/// `AgentHostSidecar::active_agent_host`) -- rather than falling back
-	/// to some other discovery/spawn path. The registry here is left
-	/// completely empty (no `standalone`/`editor` entries at all): if the
-	/// router ever ignored the passed-in `active_agent_host` and instead
-	/// consulted the registry (e.g. via `ensure_supervisor_running`), it
-	/// would either 503 or try to spawn a brand-new supervisor process
-	/// instead of reaching the fake endpoint below, so reaching it proves
-	/// neither happened.
 	#[tokio::test]
-	async fn direct_tunnel_root_route_reaches_current_sidecar_without_spawning_supervisor() {
+	async fn tunnel_root_route_reaches_resolved_supervisor() {
 		let dir = tempfile::tempdir().unwrap();
 		let user_data_path = dir.path().join("user-data");
 		let launcher_paths = LauncherPaths::new_without_replacements(dir.path().to_path_buf());
 
 		let fake_port = spawn_fake_http_endpoint("current-sidecar-ok").await;
-		let active_agent_host = crate::tunnels::control_server::ready_active_agent_host(
-			crate::commands::agent_host::ActiveAgentHost {
+		let active_agent_host =
+			ready_active_agent_host(crate::commands::agent_host::ActiveAgentHost {
 				pid: std::process::id(),
 				host: Some("127.0.0.1".to_string()),
 				port: fake_port,
 				token: None,
-			},
-		);
+			});
 
 		let (client_io, server_io) = tokio::io::duplex(64 * 1024);
 		tokio::spawn(async move {
@@ -2954,6 +4767,7 @@ mod tests {
 				active_agent_host,
 				launcher_paths,
 				user_data_path,
+				false,
 			)
 			.await;
 		});
@@ -2974,32 +4788,60 @@ mod tests {
 		assert_eq!(&body[..], b"current-sidecar-ok" as &[u8]);
 	}
 
-	/// End-to-end regression test for the reported tunnel inventory
-	/// timeout: drives an actual HTTP/1 WebSocket upgrade request for
-	/// `AGENT_HOST_GATEWAY_SELECT_PATH` through
-	/// `serve_agent_host_tunnel_connection` -- the same router
-	/// `run_supervisor` now uses for `code agent host --tunnel`'s
-	/// dev-tunnel-hosted `AGENT_HOST_PORT` -- and observes the inventory
-	/// message the gateway sends immediately after upgrading. The
-	/// root/default route is deliberately pointed at an unreachable
-	/// address (port `1`, universally reserved/refused) so the test also
-	/// proves the select path never touches the legacy direct-proxy route
-	/// at all: if it did, this would hang or error instead of yielding an
-	/// inventory immediately.
-	///
-	/// This also ties the tunnel's protocol tag to the served route: the
-	/// tunnel `code agent host --tunnel` creates is tagged with the
-	/// current `PROTOCOL_VERSION_TAG` (`constants::PROTOCOL_VERSION`,
-	/// currently `6`), which is exactly the version that introduced this
-	/// selection route (see that constant's doc comment) -- so a tunnel
-	/// tagged this way must always be served by a router that understands
-	/// `AGENT_HOST_GATEWAY_SELECT_PATH`.
 	#[tokio::test]
-	async fn direct_tunnel_select_route_dispatches_gateway_and_returns_inventory() {
-		assert!(
-			crate::constants::PROTOCOL_VERSION >= 6,
-			"the gateway selection route requires protocol v6+"
+	async fn delegated_tunnel_rejects_legacy_root_route_without_starting_a_supervisor() {
+		let dir = tempfile::tempdir().unwrap();
+		let user_data_path = dir.path().join("user-data");
+		let launcher_paths = LauncherPaths::new_without_replacements(dir.path().to_path_buf());
+		let active_agent_host =
+			ready_active_agent_host(crate::commands::agent_host::ActiveAgentHost {
+				pid: 0,
+				host: Some("127.0.0.1".to_string()),
+				port: 1,
+				token: None,
+			});
+
+		let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+		tokio::spawn(async move {
+			serve_agent_host_tunnel_connection(
+				log::Logger::test(),
+				server_io,
+				active_agent_host,
+				launcher_paths,
+				user_data_path,
+				true,
+			)
+			.await;
+		});
+
+		let io = TokioIo::new(client_io);
+		let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
+		tokio::spawn(async move {
+			let _ = conn.await;
+		});
+		let req = Request::builder()
+			.method("GET")
+			.uri("/")
+			.body(http_body_util::Empty::<bytes::Bytes>::new())
+			.unwrap();
+		let res = sender.send_request(req).await.expect("send request");
+		assert_eq!(res.status(), 503);
+		let body = res.into_body().collect().await.unwrap().to_bytes();
+		assert_eq!(
+			&body[..],
+			b"This tunnel serves a specific agent host; upgrade required" as &[u8]
 		);
+	}
+
+	/// The selection route must return inventory without consulting the legacy supervisor.
+	#[tokio::test]
+	async fn tunnel_select_route_dispatches_gateway_and_returns_inventory() {
+		const {
+			assert!(
+				crate::constants::PROTOCOL_VERSION >= 6,
+				"the gateway selection route requires protocol v6+"
+			);
+		};
 
 		let dir = tempfile::tempdir().unwrap();
 		let user_data_path = dir.path().join("user-data");
@@ -3014,8 +4856,8 @@ mod tests {
 		)
 		.unwrap();
 
-		let active_agent_host = crate::tunnels::control_server::ready_active_agent_host(
-			crate::commands::agent_host::ActiveAgentHost {
+		let active_agent_host =
+			ready_active_agent_host(crate::commands::agent_host::ActiveAgentHost {
 				pid: 0,
 				host: Some("127.0.0.1".to_string()),
 				// Port 1 is a reserved, universally-refused TCP port: any
@@ -3023,8 +4865,7 @@ mod tests {
 				// immediately rather than silently succeeding.
 				port: 1,
 				token: None,
-			},
-		);
+			});
 
 		let (client_io, server_io) = tokio::io::duplex(64 * 1024);
 		tokio::spawn(async move {
@@ -3034,6 +4875,7 @@ mod tests {
 				active_agent_host,
 				launcher_paths,
 				user_data_path,
+				false,
 			)
 			.await;
 		});

@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/dictationSession.css';
+import { getActiveElement } from '../../../../../base/browser/dom.js';
+import { status } from '../../../../../base/browser/ui/aria/aria.js';
+import { Emitter } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
@@ -24,6 +27,11 @@ import { ChatDictationSurface, ChatSpeechToTextState, IChatSpeechToTextService }
 const INTERIM_PROCESSING_CLASS = 'dictation-interim-processing';
 
 const LOG_PREFIX = '[chat-stt-dictation]';
+const MAX_DICTATION_DURATION_MS = 20 * 60 * 1000;
+
+function isRecording(service: IChatSpeechToTextService): boolean {
+	return service.state === ChatSpeechToTextState.Recording;
+}
 
 /**
  * Renders the cumulative transcript into a code editor, replacing its own
@@ -294,6 +302,16 @@ interface IActiveDictation {
  * (toggle action, hold-to-talk, and the sessions composer button).
  */
 let _active: IActiveDictation | undefined;
+const _onDidChangeDictationEditor = new Emitter<void>();
+/** Fires when the active or finalizing dictation editor changes. */
+export const onDidChangeDictationEditor = _onDidChangeDictationEditor.event;
+
+function setActiveDictation(active: IActiveDictation | undefined): void {
+	if (_active !== active) {
+		_active = active;
+		_onDidChangeDictationEditor.fire();
+	}
+}
 
 /**
  * The in-flight {@link stopDictation} finalization, if any. `stopDictation`
@@ -303,6 +321,13 @@ let _active: IActiveDictation | undefined;
  */
 let _finalizing: { readonly editor: ICodeEditor; readonly promise: Promise<void> } | undefined;
 
+function setFinalizingDictation(finalizing: typeof _finalizing): void {
+	if (_finalizing !== finalizing) {
+		_finalizing = finalizing;
+		_onDidChangeDictationEditor.fire();
+	}
+}
+
 /** True while a dictation is in progress. */
 export function isDictating(): boolean {
 	return !!_active;
@@ -311,6 +336,11 @@ export function isDictating(): boolean {
 /** The editor currently being dictated into, if any (used to scope the glow). */
 export function activeDictationEditor(): ICodeEditor | undefined {
 	return _active?.editor;
+}
+
+/** Whether `editor` owns the active or finalizing dictation session. */
+export function isDictationActiveForEditor(editor: ICodeEditor): boolean {
+	return _active?.editor === editor || _finalizing?.editor === editor;
 }
 
 /** Start dictating into `editor`, rendering the transcript live. */
@@ -351,11 +381,17 @@ export async function startDictation(service: IChatSpeechToTextService, editor: 
 	// not appear during microphone acquisition. It remains visible until
 	// transcript text is inserted, and is restored to its previous value when the
 	// session ends.
-	const previousPlaceholder = editor.getOption(EditorOption.placeholder);
+	let previousPlaceholder: string | undefined;
 	const listeningPlaceholder = localize('chatStt.listening', "Listening…");
 	// The placeholder we last applied, so we only ever restore the previous
 	// placeholder when it was ours to restore.
 	let appliedPlaceholder: string | undefined;
+	const restorePlaceholder = () => {
+		if (appliedPlaceholder !== undefined && editor.getOption(EditorOption.placeholder) === appliedPlaceholder) {
+			editor.updateOptions({ placeholder: previousPlaceholder });
+		}
+		appliedPlaceholder = undefined;
+	};
 	const applyPlaceholder = () => {
 		if (!editor.getModel()) {
 			return;
@@ -368,12 +404,12 @@ export async function startDictation(service: IChatSpeechToTextService, editor: 
 			: undefined;
 		if (desired !== undefined) {
 			if (appliedPlaceholder !== desired) {
+				previousPlaceholder = editor.getOption(EditorOption.placeholder);
 				editor.updateOptions({ placeholder: desired });
 				appliedPlaceholder = desired;
 			}
-		} else if (appliedPlaceholder !== undefined) {
-			editor.updateOptions({ placeholder: previousPlaceholder });
-			appliedPlaceholder = undefined;
+		} else {
+			restorePlaceholder();
 		}
 	};
 	disposables.add(toDisposable(() => {
@@ -383,8 +419,7 @@ export async function startDictation(service: IChatSpeechToTextService, editor: 
 		if (!editor.getModel() || appliedPlaceholder === undefined) {
 			return;
 		}
-		editor.updateOptions({ placeholder: previousPlaceholder });
-		appliedPlaceholder = undefined;
+		restorePlaceholder();
 	}));
 	disposables.add(service.onDidUpdateTranscript(update => {
 		logService.trace(`${LOG_PREFIX} onDidUpdateTranscript len=${update.text.length} finalized=${update.finalizedText.length} state=${service.state}`);
@@ -406,7 +441,7 @@ export async function startDictation(service: IChatSpeechToTextService, editor: 
 			// If the service ends the session on its own (e.g. the model failed
 			// to load and it surfaced an error), drop the stale active reference
 			// so the toolbar and glow reflect that dictation is no longer running.
-			_active = undefined;
+			setActiveDictation(undefined);
 			disposables.dispose();
 			return;
 		}
@@ -416,16 +451,27 @@ export async function startDictation(service: IChatSpeechToTextService, editor: 
 	// composer is closed); cancel dictation instead of leaving the microphone
 	// and local transcription running against a dead editor.
 	disposables.add(editor.onDidDispose(() => cancelDictation()));
-	_active = { service, editor, inserter, disposables, logService, surface };
+	const activeDictation = { service, editor, inserter, disposables, logService, surface };
+	setActiveDictation(activeDictation);
 	try {
 		await service.start(window, surface);
 	} catch {
 		// Acquisition/connection failure is surfaced by the service.
-		if (_active?.service === service) {
-			_active = undefined;
-		}
-		disposables.dispose();
 	}
+	if (_active !== activeDictation) {
+		return;
+	}
+	if (!isRecording(service)) {
+		setActiveDictation(undefined);
+		disposables.dispose();
+		return;
+	}
+	const durationLimit = window.setTimeout(() => {
+		logService.info(`${LOG_PREFIX} stopping after maximum duration`);
+		status(localize('chatStt.maximumDurationReached', "Dictation stopped after 20 minutes."));
+		void stopDictation();
+	}, MAX_DICTATION_DURATION_MS);
+	disposables.add(toDisposable(() => window.clearTimeout(durationLimit)));
 }
 
 /** Stop the active dictation and apply the final transcript. */
@@ -438,14 +484,14 @@ export async function stopDictation(): Promise<void> {
 		await _finalizing?.promise;
 		return;
 	}
-	_active = undefined;
+	setActiveDictation(undefined);
 	const promise = finalizeDictation(active);
-	_finalizing = { editor: active.editor, promise };
+	setFinalizingDictation({ editor: active.editor, promise });
 	try {
 		await promise;
 	} finally {
 		if (_finalizing?.promise === promise) {
-			_finalizing = undefined;
+			setFinalizingDictation(undefined);
 		}
 	}
 }
@@ -457,7 +503,7 @@ async function finalizeDictation(active: IActiveDictation): Promise<void> {
 	// re-apply the styling or overwrite the final text.
 	active.inserter.beginFinalize();
 	try {
-		const text = await active.service.stopAndTranscribe();
+		const text = await active.service.stopAndTranscribe({ preserveLiveTranscript: active.service.showTranscriptWhileDictating });
 		active.logService.trace(`${LOG_PREFIX} stopAndTranscribe resolved text=${text === undefined ? 'undefined' : `len=${text.length}`}`);
 		if (text !== undefined) {
 			// Final transcript: render it solid (no interim styling).
@@ -475,8 +521,13 @@ async function finalizeDictation(active: IActiveDictation): Promise<void> {
 		active.disposables.dispose();
 		// Return focus to the dictation editor so the caret (just un-hidden by
 		// disposing the hide-cursor class) reappears immediately at the end of the
-		// inserted transcript, ready for the user to continue typing.
-		active.editor.focus();
+		// inserted transcript, unless the user has moved into another editor or chat
+		// input, such as one whose microphone or Voice Mode button stopped dictation
+		// (a keyboard-activated toolbar button sits outside the input's editor).
+		const focusedSurface = getActiveElement()?.closest('.monaco-editor, .interactive-input-part');
+		if (!focusedSurface || focusedSurface.contains(active.editor.getDomNode())) {
+			active.editor.focus();
+		}
 	}
 }
 
@@ -498,7 +549,7 @@ export function cancelDictation(): void {
 	if (!active) {
 		return;
 	}
-	_active = undefined;
+	setActiveDictation(undefined);
 	// Remove any live transcript already written to the editor so Escape leaves
 	// the input exactly as it was before dictation started.
 	active.inserter.revert();

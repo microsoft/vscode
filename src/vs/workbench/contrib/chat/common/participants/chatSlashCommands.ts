@@ -10,7 +10,7 @@ import { ContextKeyExpression } from '../../../../../platform/contextkey/common/
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IProgress } from '../../../../../platform/progress/common/progress.js';
 import { IChatMessage } from '../languageModels.js';
-import { IChatFollowup, IChatProgress, IChatResponseProgressFileTreeData, IChatSendRequestOptions } from '../chatService/chatService.js';
+import { IChatFollowup, IChatProgress, IChatSendRequestOptions } from '../chatService/chatService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { ChatAgentLocation, ChatModeKind } from '../constants.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -52,12 +52,38 @@ export interface IChatSlashData {
 	 * When set, the command is only shown if the expression evaluates to true.
 	 */
 	when?: ContextKeyExpression;
+
+	/**
+	 * Alternate presentations of this command in the leading slash completion
+	 * list. These are UI templates, not separately executable commands.
+	 */
+	completionVariants?: readonly IChatSlashCommandCompletionVariant[];
 }
 
-export interface IChatSlashFragment {
-	content: string | { treeData: IChatResponseProgressFileTreeData };
+export interface IChatSlashCommandCompletionVariant {
+	readonly label: string;
+	readonly insertText: string;
+	readonly detail?: string;
+	readonly argumentHint?: string;
+	readonly executeImmediately?: boolean;
 }
-export type IChatSlashCallback = { (prompt: string, progress: IProgress<IChatProgress>, history: IChatMessage[], location: ChatAgentLocation, sessionResource: URI, token: CancellationToken, options?: IChatSendRequestOptions): Promise<{ followUp: IChatFollowup[] } | void> };
+
+/** Original composer text captured before a slash command clears its input. */
+export interface IChatSlashCommandExecutionContext {
+	readonly input: string;
+}
+
+/**
+ * A silent immediate command may retain ownership of its source draft while
+ * an asynchronous action completes. The action must restore or clear that
+ * draft itself without overwriting input typed after invocation.
+ */
+export interface IChatSlashCommandResult {
+	readonly followUp: IChatFollowup[];
+	readonly preserveInput?: boolean;
+}
+
+export type IChatSlashCallback = { (prompt: string, progress: IProgress<IChatProgress>, history: IChatMessage[], location: ChatAgentLocation, sessionResource: URI, token: CancellationToken, options?: IChatSendRequestOptions, executionContext?: IChatSlashCommandExecutionContext): Promise<IChatSlashCommandResult | void> };
 
 export const IChatSlashCommandService = createDecorator<IChatSlashCommandService>('chatSlashCommandService');
 
@@ -68,7 +94,7 @@ export interface IChatSlashCommandService {
 	_serviceBrand: undefined;
 	readonly onDidChangeCommands: Event<void>;
 	registerSlashCommand(data: IChatSlashData, command: IChatSlashCallback): IDisposable;
-	executeCommand(id: string, prompt: string, progress: IProgress<IChatProgress>, history: IChatMessage[], location: ChatAgentLocation, sessionResource: URI, token: CancellationToken, options?: IChatSendRequestOptions): Promise<{ followUp: IChatFollowup[] } | void>;
+	executeCommand(id: string, prompt: string, progress: IProgress<IChatProgress>, history: IChatMessage[], location: ChatAgentLocation, sessionResource: URI, token: CancellationToken, options?: IChatSendRequestOptions, executionContext?: IChatSlashCommandExecutionContext): Promise<IChatSlashCommandResult | void>;
 	getCommands(location: ChatAgentLocation, mode: ChatModeKind): Array<IChatSlashData>;
 	hasCommand(id: string, sessionType: string): boolean;
 }
@@ -151,7 +177,7 @@ export class ChatSlashCommandService extends Disposable implements IChatSlashCom
 		return !!this.getCommand(id, sessionType);
 	}
 
-	async executeCommand(id: string, prompt: string, progress: IProgress<IChatProgress>, history: IChatMessage[], location: ChatAgentLocation, sessionResource: URI, token: CancellationToken, options?: IChatSendRequestOptions): Promise<{ followUp: IChatFollowup[] } | void> {
+	async executeCommand(id: string, prompt: string, progress: IProgress<IChatProgress>, history: IChatMessage[], location: ChatAgentLocation, sessionResource: URI, token: CancellationToken, options?: IChatSendRequestOptions, executionContext?: IChatSlashCommandExecutionContext): Promise<IChatSlashCommandResult | void> {
 		const data = this.getCommand(id, getChatSessionType(sessionResource));
 		if (!data) {
 			throw new Error(`No command with id ${id} NOT registered`);
@@ -163,6 +189,6 @@ export class ChatSlashCommandService extends Disposable implements IChatSlashCom
 			throw new Error(`No command with id ${id} NOT resolved`);
 		}
 
-		return await data.command(prompt, progress, history, location, sessionResource, token, options);
+		return await data.command(prompt, progress, history, location, sessionResource, token, options, executionContext);
 	}
 }

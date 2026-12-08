@@ -3,6 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/* Scrolls the page when its header takes too much of its height, see `layoutPage` */
+.monaco-scrollable-element.extension-editor-scrollable {
+	height: 100%;
+}
+
 .extension-editor {
 	height: 100%;
 	overflow: hidden;
@@ -18,6 +23,7 @@
 
 .extension-editor > .header {
 	display: flex;
+	flex-shrink: 0;
 	padding-top: 20px;
 	padding-bottom: 12px;
 	padding-left: 20px;
@@ -217,18 +223,12 @@
 	/* margin for outline */
 }
 
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item > .monaco-dropdown .extension-action.action-dropdown {
-	margin-right: 2px;
-	/* margin for outline */
-}
-
 .extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item:not(.checkbox-action-item) .extension-action:not(.icon) {
 	padding-top: 0;
 	padding-bottom: 0;
 }
 
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item > .extension-action,
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item > .monaco-dropdown .extension-action.action-dropdown {
+.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item > .extension-action {
 	line-height: 22px;
 }
 
@@ -244,42 +244,17 @@
 	margin-top: 2px;
 }
 
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item > .extension-action.label,
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item .extension-action.label {
+.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item > .extension-action.label {
 	max-width: 300px;
-}
-
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item > .action-dropdown-item-separator {
-	height: 22px;
-}
-
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item > .action-dropdown-item-separator > div {
-	height: 16px;
-}
-
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item.empty > .extension-action.label {
-	margin-right: 2px;
 }
 
 .extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item.empty > .action-dropdown-item-separator {
 	display: none;
 }
 
-/* single install */
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item > .extension-action.label,
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item.empty > .extension-action.label {
+/* Single install. Split install buttons get their geometry from the filled split buttons of actionbar.css */
+.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item:not(.action-dropdown-item) > .extension-action.label {
 	border-radius: 4px;
-}
-
-/* split install */
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item:not(.empty) > .extension-action.label {
-	border-radius: 4px 0 0 4px;
-}
-
-.extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item.action-dropdown-item:not(.empty) > .monaco-dropdown .extension-action.label {
-	border-left-width: 0;
-	border-radius: 0 4px 4px 0;
-	padding: 0 2px;
 }
 
 .extension-editor > .header > .details > .actions-status-container > .monaco-action-bar > .actions-container > .action-item > .action-label.extension-status {
@@ -367,6 +342,17 @@
 .extension-editor > .body {
 	flex: 1;
 	overflow: hidden;
+}
+
+/* The tabs and their content are as tall as the page, which they fill once its header scrolls out of view */
+.extension-editor.scrolls > .body {
+	flex: none;
+	height: 100%;
+}
+
+/* What webviews show over, see `createWebviewAnchor` */
+.extension-editor .webview-anchor {
+	height: 100%;
 }
 
 .extension-editor > .body > .navbar {
@@ -818,26 +804,39 @@
 
 .extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper {
 	height: 100%;
+}
+
+.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper,
+.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-measure {
 	padding-left: 24px;
 }
 
-.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper .monaco-list-row.extension-feature-list-item {
+/* All rows of the list, hidden, to measure how wide the list needs to be, see `createFeaturesListMeasure` */
+.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-measure {
+	position: absolute;
+	visibility: hidden;
+	width: max-content;
+	height: 0;
+	overflow: hidden;
+}
+
+.extension-editor .subcontent.feature-contributions .features-list-container .extension-feature-list-item {
 	padding-left: 10px;
 	padding-right: 10px;
 	display: flex;
 	align-items: center;
 }
 
-.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper .monaco-list-row.extension-feature-list-item .extension-feature-label {
+.extension-editor .subcontent.feature-contributions .features-list-container .extension-feature-list-item .extension-feature-label {
 	flex: 1;
 }
 
-.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper .monaco-list-row.extension-feature-list-item .extension-feature-disabled-label {
+.extension-editor .subcontent.feature-contributions .features-list-container .extension-feature-list-item .extension-feature-disabled-label {
 	opacity: 0.8;
 	font-size: 12px;
 }
 
-.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper .monaco-list-row.extension-feature-list-item .extension-feature-status {
+.extension-editor .subcontent.feature-contributions .features-list-container .extension-feature-list-item .extension-feature-status {
 	padding-left: 5px;
 }
 
@@ -898,6 +897,20 @@
 
 .extension-editor .subcontent.feature-contributions .extension-feature-content .feature-body .feature-body-content .feature-content.markdown .codicon {
 	vertical-align: sub;
+}
+
+/* Wraps the words that are longer than the columns of tables that fit to width, see `fitTableToWidth` */
+.extension-editor .subcontent.feature-contributions .extension-feature-content .feature-content table th,
+.extension-editor .subcontent.feature-contributions .extension-feature-content .feature-content table td {
+	overflow-wrap: break-word;
+}
+
+.extension-editor .subcontent.feature-contributions .extension-feature-content .feature-content table.fit-to-width {
+	table-layout: fixed;
+}
+
+.extension-editor .subcontent.feature-contributions .extension-feature-content .feature-content table.fit-to-width th {
+	box-sizing: border-box;
 }
 
 .extension-editor .subcontent.feature-contributions .extension-feature-content .feature-chart-container {

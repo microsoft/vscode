@@ -2,12 +2,12 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import elkLayouts from '@mermaid-js/layout-elk';
 import tidyTreeLayouts from '@mermaid-js/layout-tidy-tree';
 import zenuml from '@mermaid-js/mermaid-zenuml';
 import mermaid, { MermaidConfig } from 'mermaid';
 import { iconPacks } from './iconPackConfig';
 import { ClickDragMode, MermaidExtensionConfig, ShowControlsMode } from './config';
+import { subgraphTitleMargin } from './subgraphTitles';
 import { vsCodeMermaidTheme, VsCodeMermaidThemeTracker } from './vsCodeTheme';
 
 /**
@@ -107,7 +107,9 @@ function renderMermaidElement(
 				writeOut(mermaidContainer, renderResult.svg, false);
 				renderResult.bindFunctions?.(mermaidContainer);
 			} catch (error) {
-				if (error instanceof Error && error.name !== 'AbortError') {
+				// Show every failure, whatever was thrown, so that a block that was not aborted always gets written.
+				// An aborted render no longer owns its container and leaves it alone.
+				if (!signal.aborted) {
 					markVsCodeContextAsError(mermaidContainer);
 					writeOut(mermaidContainer, createMermaidErrorElement(error).outerHTML, true);
 				}
@@ -152,7 +154,6 @@ export async function renderMermaidBlocksInElement(
 
 export async function registerMermaidAddons() {
 	mermaid.registerIconPacks(iconPacks);
-	mermaid.registerLayoutLoaders(elkLayouts);
 	mermaid.registerLayoutLoaders(tidyTreeLayouts);
 	await mermaid.registerExternalDiagrams([zenuml]);
 }
@@ -165,6 +166,7 @@ export const defaultExtensionConfig: MermaidExtensionConfig = {
 	showControls: ShowControlsMode.OnHoverOrFocus,
 	resizable: true,
 	maxHeight: '',
+	interactiveEditing: false,
 };
 
 export function loadExtensionConfig(): MermaidExtensionConfig {
@@ -187,6 +189,19 @@ export function buildMermaidConfig(
 ): MermaidConfig {
 	return {
 		startOnLoad: false,
+		look: 'classic',
+		// Mermaid 12 lays out these diagram types with ELK unless a diagram sets a layout. ELK lays out diagrams with many
+		// edges in a single task that can block the webview for many seconds, so keep them on dagre, the layout before
+		// Mermaid 12 (use case and agentflow diagrams are new in Mermaid 12). The layout is set per diagram type rather
+		// than globally, so diagram types with their own default layout, such as mindmaps and swimlanes, keep it.
+		// Diagrams can still opt into `layout: elk`.
+		flowchart: { layout: 'dagre', subGraphTitleMargin: { ...subgraphTitleMargin } },
+		class: { layout: 'dagre' },
+		state: { layout: 'dagre' },
+		er: { layout: 'dagre' },
+		requirement: { layout: 'dagre' },
+		usecase: { layout: 'dagre' },
+		agentflow: { layout: 'dagre' },
 		...vsCodeThemeTracker.resolveMermaidTheme(extensionConfig),
 	};
 }

@@ -60,9 +60,9 @@ const STUB_MODELS: readonly IStubModel[] = [
 	{ id: 'claude-sonnet-4.6', vendor: 'Anthropic', supportedEndpoints: ['/v1/messages', '/chat/completions'], maxContextWindowTokens: 1000000, maxOutputTokens: 64000, maxPromptTokens: 936000, vision: true },
 	{ id: 'claude-opus-4.6', vendor: 'Anthropic', supportedEndpoints: ['/v1/messages', '/chat/completions'], maxContextWindowTokens: 1000000, maxOutputTokens: 64000, maxPromptTokens: 936000, vision: true },
 	{ id: 'claude-opus-4.7', vendor: 'Anthropic', supportedEndpoints: ['/v1/messages', '/chat/completions'], maxContextWindowTokens: 1000000, maxOutputTokens: 64000, maxPromptTokens: 936000, vision: true },
-	{ id: 'claude-opus-4.8', vendor: 'Anthropic', supportedEndpoints: ['/v1/messages', '/chat/completions'], maxContextWindowTokens: 1000000, maxOutputTokens: 64000, maxPromptTokens: 936000, vision: true },
 	{ id: 'claude-sonnet-5', vendor: 'Anthropic', supportedEndpoints: ['/v1/messages', '/chat/completions'], maxContextWindowTokens: 1000000, maxOutputTokens: 64000, maxPromptTokens: 936000, vision: true },
 	{ id: 'claude-opus-5', vendor: 'Anthropic', supportedEndpoints: ['/v1/messages', '/chat/completions'], maxContextWindowTokens: 1000000, maxOutputTokens: 64000, maxPromptTokens: 936000, vision: true },
+	{ id: 'claude-opus-5.5', vendor: 'Anthropic', supportedEndpoints: ['/v1/messages', '/chat/completions'], maxContextWindowTokens: 1000000, maxOutputTokens: 64000, maxPromptTokens: 936000, vision: true },
 	{ id: 'gemini-2.0-flash', vendor: 'Google', supportedEndpoints: ['/responses', 'ws:/responses'], maxContextWindowTokens: 1000000, maxOutputTokens: 8192, maxPromptTokens: 128000, vision: true },
 	{ id: 'gpt-5.3-codex', vendor: 'OpenAI', supportedEndpoints: ['/responses', 'ws:/responses'], maxContextWindowTokens: 400000, maxOutputTokens: 128000, maxPromptTokens: 272000, vision: true, isChatDefault: true, isChatFallback: true },
 	{ id: 'gpt-4o', vendor: 'Azure OpenAI', supportedEndpoints: ['/chat/completions'], maxContextWindowTokens: 128000, maxOutputTokens: 4096, maxPromptTokens: 64000, vision: true },
@@ -122,7 +122,7 @@ function quotaSnapshots(): Record<string, unknown> {
 	return { chat: { ...snapshot, quota_id: 'chat' }, completions: { ...snapshot, quota_id: 'completions' }, premium_interactions: { ...snapshot, quota_id: 'premium_interactions' } };
 }
 
-/** A fake Copilot token pointing back at the proxy (used only by title/utility calls on replay). */
+/** A fake Copilot token pointing back at the proxy. */
 function tokenStubBody(): string {
 	return JSON.stringify({
 		token: 'replay-copilot-token',
@@ -132,15 +132,52 @@ function tokenStubBody(): string {
 	});
 }
 
+/** The model the agent host's utility sessions run on: the first utility model the stub catalog lists. */
+const UTILITY_MODEL = 'gpt-4o-mini';
+
+/** A streamed Chat Completions response with the utility text. */
+function utilityChatCompletionStubBody(): string {
+	const chunk = (delta: Record<string, unknown>, finishReason: string | null, extra: Record<string, unknown> = {}) => `data: ${JSON.stringify({ id: 'chatcmpl-utility', object: 'chat.completion.chunk', created: 0, model: UTILITY_MODEL, choices: [{ index: 0, delta, finish_reason: finishReason }], ...extra })}\n\n`;
+	return chunk({ role: 'assistant', content: 'Generated utility response' }, null)
+		+ chunk({}, 'stop', { usage: { prompt_tokens: 1, completion_tokens: 3, total_tokens: 4 } })
+		+ 'data: [DONE]\n\n';
+}
+
 const JSON_HEADERS: Readonly<Record<string, string>> = { 'content-type': 'application/json' };
 
 /**
  * Returns a stub response for an ancillary bootstrap endpoint, or undefined if
  * the path is a model endpoint that should be recorded/replayed normally.
  */
-export function getAncillaryStub(method: string, path: string): IStubResponse | undefined {
-	if (path === '/models' && method === 'GET') {
-		return { status: 200, headers: JSON_HEADERS, body: JSON.stringify({ data: STUB_MODELS.map(expandModel), object: 'list' }) };
+export function getAncillaryStub(method: string, path: string, body?: string): IStubResponse | undefined {
+	// The agent host's utility requests (titles, branch names, commit messages) run in sessions on the utility model,
+	// which no scenario records. Only commit messages get a response; the others fall back as they would offline.
+	if (path === '/chat/completions' && method === 'POST' && isUtilityModelRequest(body)) {
+		return isCommitMessageCompletion(body)
+			? { status: 200, headers: { 'content-type': 'text/event-stream' }, body: utilityChatCompletionStubBody() }
+			: { status: 403, headers: JSON_HEADERS, body: 'Forbidden' };
+	}
+	if ((path === '/models' || path === '/meta') && method === 'GET') {
+		const models = { data: STUB_MODELS.map(expandModel), object: 'list' };
+		const auto = {
+			default_tier: 'balance',
+			tiers: [
+				{ id: 'balance', tier_level: 'standard', display_name: 'Standard' },
+				{ id: 'intelligence', tier_level: 'high', display_name: 'High' },
+				{ id: 'efficiency', display_name: 'Efficiency' },
+			].map(tier => ({ ...tier, description: '', type: 'auto', status: { enabled: true } })),
+		};
+		return { status: 200, headers: JSON_HEADERS, body: JSON.stringify(path === '/meta' ? { models, auto } : models) };
+	}
+	// The runtime runs with `DYNAMIC_AUTO_TIERS`, which reads the model catalog and Auto's tiers from `/meta`.
+	// A single non-Fusion tier keeps Auto presented as Auto; these scenarios pin concrete models.
+	if (path === '/meta' && method === 'GET') {
+		return {
+			status: 200, headers: JSON_HEADERS, body: JSON.stringify({
+				models: { data: STUB_MODELS.map(expandModel), object: 'list' },
+				auto: { default_tier: 'balance', tiers: [{ id: 'balance', display_name: 'Balance', description: 'A balance of speed and capability', type: 'auto', status: { enabled: true } }] },
+			}),
+		};
 	}
 	// The SDK probes websocket support before falling back to POST /responses.
 	if (path === '/responses' && method === 'GET') {
@@ -166,6 +203,19 @@ export function getAncillaryStub(method: string, path: string): IStubResponse | 
 	if (path === '/copilot/mcp_registry' && method === 'GET') {
 		return { status: 200, headers: JSON_HEADERS, body: JSON.stringify({ mcp_registries: [] }) };
 	}
+	// The built-in GitHub MCP server shares the CAPI origin and starts alongside
+	// each provider. These E2E scenarios do not exercise its tools, so keep it
+	// unavailable in replay instead of recording unrelated MCP bootstrap traffic
+	// or changing the model-visible tool inventory.
+	if ((path === '/mcp' || path === '/mcp/readonly') && method === 'POST') {
+		return { status: 404, headers: { 'content-type': 'text/plain', 'x-should-retry': 'false' }, body: 'GitHub MCP is not available in replay' };
+	}
+	// Codex follows an unavailable MCP response with standard OAuth protected
+	// resource and authorization-server discovery. Keep those probes ancillary
+	// and unavailable as well; they do not participate in model replay.
+	if (method === 'GET' && (path === '/mcp' || path.startsWith('/.well-known/') || path.includes('/.well-known/'))) {
+		return { status: 404, headers: { 'content-type': 'text/plain' }, body: 'OAuth metadata is not available in replay' };
+	}
 	if (path.startsWith('/copilot_internal/')) {
 		if (path.includes('/token') || path.includes('/nltoken')) {
 			return { status: 200, headers: JSON_HEADERS, body: tokenStubBody() };
@@ -179,4 +229,32 @@ export function getAncillaryStub(method: string, path: string): IStubResponse | 
 		return { status: 200, headers: JSON_HEADERS, body: '{}' };
 	}
 	return undefined;
+}
+
+function isUtilityModelRequest(body: string | undefined): boolean {
+	if (!body) {
+		return false;
+	}
+	try {
+		return JSON.parse(body).model === UTILITY_MODEL;
+	} catch {
+		return false;
+	}
+}
+
+function isCommitMessageCompletion(body: string | undefined): boolean {
+	if (!body) {
+		return false;
+	}
+	try {
+		const messages = JSON.parse(body).messages;
+		// The session sends the replaced system prompt as a system or developer message, as text or text parts.
+		return Array.isArray(messages) && messages.some(message =>
+			(message?.role === 'system' || message?.role === 'developer')
+			&& (typeof message.content === 'string' ? [message.content] : Array.isArray(message.content) ? message.content.map((part: { text?: unknown }) => part?.text) : [])
+				.some((text: unknown) => typeof text === 'string' && text.includes('You generate concise Git commit messages.'))
+		);
+	} catch {
+		return false;
+	}
 }
