@@ -61,7 +61,8 @@ registerWorkbenchContribution2(EditorCloudSandboxContribution.ID, EditorCloudSan
 registerWorkbenchContribution2(EditorExtensionRemoteAgentHostsContribution.ID, EditorExtensionRemoteAgentHostsContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(MissionControlContribution.ID, MissionControlContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(GitHubEnvironmentWorkspaceContribution.ID, GitHubEnvironmentWorkspaceContribution, WorkbenchPhase.BlockRestore);
-registerWorkbenchContribution2(RemoteAgentHostTerminalContribution.ID, RemoteAgentHostTerminalContribution, WorkbenchPhase.AfterRestored);
+// BlockRestore: the terminal panel that a reloaded window restores must open its terminal on the workspace environment.
+registerWorkbenchContribution2(RemoteAgentHostTerminalContribution.ID, RemoteAgentHostTerminalContribution, WorkbenchPhase.BlockRestore);
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	properties: {

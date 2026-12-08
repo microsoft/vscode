@@ -31,8 +31,12 @@ import type { SingleOrMany } from '../../../../../base/common/types.js';
 
 class TestTerminalProfileService extends TerminalProfileService implements Partial<ITerminalProfileService> {
 	hasRefreshedProfiles: Promise<void> | undefined;
+	/** Like the throttled refresh, which can run seconds after a change. */
+	deferRefresh = false;
 	override refreshAvailableProfiles(): void {
-		this.hasRefreshedProfiles = this._refreshAvailableProfilesNow();
+		if (!this.deferRefresh) {
+			this.hasRefreshedProfiles = this._refreshAvailableProfilesNow();
+		}
 	}
 	refreshAndAwaitAvailableProfiles(): Promise<void> {
 		this.refreshAvailableProfiles();
@@ -264,6 +268,24 @@ suite('TerminalProfileService', () => {
 			await terminalProfileService.refreshAndAwaitAvailableProfiles();
 			deepStrictEqual(terminalProfileService.availableProfiles, [powershellProfile]);
 			deepStrictEqual(terminalProfileService.contributedProfiles, [jsdebugProfile]);
+		});
+		test('should make an internal profile the default as soon as it is registered, unless set to null or replaced by a user profile', async () => {
+			await terminalProfileService.refreshAndAwaitAvailableProfiles();
+			terminalProfileService.deferRefresh = true;
+			const devbox: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'devbox', title: 'Agent Host (devbox)', icon: 'remote' };
+			store.add(terminalProfileService.registerInternalContributedProfile(devbox));
+			store.add(terminalProfileService.overrideDefaultProfile('agent-host', 'devbox'));
+			const beforeRefresh = await terminalProfileService.getContributedDefaultProfile({});
+			await configurationService.setUserConfiguration('terminal', {
+				integrated: { profiles: { windows: { [devbox.title]: null }, linux: { [devbox.title]: null }, osx: { [devbox.title]: null } } }
+			});
+			const setToNull = await terminalProfileService.getContributedDefaultProfile({});
+			await configurationService.setUserConfiguration('terminal', { integrated: { profiles: { windows: {}, linux: {}, osx: {} } } });
+			terminalInstanceService.setProfiles(undefined, [{ ...powershellProfile, profileName: devbox.title }]);
+			terminalProfileService.deferRefresh = false;
+			await terminalProfileService.refreshAndAwaitAvailableProfiles();
+			const replacedByUserProfile = await terminalProfileService.getContributedDefaultProfile({});
+			deepStrictEqual({ beforeRefresh, setToNull, replacedByUserProfile }, { beforeRefresh: devbox, setToNull: undefined, replacedByUserProfile: undefined });
 		});
 	});
 

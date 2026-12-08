@@ -411,6 +411,45 @@ suite('AgentHostTerminalService', () => {
 		assert.deepStrictEqual(created, ['devbox /C:/Users/me/repo', '__local__ /local/repo', 'devbox /given']);
 	});
 
+	test('a terminal on a host that is still connecting opens once the host connects, and none opens if it does not', async () => {
+		const devbox = new TestAgentConnection('devbox-client');
+		store.add({ dispose: () => devbox.disposeEmitters() });
+		let current: IAgentConnection | undefined;
+		let connect: (connection: IAgentConnection | undefined) => void = () => { };
+		store.add(service.registerEntry({
+			name: 'devbox',
+			address: 'devbox',
+			getConnection: () => current,
+			waitForConnection: () => new Promise(resolve => connect = connection => resolve(current = connection)),
+		}));
+		const log: string[] = [];
+		terminalService.onCreatingInstance = instance => log.push(`terminal on ${service.getAgentHostAddress(instance)}`);
+
+		const fromProfile = profileProviders.get('devbox')!.createContributedTerminalProfile({});
+		log.push('-- the host connects');
+		connect(devbox);
+		await fromProfile;
+		current = undefined;
+		const fromAddress = service.createTerminalForEntry('devbox');
+		log.push('-- the host connects again');
+		connect(devbox);
+		log.push(`created ${(await fromAddress) !== undefined}`);
+		current = undefined;
+		const failing = profileProviders.get('devbox')!.createContributedTerminalProfile({});
+		log.push('-- the host fails to connect');
+		connect(undefined);
+		await failing;
+
+		assert.deepStrictEqual(log, [
+			'-- the host connects',
+			'terminal on devbox',
+			'-- the host connects again',
+			'terminal on devbox',
+			'created true',
+			'-- the host fails to connect',
+		]);
+	});
+
 	test('a failed terminal creation disposes the PTY registration', async () => {
 		terminalService.failNextCreation = true;
 		await assert.rejects(() => service.createTerminal(connection));

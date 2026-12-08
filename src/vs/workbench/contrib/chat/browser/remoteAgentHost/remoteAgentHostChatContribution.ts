@@ -170,6 +170,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 	/** Per-connection state: client state + per-agent registrations. */
 	private readonly _connections = this._register(new DisposableMap<string, ConnectionState>());
 	private readonly _progressConnections = this._register(new DisposableMap<IAgentConnection, DisposableStore>());
+	/** The client each removed host last used, so its terminals can move to the next client when the host returns. */
+	private readonly _removedClientIds = new Map<string, string>();
 	private readonly _enableSmokeTestDriver: boolean;
 	private readonly _isSessionsWindow: boolean;
 	private readonly _movedChatEditors: MovedChatEditorRetargeter;
@@ -273,9 +275,10 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const allAddresses = new Set(currentConnections.map(c => c.address));
 
 		// Remove contribution state for connections that are no longer present at all
-		for (const [address] of this._connections) {
+		for (const [address, state] of this._connections) {
 			if (!allAddresses.has(address)) {
 				this._logService.info(`[RemoteAgentHost] Removing contribution for ${address}`);
+				this._removedClientIds.set(address, state.connection.clientId);
 				this._connections.deleteAndDispose(address);
 			} else if (!connectedAddresses.has(address)) {
 				// Connection exists but is not connected (reconnecting or disconnected).
@@ -306,24 +309,39 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 					// subscriptions and would cause unnecessary buffer
 					// clear/replay flicker.
 					if (clientIdChanged) {
-						const newConnection = this._remoteAgentHostService.getConnection(connectionInfo.address);
-						if (newConnection) {
-							this._agentHostTerminalService.reconnectTerminals(newConnection, oldClientId).then(
-								({ recovered, total }) => {
-									if (total > 0) {
-										this._logService.info(`[RemoteAgentHost] Terminal reconnection: ${recovered}/${total} recovered`);
-										logTerminalRecovery(this._telemetryService, { recoveredCount: recovered, totalCount: total });
-									}
-								},
-								err => this._logService.warn('[RemoteAgentHost] Terminal reconnection failed', err)
-							);
-						}
+						this._reconnectTerminals(connectionInfo.address, oldClientId);
 					}
 				}
 			} else {
 				this._setupConnection(connectionInfo);
+
+				// A host that was removed and listed again, for example a GitHub Environment that was
+				// disconnected or turned off and on, comes back through a new client. Its terminals
+				// still use the disposed one, and the host keeps them until they are disposed.
+				const removedClientId = this._removedClientIds.get(connectionInfo.address);
+				this._removedClientIds.delete(connectionInfo.address);
+				if (removedClientId !== undefined && removedClientId !== connectionInfo.clientId) {
+					this._reconnectTerminals(connectionInfo.address, removedClientId);
+				}
 			}
 		}
+	}
+
+	/** Moves the terminals that used the client `oldClientId` to the current connection of the host at `address`. */
+	private _reconnectTerminals(address: string, oldClientId: string): void {
+		const newConnection = this._remoteAgentHostService.getConnection(address);
+		if (!newConnection) {
+			return;
+		}
+		this._agentHostTerminalService.reconnectTerminals(newConnection, oldClientId).then(
+			({ recovered, total }) => {
+				if (total > 0) {
+					this._logService.info(`[RemoteAgentHost] Terminal reconnection: ${recovered}/${total} recovered`);
+					logTerminalRecovery(this._telemetryService, { recoveredCount: recovered, totalCount: total });
+				}
+			},
+			err => this._logService.warn('[RemoteAgentHost] Terminal reconnection failed', err)
+		);
 	}
 
 	/**

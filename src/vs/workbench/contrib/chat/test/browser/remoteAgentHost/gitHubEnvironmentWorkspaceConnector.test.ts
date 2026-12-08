@@ -234,6 +234,40 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 	});
 
+	test('connect starts another attempt only after a failed one, for a request that needs the environment', async () => {
+		const context = fixture();
+		const whileConnecting = context.service.connect(authority, CancellationToken.None);
+		await context.fail(new Error('relay unreachable'));
+		const failed = await whileConnecting;
+		context.log.length = 0;
+		const afterFailure = context.service.connect(authority, CancellationToken.None);
+		await context.succeed();
+		const connected = await afterFailure;
+		const reconnectLog = [...context.log];
+		assert.deepStrictEqual({
+			failed,
+			connected,
+			reconnectLog,
+			whileConnected: await context.service.connect(authority, CancellationToken.None),
+			otherEnvironment: await context.service.connect(agentHostAuthority(cloudSandboxAddress('other')), CancellationToken.None),
+			logAfterConnected: context.log.slice(reconnectLog.length),
+		}, {
+			failed: false,
+			connected: true,
+			reconnectLog: [
+				'closeNotification',
+				`reserve ${authority} 90000`,
+				`connect ${environmentId}`,
+				'telemetry terminal success none',
+				`cacheLabel ${authority} DEVBOX 2 \\`,
+				'command workbench.files.action.refreshFilesExplorer',
+			],
+			whileConnected: true,
+			otherEnvironment: false,
+			logAfterConnected: [],
+		});
+	});
+
 	test('treats an environment that another part of the window connected to as connected', async () => {
 		const context = fixture();
 		context.connections = [{ address, name: 'Managed', status: RemoteAgentHostConnectionStatus.connected }];

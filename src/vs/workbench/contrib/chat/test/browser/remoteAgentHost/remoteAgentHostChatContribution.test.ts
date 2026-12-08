@@ -102,8 +102,9 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		let pluginManagementDisposals = 0;
 		let gate: ((params: AuthenticateParams) => Promise<void> | undefined) | undefined;
 		const providersRegistered = store.add(new Emitter<{ id: string; label: string }>());
-		const connection = new class extends mock<IAgentConnection>() {
-			override readonly clientId = 'client';
+		const terminalReconnects: { readonly oldClientId: string; readonly newClientId: string }[] = [];
+		const createConnection = (clientId: string) => new class extends mock<IAgentConnection>() {
+			override readonly clientId = clientId;
 			override readonly initializeResult = initializeResult;
 			override readonly rootState = {
 				get value() { return rootAgents && { agents: rootAgents, activeSessions: 0 }; }, verifiedValue: undefined,
@@ -123,6 +124,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 				return { authenticated: true };
 			}
 		}();
+		let connection = createConnection('client');
 		instantiation.stub(IRemoteAgentHostService, new class extends mock<IRemoteAgentHostService>() {
 			override readonly onDidChangeConnections = connectionsChanged.event;
 			override readonly onDidChangeDisplayName = Event.None;
@@ -199,7 +201,12 @@ suite('Remote Agent Host silent MCP authentication', () => {
 				return toDisposable(() => harnesses.delete(descriptor.id));
 			},
 		});
-		instantiation.stub(IAgentHostTerminalService, {});
+		instantiation.stub(IAgentHostTerminalService, {
+			reconnectTerminals: async (newConnection, oldClientId) => {
+				terminalReconnects.push({ oldClientId, newClientId: newConnection.clientId });
+				return { recovered: 0, total: 0 };
+			},
+		});
 		instantiation.stub(IAgentHostClientCustomizationsService, { getPluginEnablement: () => undefined });
 		instantiation.stub(IAgentHostActiveClientService, {
 			getSyncProvider: () => ({ onDidChange: Event.None, isDisabled: () => false, setDisabled: () => { } }),
@@ -254,6 +261,9 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			authenticate: (value: IAgentHostMcpAuthenticationRequest) => { assert.ok(handler); return handler(value); }, sent, sessionOptions,
 			notifications, opened, authenticationSent: authenticationSent.p, authenticationError: authenticationError.p, errors,
 			removeConnection: () => { registered = false; connectionsChanged.fire(); },
+			/** Lists the host again, connected through a new protocol client, as a reconnect or a re-added host does. */
+			connect: (clientId: string) => { connection = createConnection(clientId); registered = true; connectionsChanged.fire(); },
+			terminalReconnects,
 			/** Publishes the host's agents and starts a connect round for them, as an authentication change does. */
 			advertise: (agents: AgentInfo[]) => { rootAgents = agents; providersRegistered.fire({ id: 'docs-provider', label: 'Docs' }); },
 			holdSends: (value: (params: AuthenticateParams) => Promise<void> | undefined) => { gate = value; },
@@ -330,6 +340,21 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			assert.strictEqual(context.opened.length, 1);
 		});
 	}
+
+	test('reconnects terminals to their host when it connects again, also after the host was removed', () => {
+		const context = fixture(undefined, true, false);
+		context.connect('client-2');
+		// Turning GitHub Environments off, or disconnecting the environment, removes the host.
+		context.removeConnection();
+		context.connect('client-3');
+		// The same client returning, as when a window's host list drops and adds it again, keeps its terminals.
+		context.removeConnection();
+		context.connect('client-3');
+		assert.deepStrictEqual(context.terminalReconnects, [
+			{ oldClientId: 'client', newClientId: 'client-2' },
+			{ oldClientId: 'client-2', newClientId: 'client-3' },
+		]);
+	});
 
 	test('an editor window shows the hosts its extensions register, as those its workspace lists', () => {
 		const address = 'remote.example:8081';

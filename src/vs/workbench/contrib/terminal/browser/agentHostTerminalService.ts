@@ -45,6 +45,12 @@ export interface IAgentHostEntry {
 	/** Getter for the connection (may be lazily resolved). */
 	readonly getConnection: () => IAgentConnection | undefined;
 	/**
+	 * Waits for the connection of a host that is still connecting, for a
+	 * terminal requested while {@link getConnection} has none. Resolves
+	 * `undefined` if the host does not connect; no terminal opens then.
+	 */
+	readonly waitForConnection?: () => Promise<IAgentConnection | undefined>;
+	/**
 	 * The working directory of this host's profile terminals when none is
 	 * given. Takes precedence over {@link IAgentHostTerminalService.setDefaultCwd},
 	 * which applies to every host.
@@ -132,8 +138,9 @@ export interface IAgentHostTerminalService {
 
 	/**
 	 * Creates a terminal for the agent host registered at the given address,
-	 * resolving the connection from the registered entry. Returns `undefined`
-	 * if no entry is registered for the address.
+	 * resolving the connection from the registered entry, and waiting for it
+	 * if the host is still connecting. Returns `undefined` if no entry is
+	 * registered for the address or its host does not connect.
 	 */
 	createTerminalForEntry(address: string, options?: IAgentHostTerminalCreateOptions): Promise<ITerminalInstance | undefined>;
 
@@ -377,7 +384,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					target = allEntries.find(e => e.address === pick.address);
 				}
 
-				const connection = target?.getConnection();
+				const connection = target && await this._resolveConnection(target);
 				if (!target || !connection) {
 					return;
 				}
@@ -412,11 +419,15 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 		if (!entry) {
 			return undefined;
 		}
-		const connection = entry.getConnection();
+		const connection = await this._resolveConnection(entry);
 		if (!connection) {
 			return undefined;
 		}
 		return this.createTerminal(connection, options);
+	}
+
+	private async _resolveConnection(entry: IAgentHostEntry): Promise<IAgentConnection | undefined> {
+		return entry.getConnection() ?? await entry.waitForConnection?.();
 	}
 
 	async createTerminal(connection: IAgentConnection, options?: IAgentHostTerminalCreateOptions): Promise<ITerminalInstance> {

@@ -66,6 +66,12 @@ export interface IGitHubEnvironmentWorkspaceService {
 	 * environment, or when `token` is cancelled.
 	 */
 	whenConnected(authority: string, token: CancellationToken): Promise<boolean>;
+	/**
+	 * Like {@link whenConnected}, but first connects this window to the
+	 * environment again if its last attempt failed or its connection was lost,
+	 * for a terminal requested on that environment.
+	 */
+	connect(authority: string, token: CancellationToken): Promise<boolean>;
 }
 
 /**
@@ -83,7 +89,7 @@ export function getGitHubEnvironmentWorkspaceFolders(workspaceContextService: IW
 	return folders;
 }
 
-type ConnectTrigger = 'startup' | 'retry' | 'hostOnline';
+type ConnectTrigger = 'startup' | 'retry' | 'hostOnline' | 'terminal';
 type ConnectState = 'connecting' | 'connected' | 'failed';
 
 type WorkspaceRestoreEvent = {
@@ -95,7 +101,7 @@ type WorkspaceRestoreEvent = {
 };
 
 type WorkspaceRestoreClassification = {
-	trigger: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What started the attempt: the window opening, the user, or the environment coming online after a failed attempt.' };
+	trigger: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What started the attempt: the window opening, the user, the environment coming online after a failed attempt, or a terminal requested on the environment after a failed attempt or a lost connection.' };
 	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the window connected, was blocked by a precondition, failed, or was cancelled.' };
 	reason: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The precondition that blocked the attempt, or none.' };
 	retried: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the attempt connected again by itself after a transient service failure.' };
@@ -141,9 +147,16 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 	}
 
 	whenConnected(authority: string, token: CancellationToken): Promise<boolean> {
+		return this._getEnvironment(authority)?.whenConnected(token) ?? Promise.resolve(false);
+	}
+
+	connect(authority: string, token: CancellationToken): Promise<boolean> {
+		return this._getEnvironment(authority)?.connect(token) ?? Promise.resolve(false);
+	}
+
+	private _getEnvironment(authority: string): GitHubEnvironmentWorkspaceConnection | undefined {
 		const environmentId = cloudSandboxEnvironmentIdFromAuthority(authority);
-		const environment = environmentId === undefined ? undefined : this._environments.get(environmentId);
-		return environment ? environment.whenConnected(token) : Promise.resolve(false);
+		return environmentId === undefined ? undefined : this._environments.get(environmentId);
 	}
 
 	private _authorityForSessionType(sessionType: string): string | undefined {
@@ -235,6 +248,14 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 			}
 			throw error;
 		}
+	}
+
+	connect(token: CancellationToken): Promise<boolean> {
+		if (this._state.get() === 'failed') {
+			// Sets the state to connecting before it returns, so this waits for the new attempt.
+			this._connect('terminal');
+		}
+		return this.whenConnected(token);
 	}
 
 	private async _connect(trigger: ConnectTrigger): Promise<void> {

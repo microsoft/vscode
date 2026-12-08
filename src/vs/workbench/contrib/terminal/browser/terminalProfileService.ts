@@ -169,6 +169,18 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 	}
 
 	private async _updateContributedProfiles(): Promise<boolean> {
+		const excludedContributedProfiles = await this._getExcludedContributedProfileTitles();
+		const filteredContributedProfiles = [
+			...Array.from(this._terminalContributionService.terminalProfiles.filter(p => !excludedContributedProfiles.includes(p.title))),
+			...this._internalContributedProfiles.filter(p => !excludedContributedProfiles.includes(p.title)),
+		];
+		const contributedProfilesChanged = !arrays.equals(filteredContributedProfiles, this._contributedProfiles, contributedProfilesEqual);
+		this._contributedProfiles = filteredContributedProfiles;
+		return contributedProfilesChanged;
+	}
+
+	/** The titles of contributed profiles that the user's profiles setting sets to `null`. */
+	private async _getExcludedContributedProfileTitles(): Promise<string[]> {
 		const platformKey = await this.getPlatformKey();
 		const excludedContributedProfiles: string[] = [];
 		const configProfiles: { [key: string]: ITerminalExecutable | null | undefined } = this._configurationService.getValue(TerminalSettingPrefix.Profiles + platformKey);
@@ -177,13 +189,7 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 				excludedContributedProfiles.push(profileName);
 			}
 		}
-		const filteredContributedProfiles = [
-			...Array.from(this._terminalContributionService.terminalProfiles.filter(p => !excludedContributedProfiles.includes(p.title))),
-			...this._internalContributedProfiles.filter(p => !excludedContributedProfiles.includes(p.title)),
-		];
-		const contributedProfilesChanged = !arrays.equals(filteredContributedProfiles, this._contributedProfiles, contributedProfilesEqual);
-		this._contributedProfiles = filteredContributedProfiles;
-		return contributedProfilesChanged;
+		return excludedContributedProfiles;
 	}
 
 	getContributedProfileProvider(extensionIdentifier: string, id: string): ITerminalProfileProvider | undefined {
@@ -287,10 +293,10 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 		// and defers to the provided launch config when an executable is provided
 		if (shellLaunchConfig && !shellLaunchConfig.extHostTerminalId && !hasKey(shellLaunchConfig, { executable: true })) {
 			// Programmatic override takes priority over configuration
-			if (this._defaultProfileOverride) {
-				const overridden = this.contributedProfiles.find(
-					p => p.extensionIdentifier === this._defaultProfileOverride!.extensionIdentifier && p.id === this._defaultProfileOverride!.id
-				);
+			const override = this._defaultProfileOverride;
+			if (override) {
+				const overridden = this.contributedProfiles.find(p => p.extensionIdentifier === override.extensionIdentifier && p.id === override.id)
+					?? await this._getUnlistedInternalContributedProfile(override.extensionIdentifier, override.id);
 				if (overridden) {
 					return overridden;
 				}
@@ -301,6 +307,20 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 			return contributedDefaultProfile;
 		}
 		return undefined;
+	}
+
+	/**
+	 * An internal profile that {@link contributedProfiles} will list but does not yet,
+	 * because the throttled refresh has not run since it was registered: for example,
+	 * when the first terminal of a window opens right after the profile was registered.
+	 */
+	private async _getUnlistedInternalContributedProfile(extensionIdentifier: string, id: string): Promise<IExtensionTerminalProfile | undefined> {
+		const profile = this._internalContributedProfiles.find(p => p.extensionIdentifier === extensionIdentifier && p.id === id);
+		if (!profile || this._availableProfiles?.some(p => p.profileName === profile.title)) {
+			return undefined;
+		}
+		const excludedContributedProfiles = await this._getExcludedContributedProfileTitles();
+		return excludedContributedProfiles.includes(profile.title) ? undefined : profile;
 	}
 }
 
