@@ -13,7 +13,7 @@ import { disposableTimeout } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, observableFromEvent } from '../../../../base/common/observable.js';
+import { autorun, derived, derivedObservableWithCache, IObservable, observableFromEvent } from '../../../../base/common/observable.js';
 import { basename, dirname } from '../../../../base/common/resources.js';
 import { IResourceNode, ResourceTree } from '../../../../base/common/resourceTree.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -289,22 +289,24 @@ export class MultiDiffEditorFileList extends Disposable {
 
 		const items = derived(this, reader => this._multiDiffEditorWidget.viewModel.read(reader)?.items.read(reader) ?? []);
 
+		// The active item, and where the diffs were scrolled to when it became active.
+		const activation = derivedObservableWithCache<{ readonly item: DocumentDiffItemViewModel | undefined; readonly scrollTop: number }>(this, (reader, lastValue) => {
+			const item = this._multiDiffEditorWidget.viewModel.read(reader)?.activeDiffItem.read(reader);
+			return lastValue && lastValue.item === item ? lastValue : { item, scrollTop: this._multiDiffEditorWidget.scrollTop.get() };
+		});
+
 		// The active item wins while it is on screen and the diffs have not scrolled since it became active (e.g. a
 		// focused diff below the topmost one), or while they are scrolled to the end (e.g. a revealed file near the end
-		// that cannot be scrolled to the top). Otherwise the list follows the topmost visible item, so scrolling past
-		// the files above a previously active one selects each of them in turn.
-		let lastActiveItem: DocumentDiffItemViewModel | undefined;
-		let scrollTopWhenActivated = 0;
+		// that cannot be scrolled to the top). Otherwise the list follows the topmost visible item, so that scrolling
+		// does not skip the files above an active item that is still on screen.
 		const currentItem = derived(this, reader => {
-			const activeItem = this._multiDiffEditorWidget.viewModel.read(reader)?.activeDiffItem.read(reader);
+			const { item: activeItem, scrollTop } = activation.read(reader);
 			const visibleItems = this._multiDiffEditorWidget.visibleDiffItems.read(reader);
-			const scrollTop = this._multiDiffEditorWidget.scrollTop.read(reader);
-			if (activeItem !== lastActiveItem) {
-				lastActiveItem = activeItem;
-				scrollTopWhenActivated = scrollTop;
-			}
-			if (activeItem && visibleItems.includes(activeItem) && (scrollTop === scrollTopWhenActivated || this._multiDiffEditorWidget.isScrolledToEnd.read(reader))) {
-				return activeItem;
+			if (activeItem && visibleItems.includes(activeItem)) {
+				const didScroll = this._multiDiffEditorWidget.scrollTop.read(reader) !== scrollTop;
+				if (!didScroll || this._multiDiffEditorWidget.isScrolledToEnd.read(reader)) {
+					return activeItem;
+				}
 			}
 			return visibleItems[0] ?? activeItem;
 		});
