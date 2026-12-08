@@ -32,6 +32,8 @@ on:
     needs: [detect, prepare]
 jobs:
     detect:
+        # `names` filters only gh-aw's own jobs, so another label on any issue would still start this one.
+        if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'copilot-sdk-bump'
         runs-on: ubuntu-slim
         permissions:
             contents: read
@@ -118,7 +120,8 @@ jobs:
 if: needs.prepare.outputs.pr_number != ''
 run-name: "Copilot SDK bump -- #${{ github.event.issue.number || inputs.issue }}"
 concurrency:
-    group: copilot-sdk-bump
+    # Other label events get a group of their own, so they can't replace a bump that's waiting to run.
+    group: "${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'copilot-sdk-bump') && 'copilot-sdk-bump' || format('copilot-sdk-bump-run-{0}', github.run_id) }}"
     cancel-in-progress: false
     job-discriminator: ${{ github.run_id }}
 timeout-minutes: 120
