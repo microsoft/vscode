@@ -2447,15 +2447,12 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				if (current !== generation) {
 					return;
 				}
-				if (!snapshot) {
-					throw new Error(`subscribe to ${channel} returned no snapshot`);
-				}
-				fromSeq = snapshot.fromSeq;
+				fromSeq = snapshot!.fromSeq;
 				const pending = buffered;
 				buffered = [];
-				onDidSnapshot.fire(snapshot.state);
+				onDidSnapshot.fire(snapshot!.state);
 				for (const envelope of pending) {
-					if (current === generation && envelope.serverSeq > snapshot.fromSeq) {
+					if (current === generation && envelope.serverSeq > snapshot!.fromSeq) {
 						onDidAction.fire(envelope.action as unknown as IAgentHostCustomChannelAction);
 					}
 				}
