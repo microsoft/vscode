@@ -898,9 +898,12 @@ suite('Agent Host Session Config Picker', () => {
 			services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
 			services.provider.config = makeWorktreeFoldersConfig('worktree', worktreeFolders);
 			const { container } = renderPicker(store, services);
+			const badge = branchSlot(container)!.querySelector('.sessions-chat-repository-count')?.textContent;
 			branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
 			await timeout(0);
-			assert.deepStrictEqual(services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => item.label), listsRepositories ? ['repo', 'other'] : ['main', 'dev']);
+			assert.deepStrictEqual({ badge, items: services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => item.label) }, listsRepositories
+				? { badge: '+1', items: ['repo', 'other'] }
+				: { badge: undefined, items: ['main', 'dev'] });
 		});
 	}
 

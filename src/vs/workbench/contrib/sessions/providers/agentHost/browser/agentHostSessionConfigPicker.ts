@@ -1065,6 +1065,8 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		let description = withRepositoryName(schema.description ?? schema.title, repositoryName);
 		const repositories = repositoryName && this._listsRepositories(sessionId) ? this._repositoryBranches.get() : [];
 		if (repositories.length > 1) {
+			// A badge counts the other repositories the chip lists; the aria label names them
+			dom.append(trigger, dom.$('span.sessions-chat-repository-count', { 'aria-hidden': 'true' }, `+${repositories.length - 1}`));
 			// The chip opens the list of repositories, so it tells the branch of each
 			const branches = repositories.map(repository => repository.isDefault
 				? localize({ key: 'agentHostSessionConfig.prototype.defaultRepositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0} (default): {1}", repository.name, label)
