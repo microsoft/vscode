@@ -6,6 +6,7 @@
 import { DeferredPromise, raceCancellationError, RunOnceScheduler } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ILogService } from '../../../log/common/log.js';
 import type { ActionEnvelope } from '../../common/state/sessionActions.js';
@@ -165,6 +166,9 @@ export class MissionControlSessionMirror extends Disposable {
 	private _backfillRequests = 0;
 	private _sdkAcknowledged: ((sessionId: string, journalEventId: string) => void) | undefined;
 	private readonly _sdkCapacityWaiters = new Map<string, DeferredPromise<void>>();
+	private readonly _onDidAcknowledge = this._register(new Emitter<string>());
+	/** Fires with each session whose frames Mission Control acknowledged ingesting further. */
+	readonly onDidAcknowledge = this._onDidAcknowledge.event;
 
 	constructor(
 		private readonly _environmentId: string,
@@ -517,12 +521,14 @@ export class MissionControlSessionMirror extends Disposable {
 				advances.push({ session, sequence, ns });
 			}
 		}
+		const acknowledged = new Set<string>();
 		for (const { session, sequence, ns } of advances) {
 			const spool = ns === 'ahp' ? session : session.sdk!;
 			if (sequence <= spool.acknowledgedSeq) {
 				continue;
 			}
 			spool.acknowledgedSeq = sequence;
+			acknowledged.add(session.sessionId);
 			let journalEventId: string | undefined;
 			for (const [seq, frame] of spool.frames) {
 				if (seq > sequence) {
@@ -566,6 +572,9 @@ export class MissionControlSessionMirror extends Disposable {
 					waiter.complete();
 				}
 			}
+		}
+		for (const sessionId of acknowledged) {
+			this._onDidAcknowledge.fire(sessionId);
 		}
 	}
 

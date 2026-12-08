@@ -539,11 +539,15 @@ export class MissionControlHost extends Disposable {
 				try {
 					publisher.enqueue(envelope, session.resource);
 					sdk.observeSession(session.resource);
-					if (isSessionStatusArchived(session.status)) {
-						archiveSync.observeArchivedSession(session.resource);
-					}
 				} catch (error) {
 					this._logService.error('[AgentHost] Mission Control mirror admission failed', error);
+				}
+			}));
+			// Ingesting a publication can create or reactivate a task, so an archived session's task is repaired after it.
+			sources.add(mirror.onDidAcknowledge(resource => {
+				const session = this._stateManager.getSessionSummary(resource);
+				if (session && isSessionStatusArchived(session.status) && !readSessionExternal(session._meta)) {
+					archiveSync.observeArchivedSession(resource);
 				}
 			}));
 			return { mirror, source: sources };

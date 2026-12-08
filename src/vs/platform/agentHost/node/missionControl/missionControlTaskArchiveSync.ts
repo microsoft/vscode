@@ -69,7 +69,7 @@ export class MissionControlTaskArchiveSync extends Disposable {
 	private readonly _retries = this._register(new DisposableMap<string>());
 	/** The archive state last applied, or given up on, per session, so the startup pass skips the session. */
 	private readonly _settled = new Map<string, boolean>();
-	/** Archived sessions whose publication has queued an archive since they were last unarchived. */
+	/** Archived sessions whose acknowledged publication has queued an archive since they were last unarchived. */
 	private readonly _repaired = new Set<string>();
 	/** Task ID per session resource, as last listed. */
 	private readonly _tasks = new Map<string, string>();
@@ -113,9 +113,9 @@ export class MissionControlTaskArchiveSync extends Disposable {
 	}
 
 	/**
-	 * Archives the task of an archived session being published, since publication can create its task unarchived.
-	 * Only the first publication after the session is archived queues an archive. A session observed while sharing is
-	 * disabled is not published, so it is ignored.
+	 * Archives the task of an archived session whose publication Mission Control acknowledged ingesting, since ingesting
+	 * it can create or reactivate the task. Only the first acknowledgement after the session is archived queues an
+	 * archive. A session observed while sharing is disabled is ignored.
 	 */
 	observeArchivedSession(resource: string): void {
 		if (this._isActive() && !this._repaired.has(resource) && !this._pending.has(resource) && !this._retries.has(resource)) {
@@ -139,8 +139,8 @@ export class MissionControlTaskArchiveSync extends Disposable {
 	/**
 	 * Whether the session's current local archive state is `archived`, forgetting the publication archive of a session
 	 * that is not archived. A session without a summary is in the `listedArchived` state, or matches no state when that
-	 * is not given. Publication is observed before session summary changes are announced, so an archive undone before
-	 * the announcement leaves a stale change queued.
+	 * is not given. An archived session can be observed before a change of its summary is announced, so an archive
+	 * undone before the announcement leaves a stale change queued.
 	 */
 	private _matchesLocalState(resource: string, archived: boolean, listedArchived?: boolean): boolean {
 		const summary = this._stateManager.getSessionSummary(resource) ?? this._stateManager.getSurfacedSessionSummary(resource);
