@@ -289,10 +289,18 @@ export class MultiDiffEditorFileList extends Disposable {
 
 		const items = derived(this, reader => this._multiDiffEditorWidget.viewModel.read(reader)?.items.read(reader) ?? []);
 
-		// The active item, and where the diffs were scrolled to when it became active.
-		const activation = derivedObservableWithCache<{ readonly item: DocumentDiffItemViewModel | undefined; readonly scrollTop: number }>(this, (reader, lastValue) => {
-			const item = this._multiDiffEditorWidget.viewModel.read(reader)?.activeDiffItem.read(reader);
-			return lastValue && lastValue.item === item ? lastValue : { item, scrollTop: this._multiDiffEditorWidget.scrollTop.get() };
+		// The active item, and whether the diffs scrolled since it became active or its diff was focused again. Once
+		// they scroll, this stays so until the next activation, even if they scroll back to where they were.
+		const activation = derivedObservableWithCache<{ readonly item: DocumentDiffItemViewModel | undefined; readonly isFocused: boolean; readonly scrollTop: number; readonly didScroll: boolean }>(this, (reader, lastValue) => {
+			const viewModel = this._multiDiffEditorWidget.viewModel.read(reader);
+			const item = viewModel?.activeDiffItem.read(reader);
+			const isFocused = !!item && viewModel?.focusedDiffItem.read(reader) === item;
+			const scrollTop = this._multiDiffEditorWidget.scrollTop.read(reader);
+			if (!lastValue || lastValue.item !== item || (isFocused && !lastValue.isFocused)) {
+				return { item, isFocused, scrollTop, didScroll: false };
+			}
+			const didScroll = lastValue.didScroll || scrollTop !== lastValue.scrollTop;
+			return didScroll === lastValue.didScroll && isFocused === lastValue.isFocused ? lastValue : { ...lastValue, isFocused, didScroll };
 		});
 
 		// The active item wins while it is on screen and the diffs have not scrolled since it became active (e.g. a
@@ -300,13 +308,10 @@ export class MultiDiffEditorFileList extends Disposable {
 		// that cannot be scrolled to the top). Otherwise the list follows the topmost visible item, so that scrolling
 		// does not skip the files above an active item that is still on screen.
 		const currentItem = derived(this, reader => {
-			const { item: activeItem, scrollTop } = activation.read(reader);
+			const { item: activeItem, didScroll } = activation.read(reader);
 			const visibleItems = this._multiDiffEditorWidget.visibleDiffItems.read(reader);
-			if (activeItem && visibleItems.includes(activeItem)) {
-				const didScroll = this._multiDiffEditorWidget.scrollTop.read(reader) !== scrollTop;
-				if (!didScroll || this._multiDiffEditorWidget.isScrolledToEnd.read(reader)) {
-					return activeItem;
-				}
+			if (activeItem && visibleItems.includes(activeItem) && (!didScroll || this._multiDiffEditorWidget.isScrolledToEnd.read(reader))) {
+				return activeItem;
 			}
 			return visibleItems[0] ?? activeItem;
 		});
