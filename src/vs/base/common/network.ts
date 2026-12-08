@@ -102,7 +102,7 @@ export namespace Schemas {
 	/** Scheme used for read-only resources owned by a chat response or attachment */
 	export const vscodeChatResponseResource = 'vscode-chat-response-resource';
 	/** Scheme used for Agent Host terminal channels. */
-	export const agentHostTerminal = 'agenthost-terminal';
+	export const agentHostTerminal = 'ahp-terminal';
 	/** Scheme used for subscription-backed Agent Host terminal output editors. */
 	export const vscodeChatTerminalOutput = 'vscode-chat-terminal-output';
 

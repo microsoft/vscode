@@ -44,6 +44,7 @@ import { BlockedSessionsList, IBlockedSessionsHeaderActionContext, ICommandCente
 import { SessionActionFeedback } from './sessionActionFeedback.js';
 import { BlockedSessionsIndicatorModel, RequiresInputKind } from './blockedSessionsIndicatorModel.js';
 import { getSessionWorkspaceDisplayInfo, ISessionWorkspaceDisplayInfo } from '../../../../workbench/services/sessions/common/sessionWorkspaceDisplay.js';
+import { ISessionWorkspacesService } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { getSessionWorkspaceTitleAriaLabel, renderSessionWorkspaceTitle } from '../../../../workbench/services/sessions/browser/sessionWorkspaceTitle.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../../workbench/services/environment/browser/environmentService.js';
@@ -265,6 +266,7 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 		@IChatWindowService private readonly chatWindowService: IChatWindowService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IContextMenuService contextMenuService: IContextMenuService,
+		@ISessionWorkspacesService sessionWorkspacesService: ISessionWorkspacesService,
 	) {
 		super(undefined, action, options);
 		this._windowHost = getWindowHost(sessionHost);
@@ -308,7 +310,7 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 		// Re-render when the active session's workspace or quick-chat kind changes
 		this._register(autorun(reader => {
 			const sessionData = this._windowHost.session.read(reader);
-			this._workspaceInfo = getSessionWorkspaceDisplayInfo(sessionData, this._windowHost.chat.read(reader), reader);
+			this._workspaceInfo = getSessionWorkspaceDisplayInfo(sessionData, this._windowHost.chat.read(reader), reader, sessionWorkspacesService);
 			this._isQuickChat = sessionData?.isQuickChat?.read(reader) ?? false;
 			this._lastRenderState = undefined;
 			this._render();

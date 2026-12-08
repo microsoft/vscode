@@ -206,7 +206,7 @@ suite('ByokLmProxyService', () => {
 		assert.deepStrictEqual(captured?.input, [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }]);
 	});
 
-	test('forwards the authenticated session as conversation ID while preserving model options', async () => {
+	test('forwards the authenticated session as conversation ID, and enables thinking as extension-host chat does, while preserving model options', async () => {
 		const captured: IByokLmChatRequest[] = [];
 		await withProxy(
 			async request => {
@@ -226,9 +226,9 @@ suite('ByokLmProxyService', () => {
 			},
 		);
 		assert.deepStrictEqual(captured.map(request => request.modelOptions), [
-			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: sessionId },
-			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: sessionId },
-			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: 'sess-2' },
+			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: sessionId, _enableThinking: true },
+			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: sessionId, _enableThinking: true },
+			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: 'sess-2', _enableThinking: true },
 		]);
 	});
 
@@ -460,13 +460,13 @@ suite('ByokLmProxyService', () => {
 
 		assert.strictEqual(captured[1]?.previousResponseId, 'resp_explicit');
 		assert.deepStrictEqual(captured.map(request => request.modelOptions), [
-			{ _conversationId: sessionId },
-			{ _conversationId: sessionId },
-			{ _conversationId: 'sess-2' },
-			{ _conversationId: sessionId },
-			{ _conversationId: sessionId },
-			{ _conversationId: sessionId },
-			{ _conversationId: sessionId },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: 'sess-2', _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
 		]);
 		assert.deepStrictEqual(captured.slice(2, 5).map(request => request.previousResponseId), [undefined, undefined, undefined]);
 		assert.deepStrictEqual({

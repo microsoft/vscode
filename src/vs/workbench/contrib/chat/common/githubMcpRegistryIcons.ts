@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { URI } from '../../../../../base/common/uri.js';
+import { URI } from '../../../../base/common/uri.js';
 
 // GitHub MCP Registry owner-avatar snapshot, last updated 2026-08-25. Source: https://github.com/mcp.
 // Keep aligned with the GitHub App registry presentation snapshot.

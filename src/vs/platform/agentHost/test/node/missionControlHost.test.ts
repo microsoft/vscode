@@ -461,7 +461,7 @@ suite('Mission Control host integration', () => {
 		store.add(mirror.attach(event => { events.push(event); }));
 		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
-		return { state, mirror, publisher, events, clock };
+		return { host, state, mirror, publisher, events, clock };
 	}
 
 	test('publishes canonical repository metadata on the first host frame without changing the local project', async () => {
@@ -554,6 +554,88 @@ suite('Mission Control host integration', () => {
 		f.clock.runAll();
 		assert.deepStrictEqual(f.events.flatMap(event => event.event === 'sessionEvents' && event.data.ns === 'ahp' && event.data.payload.kind === 'message' ? [event.data.payload.data] : []),
 			[{ channel: session, action: { type: ActionType.SessionTitleChanged, title: 'Renamed' }, serverSeq: f.state.serverSeq }]);
+	});
+
+	for (const evicted of [false, true]) {
+		test(`archives an archived session's task once Mission Control ingests its publication, not before${evicted ? ', even after the session is evicted' : ''}`, async () => {
+			const f = createMirror();
+			const session = 'ahp-session:/archived';
+			const api = 'cmc_internal/api/agents';
+			// The task stays archived until Mission Control ingests the publication, which reactivates it.
+			const task = { archived: true };
+			const requests: string[] = [];
+			const requestApi = sinon.stub(f.host.environment, 'requestApi').callsFake(async (method, path) => {
+				requests.push(`${method} ${path}`);
+				if (path.startsWith(`${api}/sessions?`)) {
+					return { data: { sessions: [{ id: 's1', task_id: 't1', ahp_resource_uri: session }] } };
+				}
+				if (path.startsWith(`${api}/tasks/batch?`)) {
+					return { data: { tasks: [{ id: 't1', archived_at: task.archived ? '2026-10-07T18:00:00Z' : null, session_count: 1 }] } };
+				}
+				task.archived = true;
+				return { data: {} };
+			});
+			store.add(toDisposable(() => requestApi.restore()));
+			f.state.restoreSession({ resource: session, defaultChat: buildDefaultChatUri(session), provider: 'copilotcli', title: 'Archived', status: SessionStatus.Idle | SessionStatus.IsArchived, createdAt: '2026-10-07T18:00:00Z', modifiedAt: '2026-10-07T18:00:00Z' }, [], creationTimeChatStorageResource);
+			f.state.dispatchServerAction(session, { type: ActionType.SessionTitleChanged, title: 'Renamed' });
+			await f.publisher.registerSession(session);
+			await f.clock.tickAsync(2_100);
+			const beforeIngestion = [...requests];
+			if (evicted) {
+				f.state.removeSession(session);
+			}
+			task.archived = false;
+			f.mirror.ingestAck({ watermarks: { [session]: { ahp: f.mirror.getSessionStatus(session).publishedSeq } } });
+			await f.clock.tickAsync(2_100);
+			assert.deepStrictEqual({ beforeIngestion, requests, archived: task.archived }, {
+				beforeIngestion: [],
+				requests: [`GET ${api}/sessions?environment_id=env&page_size=100`, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+				archived: true,
+			});
+		});
+	}
+
+	test('archives a locally archived session\'s task again once Mission Control ingests its archived publication, not on acknowledging earlier frames', async () => {
+		const f = createMirror();
+		const session = 'ahp-session:/archiving';
+		const api = 'cmc_internal/api/agents';
+		const task = { archived: false };
+		const requests: string[] = [];
+		const requestApi = sinon.stub(f.host.environment, 'requestApi').callsFake(async (method, path) => {
+			requests.push(`${method} ${path}`);
+			if (path.startsWith(`${api}/sessions?`)) {
+				return { data: { sessions: [{ id: 's1', task_id: 't1', ahp_resource_uri: session }] } };
+			}
+			if (path.startsWith(`${api}/tasks/batch?`)) {
+				return { data: { tasks: [{ id: 't1', archived_at: task.archived ? '2026-10-07T18:00:00Z' : null, session_count: 1 }] } };
+			}
+			task.archived = true;
+			return { data: {} };
+		});
+		store.add(toDisposable(() => requestApi.restore()));
+		f.state.restoreSession({ resource: session, defaultChat: buildDefaultChatUri(session), provider: 'copilotcli', title: 'Archiving', status: SessionStatus.Idle, createdAt: '2026-10-07T18:00:00Z', modifiedAt: '2026-10-07T18:00:00Z' }, [], creationTimeChatStorageResource);
+		f.state.dispatchServerAction(session, { type: ActionType.SessionTitleChanged, title: 'Renamed' });
+		await f.publisher.registerSession(session);
+		await f.clock.tickAsync(10);
+		const beforeArchive = f.mirror.getSessionStatus(session).publishedSeq;
+		f.state.dispatchServerAction(session, { type: ActionType.SessionIsArchivedChanged, isArchived: true });
+		await f.clock.tickAsync(2_100);
+		const archived = [...requests];
+		// Mission Control acknowledges the frames published before the archive only after the local archive is synced.
+		f.mirror.ingestAck({ watermarks: { [session]: { ahp: beforeArchive } } });
+		await f.clock.tickAsync(2_100);
+		const earlierAcknowledged = [...requests];
+		// Ingesting the archived publication reactivates the task.
+		task.archived = false;
+		f.mirror.ingestAck({ watermarks: { [session]: { ahp: f.mirror.getSessionStatus(session).publishedSeq } } });
+		await f.clock.tickAsync(2_100);
+		const list = `GET ${api}/sessions?environment_id=env&page_size=100`;
+		assert.deepStrictEqual({ archived, earlierAcknowledged, requests, taskArchived: task.archived }, {
+			archived: [list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			earlierAcknowledged: [list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			requests: [list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			taskArchived: true,
+		});
 	});
 
 	test('constructs in a built product without starting registration before opt-in', async () => {
@@ -941,6 +1023,7 @@ suite('Mission Control host integration', () => {
 			override dispose(): void { }
 		}());
 		instantiation.stubInstance(MissionControlSessionMirror, new class extends mock<MissionControlSessionMirror>() {
+			override readonly onDidAcknowledge = Event.None;
 			override registerSession(): void { }
 			override setLifecycle(): void { }
 			override enqueue(): boolean { return true; }

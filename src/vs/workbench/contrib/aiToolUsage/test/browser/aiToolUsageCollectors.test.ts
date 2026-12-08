@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -23,7 +24,7 @@ suite('AI Tool Usage - ScmCollector', () => {
 	const claudeTrailer = '\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>';
 	const commit = (id: string, parentIds: string[], message: string, authorEmail = 'me@example.com'): ISCMHistoryItem => ({ id, parentIds, subject: message, message, authorEmail, timestamp: now - 60 * 60 * 1000 });
 
-	function collect(rootPath: string, branch: string, baseRef: string | undefined, gitAuthorEmail: string | undefined, commits: ISCMHistoryItem[]) {
+	function collect(root: string | URI, branch: string, baseRef: string | undefined, gitAuthorEmail: string | undefined, commits: ISCMHistoryItem[]) {
 		const historyProvider = upcastPartial<ISCMHistoryProvider>({
 			historyItemRef: constObservable({ id: `refs/heads/${branch}`, name: branch }),
 			historyItemBaseRef: constObservable(baseRef ? { id: baseRef, name: baseRef } : undefined),
@@ -31,7 +32,7 @@ suite('AI Tool Usage - ScmCollector', () => {
 			resolveHistoryItemRefsCommonAncestor: async () => 'base',
 			provideHistoryItems: async () => commits,
 		});
-		const provider = upcastPartial<ISCMProvider>({ providerId: 'git', rootUri: URI.file(rootPath), historyProvider: constObservable(historyProvider) });
+		const provider = upcastPartial<ISCMProvider>({ providerId: 'git', rootUri: typeof root === 'string' ? URI.file(root) : root, historyProvider: constObservable(historyProvider) });
 		const commandService = upcastPartial<ICommandService>({ executeCommand: async <R>(id: string) => (id === '_git.getAuthorEmail' ? gitAuthorEmail : undefined) as R });
 		return new ScmCollector(upcastPartial<ISCMService>({ repositories: [upcastPartial<ISCMRepository>({ provider })] }), commandService).collect({ since: undefined }, CancellationToken.None);
 	}
@@ -61,5 +62,16 @@ suite('AI Tool Usage - ScmCollector', () => {
 			await collect('/work/search', 'main', undefined, 'me@example.com', commits),
 			await collect('/work/search', 'fix', 'refs/remotes/origin/main', undefined, commits),
 		], [{ evidence: [] }, { evidence: [] }]);
+	});
+
+	test('does not read the git author email of a remote repository', async () => {
+		// The local `fsPath` of a remote URI is not a path on the remote, e.g. `\home\me\search` from a Windows window.
+		const root = URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/home/me/.claude/worktrees/search' });
+		assert.deepStrictEqual(await collect(root, 'claude/search', 'refs/remotes/origin/main', 'me@example.com', [commit('own', ['base'], `Add search${claudeTrailer}`)]), {
+			evidence: [
+				{ tool: AiTool.ClaudeCode, signal: AiToolSignal.Worktree, strength: 1 },
+				{ tool: AiTool.ClaudeCode, signal: AiToolSignal.Branch, strength: 1 },
+			],
+		});
 	});
 });

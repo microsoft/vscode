@@ -990,7 +990,7 @@ suite('Dev Container Agent Host Main Service', () => {
 					});
 				}
 				if (failing.has(engine)) {
-					return Promise.resolve({ stdout: '', stderr: `${engine} is not running`, code: 1 });
+					return Promise.resolve({ stdout: '', stderr: engine === 'docker' ? 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' : `${engine} is not running`, code: 1 });
 				}
 				if (engine === 'docker') {
 					return Promise.resolve({ stdout: containers.docker.map(container => `${JSON.stringify(container)}\n`).join(''), stderr: '', code: 0 });
@@ -1011,7 +1011,8 @@ suite('Dev Container Agent Host Main Service', () => {
 		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
 		const list = () => service.listFolderContainers().then(
 			listed => listed.map(container => ({ folder: basename(URI.parse(container.folder).fsPath), running: container.running, engine: container.engine })),
-			(error: Error) => error.message,
+			// The name carries the failure cause across shared-process IPC.
+			(error: Error) => `${error.name}: ${error.message}`,
 		);
 		const allEngines = await list();
 		failing.add('docker');
@@ -1021,7 +1022,16 @@ suite('Dev Container Agent Host Main Service', () => {
 		const wslcStalls = await list();
 		failing.add('docker');
 		const everyEngineFails = await list();
-		assert.deepStrictEqual({ allEngines, dockerFails, wslcStalls, everyEngineFails, wslcCommands: wslcCommands.slice(0, 2) }, {
+		failing.clear();
+		failing.add('wslc');
+		stalling.clear();
+		stalling.add('docker');
+		// Only when every engine stalled does the listing fail with a cancellation, which clients report as timing out.
+		const dockerStallsWslcFails = await list();
+		failing.clear();
+		stalling.add('wslc');
+		const everyEngineStalls = await list();
+		assert.deepStrictEqual({ allEngines, dockerFails, wslcStalls, everyEngineFails, dockerStallsWslcFails, everyEngineStalls, wslcCommands: wslcCommands.slice(0, 2) }, {
 			// A folder that runs in one engine is listed with it, and with Docker, the first engine, when it runs in both.
 			allEngines: [
 				{ folder: 'inDocker', running: true, engine: 'docker' },
@@ -1039,7 +1049,10 @@ suite('Dev Container Agent Host Main Service', () => {
 				{ folder: 'runsInWslc', running: false, engine: 'docker' },
 				{ folder: 'runsInBoth', running: true, engine: 'docker' },
 			],
-			everyEngineFails: 'Cannot list Docker containers (exit 1): docker is not running',
+			// The first engine that failed other than by stalling decides the failure cause.
+			everyEngineFails: 'daemon (DevContainerFolderContainersError): Cannot list Docker containers (exit 1): Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?',
+			dockerStallsWslcFails: 'other (DevContainerFolderContainersError): wslc ps failed (exit 1): wslc is not running',
+			everyEngineStalls: 'Canceled: Canceled',
 			wslcCommands: [
 				'ps --all --quiet --filter label=devcontainer.local_folder --filter label=devcontainer.config_file',
 				'inspect --format json 0 1 2 3 removed',
@@ -1060,7 +1073,7 @@ suite('Dev Container Agent Host Main Service', () => {
 		}, {
 			exists: true,
 			status: 0,
-			version: '0.88.0',
+			version: '0.91.0',
 		});
 	});
 
@@ -2231,7 +2244,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			sandboxPrepared: service.sandboxConfigurationPrepared,
 			sandboxSupported: result.sandboxSupported,
 			sharesClientNetwork: result.sharesClientNetwork,
-			sandboxNotice: output.some(text => text.includes('Terminal sandboxing is not supported in WSL containers')),
+			sandboxNotice: output.some(text => text.includes('Sandboxing is not supported in WSL containers')),
 		}, {
 			// The Dev Containers CLI runs WSLc, see `_spawnDevContainer`.
 			cliDockerPaths: ['read-configuration C:\\WSL\\wslc.exe', 'up C:\\WSL\\wslc.exe'],

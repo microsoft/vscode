@@ -109,6 +109,7 @@ const remoteKindIcons: Record<RemoteKind, ThemeIcon> = {
 	wsl: Codicon.terminalLinux,
 	tunnel: Codicon.globe,
 	environment: Codicon.github,
+	webSocket: Codicon.plug,
 	extension: Codicon.extensions,
 	devContainer: Codicon.vm,
 };
@@ -171,7 +172,7 @@ export function getRemoteTypeLabel(kind: RemoteKind): string {
 }
 
 export function getRemoteAddressLabel(remote: ICustomizationRemote): string {
-	return remote.kind === 'ssh' ? remote.detail : '';
+	return remote.kind === 'ssh' || remote.kind === 'webSocket' ? remote.detail : '';
 }
 
 export function getRemoteMetadataLabel(remote: ICustomizationRemote, column: 'system' | 'sessions' | 'activity'): string {
@@ -350,12 +351,13 @@ function getGroupPrimaryAction(entry: RemoteGroupEntry): IRemoteRowActionState |
 		// Stays enabled while a Dev Container starts, so more can be created in parallel.
 		return { id: 'remotes.createDevContainer', kind: 'createDevContainer', label: localize('remotes.createDevContainerInGroup', "Create Dev Container"), icon: Codicon.add, enabled: true };
 	}
-	if (entry.kind === 'ssh' || entry.kind === 'tunnel' || entry.kind === 'environment') {
+	if (entry.kind === 'ssh' || entry.kind === 'tunnel' || entry.kind === 'environment' || entry.kind === 'webSocket') {
 		return {
 			id: 'remotes.actions', kind: 'configure',
 			label: entry.kind === 'ssh' ? localize('remotes.openSSHConfig', "Open SSH Configuration")
 				: entry.kind === 'environment' ? localize('remotes.openEnvironmentSettings', "Open GitHub Environments Settings")
-					: localize('remotes.openTunnelSettings', "Open Dev Tunnels Settings"),
+					: entry.kind === 'webSocket' ? localize('remotes.openWebSocketSettings', "Open WebSocket Host Settings")
+						: localize('remotes.openTunnelSettings', "Open Dev Tunnels Settings"),
 			icon: Codicon.settingsGear, enabled: true,
 		};
 	}
@@ -416,7 +418,7 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 	const distributionStopped = showDistribution && getRemoteStatusGroup(remote) === 'stopped';
 	const share = remote.gitHubEnvironment;
 	const showGitHubEnvironment = (remote.kind === 'ssh' || remote.kind === 'wsl' || remote.kind === 'tunnel') && (!!remote.canShareAsGitHubEnvironment || !!share);
-	const showDelete = remote.kind === 'environment' && remote.canRemove || (remote.kind === 'tunnel' || remote.kind === 'ssh' || remote.kind === 'devContainer') && !!remote.canDelete;
+	const showDelete = (remote.kind === 'environment' || remote.kind === 'webSocket') && remote.canRemove || (remote.kind === 'tunnel' || remote.kind === 'ssh' || remote.kind === 'devContainer') && !!remote.canDelete;
 	const offerShowInPicker = !!remote.pickerUnavailableReason || !!remote.hidden;
 	// A folder's Dev Container is an option of its folder rather than an entry of its own in the environment picker.
 	const showVisibility = !remote.devContainerFolder;
@@ -471,7 +473,8 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 				label: remote.kind === 'tunnel' ? localize('remotes.deleteTunnel', "Delete Dev Tunnel...")
 					: remote.kind === 'ssh' ? localize('remotes.forgetSSH', "Forget SSH Connection...")
 						: remote.kind === 'devContainer' ? localize('remotes.deleteDevContainer', "Delete Dev Container...")
-							: localize('remotes.removeEnvironment', "Remove Environment..."),
+							: remote.kind === 'webSocket' ? localize('remotes.removeWebSocket', "Remove Host...")
+								: localize('remotes.removeEnvironment', "Remove Environment..."),
 				icon: Codicon.trash, enabled: ready,
 			})] : []),
 		],

@@ -135,10 +135,12 @@
 			"iconPath": "./images-color/firefox.svg"
 		},
 		"_folder": {
-			"iconPath": "./images-color/folder.svg"
+			"iconPath": "./images-color/folder.svg",
+			"iconMaskPath": "./images-color-masks/folder.svg"
 		},
 		"_folderOpen": {
-			"iconPath": "./images-color/folder-open.svg"
+			"iconPath": "./images-color/folder-open.svg",
+			"iconMaskPath": "./images-color-masks/folder-open.svg"
 		},
 		"_font": {
 			"iconPath": "./images-color/font.svg",

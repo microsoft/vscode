@@ -40,6 +40,8 @@ suite('Files - ExplorerService', () => {
 	let focusChanged: Emitter<boolean>;
 	let fileService: TestFileService;
 	let item: NewExplorerItem;
+	let file: ExplorerItem;
+	let contextItems: ExplorerItem[];
 	let calls: string[];
 	let visibilityChecks: string[];
 	let focusDuringRender: boolean;
@@ -51,6 +53,7 @@ suite('Files - ExplorerService', () => {
 
 	setup(() => {
 		calls = [];
+		contextItems = [];
 		visibilityChecks = [];
 		focusDuringRender = false;
 		focusChanged = store.add(new Emitter<boolean>());
@@ -80,10 +83,17 @@ suite('Files - ExplorerService', () => {
 				visibilityChecks.push(stat.name);
 				return true;
 			}
+			override getContext(): ExplorerItem[] {
+				return contextItems;
+			}
+			override isItemCollapsed(): boolean {
+				return true;
+			}
 		});
 		const root = explorerService.roots[0];
 		item = new NewExplorerItem(fileService, configurationService, NullFilesConfigurationService, root, false);
 		root.addChild(item);
+		file = new ExplorerItem(joinPath(root.resource, 'file.txt'), fileService, configurationService, NullFilesConfigurationService, root, false);
 	});
 
 	suite('move batches', () => {
@@ -684,6 +694,44 @@ suite('Files - ExplorerService', () => {
 		await explorerService.refresh(false);
 
 		assert.deepStrictEqual(calls, ['start editing', 'refresh']);
+	});
+
+	test('cancels the replaced edit session when another item starts editing', async () => {
+		const root = explorerService.roots[0];
+		const finished: { value: string; success: boolean }[] = [];
+		await explorerService.setEditable(item, {
+			validationMessage: () => null,
+			onFinish: async (value, success) => {
+				finished.push({ value, success });
+				root.removeChild(item);
+				await explorerService.setEditable(item, null);
+			},
+		});
+		// Queues a refresh, which must wait until the replacing session finishes
+		focusChanged.fire(true);
+		await explorerService.setEditable(file, editableData);
+		// A late finish of the replaced session must not end the current one
+		await explorerService.setEditable(item, null);
+		const whileEditing = { finished, calls: [...calls], editingFile: explorerService.isEditable(file), children: [...root.children.keys()] };
+		await explorerService.setEditable(file, null);
+
+		assert.deepStrictEqual({ whileEditing, calls }, {
+			whileEditing: {
+				finished: [{ value: '', success: false }],
+				calls: ['start editing', 'finish editing', 'start editing'],
+				editingFile: true,
+				children: [],
+			},
+			calls: ['start editing', 'finish editing', 'start editing', 'finish editing', 'refresh'],
+		});
+	});
+
+	test('excludes new item placeholders from the context of commands', () => {
+		contextItems = [item, file];
+		// A nesting pattern such as `"file.txt": "*"` also nests the placeholder, which has an empty name
+		file.nestedChildren = [item];
+
+		assert.deepStrictEqual(explorerService.getContext(true), [file]);
 	});
 
 	test('defers file changes that were already queued when editing started', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

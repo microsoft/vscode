@@ -29,6 +29,7 @@ import { BlockedSessionsIndicatorModel } from '../../../../../sessions/contrib/s
 import { ITestSessionWithChat, stubSessionHosts, testGridPanes } from '../../../../contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 
 // ============================================================================
 // Mock helpers
@@ -156,6 +157,9 @@ function renderTitleBar(ctx: ComponentFixtureContext, state: ITitleBarState): vo
 				override getRecentlyOpenedSessions() {
 					return { recent: [], other: [] };
 				}
+			}());
+			reg.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
+				override readonly enabled = constObservable(false);
 			}());
 			reg.defineInstance(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 				override readonly onDidChangeSessions = Event.None;

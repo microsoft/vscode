@@ -31,9 +31,9 @@ import type { ChatState, ModelSelection } from './state/protocol/state.js';
  * guidance: Prefer the cheapest model that can do the job.
  * routes:
  *   - model: claude-haiku-5.5
- *     when: Lookups, explanations and small edits.
- *     examples:
- *       - where is the code for hydrafusion?
+ *     when: >
+ *       Lookups, explanations and small edits.
+ *       Examples: "where is the code for hydrafusion?"
  *   - model: [claude-opus-5.5, claude-opus-5]
  *     when: Planning, design and multi-file implementation.
  *     effort: high
@@ -60,6 +60,9 @@ import type { ChatState, ModelSelection } from './state/protocol/state.js';
  *     when: Questions, lookups and small edits.
  *     effort: low
  * ```
+ *
+ * Earlier versions wrote example requests as a route's `examples` list. A file that has one is
+ * read with them at the end of the route's `when`, which is how the decision model was given them.
  *
  * Only a documented subset of YAML is accepted (block maps and lists, flow lists of values,
  * plain and quoted values, `|` and `>` text, comments), and it is checked strictly, because the
@@ -104,16 +107,15 @@ export type IModelRouterDefinition = {
 /** The only file-format version this build reads. */
 export const MODEL_ROUTER_VERSION = 1;
 
-/** One route is enough when it has `guidance`: a single way of working is still worth writing down. */
-export const MODEL_ROUTER_MIN_ROUTES = 2;
+/** One route is enough. Nothing is routed then: the router names a model, its settings, and how the work is done on it. */
+export const MODEL_ROUTER_MIN_ROUTES = 1;
 /** The most options a decision model is asked to choose between: rounded probabilities stay trustworthy up to here. */
 export const MODEL_ROUTER_MAX_ROUTES = 10;
 export const MODEL_ROUTER_MAX_FILE_BYTES = 32 * 1024;
-/** The most router text (guidance, `when` and examples) sent with a decision, as UTF-8 bytes after JSON escaping. */
+/** The most router text (guidance and `when`) sent with a decision, as UTF-8 bytes after JSON escaping. */
 export const MODEL_ROUTER_MAX_DECISION_TEXT_BYTES = 64 * 1024;
 const MAX_DESCRIPTION_CHARS = 1024;
 const MAX_DISPLAY_NAME_CHARS = 64;
-const MAX_EXAMPLES = 10;
 const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 export type ModelRouterEffortLevel = typeof reasoningEffortLevels[number];
@@ -130,9 +132,8 @@ export type ModelRouterContextSize = 'default' | 'long';
 export interface IModelRouterRoute {
 	/** Model ids in preference order; the first one the user has is used. */
 	readonly models: readonly string[];
-	/** Which requests the route is for. Empty for a router's only route, which has nothing to be told apart from. */
+	/** Which requests the route is for, with any example requests. Empty for a router's only route, which has nothing to be told apart from. */
 	readonly when: string;
-	readonly examples: readonly string[];
 	/** A fixed effort for this route, overriding the router's unless that is `off`. */
 	readonly effort?: ModelRouterEffortLevel;
 	/** The context window for this route, overriding the router's. */
@@ -224,7 +225,6 @@ export const modelRouterRouteKeys: readonly IModelRouterKey[] = [
 	{ name: 'name' },
 	{ name: 'model' },
 	{ name: 'when' },
-	{ name: 'examples', isList: true },
 	{ name: 'effort', values: reasoningEffortLevels },
 	{ name: 'context-size', values: contextSizes },
 	{ name: 'guidance' },
@@ -234,6 +234,8 @@ const topLevelKeys = new Set(modelRouterKeys.map(key => key.name));
 /** Keys the format reserves for later versions; a router using them still loads. */
 const reservedTopLevelKeys = new Set(['subagents', 'phases', 'mid-turn']);
 const routeKeys = new Set(modelRouterRouteKeys.map(key => key.name));
+/** The key earlier versions wrote a route's example requests under, as a list. */
+const earlierExamplesKey = 'examples';
 /** Keys of the preview format, which wrote named routes as `playbooks` with `roles`. */
 const removedTopLevelKeys = new Map([
 	['playbooks', 'Write `playbooks` as `routes`: a list where each route has `model` and `when`, and can have a `name` and `guidance`.'],
@@ -279,11 +281,11 @@ export function writeModelRouter(draft: IModelRouterDraft): string {
 	return `${lines.join('\n')}\n`;
 }
 
-/** A key and the text of its value. A value that starts with a line break, a list, is written on the lines below the key. */
+/** A key and the text of its value. */
 type YamlProperty = readonly [key: string, value: string];
 
 function yamlProperty([key, value]: YamlProperty): string {
-	return `${key}:${value.startsWith('\n') ? '' : ' '}${value}`;
+	return `${key}: ${value}`;
 }
 
 /** The keys of a router file other than `version` and `routes`, for keys `indent` into their lines. */
@@ -331,9 +333,6 @@ function routeProperties(route: IModelRouterRoute, indent: string): YamlProperty
 	if (route.when) {
 		properties.push(['when', yamlText(route.when, valueIndent)]);
 	}
-	if (route.examples.length) {
-		properties.push(['examples', route.examples.map(example => `\n${valueIndent}- ${yamlText(example)}`).join('')]);
-	}
 	if (route.mainAgentGuidance) {
 		properties.push(['guidance', yamlText(route.mainAgentGuidance, valueIndent)]);
 	}
@@ -361,7 +360,6 @@ const routeValues: readonly (readonly [string, (route: IModelRouterRoute) => unk
 	['effort', route => route.effort],
 	['context-size', route => route.contextSize],
 	['when', route => route.when],
-	['examples', route => route.examples],
 	['guidance', route => route.mainAgentGuidance],
 ];
 
@@ -376,7 +374,8 @@ export type IModelRouterEditRoute = IModelRouterRoute & { readonly from?: number
  */
 export function editModelRouter(content: string, fileName: string, draft: Omit<IModelRouterDraft, 'routes'> & { readonly routes: readonly IModelRouterEditRoute[] }): string {
 	const written = writeModelRouter(draft);
-	const target = parseModelRouter(written, fileName).router;
+	// The file written anew only says what `draft` reads as, so it can be longer than a file may be: text the file has in a list or a block takes more room on one line.
+	const target = parseModelRouterText(written, fileName, Number.POSITIVE_INFINITY).router;
 	const current = parseModelRouter(content, fileName).router;
 	if (!target || !current) {
 		return written;
@@ -513,6 +512,10 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 				return undefined;
 			}
 		}
+		// A `when` that is written again has the route's example requests in it, so a list of them goes.
+		if (current.routes[index].when !== target.routes[i].when && !setProperty(item, earlierExamplesKey, undefined, itemEnd(item), indent)) {
+			return undefined;
+		}
 	}
 	// New routes are written as the file's first route is.
 	const dash = indentOf(itemMaps[0].startOffset);
@@ -571,7 +574,11 @@ function yamlText(text: string, blockIndent?: string): string {
 	if (blockIndent !== undefined && lines.length > 1 && !/^\s/.test(lines[0]) && !lines.some(line => /\s$/.test(line))) {
 		return ['|', ...lines.map(line => line ? `${blockIndent}${line}` : '')].join('\n');
 	}
-	return /^[A-Za-z][\w ,.()/'-]*$/.test(text) && !text.endsWith(' ') && !/^(true|false|null|yes|no|on|off)$/i.test(text) ? text : JSON.stringify(text);
+	if (/^[A-Za-z][\w ,.()/'-]*$/.test(text) && !text.endsWith(' ') && !/^(true|false|null|yes|no|on|off)$/i.test(text)) {
+		return text;
+	}
+	// Single quotes keep `"` and `\` as they are, which is easier to read where text quotes a request.
+	return text.includes('"') && !/[\x00-\x1f\x7f]/.test(text) ? `'${text.replace(/'/g, '\'\'')}'` : JSON.stringify(text);
 }
 
 export function modelRouterModelId(name: string): string {
@@ -663,6 +670,11 @@ function readExplicitNameLine(content: string): string | undefined {
 
 /** Parses and checks a router file. `fileName` supplies the name when the file doesn't. */
 export function parseModelRouter(content: string, fileName: string): IModelRouterParseResult {
+	return parseModelRouterText(content, fileName, MODEL_ROUTER_MAX_FILE_BYTES);
+}
+
+/** {@link parseModelRouter}, for text of at most `maxBytes`. */
+function parseModelRouterText(content: string, fileName: string, maxBytes: number): IModelRouterParseResult {
 	const diagnostics: IModelRouterDiagnostic[] = [];
 	const report = { error: diagnosticReporter(diagnostics, ModelRouterDiagnosticSeverity.Error), warning: diagnosticReporter(diagnostics, ModelRouterDiagnosticSeverity.Warning) };
 	let validName: string | undefined;
@@ -672,7 +684,7 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 		content = content.slice(1);
 	}
 
-	if (VSBuffer.fromString(content).byteLength > MODEL_ROUTER_MAX_FILE_BYTES) {
+	if (VSBuffer.fromString(content).byteLength > maxBytes) {
 		report.error(`A model router file is at most ${MODEL_ROUTER_MAX_FILE_BYTES / 1024} KiB.`);
 		return fail();
 	}
@@ -808,14 +820,13 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 			}
 			routes.push(route);
 		});
-		const guided = routes.some(route => route.mainAgentGuidance);
-		if (items.length > MODEL_ROUTER_MAX_ROUTES || items.length < (guided ? 1 : MODEL_ROUTER_MIN_ROUTES)) {
+		if (items.length > MODEL_ROUTER_MAX_ROUTES || items.length < MODEL_ROUTER_MIN_ROUTES) {
 			report.error(`A router has ${MODEL_ROUTER_MIN_ROUTES} to ${MODEL_ROUTER_MAX_ROUTES} routes; this one has ${items.length}.`, routesProperty.value);
 		}
 	}
 
 	if (modelRouterDecisionTextBytes(guidance ?? '', routes) > MODEL_ROUTER_MAX_DECISION_TEXT_BYTES) {
-		report.error(`The guidance, \`when\` and examples together are too long: at most ${MODEL_ROUTER_MAX_DECISION_TEXT_BYTES / 1024} KiB is sent with each decision.`);
+		report.error(`The guidance and every \`when\` together are too long: at most ${MODEL_ROUTER_MAX_DECISION_TEXT_BYTES / 1024} KiB is sent with each decision.`);
 	}
 
 	if (hasError(diagnostics) || !name || !description || guidance === undefined) {
@@ -832,9 +843,22 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 	};
 }
 
+/**
+ * A route's `when` with `request` as one more of the example requests it ends with, in the words a route's
+ * examples are written in: `<when> Examples: "…"; "…"`.
+ */
+export function withModelRouteExample(when: string, request: string): string {
+	const text = when.trim();
+	const example = JSON.stringify(request);
+	if (/Examples: "(?:[^"\\]|\\.)*"(?:; "(?:[^"\\]|\\.)*")*$/.test(text)) {
+		return `${text}; ${example}`;
+	}
+	return text ? `${text} Examples: ${example}` : `Examples: ${example}`;
+}
+
 /** The size of the router text sent with each decision, measured as the runtime measures requests. */
-export function modelRouterDecisionTextBytes(guidance: string, routes: readonly Pick<IModelRouterRoute, 'when' | 'examples'>[]): number {
-	return VSBuffer.fromString(JSON.stringify([guidance, routes.map(route => [route.when, route.examples])])).byteLength;
+export function modelRouterDecisionTextBytes(guidance: string, routes: readonly Pick<IModelRouterRoute, 'when'>[]): number {
+	return VSBuffer.fromString(JSON.stringify([guidance, routes.map(route => route.when)])).byteLength;
 }
 
 interface IReporter {
@@ -863,7 +887,7 @@ function parseRoute(item: YamlNode, index: number, isOnlyRoute: boolean, report:
 	}
 	const values = new Map(item.properties.map(property => [property.key.value, property]));
 	for (const property of item.properties) {
-		if (!routeKeys.has(property.key.value)) {
+		if (!routeKeys.has(property.key.value) && property.key.value !== earlierExamplesKey) {
 			report.warning(`Unknown key \`${property.key.value}\` in ${position.toLowerCase()} is ignored.`, property.key);
 		}
 	}
@@ -884,26 +908,20 @@ function parseRoute(item: YamlNode, index: number, isOnlyRoute: boolean, report:
 	}
 
 	const whenProperty = values.get('when');
-	const when = whenProperty ? scalar(whenProperty.value)?.trim() ?? '' : '';
+	const ownWhen = whenProperty ? scalar(whenProperty.value)?.trim() ?? '' : '';
 	// Nothing is decided for a router's only route, so it can leave `when` out.
-	if (!when && (whenProperty || !isOnlyRoute)) {
+	if (!ownWhen && (whenProperty || !isOnlyRoute)) {
 		report.error(`${label} needs \`when\`: when to use this model.`, whenProperty?.value ?? item);
 		return undefined;
 	}
 
-	const examplesProperty = values.get('examples');
-	let examples: string[] = [];
-	if (examplesProperty) {
-		const list = scalarList(examplesProperty.value);
-		if (!list) {
-			report.error(`${label}'s \`examples\` is a list of requests.`, examplesProperty.value);
-			return undefined;
-		}
-		if (list.length > MAX_EXAMPLES) {
-			report.warning(`${label} has more than ${MAX_EXAMPLES} examples; only the first ${MAX_EXAMPLES} are used.`, examplesProperty.value);
-		}
-		examples = list.slice(0, MAX_EXAMPLES).filter(Boolean);
+	// A list of example requests, from an earlier version, is the end of `when`, in the words the decision model was given it.
+	const examplesProperty = values.get(earlierExamplesKey);
+	const examples = examplesProperty ? scalarList(examplesProperty.value)?.filter(Boolean) : [];
+	if (!examples) {
+		report.warning(`${label}'s \`examples\` is ignored: write example requests in \`when\`.`, examplesProperty?.value);
 	}
+	const when = [ownWhen, ...(examples?.length ? [`Examples: ${examples.map(example => JSON.stringify(example)).join('; ')}`] : [])].filter(Boolean).join(' ');
 
 	const effort = parseEffort(values.get('effort')?.value, reasoningEffortLevels, undefined, `${label}'s \`effort\``, report) as ModelRouterEffortLevel | undefined;
 	const contextSize = parseContextSize(values.get('context-size')?.value, `${label}'s \`context-size\``, report);
@@ -917,7 +935,7 @@ function parseRoute(item: YamlNode, index: number, isOnlyRoute: boolean, report:
 	if (mainAgentGuidance.length > MAX_ROUTE_GUIDANCE_CHARS) {
 		report.error(`${label}'s \`guidance\` is too long: at most ${MAX_ROUTE_GUIDANCE_CHARS} characters.`, guidanceProperty?.value);
 	}
-	return { models, when, examples, ...(effort ? { effort } : {}), ...(contextSize ? { contextSize } : {}), ...(name ? { name } : {}), ...(mainAgentGuidance ? { mainAgentGuidance } : {}) };
+	return { models, when, ...(effort ? { effort } : {}), ...(contextSize ? { contextSize } : {}), ...(name ? { name } : {}), ...(mainAgentGuidance ? { mainAgentGuidance } : {}) };
 }
 
 function parseEffort(node: YamlNode | undefined, allowed: readonly string[], fallback: string | undefined, label: string, report: IReporter): string | undefined {
@@ -1470,7 +1488,7 @@ export function resolveModelRouter(router: IModelRouter, models: readonly IAgent
 		warning('None of this router\'s models has a larger context size, so `context-size: long` is ignored.');
 	}
 	// A router written with one route never had anything to route between.
-	if (routes.length < MODEL_ROUTER_MIN_ROUTES && router.routes.length >= MODEL_ROUTER_MIN_ROUTES) {
+	if (routes.length <= 1 && router.routes.length > 1) {
 		warning(`Only ${routes.length} of this router's models ${routes.length === 1 ? 'is' : 'are'} available, so there is nothing to route between.`);
 	}
 	return { routes: merged.size === 0 ? routes : routes.map(route => route.route.name || !merged.has(route.model.id) ? route : { ...route, merged: merged.get(route.model.id) }), diagnostics, skipped };

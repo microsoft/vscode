@@ -10,6 +10,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentModelInfo, IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
+import { readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { ModelRouterDiagnosticSeverity, parseModelRouter } from '../../common/modelRouter.js';
 import type { IModelRouterSituation } from '../../common/modelRouterSituation.js';
@@ -134,35 +135,80 @@ suite('CopilotModelRouter', () => {
 			label: decision.label, outcome: decision.outcome, failed: decision.failed, message: decision.turn.message.text,
 			reply: decision.turn.responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? part.content.markdown : ''),
 		}));
-		assert.deepStrictEqual({ stayed: shown(stayed), failed: shown(failed)?.map(decision => ({ ...decision, reply: decision.reply.at(-1) })) }, {
+		assert.deepStrictEqual({ stayed: shown(stayed), failed: shown(failed)?.map(decision => ({ ...decision, reply: decision.reply.at(0) })) }, {
 			stayed: [{
 				label: 'daily', outcome: 'Stayed on opus', failed: undefined, message: 'rename this variable',
 				reply: [
-					'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop &#124; main &amp;lt; |\n| Current effort | High |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
-					'Earlier turns (1)\n\n1. **User:** earlier\n\n   **Agent:** done \\*well\\*\n\n   **Route:** opus\n',
-					'Routes offered (2)\n\n- **opus**: Opus. Use for: Planning.\n- **haiku**: Haiku. Use for: Small edits.',
-					'Instructions: model\n\nPick a model.\n',
-					'Instructions: effort\n\nHow much effort?\n',
+					'**Stayed on opus**\n\nCarries on with the opus work.',
 					[
-						'**Stayed on opus**',
-						'',
-						'decider answered in 1.2s:',
-						'',
+						'Decision details',
+						'decider answered in 1.2s.',
 						'Carries on with earlier work on **opus**: 0.80',
-						'',
-						'| Route | Score |  |',
-						'| --- | --- | --- |',
-						'| haiku | `\u2588\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591`\u00a00.55 |  |',
-						'| **opus** | `\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591\u2591`\u00a00.45 | This turn |',
-						'',
+						'The routes\' scores, which were not used:',
+						[
+							'| Route | Score |  |',
+							'| --- | --- | --- |',
+							'| haiku | `██████░░░░` 0.55 |  |',
+							'| **opus** | `█████░░░░░` 0.45 | This turn |',
+						].join('\n'),
 						'Effort: 1.2 on a scale from 0 (low) to 4 (max). The turn runs on Medium effort.',
-						'',
-						'The chat stayed on opus: the message carries on with earlier work there, so the routes\' scores were not used.',
-					].join('\n'),
+						'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop &#124; main &amp;lt; |\n| Current effort | High |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
+						'**Earlier turns (1)**',
+						'1. **User:** earlier\n\n   **Agent:** done \\*well\\*\n\n   **Route:** opus\n',
+						'**Routes offered (2)**',
+						'- **opus**: Opus. Use for: Planning.\n- **haiku**: Haiku. Use for: Small edits.',
+						'**Instructions: model**',
+						'Pick a model.',
+						'**Instructions: effort**',
+						'How much effort?',
+					].join('\n\n'),
 				],
 			}],
 			failed: [{ label: 'daily', outcome: 'Used haiku, the first route', failed: true, message: 'rename this variable', reply: '**Used haiku, the first route**\n\ndecider gave no answer after 1.2s.' }],
 		});
+	});
+
+	test('a decision is marked with what the router did and why, for each way a turn is routed', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'hi', facts: [], recentTurns: [], routes: [], questions: [] };
+		const noAnswer: IModelRouterPicker = { pick: async () => { throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'timeout', call); } };
+		const scores = (haiku: number, opus: number, more?: Partial<IModelRouterPick>) => new FakePicker({ model: haiku > opus ? 'haiku' : 'opus', confidence: Math.max(haiku, opus), probabilities: { haiku, opus }, call, ...more });
+		const file = routerFile('switching: auto\n');
+		const onOpus = [routedTurn({ router: 'daily', chosenModel: 'opus' })];
+		const marked = async (picker: IModelRouterPicker, previousTurns?: Turn[]) => {
+			const { decisions } = await resolve({ file, picker, previousTurns });
+			const marker = decisions?.[0].turn.responseParts.map(part => part.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(part).modelRouterDecision : undefined).find(found => found);
+			const reply = decisions?.[0].turn.responseParts[0];
+			return `${marker?.router} ${marker?.route}: ${marker?.action}, ${marker?.reason}. ${reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : ''}`;
+		};
+		assert.deepStrictEqual([
+			await marked(scores(0.1, 0.9)),
+			await marked(scores(0.3, 0.2)),
+			await marked(scores(0.5, 0.5, { model: '' })),
+			await marked(noAnswer),
+			await marked(scores(0.9, 0.1, { carriesOn: { route: 'opus', probability: 0.9 } }), onOpus),
+			await marked(scores(0.1, 0.9, { carriesOn: { route: 'haiku', probability: 0.9 } }), onOpus),
+			await marked(scores(0.9, 0.1), onOpus),
+			await marked(scores(0.1, 0.9), onOpus),
+			await marked(scores(0.5, 0.5, { model: '' }), onOpus),
+			await marked(scores(0.3, 0.2), onOpus),
+			await marked(scores(0.28, 0.3), onOpus),
+			await marked(scores(0.1, 0.1, { model: 'sonnet', confidence: 0.8, probabilities: { sonnet: 0.8, haiku: 0.1, opus: 0.1 } }), onOpus),
+			await marked(noAnswer, onOpus),
+		], [
+			'model-router:daily opus: picked, freshPick. opus fit best.',
+			'model-router:daily haiku: usedFirst, noClearFit. No route was a clear fit.',
+			'model-router:daily haiku: usedFirst, noRouteWon. No route stood out.',
+			'model-router:daily haiku: usedFirst, noAnswer. decider gave no answer after 1ms.',
+			'model-router:daily opus: stayed, carriedOn. Carries on with the opus work.',
+			'model-router:daily haiku: moved, wentBack. Carries on with earlier haiku work.',
+			'model-router:daily haiku: moved, newWork. New work that fits haiku.',
+			'model-router:daily opus: stayed, sameRouteWon. New work that fits opus.',
+			'model-router:daily opus: stayed, noRouteWon. No route stood out.',
+			'model-router:daily opus: stayed, noClearFit. No route was a clear fit. haiku came closest.',
+			'model-router:daily opus: stayed, noClearFit. No route was a clear fit.',
+			'model-router:daily opus: stayed, routeUnavailable. The route it fit can\'t be used.',
+			'model-router:daily opus: stayed, noAnswer. decider gave no answer after 1ms.',
+		]);
 	});
 
 	test('the switch policy keeps a chat on the route of the turn its message carries on with, and moves it for new work', () => {

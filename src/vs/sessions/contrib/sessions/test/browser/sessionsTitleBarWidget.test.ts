@@ -45,6 +45,7 @@ import { BlockedSessionReason, IBlockedSession } from '../../../../../workbench/
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IApprovedSession } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 import { SHOW_SESSIONS_PICKER_COMMAND_ID } from '../../browser/sessionsActions.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 
 suite('SessionsTitleBarWidget', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -215,6 +216,7 @@ suite('SessionsTitleBarWidget', () => {
 				onDidShowContextMenu: onDidShowContextMenu.event,
 				onDidHideContextMenu: onDidHideContextMenu.event,
 			}),
+			upcastPartial<ISessionWorkspacesService>({ enabled: constObservable(false) }),
 		));
 		const container = targetWindow.document.createElement('div');
 		targetWindow.document.body.append(container);

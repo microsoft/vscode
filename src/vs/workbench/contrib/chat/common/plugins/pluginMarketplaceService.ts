@@ -23,6 +23,7 @@ import { readAgentPluginManifest } from '../../../../../platform/agentPlugins/co
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
+import { isGitObjectId } from '../../../../../platform/git/common/gitObjectId.js';
 import { toRepositoryRef } from '../../../../../platform/github/common/client/routing.js';
 import { GitHubRequestError } from '../../../../../platform/github/common/githubTypes.js';
 import { RequestError, RequestPriority } from '../../../../../platform/github/common/types.js';
@@ -1398,7 +1399,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (!isOptionalString(rawSource.path)) {
@@ -1434,7 +1435,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (rawSource.source === 'git-subdir') {
@@ -1504,7 +1505,7 @@ function isOptionalString(value: unknown): value is string | undefined {
 }
 
 function isOptionalGitSha(value: unknown): value is string | undefined {
-	return value === undefined || (typeof value === 'string' && /^[0-9a-fA-F]{40}$/.test(value));
+	return value === undefined || (typeof value === 'string' && isGitObjectId(value));
 }
 
 function isValidGitHubRepo(repo: string): boolean {

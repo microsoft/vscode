@@ -14,6 +14,7 @@ import type { IShellInitScript } from './shellInitScript.js';
 import type { SessionConfigPropertySchema, SessionConfigSchema } from './state/protocol/commands.js';
 import { JsonRpcErrorCodes, ProtocolError } from './state/sessionProtocol.js';
 import { MODEL_ROUTER_DEFAULT_DECISION_MODEL, ModelRouterDecisionModelConfigKey, ModelRouterEnabledConfigKey } from './modelRouterConfig.js';
+import { NeedsYouDecisionsConfigKey, InboxPrioritiesDecisionsConfigKey } from './agentDecisions.js';
 
 // ---- Schema builder --------------------------------------------------------
 
@@ -1080,7 +1081,7 @@ export const platformRootSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.mcpToolRoutingEnabled.title', "MCP Tool Routing"),
 		description: localize('agentHost.config.mcpToolRoutingEnabled.description', "Whether Copilot agent sessions use cached MCP tool metadata for routing."),
-		default: false,
+		default: true,
 	}),
 	[AgentHostMcpGalleryServiceUrlConfigKey]: schemaProperty<string>({
 		type: 'string',
@@ -1240,6 +1241,18 @@ export const platformRootSchema = createSchema({
 		title: localize('agentHost.config.modelRouterDecisionModel.title', "Model Router Decision Model"),
 		description: localize('agentHost.config.modelRouterDecisionModel.description', "The id of the decision model that picks a model router's route for each turn. Empty uses the default decision model."),
 		default: MODEL_ROUTER_DEFAULT_DECISION_MODEL,
+	}),
+	[NeedsYouDecisionsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.needsYouDecisions.title', "Needs You Decisions"),
+		description: localize('agentHost.config.needsYouDecisions.description', "Whether directly connected clients may ask Copilot decision models with the host's account whether a finished session needs the user."),
+		default: false,
+	}),
+	[InboxPrioritiesDecisionsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.inboxPrioritiesDecisions.title', "Inbox Priorities Decisions"),
+		description: localize('agentHost.config.inboxPrioritiesDecisions.description', "Whether directly connected clients may ask Copilot decision models with the host's account which of the user's priorities a session matches."),
+		default: false,
 	}),
 	[AgentHostOverlapProviderPreparationConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',

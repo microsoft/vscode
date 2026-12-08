@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { isDefined } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -89,7 +90,8 @@ export class ScmCollector implements IAiToolSnapshotCollector {
 	 * author is the user's git identity. Commits of teammates, whether merged
 	 * into a shared branch or on a teammate's branch the user checked out, are
 	 * not counted. Without a base or upstream branch, or without a git author
-	 * email, the user's own commits cannot be told apart, so none are counted.
+	 * email, which is only read for local repositories, the user's own commits
+	 * cannot be told apart, so none are counted.
 	 */
 	private async _getOwnCommitAttributions(rootUri: URI | undefined, historyProvider: ISCMHistoryProvider, refId: string, cutoff: number, token: CancellationToken): Promise<AiTool[]> {
 		const baseRef = historyProvider.historyItemBaseRef.get() ?? historyProvider.historyItemRemoteRef.get();
@@ -120,6 +122,12 @@ export class ScmCollector implements IAiToolSnapshotCollector {
 	}
 
 	private async _getAuthorEmail(rootUri: URI): Promise<string | undefined> {
+		// The command takes a file system path. The `fsPath` of a remote repository
+		// follows this window's platform, not the remote's, so git would run in a
+		// folder that does not exist, e.g. `\home\me\repo` from a Windows window.
+		if (rootUri.scheme !== Schemas.file) {
+			return undefined;
+		}
 		try {
 			return await this._commandService.executeCommand<string>('_git.getAuthorEmail', rootUri.fsPath);
 		} catch {

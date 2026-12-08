@@ -32,6 +32,7 @@ import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateS
 import { AgentHostFileMonitorService, IAgentHostFileMonitorService } from '../../node/agentHostFileMonitorService.js';
 import { AgentHostProxyResolver, IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
 import { AgentService } from '../../node/agentService.js';
+import type { IAgentHostNextWakePublisher } from '../../node/agentHostNextWake.js';
 import { IAgentSdkDownloader } from '../../node/agentSdkDownloader.js';
 import { IClaudeAgentSdkService } from '../../node/claude/claudeAgentSdkService.js';
 import type { IAgentHostCatalogReconciliationOptions } from '../../node/agentHostCatalogReconciliationService.js';
@@ -47,6 +48,7 @@ import { AgentHostMacAccessibilityTrustService, IAgentHostMacAccessibilityTrustS
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { IAgentHostStartupPerformance } from '../../node/agentHostStartupPerformance.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
+import { IAgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 import { AgentHostSessionTitleController, IAgentHostSessionTitleController, type AutomaticTitleGenerationStrategy } from '../../node/agentHostSessionTitleController.js';
 import { AgentHostLocalTurns, IAgentHostLocalTurns } from '../../node/agentHostLocalTurns.js';
 import { IAgentHostGitHubService } from '../../node/agentHostGitHubService.js';
@@ -58,6 +60,7 @@ import { AgentHostUtilityModelService, IAgentHostUtilityModelService } from '../
 import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from '../../node/agentHostClientCommandsRegistry.js';
 
 const compositions = new WeakMap<AgentService, IAgentServiceComposition>();
+const managedSettingsServices = new WeakMap<AgentService, IAgentHostManagedSettingsService>();
 const chatPersistenceServices = new WeakMap<AgentService, IAgentHostPeerChatPersistenceService>();
 const catalogDatabases = new WeakMap<AgentService, IAgentHostDatabase>();
 const sessionStateStores = new WeakMap<AgentService, IAgentHostSessionStateStore>();
@@ -161,6 +164,15 @@ export function getTestAgentHostProviderService(agentService: AgentService): IAg
 	return getTestAgentServiceComposition(agentService).providerService;
 }
 
+/** Returns the policy service; tests use unrestricted policy unless they override it. */
+export function getTestAgentHostManagedSettingsService(agentService: AgentService): IAgentHostManagedSettingsService {
+	const service = managedSettingsServices.get(agentService);
+	if (!service) {
+		throw new Error('AgentService was not created by createTestAgentService');
+	}
+	return service;
+}
+
 export function registerTestAgentProvider(agentService: AgentService, provider: import('../../common/agent.js').IAgent): void {
 	getTestAgentHostProviderService(agentService).registerProvider(provider);
 }
@@ -247,6 +259,7 @@ export function createTestAgentService(
 	initialTitleGenerationStrategy: AutomaticTitleGenerationStrategy = 'utility',
 	claudeSdkService?: IClaudeAgentSdkService,
 	copilotUtilityModelService?: ICopilotUtilityModelService,
+	nextWakePublisher?: IAgentHostNextWakePublisher,
 ): AgentService {
 	const effectiveFileMonitorService = fileMonitorService ?? new AgentHostFileMonitorService(fileService, logService);
 	const clientConnectionService = new AgentHostClientConnectionService();
@@ -270,6 +283,7 @@ export function createTestAgentService(
 		providerConfigurations,
 		hostLaunchKind,
 		storageResource,
+		nextWakePublisher,
 		orchestratorDatabase,
 		sessionResidencyLimit,
 		sessionReleaseRetryMs,
@@ -352,6 +366,9 @@ export function createTestAgentService(
 		services.set(IAgentService, composition.agentService);
 		composition.setContributions(instantiationService.invokeFunction(accessor => activateAgentHostContributions(accessor, instantiationService)));
 		compositions.set(composition.agentService, composition);
+		const managedSettingsService = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostManagedSettingsService));
+		foundationDisposables.add(managedSettingsService.setSource(async () => ({ deniedHarnesses: new Set() })));
+		managedSettingsServices.set(composition.agentService, managedSettingsService);
 		chatPersistenceServices.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostPeerChatPersistenceService)));
 		catalogDatabases.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostDatabase)));
 		sessionStateStores.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostSessionStateStore)));

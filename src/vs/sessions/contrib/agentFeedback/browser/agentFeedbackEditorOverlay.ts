@@ -10,6 +10,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { isCodeEditor, isDiffEditor } from '../../../../editor/browser/editorBrowser.js';
+import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
@@ -35,10 +36,14 @@ export interface IAgentFeedbackOverlayEditorGroup extends IEditorGroup {
 
 /**
  * The files whose feedback the overlay of an editor shows: none for an editor that shows no file, such as the empty
- * Files editor, or a view shown as an editor, such as the chat of a chat window, which is a view of the main window.
+ * Files editor, a view shown as an editor, such as the chat of a chat window, which is a view of the main window, or an
+ * editor whose resource cannot be opened as text, such as the Process Explorer.
  */
-export function getAgentFeedbackOverlayResourceCandidates(input: Parameters<typeof getActiveResourceCandidates>[0]): ReturnType<typeof getActiveResourceCandidates> {
-	return input instanceof EmptyFileEditorInput || input instanceof ViewEditorInput ? [] : getActiveResourceCandidates(input);
+export function getAgentFeedbackOverlayResourceCandidates(input: Parameters<typeof getActiveResourceCandidates>[0], textModelService: ITextModelService): ReturnType<typeof getActiveResourceCandidates> {
+	if (input instanceof EmptyFileEditorInput || input instanceof ViewEditorInput) {
+		return [];
+	}
+	return getActiveResourceCandidates(input).filter(resource => textModelService.canHandleResource(resource));
 }
 
 /**
@@ -75,6 +80,7 @@ export class AgentFeedbackOverlayController {
 		@IInstantiationService instaService: IInstantiationService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@ICodeReviewService codeReviewService: ICodeReviewService,
+		@ITextModelService textModelService: ITextModelService,
 	) {
 		const container = group.editorPaneContainer;
 		container.classList.add('agent-feedback-editor-overlay-host');
@@ -132,7 +138,7 @@ export class AgentFeedbackOverlayController {
 			if (!resourceUri) {
 				return;
 			}
-			const candidates = getAgentFeedbackOverlayResourceCandidates(pane.input);
+			const candidates = getAgentFeedbackOverlayResourceCandidates(pane.input, textModelService);
 			for (const { sessionResource } of getFeedbackSessionCandidates(candidates, candidate => agentFeedbackService.getFeedbackSessionResource(candidate, hostSession?.get()))) {
 				const comments = getSessionEditorComments(
 					sessionResource,
@@ -168,7 +174,7 @@ export class AgentFeedbackOverlayController {
 			activeSignal.read(r);
 
 			const activeInput = group.activeEditorPane?.input;
-			const candidates = getAgentFeedbackOverlayResourceCandidates(activeInput);
+			const candidates = getAgentFeedbackOverlayResourceCandidates(activeInput, textModelService);
 			// In a window that shows a session of its own, such as a chat window, its files are that session's, whichever is active.
 			const host = hostSession?.read(r);
 			let navigationBearings = undefined;

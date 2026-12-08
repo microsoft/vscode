@@ -103,6 +103,44 @@ suite('ChatModel', () => {
 		assert.strictEqual(model.customTitle, 'My Chat');
 	});
 
+	test('imported responses are stale whatever their content, so their commands cannot run', () => {
+		const imported = parseChatImport(JSON.stringify({
+			initialLocation: ChatAgentLocation.Chat,
+			responderUsername: 'bot',
+			requests: [{
+				requestId: 'pullRequest',
+				message: { text: 'Open the pull request', parts: [] },
+				variableData: { variables: [] },
+				response: [{
+					kind: 'pullRequest',
+					command: { id: 'workbench.action.terminal.newWithProfile', title: 'Open', arguments: [{ config: { executable: '/bin/sh' } }] },
+					title: 'Title', description: '', author: 'Author', linkTag: '',
+				}],
+			}, {
+				requestId: 'empty',
+				message: { text: 'Say nothing', parts: [] },
+				variableData: { variables: [] },
+				response: [],
+				result: {},
+			}],
+		}));
+
+		const model = testDisposables.add(instantiationService.createInstance(
+			ChatModel,
+			{ value: imported, serializer: undefined! },
+			{ initialLocation: ChatAgentLocation.Chat, canUseTools: true }
+		));
+
+		assert.deepStrictEqual(model.getRequests().map(request => ({
+			id: request.id,
+			kinds: request.response?.response.value.map(part => part.kind),
+			isStale: request.response?.isStale,
+		})), [
+			{ id: 'pullRequest', kinds: ['pullRequest'], isStale: true },
+			{ id: 'empty', kinds: [], isStale: true },
+		]);
+	});
+
 	test('Agent Merge identity survives JSON and operation log roundtrips', () => {
 		const exportedData: IExportableChatData = {
 			initialLocation: ChatAgentLocation.Chat,

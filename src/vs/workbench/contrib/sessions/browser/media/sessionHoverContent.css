@@ -1,0 +1,66 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.session-summary-hover-section.nested-status-hover-section {
+	gap: var(--vscode-spacing-size40);
+}
+
+/* A session hover wraps the section, so only a section that starts the hover
+(the group header hover) drops the rule. */
+.session-summary-hover > .session-summary-hover-section.nested-status-hover-section:first-child {
+	border-top: none;
+}
+
+.nested-status-hover-heading {
+	color: var(--vscode-descriptionForeground);
+}
+
+/* Previews are flush 24px rows whose highlight is inset 4px inside the hover's
+border; content keeps the 12px section inset. */
+.session-summary-hover-section.nested-status-hover-previews {
+	gap: 0;
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size40) var(--vscode-spacing-size40);
+}
+
+.nested-status-hover-previews > .nested-status-hover-heading {
+	margin-bottom: var(--vscode-spacing-size40);
+	padding: 0 var(--vscode-spacing-size80);
+}
+
+.nested-status-hover-icon {
+	flex: 0 0 var(--vscode-codiconFontSize);
+	height: 18px;
+}
+
+.nested-status-hover-icon > .codicon {
+	line-height: 18px;
+}
+
+.session-summary-hover .nested-status-hover-action {
+	align-items: flex-start;
+	min-height: 24px;
+	padding: 0 var(--vscode-spacing-size80);
+	/* Concentric with the hover's corner: its radius minus the border and the 4px inset. */
+	border-radius: max(0px, calc(var(--vscode-cornerRadius-large) - var(--vscode-strokeThickness) - var(--vscode-spacing-size40)));
+}
+
+.session-summary-hover .nested-status-hover-action:is(:hover, :focus-visible) {
+	color: var(--vscode-list-hoverForeground, var(--vscode-editorHoverWidget-foreground));
+	background: var(--vscode-list-hoverBackground);
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .nested-status-hover-action:hover:not(:focus-visible) {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.session-summary-hover .nested-status-hover-action:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.nested-status-hover-more {
+	padding-left: calc(var(--vscode-codiconFontSize) + var(--vscode-spacing-size60));
+}

@@ -11,8 +11,8 @@ import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick
 import { buildModelRouterDecisionsRequest, DecisionsModelRouterPicker, modelRouterRequestLimits, truncateToEscapedBytes } from '../../node/copilot/copilotModelRouterPicker.js';
 
 const candidates = [
-	{ id: 'haiku', name: 'Haiku', when: 'Small edits.', examples: ['rename x'] },
-	{ id: 'opus', name: 'Opus', when: 'Planning.', examples: [] },
+	{ id: 'haiku', name: 'Haiku', when: 'Small edits.' },
+	{ id: 'opus', name: 'Opus', when: 'Planning.' },
 ];
 
 function pickRequest(overrides: Partial<IModelRouterPickRequest> = {}): IModelRouterPickRequest {
@@ -64,7 +64,7 @@ suite('DecisionsModelRouterPicker', () => {
 			explained: [first, followUp, plain].map(request => question(request).instructions.includes('facts about it')),
 		}, {
 			firstContext: { kind: 'text', text: 'A user sent this message to an AI coding agent:\n\nplan the migration\n\nFacts about this request, which are not part of the message:\n- Attached: 1 image\n- Workspace: shop-checkout' },
-			options: ['Haiku. Use for: Small edits. Examples: "rename x"', 'Opus (high cost, context window 1M). Use for: Planning.'],
+			options: ['Haiku. Use for: Small edits.', 'Opus (high cost, context window 1M). Use for: Planning.'],
 			followUpSituation: situation,
 			explained: [true, true, false],
 		});
@@ -145,7 +145,7 @@ suite('DecisionsModelRouterPicker', () => {
 		assert.deepStrictEqual({
 			// The routes of the earlier turns and the one the chat is on, each once.
 			options: options(buildModelRouterDecisionsRequest(pickRequest({ followUp }))),
-			whenARouteHasThatName: options(buildModelRouterDecisionsRequest(pickRequest({ followUp, candidates: [...candidates, { id: 'new-work', name: 'New', when: 'New things.', examples: [] }] }))),
+			whenARouteHasThatName: options(buildModelRouterDecisionsRequest(pickRequest({ followUp, candidates: [...candidates, { id: 'new-work', name: 'New', when: 'New things.' }] }))),
 			earlierTurn: await carriesOn('haiku'),
 			newWork: await carriesOn('new-work'),
 			tie: await carriesOn('haiku', true),

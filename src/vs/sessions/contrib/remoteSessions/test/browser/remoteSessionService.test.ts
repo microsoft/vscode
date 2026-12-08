@@ -33,6 +33,7 @@ import { modelRouterModelId } from '../../../../../platform/agentHost/common/mod
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { ITelemetryData, ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IChatSessionsService } from '../../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelConfigurationSchema, ILanguageModelsService } from '../../../../../workbench/contrib/chat/common/languageModels.js';
@@ -155,6 +156,7 @@ suite('RemoteSessionService', () => {
 		const sourceChat = upcastPartial<IChat>({ resource: source.resource.with({ fragment: 'origin-chat' }) });
 		const calls: { workspace?: URI; request: NewSessionRequestOptions; options?: ICreateNewSessionOptions }[] = [];
 		const backgroundEvents: string[] = [];
+		const events: { readonly eventName: string; readonly data: unknown }[] = [];
 		const sourceMetadata = upcastPartial<IAgentSessionMetadata>({ session: URI.parse('copilot:/source') });
 		const state = {
 			beforeCommit: async () => { },
@@ -314,9 +316,14 @@ suite('RemoteSessionService', () => {
 			new class extends mock<IChatSessionsService>() {
 				override supportsAutoModelForSessionType(type: string) { return autoModelSessionTypes.has(type); }
 			}(),
+			new class extends mock<ITelemetryService>() {
+				override publicLog2(eventName: string, data?: ITelemetryData): void {
+					events.push({ eventName, data });
+				}
+			}(),
 		);
 		const create = (input: object = {}, id = 'request', token = CancellationToken.None) => service.createSession(parseCreateRemoteSessionOptions({ prompt: 'Run tests', ...input }), sourceChat.resource, id, token);
-		return { service, create, calls, source, sourceChat, sourceProvider, state, configuration, backgroundEvents, models, hiddenModels, savedModelConfigurations, autoModelSessionTypes };
+		return { service, create, calls, source, sourceChat, sourceProvider, state, configuration, backgroundEvents, models, hiddenModels, savedModelConfigurations, autoModelSessionTypes, events };
 	}
 
 	test('lists resources, models, host identity and workload without connecting hosts', () => {
@@ -934,6 +941,26 @@ suite('RemoteSessionService', () => {
 		const ready = new RemoteProvider('ready', 2);
 		const { create } = setup([unavailable, ready]);
 		assert.strictEqual((await create()).host.id, ready.id);
+	});
+
+	test('reports whether sessions start in a Dev Container environment, the Dev Container of a folder, or elsewhere', async () => {
+		const build = new RemoteProvider('build');
+		const environment = Object.assign(new RemoteProvider('container-1'), { devContainerEnvironmentHost: LocalDevContainerEnvironmentHost });
+		const folder = Object.assign(new RemoteProvider('container-2'), { devContainerSourceWorkspace: URI.file('/src/app') });
+		const { create, events } = setup([build, environment, folder]);
+		await create({ hostId: environment.id }, 'environment');
+		await create({ hostId: folder.id }, 'folder');
+		await create({ hostId: build.id }, 'build');
+		// Without a matching host, the one the request pins, if any.
+		await assert.rejects(create({ hostId: environment.id, requirements: { platform: 'windows' } }, 'pinned'), /No connected remote agent host matches/);
+		await assert.rejects(create({ requirements: { platform: 'windows' } }, 'unpinned'), /No connected remote agent host matches/);
+		assert.deepStrictEqual(events.map(event => ({ eventName: event.eventName, ...event.data as object })), [
+			{ eventName: 'vscodeAgents.remoteSessions/create', targetKind: 'devContainerEnvironment', outcome: 'started' },
+			{ eventName: 'vscodeAgents.remoteSessions/create', targetKind: 'devContainerFolder', outcome: 'started' },
+			{ eventName: 'vscodeAgents.remoteSessions/create', targetKind: 'other', outcome: 'started' },
+			{ eventName: 'vscodeAgents.remoteSessions/create', targetKind: 'devContainerEnvironment', outcome: 'failed' },
+			{ eventName: 'vscodeAgents.remoteSessions/create', targetKind: undefined, outcome: 'failed' },
+		]);
 	});
 
 	test('describes the host that an ID or a remote workspace pins, and the directory that creation inspects', () => {

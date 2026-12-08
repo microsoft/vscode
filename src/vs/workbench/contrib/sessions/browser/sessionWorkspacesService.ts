@@ -26,7 +26,7 @@ import { hasWorkspaceFileExtension } from '../../../../platform/workspace/common
 import { isRecentWorkspace, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { observableSessionWorkspacesEnabled } from '../common/sessionConfig.js';
 import { ISessionWorkspaceFileContent, ISessionWorkspaceFileEdit, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
-import { IRecentSessionWorkspace, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getOwnedSessionWorkspacesHome, IRecentSessionWorkspace, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsRecentWorkspacesService } from './sessionsRecentWorkspacesService.js';
 
 const STORAGE_KEY_WORKSPACES = 'sessions.workspaces';
@@ -35,7 +35,6 @@ const MAX_UNOWNED_WORKSPACES = 50;
 const MAX_RECENT_WORKSPACE_FILES = 20;
 const MAX_WORKSPACE_FILE_SIZE = 1024 * 1024;
 const MAX_CONCURRENT_READS = 4;
-const OWNED_WORKSPACES_FOLDER = 'AgentsWorkspaces';
 
 interface IStoredWorkspace {
 	readonly uri: UriComponents;
@@ -144,7 +143,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 
 		this._workspaceFile = new SessionWorkspaceFile(uriIdentityService.extUri);
 		this.untitledWorkspacesHome = environmentService.untitledWorkspacesHome;
-		this.ownedWorkspacesHome = joinPath(dirname(environmentService.untitledWorkspacesHome), OWNED_WORKSPACES_FOLDER);
+		this.ownedWorkspacesHome = getOwnedSessionWorkspacesHome(environmentService);
 		this.enabled = observableSessionWorkspacesEnabled(configurationService, productService);
 
 		this._managedWorkspaces.set(this._readStorage(), undefined);
@@ -180,7 +179,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		return this._getManagedWorkspace(uri) ?? this.recentWorkspaceFiles.get().find(file => this.uriIdentityService.extUri.isEqual(file.uri, uri));
 	}
 
-	async resolveWorkspaceFile(workspaceFile: URI): Promise<IRecentSessionWorkspace> {
+	async resolveWorkspaceFile(workspaceFile: URI): Promise<IResolvedSessionWorkspaceFile> {
 		const managed = this._getManagedWorkspace(workspaceFile);
 		let parsed: ISessionWorkspaceFileContent;
 		try {
@@ -188,18 +187,22 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		} catch (error) {
 			// What is known about a managed workspace file stays, rather than folders that may be on another computer
 			if (this._isFoldersUnknownError(error) && managed && this.uriIdentityService.extUri.isEqual(managed.uri, workspaceFile)) {
-				return managed;
+				// Its folders are the catalogue's, as the file was last read, and not a partial read of it now
+				return { ...managed, skippedFolders: false };
 			}
 			throw error;
 		}
 		const local = this._localAppearance.get(this.uriIdentityService.extUri.getComparisonKey(workspaceFile));
-		return this._withAppearance({
-			uri: workspaceFile,
-			name: parsed.name,
-			folders: parsed.folders,
-			owned: managed?.owned ?? this._isOwnedWorkspaceFile(workspaceFile),
-			...(managed?.previousUris ? { previousUris: managed.previousUris } : {}),
-		}, this._displayAppearance(parsed, local));
+		return {
+			...this._withAppearance({
+				uri: workspaceFile,
+				name: parsed.name,
+				folders: parsed.folders,
+				owned: managed?.owned ?? this._isOwnedWorkspaceFile(workspaceFile),
+				...(managed?.previousUris ? { previousUris: managed.previousUris } : {}),
+			}, this._displayAppearance(parsed, local)),
+			skippedFolders: parsed.hasErrors,
+		};
 	}
 
 	createWorkspace(name: string, folders: readonly URI[], appearance?: ISessionWorkspaceAppearance): Promise<IRecentSessionWorkspace> {
@@ -259,8 +262,9 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const removals = this._removals;
 		return this._queueMutation(async () => {
 			const current = this._currentUri(uri);
-			// A workspace removed while its update waited stays removed, and its file is not written again
-			if (this._removedSince([uri, current], removals)) {
+			// A workspace removed, also before its update was asked for or in another window, stays removed, and its file is
+			// not written again
+			if (this._wasRemoved([uri, current], removals)) {
 				throw new CancellationError();
 			}
 			return this._updateWorkspace(current, update, removals);
@@ -398,7 +402,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	}
 
 	async openWorkspace(workspaceFile: URI): Promise<IRecentSessionWorkspace> {
-		const workspace = await this.resolveWorkspaceFile(workspaceFile);
+		const { skippedFolders: _skippedFolders, ...workspace } = await this.resolveWorkspaceFile(workspaceFile);
 		if (!workspace.folders.length) {
 			throw new Error(localize('workspaceFileWithoutFolders', "The workspace file has no folders."));
 		}
@@ -762,7 +766,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 
 	/**
 	 * Puts `workspace` where the workspace at `previousUri` is now, dropping any other entry with its URI. When that
-	 * workspace is gone, `workspace` is added unless it was removed after `removals` was read.
+	 * workspace is gone, `workspace` is added unless it was removed, after `removals` was read or in another window.
 	 */
 	private _replace(previousUri: URI, workspace: IRecentSessionWorkspace, removals: number): void {
 		const extUri = this.uriIdentityService.extUri;
@@ -770,7 +774,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const index = workspaces.findIndex(candidate => extUri.isEqual(candidate.uri, previousUri));
 		if (index >= 0) {
 			workspaces[index] = workspace;
-		} else if (!this._removedSince([previousUri, workspace.uri], removals)) {
+		} else if (!this._wasRemoved([previousUri, workspace.uri], removals)) {
 			workspaces.unshift(workspace);
 		} else {
 			return;
@@ -791,6 +795,16 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	/** Whether a workspace with one of `uris` was removed after `removals` was read. */
 	private _removedSince(uris: readonly URI[], removals: number): boolean {
 		return uris.some(uri => (this._removedAt.get(this.uriIdentityService.extUri.getComparisonKey(uri)) ?? 0) > removals);
+	}
+
+	/**
+	 * Whether a workspace with one of `uris` was removed: after `removals` was read, or at any time, also in another window,
+	 * as one that is not managed and whose workspace file is forgotten, which only removing it does.
+	 */
+	private _wasRemoved(uris: readonly URI[], removals: number): boolean {
+		const extUri = this.uriIdentityService.extUri;
+		const forgotten = this._forgottenWorkspaceFiles.get();
+		return this._removedSince(uris, removals) || uris.some(uri => forgotten.has(extUri.getComparisonKey(uri)) && !this._getManagedWorkspace(uri));
 	}
 
 	private _recordRemoval(uris: readonly URI[]): void {

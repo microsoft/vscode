@@ -317,6 +317,7 @@ export function canOpenAttachment(attachment: IChatRequestVariableEntry): boolea
 		case 'scmHistoryItem':
 		case 'diagnostic':
 		case 'debugEvents':
+		case 'debugSession':
 		case 'chatReference':
 		case 'transcriptContext':
 			return true;

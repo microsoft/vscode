@@ -61,6 +61,34 @@ export class ModelRoutersEditorInput extends EditorInput implements IModalEditor
 	}
 }
 
+export const EDIT_DECISION_MODEL_ROUTER_COMMAND_ID = 'workbench.action.chat.editDecisionModelRouter';
+export const ADD_DECISION_TO_MODEL_ROUTE_COMMAND_ID = 'workbench.action.chat.addDecisionToModelRoute';
+
+/** The router of a routing decision, and the route and message it was about, which the decision's buttons act on. */
+export interface IModelRouterDecisionTarget {
+	/** The router's id as a language model, in the provider of the chat the decision was made in. */
+	readonly model: string;
+	/** The route the turn ran on: its name, or the entry of its `model` that matched, or its model's id. */
+	readonly routeName?: string;
+	readonly routeModel?: string;
+	/** The message the decision was about. */
+	readonly text: string;
+}
+
+/** A request to add to a route of a router as one of its examples as the form opens it, for the user to change and save. */
+export interface IModelRouteAddition {
+	/** The route's position in the router as read. */
+	readonly route: number;
+	readonly text: string;
+}
+
+/** What came of opening a router in the editor. */
+export type ModelRouterOpenResult =
+	| { readonly kind: 'form' }
+	/** The router opened as its file, which the form can't change or can't read. */
+	| { readonly kind: 'file' }
+	| { readonly kind: 'blocked'; readonly reason: string };
+
 /** Whether this window has an editor for model routers, which only a window that has routers registers. */
 export function hasModelRoutersEditor(): boolean {
 	const input = new ModelRoutersEditorInput();

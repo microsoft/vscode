@@ -1,0 +1,13 @@
+name: Milestone assignment
+description: Sets the milestone of a closed issue for the Milestone Assignment workflow (.github/workflows/milestone-assignment.yml).
+
+runs:
+  using: composite
+  steps:
+    - name: Assign milestone
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        script: |
+          const { pathToFileURL } = require('url');
+          const { assignMilestone } = await import(pathToFileURL(process.env.GITHUB_ACTION_PATH + '/milestoneAssignment.ts').href);
+          await assignMilestone(github, context, core);

@@ -308,7 +308,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 
 			assert.deepStrictEqual({ colors, fallbackIcon: window.title.sessionWorkspaceTitle?.icon?.id, fallbackColor: window.title.sessionWorkspaceTitle?.color }, {
 				colors: ['#0000ff', undefined, undefined, undefined],
-				fallbackIcon: Codicon.folder.id,
+				fallbackIcon: Codicon.project.id,
 				fallbackColor: undefined,
 			});
 		});

@@ -6,7 +6,7 @@
 import { deepStrictEqual, strictEqual } from 'assert';
 import 'mocha';
 import { basename } from 'path';
-import { asArray, getCompletionItemsFromSpecs, getCurrentCommandAndArgs } from '../terminalSuggestMain';
+import { asArray, getCompletionItemsFromSpecs, getCurrentCommandAndArgs, getTrustedShellIntegrationEnv } from '../terminalSuggestMain';
 import { getTokenType } from '../tokens';
 import { cdTestSuiteSpec as cdTestSuite } from './completions/cd.test';
 import { codeSpecOptionsAndSubcommands, codeTestSuite, codeTunnelTestSuite } from './completions/code.test';
@@ -130,6 +130,17 @@ suite('Terminal Suggest', () => {
 			}
 		});
 	}
+});
+
+suite('getTrustedShellIntegrationEnv', () => {
+	test('only returns an environment reported by a trusted source', () => {
+		const value = { PATH: '/reported/bin' };
+		deepStrictEqual([
+			getTrustedShellIntegrationEnv({ value, isTrusted: true }),
+			getTrustedShellIntegrationEnv({ value, isTrusted: false }),
+			getTrustedShellIntegrationEnv(undefined),
+		], [value, undefined, undefined]);
+	});
 });
 
 

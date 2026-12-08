@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
-import { DeferredPromise } from '../../../../../../../../base/common/async.js';
+import { DeferredPromise, ThrottledDelayer } from '../../../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore } from '../../../../../../../../base/common/lifecycle.js';
@@ -301,6 +301,20 @@ suite('InputEditorDecorations', () => {
 			setInput: (parts: readonly IParsedChatRequestPart[]) => activeEditor.setInput(parts),
 		};
 	}
+
+	test('observes a pending decoration update only once during rapid input changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const fixture = createDecorations([textPart(1, 'initial draft')]);
+		await fixture.whenUpdated();
+		const trigger = sinon.spy(ThrottledDelayer.prototype, 'trigger');
+		void fixture.setInput([textPart(1, 'draft')]);
+		const pending = trigger.lastCall.returnValue;
+		const subscribe = sinon.spy(pending, 'then');
+		void fixture.setInput([textPart(1, 'updated draft')]);
+		const updated = fixture.setInput([textPart(1, 'final draft')]);
+		assert.strictEqual(trigger.lastCall.returnValue, pending);
+		assert.strictEqual(subscribe.callCount, 0);
+		await updated;
+	}));
 
 	test('offers keyboard skill navigation in the Command Palette only for enabled chat inputs', () => {
 		const configuration = new TestConfigurationService();

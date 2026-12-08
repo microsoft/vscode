@@ -33,7 +33,7 @@ import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrus
 import { Promises } from '../../../../base/node/pfs.js';
 import { isWorktreeUnderRepository } from '../../common/worktreePaths.js';
 import { getCopilotApprovalPolicy, isManagedWorkspaceRetrievalWithheld, isWithheldClientTool, MANAGED_WORKSPACE_RETRIEVAL_CLIENT_TOOLS } from './copilotApprovalPolicy.js';
-import { AGENT_HOST_COPILOT_CLIENT_NAME, type CopilotManagedSettingsActivityReporter, type CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
+import { AGENT_HOST_COPILOT_CLIENT_NAME, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, type CopilotManagedSettingsActivityReporter, type CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
 import { omitCopilotManagedModelDefaults, type CopilotManagedModelPolicy } from './copilotManagedModelConfiguration.js';
 import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, normalizeModelFamilyAlias, resolveModelCapabilityOverrideField } from '../../common/copilotCliConfig.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
@@ -71,7 +71,7 @@ import { applyPromptOverridesFromString, resolveConfiguredPromptOverride } from 
 import { isProgressUpdatesPromptModel } from './prompts/progressUpdatesInstructions.js';
 import { describeSystemMessageConfig, fullSystemPrompt } from './prompts/systemMessage.js';
 import { getCopilotExtensionDataDirectory, type SandboxConfig } from './sandboxConfigForSdk.js';
-import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, OPENAI_COMPATIBLE_MAX_TOOLS, TOOL_SEARCH_DEFER_THRESHOLD, agentHostModelSupportsToolSearch } from './toolSearchDeferral.js';
+import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, OPENAI_COMPATIBLE_MAX_TOOLS, TOOL_SEARCH_DEFER_THRESHOLD } from './toolSearchDeferral.js';
 import { createCopilotExtensionTools } from './copilotExtensionTools.js';
 import { isModelRouterModelId } from '../../common/modelRouter.js';
 import { ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
@@ -643,7 +643,7 @@ export function resolveCopilotSessionManagedSettings(plan: CopilotSessionLaunchP
 	const workingDirectory = plan.workspace?.kind === 'virtual' ? undefined : plan.workingDirectory?.fsPath;
 	return plan.managedSettingsResolver
 		? plan.managedSettingsResolver.resolve(plan.client.rpc.managedSettings, plan.githubCredentials.token, workingDirectory, token, reportActivity)
-		: resolveCopilotManagedSettings(plan.client.rpc.managedSettings, plan.githubCredentials.token, 30_000, workingDirectory, token);
+		: resolveCopilotManagedSettings(plan.client.rpc.managedSettings, plan.githubCredentials.token, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, workingDirectory, token);
 }
 
 export function isCopilotReasoningEffort(value: unknown): value is AgentHostReasoningEffort {
@@ -1264,7 +1264,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			state: { enableCrossSessionStore: false, infiniteSessions: { enabled: false }, memory: { enabled: false } },
 			git: { enableHostGitOperations: false },
 			tools: { availableTools: [], excludedTools: ['builtin:*', 'mcp:*', 'custom:*'] },
-			policy: { managedSettings: { permissions: this._managedSettingsService.permissions } },
+			policy: { managedSettings: { permissions: this._managedSettingsService.policy.get().permissions } },
 			experiments: {
 				flags: {
 					...catalogInstallationFeatureFlags,
@@ -1828,25 +1828,26 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const promptOverrideFile = resolveModelCapabilityOverrideField(capabilityOverrides, model?.id, 'promptOverrideFile', (value): value is string => typeof value === 'string', () => {
 			this._logService.warn(`[Copilot:${plan.sessionId}] Ignoring invalid 'promptOverrideFile' capability override for '${modelId}'; expected a string`);
 		});
-		// Host-side routing only — the prompt contributor and the tool-search gate
-		// below. The wire model stays the selected one, so the session still runs
-		// on the real model with the aliased family's prompt and tool profile.
+		// Host-side routing only — the prompt contributor below. The wire model
+		// stays the selected one, so the session still runs on the real model
+		// with the aliased family's prompt and tool profile.
 		const effectiveModel = modelFamily ? { ...model, id: modelFamily } : model;
 		if (modelFamily) {
 			this._logService.info(`[Copilot:${plan.sessionId}] Model capability override: routing prompt for '${describeModelId(model)}' as family '${modelFamily}'`);
 		}
-		// An omitted model delegates selection to the runtime, rather than opting out of the client's tool-search choice.
+		// The client's tool-search choice is not gated on the session's model. The runtime decides per request for the
+		// model that serves it (native, generic, or none), whereas `enabled: false` disables it for every model, including
+		// subagents that inherit this session's tool set on a smaller-context model.
 		// A registered model source's model gets tool search too, but only once its tools exceed what OpenAI-compatible
 		// APIs accept: the runtime sends a model source's model every tool, and has no tool limit of its own for it.
 		const modelSourceLaunch = model !== undefined && isModelSourceModelId(model.id);
-		const toolSearchEnabled = effectiveModel === undefined || modelSourceLaunch || agentHostModelSupportsToolSearch(effectiveModel.id);
 		const deferThreshold = modelSourceLaunch ? OPENAI_COMPATIBLE_MAX_TOOLS : TOOL_SEARCH_DEFER_THRESHOLD;
 		const resolveToolSearch = (names: ReadonlySet<string>): NonNullable<NonNullable<CreateSessionOptions['tools']>['search']> =>
-			toolSearchEnabled && names.has(CLIENT_TOOL_SEARCH_REFERENCE_NAME) ? { enabled: true, deferThreshold } : { enabled: false };
+			names.has(CLIENT_TOOL_SEARCH_REFERENCE_NAME) ? { enabled: true, deferThreshold } : { enabled: false };
 		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools)).enabled === true;
 		const serverTools = runtime.createServerSdkTools(toolSearchActive);
 		const extensionTools = [...createCopilotExtensionTools(canvasRuntimeEnabled, () => runtime.reloadExtensions(), this._logService), ...runtime.createModelRouterTools?.() ?? []];
-		const bridgedPermissions = this._managedSettingsService.permissions;
+		const bridgedPermissions = this._managedSettingsService.policy.get().permissions;
 		const resolved = await resolveCopilotSessionManagedSettings(plan, runtime.cancellationToken, runtime.reportManagedSettingsActivity);
 		runtime.setApprovalPolicy?.(resolved.resolved, bridgedPermissions);
 		const permissionMode = runtime.resolveInitialPermissionMode?.();
@@ -1908,6 +1909,12 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			};
 		};
 		const toolConfiguration = resolveToolConfiguration(plan.snapshot.tools, runtime.createClientSdkTools(toolSearchActive, hostToolNames, withheldClientToolNames));
+		// Subagents inherit this decision whatever their own model is, so an eager tool set can exceed a smaller subagent context.
+		this._logService.info(`[Copilot:${plan.sessionId}] Tool search ${toolConfiguration.sessionConfig.tools.search.enabled
+			? 'enabled'
+			: `disabled, so every tool is sent eagerly to this session and its subagents: ${plan.snapshot.tools.length === 0
+				? 'no client tools were provided at launch'
+				: 'the client did not forward its toolSearch tool (Search Tools is off or a tool filter excludes it)'}`}`);
 		runtime.configureClientTools?.({
 			toolSearchActive: toolConfiguration.sessionConfig.tools.search.enabled === true,
 			hostToolNames,

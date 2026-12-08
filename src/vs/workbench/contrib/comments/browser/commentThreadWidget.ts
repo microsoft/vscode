@@ -7,7 +7,7 @@ import './media/review.css';
 import * as dom from '../../../../base/browser/dom.js';
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable, dispose, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as languages from '../../../../editor/common/languages.js';
@@ -71,9 +71,13 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 	private _onDidResize = this._register(new Emitter<dom.Dimension>());
 	onDidResize = this._onDidResize.event;
 	private readonly _onDidChangeContentSize = this._register(new Emitter<void>());
-	/** Fires when the size that the thread's content needs changes. Only fires when the comments are scrollable. */
+	/**
+	 * Fires when the size that the thread's content needs changes. Only fires when the comments are scrollable. A change
+	 * that a resize observer reports fires at the next animation frame.
+	 */
 	readonly onDidChangeContentSize = this._onDidChangeContentSize.event;
 	private _contentResizeObserver: dom.DisposableResizeObserver | undefined;
+	private readonly _scheduledContentSizeChange = this._register(new MutableDisposable());
 	/** Scrolls the whole body when the comments are scrollable. */
 	private _bodyScrollable: DomScrollableElement | undefined;
 
@@ -125,6 +129,16 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 	 */
 	layoutCommentsHeight(height: number): void {
 		this._body.layoutCommentsHeight(height);
+	}
+
+	/**
+	 * Limits how much taller the reply's editor grows than it is now, as its content grows, such as to the room that the
+	 * thread has below its comments. The editor then scrolls, which keeps its cursor in view.
+	 * @returns Whether the reply's height changed.
+	 */
+	limitReplyGrowth(maxGrowth: number): boolean {
+		// A collapsed reply shows its reply button rather than its editor, so it's measured once it's expanded.
+		return !!this._commentReply?.isReplyExpanded && this._commentReply.limitEditorHeight(this._commentReply.editorHeight + maxGrowth);
 	}
 
 	/**
@@ -330,16 +344,11 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 
 		const bodyScrollable = this._bodyScrollable;
 		if (bodyScrollable) {
-			const onDidChangeContentSize = () => {
-				this._onDidChangeContentSize.fire();
-				// The body scrolls when the space it gets is too short for its content.
-				bodyScrollable.scanDomNode();
-			};
-			this._register(this._body.onDidChangeCommentsSize(onDidChangeContentSize));
+			this._register(this._body.onDidChangeCommentsSize(() => this._scheduleContentSizeChange()));
 			// The reply and the additional actions take up the space below the comments.
 			this._contentResizeObserver = this._register(new dom.DisposableResizeObserver('commentThreadWidget', entries => {
 				if (entries.some(entry => entry.target !== bodyScrollable.getDomNode())) {
-					onDidChangeContentSize();
+					this._scheduleContentSizeChange();
 				} else {
 					bodyScrollable.scanDomNode();
 				}
@@ -369,6 +378,22 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 	private _refresh(dimension: dom.Dimension) {
 		this._body.layout();
 		this._onDidResize.fire(dimension);
+	}
+
+	private _onContentSizeChanged(): void {
+		this._scheduledContentSizeChange.clear();
+		this._onDidChangeContentSize.fire();
+		// The body scrolls when the space it gets is too short for its content.
+		this._bodyScrollable?.scanDomNode();
+	}
+
+	/**
+	 * Reports a change of the content's size that a resize observer reported at the next animation frame. Resizing the
+	 * thread around its content from the observer would resize elements that are observed, which the browser reports as
+	 * a resize loop.
+	 */
+	private _scheduleContentSizeChange(): void {
+		this._scheduledContentSizeChange.value ??= dom.scheduleAtNextAnimationFrame(dom.getWindow(this.container), () => this._onContentSizeChanged());
 	}
 
 	/**
@@ -436,6 +461,9 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 		this._register(this._commentReply);
 		if (this._contentResizeObserver) {
 			this._register(this._contentResizeObserver.observe(this._commentReply.domNode));
+			// The thread resizes as soon as the reply changes its height, rather than a frame later, once the resize
+			// observer reports it, so that the reply isn't cut off while it's being written.
+			this._register(this._commentReply.onDidChangeHeight(() => this._onContentSizeChanged()));
 		}
 	}
 

@@ -572,6 +572,24 @@ suite('SessionWorkspacesService', () => {
 		}, { waiting: 'dropped', removedFileExists: false, workspaces: ['Platform'] });
 	});
 
+	test('an update of a workspace removed before it was asked for, as in another window, is refused, and neither writes its file again nor adds the workspace back', async () => {
+		const fileService = await createFileService();
+		const { service } = await createService({ fileService });
+		const deleted = await service.createWorkspace('Deleted', [vscode, chat]);
+		const kept = await service.createWorkspace('Kept', [vscode, docs]);
+		await service.removeWorkspace(deleted.uri, { deleteFile: true });
+		await service.removeWorkspace(kept.uri);
+		const update = (uri: URI) => service.updateWorkspace(uri, { name: 'Stale', folders: [vscode, docs] }).then(() => 'updated', error => isCancellationError(error) ? 'refused' : String(error));
+
+		assert.deepStrictEqual({
+			deleted: await update(deleted.uri),
+			kept: await update(kept.uri),
+			deletedFileExists: await fileService.exists(deleted.uri),
+			keptFileName: JSON.parse(await readFile(fileService, kept.uri)).name,
+			workspaces: service.managedWorkspaces.get().map(workspace => workspace.name),
+		}, { deleted: 'refused', kept: 'refused', deletedFileExists: false, keptFileName: 'Kept', workspaces: [] });
+	});
+
 	test('rejects a workspace without folders and a workspace file without folders', async () => {
 		const { service, fileService } = await createService();
 		const empty = localFile('/work/empty.code-workspace');
@@ -662,11 +680,20 @@ suite('SessionWorkspacesService', () => {
 		const { service, fileService } = await createService();
 		const file = localFile('/work/tools.code-workspace');
 		await fileService.writeFile(file, VSBuffer.fromString('{ "folders": [{ "path": "vscode" }, { "path": "vscode-docs" }], "icon": "rocket" }'));
+		// A local file of a remote workspace, whose folder paths are on the remote and are not read
+		const mixed = localFile('/work/mixed.code-workspace');
+		await fileService.writeFile(mixed, VSBuffer.fromString(`{ "remoteAuthority": "ssh-remote+box", "folders": [{ "uri": "${vscode.toString(true)}" }, { "uri": "${docs.toString(true)}" }, { "path": "/home/me/docs" }] }`));
 
 		const resolved = await service.resolveWorkspaceFile(file);
+		const resolvedMixed = await service.resolveWorkspaceFile(mixed);
 
-		assert.deepStrictEqual({ resolved: { ...snapshot([resolved])[0], icon: resolved.icon }, workspaces: service.managedWorkspaces.get().length }, {
-			resolved: { name: 'tools', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined, icon: 'rocket' },
+		assert.deepStrictEqual({
+			resolved: { ...snapshot([resolved])[0], icon: resolved.icon, skippedFolders: resolved.skippedFolders },
+			mixed: { folders: resolvedMixed.folders.map(pathOf), skippedFolders: resolvedMixed.skippedFolders },
+			workspaces: service.managedWorkspaces.get().length,
+		}, {
+			resolved: { name: 'tools', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined, icon: 'rocket', skippedFolders: false },
+			mixed: { folders: ['/work/vscode', '/work/vscode-docs'], skippedFolders: true },
 			workspaces: 0,
 		});
 	});

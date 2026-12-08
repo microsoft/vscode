@@ -1402,6 +1402,10 @@ export interface IChatResponseModelParameters {
 	timeSpentWaiting?: number;
 	elapsedMs?: number;
 	/**
+	 * The response is rehydrated from serialized data, such as a restored or imported session.
+	 */
+	isStale?: boolean;
+	/**
 	 * undefined means it will be set later.
 	*/
 	codeBlockInfos: ICodeBlockInfo[] | undefined;
@@ -1670,8 +1674,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 		this._shouldBeRemovedOnSend = params.shouldBeRemovedOnSend;
 		this._shouldBeBlocked.set(params.shouldBeBlocked ?? false, undefined);
 
-		// If we are creating a response with some existing content, consider it stale
-		this._isStale = Array.isArray(params.responseContent) && (params.responseContent.length !== 0 || isMarkdownString(params.responseContent) && params.responseContent.value.length !== 0);
+		this._isStale = params.isStale ?? false;
 
 		this._response = this._register(new Response(params.responseContent));
 		this._codeBlockInfos = params.codeBlockInfos ? [...params.codeBlockInfos] : undefined;
@@ -3492,6 +3495,8 @@ export class ChatModel extends Disposable implements IChatModel {
 
 			request.response = new ChatResponseModel({
 				responseContent: raw.response ?? [new MarkdownString(raw.response)],
+				// Deserialized content may come from an imported file, so it is always stale whatever its shape.
+				isStale: true,
 				session: this,
 				agent,
 				slashCommand: raw.slashCommand,

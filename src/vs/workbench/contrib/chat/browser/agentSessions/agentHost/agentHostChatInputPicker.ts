@@ -277,7 +277,7 @@ export function getConfigPickerTriggerHover(property: string, schema: SessionCon
 		hover = localize('agentHostChatInputPicker.approvalsLevelHoverReadOnly', "{0} Read-only.", hover);
 	}
 	if (sandboxed) {
-		hover = localize('agentHostChatInputPicker.approvalsLevelHoverSandboxed', "{0} Terminal commands are sandboxed.", hover);
+		hover = localize('agentHostChatInputPicker.approvalsLevelHoverSandboxed', "{0} Sandbox is on.", hover);
 	}
 	return hover;
 }

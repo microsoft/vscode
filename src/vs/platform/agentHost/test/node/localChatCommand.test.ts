@@ -15,14 +15,16 @@ import { buildChatUri, buildDefaultChatUri, CustomizationType, MessageKind, Resp
 import { ActionType } from '../../common/state/sessionActions.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { AgentCommandCompletionProvider } from '../../node/localCommands/agentLocalCommand.js';
-import { CompletionItemKind } from '../../common/state/protocol/commands.js';
+import { CompletionItemKind, type CreateTerminalParams } from '../../common/state/protocol/commands.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { URI } from '../../../../base/common/uri.js';
 import { IAgentHostLocalTurns } from '../../node/agentHostLocalTurns.js';
 import { IAgentHostPeerChatPersistenceService } from '../../node/agentHostPeerChatStore.js';
 import { IAgentHostSessionTitleController } from '../../node/agentHostSessionTitleController.js';
 import { AgentHostStateManager, IAgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { IAgentHostTerminalManager } from '../../node/agentHostTerminalManager.js';
-import { AgentHostLocalCommands, LocalChatCommandRegistry, type ILocalChatCommand, type ILocalChatCommandHandling, type ILocalChatCommandRequest } from '../../node/localCommands/localChatCommand.js';
+import { BangLocalCommand } from '../../node/localCommands/bangLocalCommand.js';
+import { AgentHostLocalCommands, LocalChatCommandRegistry, type ILocalChatCommand, type ILocalChatCommandContext, type ILocalChatCommandHandling, type ILocalChatCommandRequest } from '../../node/localCommands/localChatCommand.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 
@@ -176,5 +178,32 @@ suite('AgentHostLocalCommands', () => {
 				otherHarness: [],
 			});
 		});
+	});
+
+	test('BangLocalCommand mints ahp-terminal URIs', async () => {
+		const createdChannels: string[] = [];
+		const session = 'copilot:/bang-session';
+		const chat = buildDefaultChatUri(session);
+		const command = disposables.add(new BangLocalCommand(upcastPartial<ILocalChatCommandContext>({
+			dispatch: () => { },
+			getOwner: () => session,
+			getState: () => undefined,
+			logService: new NullLogService(),
+			terminalManager: new class extends mock<IAgentHostTerminalManager>() {
+				override async getDefaultShell(): Promise<string> { return '/bin/bash'; }
+				override async createTerminal(params: CreateTerminalParams): Promise<void> {
+					createdChannels.push(params.channel);
+					throw new Error('stop before executing');
+				}
+			}(),
+		})));
+
+		const handling = command.tryHandle({ turnChannel: chat, turnId: 'turn-1', origin: { kind: MessageKind.User }, text: '!echo hi' });
+		assert.ok(handling);
+		await handling.run();
+
+		assert.deepStrictEqual(createdChannels.map(channel => ({ scheme: URI.parse(channel).scheme, authority: URI.parse(channel).authority })), [
+			{ scheme: 'ahp-terminal', authority: 'bang' },
+		]);
 	});
 });

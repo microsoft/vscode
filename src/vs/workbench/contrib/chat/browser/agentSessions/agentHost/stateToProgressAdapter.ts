@@ -40,10 +40,18 @@ import { isPresentWorkTool, SessionServerToolName } from '../../../../../../plat
 import { mapWorkPresentationMediaPaths, toWorkPresentationMarkdown } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { getAgentFeedbackAttachmentMetadata, isAgentFeedbackAnnotationsAttachment, isAgentFeedbackAttachment } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { getBrowserViewAttachmentMetadata, isBrowserViewAttachment } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
+import {
+	getDebugSessionAttachmentMetadata,
+	getDebugVariableAttachmentMetadata,
+	isDebugPausedLocationNoteAttachment,
+	isDebugSessionAttachment,
+	isDebugSessionConsoleAttachment,
+	isDebugVariableAttachment,
+} from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
 import { readAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { isAgentMergeMessage } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { readArtifactIntegrationNotice, readArtifactIntegrationRequest } from '../../../../../../platform/agentHost/common/meta/agentHostArtifactIntegrationMeta.js';
-import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, readAgentSystemNotificationMeta, type IAgentSystemNotificationHookMeta } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
+import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, readAgentSystemNotificationMeta, type IAgentSystemNotificationHookMeta, type ModelRouterDecisionReason } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { isViewUnreviewedCommentsTool, isAddCommentTool } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAnnotations.js';
 import { AGENT_HOST_SESSION_LINK_SCHEME, buildOpenSessionLinkUri, isCreateChatTool, isCreateSessionTool, isSendMessageTool, parseOpenSessionLinkChatId, parseOpenSessionLinkUri } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { getAgentHostChatId } from '../../../../../../platform/agentHost/common/agentHostChatIdentity.js';
@@ -57,7 +65,8 @@ import { ConfigureAutomationToolReferenceName } from '../../../common/automation
 import { OPEN_SESSION_COMPARISON_COMMAND_ID } from '../../../../../common/sessionComparisonConstants.js';
 import { resolveCopilotCliHookType } from '../../../common/promptSyntax/hookCopilotCliCompat.js';
 import { HOOK_METADATA } from '../../../common/promptSyntax/hookTypes.js';
-import { formatCopilotCreditsLabel, getSubagentIsActive, ElicitationState, type ChatExternalEditKind, type ChatMcpAppData, type IChatAgentFeedbackReviewConfirmationData, type IChatAutomationConfiguredData, type IChatAutoModeResolutionPart, type IChatExternalEdit, type IChatGeneratedImageData, type IChatMarkdownContent, type IChatMcpAuthenticationRequiredServer, type IChatModifiedFilesConfirmationData, type IChatProgress, type IChatQuestion, type IChatQuestionAnswerValue, type IChatQuestionAnswers, type IChatSingleSelectAnswer, type IChatResponseErrorDetails, type IChatSearchToolInvocationData, type IChatSessionTargetData, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatThinkingPart, type IChatToolInputInvocationData, type IChatToolInvocationSerialized, type IChatUsage, type IChatUsagePromptTokenDetail, ToolConfirmKind, AgentFeedbackReviewCommandId } from '../../../common/chatService/chatService.js';
+import { ADD_DECISION_TO_MODEL_ROUTE_COMMAND_ID, EDIT_DECISION_MODEL_ROUTER_COMMAND_ID, type IModelRouterDecisionTarget } from '../../chatManagement/modelRoutersEditorInput.js';
+import { formatCopilotCreditsLabel, getSubagentIsActive, ElicitationState, type ChatExternalEditKind, type IChatCommandButton, type ChatMcpAppData, type IChatAgentFeedbackReviewConfirmationData, type IChatAutomationConfiguredData, type IChatAutoModeResolutionPart, type IChatExternalEdit, type IChatGeneratedImageData, type IChatMarkdownContent, type IChatMcpAuthenticationRequiredServer, type IChatModifiedFilesConfirmationData, type IChatProgress, type IChatQuestion, type IChatQuestionAnswerValue, type IChatQuestionAnswers, type IChatSingleSelectAnswer, type IChatResponseErrorDetails, type IChatSearchToolInvocationData, type IChatSessionTargetData, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatThinkingPart, type IChatToolInputInvocationData, type IChatToolInvocationSerialized, type IChatUsage, type IChatUsagePromptTokenDetail, ToolConfirmKind, AgentFeedbackReviewCommandId } from '../../../common/chatService/chatService.js';
 import { isTerminalCommandPrompt, type IChatSessionHistoryItem } from '../../../common/chatSessionsService.js';
 import { type IQuotaSnapshot, type IRateLimitSnapshot } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
@@ -90,11 +99,18 @@ function getToolKind(call: ToolCallState) {
 	return getProtocolToolKind(call) ?? readToolCallPresentation(call).toolKind;
 }
 
-/** The chat that holds the model router decisions of a turn, when the host published one. The turn's routing row opens it. */
-export function readModelRouterDecisionChat(responseParts: readonly ResponsePart[]): string | undefined {
+/** The model router decision of a turn: the chat that holds the router's decisions, and this decision's turn of that chat. */
+export interface IModelRouterDecisionRef {
+	readonly chat: string;
+	readonly turnId?: string;
+}
+
+/** The model router decision of a turn, when the host published one. The turn's routing row opens it. */
+export function readModelRouterDecision(responseParts: readonly ResponsePart[]): IModelRouterDecisionRef | undefined {
 	for (const part of responseParts) {
 		if (part.kind === ResponsePartKind.ToolCall && isModelRouterDecisionPart(part)) {
-			return readToolCallMeta(part.toolCall).subagentChatUri;
+			const meta = readToolCallMeta(part.toolCall);
+			return meta.subagentChatUri ? { chat: meta.subagentChatUri, turnId: meta['vscode.subagentChatTurnId'] } : undefined;
 		}
 	}
 	return undefined;
@@ -868,6 +884,32 @@ export function systemNotificationToChatPart(content: StringOrMarkdown | undefin
 	}
 }
 
+/** The reasons a route's wording did not decide a turn, so its message is not offered to a route. */
+const reasonsNotByWording: ReadonlySet<ModelRouterDecisionReason> = new Set<ModelRouterDecisionReason>(['carriedOn', 'wentBack', 'noAnswer', 'routeUnavailable']);
+
+/**
+ * The buttons under a routing decision, from the marker on its details: one opens the router, and one adds the
+ * message to a route. Neither leads, as a chat of decisions has them on every entry. A click finds the router
+ * among the models as they are then, and says so when it is gone. A chat drawn without its models has no buttons.
+ */
+export function modelRouterDecisionToCommands(_meta: Record<string, unknown> | undefined, text: string, lookup: TurnModelLookup | undefined): IChatCommandButton | undefined {
+	const decision = _meta && readAgentSystemNotificationMeta({ _meta }).modelRouterDecision;
+	const model = decision && lookup?.toLanguageModelId(decision.router);
+	if (!decision || !model) {
+		return undefined;
+	}
+	const routeModel = decision.routeName ? undefined : decision.routeReference ?? decision.route;
+	const target: IModelRouterDecisionTarget = { model, text, ...(decision.routeName ? { routeName: decision.routeName } : {}), ...(routeModel ? { routeModel } : {}) };
+	return {
+		kind: 'command',
+		secondary: true,
+		command: { id: EDIT_DECISION_MODEL_ROUTER_COMMAND_ID, title: localize('agentHost.modelRouterDecision.edit', "Edit Router"), arguments: [target] },
+		...(text.trim() && !reasonsNotByWording.has(decision.reason) ? {
+			additionalCommands: [{ id: ADD_DECISION_TO_MODEL_ROUTE_COMMAND_ID, title: localize('agentHost.modelRouterDecision.add', "Add as Example..."), tooltip: localize('agentHost.modelRouterDecision.add.tooltip', "Add this message to the wording of a route you pick, as an example of what belongs there. The router opens for you to change and save it."), arguments: [target] }],
+		} : {}),
+	};
+}
+
 /** Names the hook with its Local harness label, since Copilot names hook events as in its hook files (`sessionStart`). */
 function formatHookFailure(hook: IAgentSystemNotificationHookMeta, hostText: string): string {
 	const label = hook.type && getCopilotHookLabel(hook.type);
@@ -1004,10 +1046,10 @@ export interface TurnModelLookup {
 	/**
 	 * Returns the Auto model routing part carried by this usage report, if any. A report with nothing
 	 * new to show returns none, unless `settlesPendingRow` says a row that is still routing is waiting on it,
-	 * or `decisionChat` gives the row a chat to open.
+	 * or `decision` gives the row a chat to open.
 	 * `previousRouted` is the chat's routing before this turn, which says whether a turn that kept its route changed anything.
 	 */
-	toAutoModeResolution?(usage: UsageInfo | undefined, settlesPendingRow?: boolean, previousRouted?: IModelRoutedInfo, decisionChat?: string): IChatAutoModeResolutionPart | undefined;
+	toAutoModeResolution?(usage: UsageInfo | undefined, settlesPendingRow?: boolean, previousRouted?: IModelRoutedInfo, decision?: IModelRouterDecisionRef): IChatAutoModeResolutionPart | undefined;
 	/**
 	 * Returns the identity and display name of the model a turn bills to, reading Auto's pick
 	 * when it routed and folding back to "Auto" while explainability is hidden.
@@ -1526,7 +1568,7 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 		// Response parts — iterate the unified responseParts array
 		const parts: IChatProgress[] = [];
 		// History is settled, so an unresolved row would never flip to a routed one.
-		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted, readModelRouterDecisionChat(turn.responseParts));
+		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted, readModelRouterDecision(turn.responseParts));
 		if (autoModeResolution?.resolved) {
 			parts.push(autoModeResolution);
 		}
@@ -1573,6 +1615,11 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 					break;
 				case ResponsePartKind.SystemNotification:
 					{
+						// A decision's buttons come before its details, which can open to more than a screen.
+						const decisionCommands = modelRouterDecisionToCommands(rp._meta, turn.message.text, lookup);
+						if (decisionCommands) {
+							parts.push(decisionCommands);
+						}
 						const progress = systemNotificationToChatPart(rp.content, connectionAuthority, rp._meta, managedPluginRetry, showHookFailures);
 						if (progress) {
 							parts.push(progress);
@@ -1667,6 +1714,21 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 	}
 	const variables: IChatRequestVariableEntry[] = [];
 	const positions = messageText !== undefined ? new PositionOffsetTransformer(messageText) : undefined;
+	const debugConsoleOutputs = new Map<string, string>();
+	for (const attachment of attachments) {
+		if (attachment.type !== MessageAttachmentKind.EmbeddedResource || !isDebugSessionConsoleAttachment(attachment) || attachment.data.length > 800_000) {
+			continue;
+		}
+		const metadata = getDebugSessionAttachmentMetadata(attachment);
+		if (!metadata?.debugSessionId) {
+			continue;
+		}
+		try {
+			debugConsoleOutputs.set(metadata.debugSessionId, decodeBase64(attachment.data).toString());
+		} catch {
+			// Ignore malformed optional debug console snapshots.
+		}
+	}
 	const aggregatedFeedback = aggregateAgentFeedbackAttachments(attachments, resourceUris);
 	if (aggregatedFeedback) {
 		variables.push(aggregatedFeedback);
@@ -1694,7 +1756,10 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 		const v = messageAttachmentToVariableEntry(a, resourceUris, messageText);
 		if (v) {
 			const range = a.range && positions?.getOffsetRange(Range.lift(textRangeToIRange(a.range)));
-			variables.push(range ? { ...v, range: { start: range.start, endExclusive: range.endExclusive } } : v);
+			const restored = v.kind === 'debugSession' && debugConsoleOutputs.has(v.debugSessionId)
+				? { ...v, consoleOutput: debugConsoleOutputs.get(v.debugSessionId) }
+				: v;
+			variables.push(range ? { ...restored, range: { start: range.start, endExclusive: range.endExclusive } } : restored);
 		}
 	}
 	return variables.length > 0 ? { variables } : undefined;
@@ -1830,6 +1895,9 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 	}
 
 	if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
+		if (isDebugSessionConsoleAttachment(attachment)) {
+			return undefined;
+		}
 		let bytes: Uint8Array | undefined;
 		try {
 			bytes = decodeBase64(attachment.data).buffer;
@@ -1879,6 +1947,49 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 	}
 
 	const modelRepresentation = attachment.type === MessageAttachmentKind.Simple ? attachment.modelRepresentation : undefined;
+	if (isDebugPausedLocationNoteAttachment(attachment) && modelRepresentation !== undefined) {
+		return {
+			kind: 'generic',
+			id: `debug-paused-location-note:${generateUuid()}`,
+			name: attachment.label,
+			value: modelRepresentation,
+			_meta: attachment._meta,
+		};
+	}
+	if (isDebugSessionAttachment(attachment) && modelRepresentation !== undefined) {
+		const metadata = getDebugSessionAttachmentMetadata(attachment);
+		return {
+			kind: 'debugSession',
+			id: metadata ? `debug-session:${metadata.debugSessionId}` : `debug-session:${attachment.label}`,
+			name: attachment.label,
+			fullName: attachment.label,
+			icon: Codicon.debug,
+			debugSessionId: metadata?.debugSessionId ?? '',
+			sessionName: attachment.label,
+			sessionType: metadata?.sessionType ?? 'debug',
+			sessionState: metadata?.sessionState ?? 'inactive',
+			...(metadata?.requestType !== undefined ? { requestType: metadata.requestType } : {}),
+			value: modelRepresentation,
+			modelDescription: modelRepresentation,
+			isRestoredAgentHostSnapshot: true,
+			_meta: attachment._meta,
+		};
+	}
+	if (isDebugVariableAttachment(attachment) && modelRepresentation !== undefined) {
+		const metadata = getDebugVariableAttachmentMetadata(attachment);
+		return {
+			kind: 'debugVariable',
+			id: metadata?.id ?? `debug-variable:${generateUuid()}`,
+			name: attachment.label,
+			fullName: attachment.label,
+			icon: Codicon.debug,
+			expression: metadata?.expression ?? attachment.label,
+			value: metadata?.value ?? modelRepresentation,
+			...(metadata?.type !== undefined ? { type: metadata.type } : {}),
+			modelDescription: modelRepresentation,
+			_meta: attachment._meta,
+		};
+	}
 	if (isBrowserViewAttachment(attachment) && modelRepresentation !== undefined) {
 		const metadata = getBrowserViewAttachmentMetadata(attachment);
 		if (metadata) {
@@ -2221,7 +2332,7 @@ function getTerminalLanguage(tc: ToolCallState) {
  *    line looks broken, so until the command arrives we fall back to the
  *    generic tool widget (the `invocationMessage`).
  * 3. A `Terminal` content block in `tc.content` (Running/Completed only) —
- *    the AHP-side signal for the custom terminal tool (`agenthost-terminal:`
+ *    the AHP-side signal for the custom terminal tool (`ahp-terminal:`
  *    URIs).
  *
  * Without (1) the live invocation would race against the async arrival of the

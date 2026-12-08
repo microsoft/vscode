@@ -13,7 +13,7 @@ import { ActionBar } from '../actionbar/actionbar.js';
 import { IContextViewProvider } from '../contextview/contextview.js';
 import { FindInput } from '../findinput/findInput.js';
 import { IInputBoxStyles, IMessage, MessageType, unthemedInboxStyles } from '../inputbox/inputBox.js';
-import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListContextMenuEvent, IListDragAndDrop, IListDragOverReaction, IListElementRenderDetails, IListMouseEvent, IListRenderer, IListTouchEvent, IListVirtualDelegate } from '../list/list.js';
+import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListContextMenuEvent, IListDragAndDrop, IListDragOverReaction, IListElementRenderDetails, IListMouseEvent, IListRenderer, IListTouchEvent, IListVirtualDelegate, NotSelectableGroupId } from '../list/list.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../list/listView.js';
 import { IListAccessibilityProvider, IListOptions, IListStyles, isActionItem, isButton, isMonacoCustomToggle, isMonacoEditor, isStickyScrollContainer, isStickyScrollElement, List, MouseController, TypeNavigationMode } from '../list/listWidget.js';
 import { IToggleStyles, Toggle, unthemedToggleStyles } from '../toggle/toggle.js';
@@ -3280,6 +3280,16 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 			const indexes = elements.map(e => this.model.getListIndex(e)).filter(i => i > -1);
 			this.view.setSelection(indexes, browserEvent, true);
 		});
+	}
+
+	/**
+	 * Returns whether a rendered element can be selected, which is not the case when the identity
+	 * provider puts it in the {@link NotSelectableGroupId} group. Elements that are not rendered,
+	 * for example because their parent is collapsed, are considered selectable.
+	 */
+	isSelectable(element: TRef): boolean {
+		const index = this.model.getListIndex(element);
+		return index === -1 || this.view.getElementGroupId(index) !== NotSelectableGroupId;
 	}
 
 	getSelection(): T[] {

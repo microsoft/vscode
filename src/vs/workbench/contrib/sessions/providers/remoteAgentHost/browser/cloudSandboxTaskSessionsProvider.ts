@@ -71,7 +71,7 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 				: status === ProtocolSessionStatus.Error ? SessionStatus.Error : SessionStatus.Completed;
 	});
 	const workspace = property(session => session.workspace, reader =>
-		RemoteAgentHostSessionsProvider.buildWorkspace(discoveredSessionProject(summary.read(reader).repoName), undefined, undefined, constObservable(undefined), undefined, undefined, undefined, Codicon.cloudCompact));
+		RemoteAgentHostSessionsProvider.buildWorkspace(discoveredSessionProject(summary.read(reader).repoName), undefined, undefined, constObservable(undefined), undefined, undefined, Codicon.cloudCompact));
 	const isRead = property(session => session.isRead, reader => read.read(reader));
 	const isArchived = derived(reader => summary.read(reader).isArchived === true);
 	const modelId = property(session => session.modelId, () => undefined);

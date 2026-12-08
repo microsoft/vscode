@@ -541,6 +541,7 @@ export class ScriptedMockAgent implements IAgent {
 
 	private readonly _sessions = new Map<string, URI>();
 	private readonly _supportsMultipleChats = process.env['VSCODE_AGENT_HOST_MOCK_MULTIPLE_CHATS'] === '1';
+	private readonly _supportsMultipleWorkingDirectories = process.env['VSCODE_AGENT_HOST_MOCK_MULTIPLE_WORKING_DIRECTORIES'] === '1';
 
 	/**
 	 * Message history for the pre-existing session: a single user→assistant
@@ -592,7 +593,10 @@ export class ScriptedMockAgent implements IAgent {
 			provider: 'mock',
 			displayName: 'Mock Agent',
 			description: 'Scripted test agent',
-			capabilities: this._supportsMultipleChats ? { multipleChats: { fork: true } } : undefined,
+			capabilities: this._supportsMultipleChats || this._supportsMultipleWorkingDirectories ? {
+				...(this._supportsMultipleChats ? { multipleChats: { fork: true } } : {}),
+				...(this._supportsMultipleWorkingDirectories ? { multipleWorkingDirectories: {} } : {}),
+			} : undefined,
 		};
 	}
 

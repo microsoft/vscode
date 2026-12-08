@@ -61,9 +61,9 @@ import { HoverStyle, IManagedHover } from '../../../../../base/browser/ui/hover/
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { CustomizationOrganizationPolicyNotice } from './customizationOrganizationPolicy.js';
-import { AgentPluginItemKind, IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';
 import { CustomizationMcpServerCompatibilityKind, getCustomizationDisabledLabel, ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
+import { findAgentHostMcpServerInstallation } from '../agentSessions/agentHost/agentHostCustomizationHarness.js';
 import { CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpServerStatus } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { IOutputService } from '../../../../services/output/common/output.js';
 import { ChatConfiguration } from '../../common/constants.js';
@@ -133,16 +133,6 @@ function isCopilotExtension(id: ExtensionIdentifier): boolean {
 
 function getPluginUriFromCollectionId(collectionId: string | undefined): string | undefined {
 	return collectionId?.startsWith(PLUGIN_COLLECTION_PREFIX) ? collectionId.slice(PLUGIN_COLLECTION_PREFIX.length) : undefined;
-}
-
-export function createInstalledPluginItem(plugin: IAgentPlugin): IAgentPluginItem {
-	return {
-		kind: AgentPluginItemKind.Installed,
-		name: plugin.label,
-		description: plugin.fromMarketplace?.description ?? '',
-		marketplace: plugin.fromMarketplace?.marketplace,
-		plugin,
-	};
 }
 
 /**
@@ -1555,21 +1545,22 @@ function getProviderMcpInstallation(entry: IMcpInstalledEntry, inventory: ICusto
 	if (!inventory.installations.length || entry.type === 'connector-item' || (entry.type === 'builtin-item' && (entry.extensionId || entry.collectionId?.startsWith(PLUGIN_COLLECTION_PREFIX)))) {
 		return undefined;
 	}
+	if (entry.type === 'provider-item') {
+		const matches = inventory.installations.filter(installation =>
+			installation.installationId === entry.id && installation.state.kind === 'installed' && installation.state.target.kind === 'mcp');
+		return matches.length === 1 ? matches[0] : undefined;
+	}
 	const host = getActiveSessionServer(entry);
-	const localSource = !host || entry.type === 'session-server-item' || entry.type === 'provider-item'
-		? undefined
-		: getMcpEntrySourceUri({ ...entry, activeSessionServer: undefined });
-	const hostMatchesRow = host && !host.isClientBundled && !host.isPluginProvided && !host.connectorName && !host.hostConfiguration
-		&& (!host.source || host.source === 'user')
-		&& (entry.type === 'session-server-item' || (localSource && isEqual(localSource, host.sourceUri)));
-	const matches = inventory.installations.filter(installation => {
-		const target = installation.state.target;
-		return installation.installationId && installation.state.kind === 'installed' && target.kind === 'mcp' && (
-			entry.type === 'provider-item' ? installation.installationId === entry.id :
-				hostMatchesRow && target.id === host.id && (target.name === undefined || target.name === host.name)
-		);
-	});
-	return matches.length === 1 ? matches[0] : undefined;
+	if (!host) {
+		return undefined;
+	}
+	if (entry.type !== 'session-server-item') {
+		const localSource = getMcpEntrySourceUri({ ...entry, activeSessionServer: undefined });
+		if (!localSource || !isEqual(localSource, host.sourceUri)) {
+			return undefined;
+		}
+	}
+	return findAgentHostMcpServerInstallation(host, inventory.installations);
 }
 
 export function createProviderMcpEntries(
@@ -2067,7 +2058,8 @@ export class McpListWidget extends Disposable {
 	private readonly _onDidChangeItemCount = this._register(new Emitter<number>());
 	readonly onDidChangeItemCount = this._onDidChangeItemCount.event;
 
-	private readonly _onDidRequestShowPlugin = this._register(new Emitter<IAgentPluginItem>());
+	/** Fires with the content URI and name of a plugin whose detail page to show. */
+	private readonly _onDidRequestShowPlugin = this._register(new Emitter<{ readonly uri: URI; readonly name: string }>());
 	readonly onDidRequestShowPlugin = this._onDidRequestShowPlugin.event;
 
 	private readonly _onDidSelectConnector = this._register(new Emitter<ICopilotConnector>());
@@ -2387,7 +2379,7 @@ export class McpListWidget extends Disposable {
 			(getEntry, actions, disposables, updateTabbability) => this.renderMcpListActions(getEntry, actions, disposables, updateTabbability),
 			(entry, reader) => this.getMcpServerCompatibilityKind(entry, reader),
 			(entry, reader) => this.isMcpServerMigratable(entry, reader),
-			plugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)),
+			plugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }),
 			() => this._onDidRequestOpenMigrations.fire(),
 			bundleId => this._showSkillBundle(bundleId),
 		));
@@ -2858,7 +2850,7 @@ export class McpListWidget extends Disposable {
 			};
 		}
 		const definitionUnavailable = activeSessionServer && getActiveSessionServerDefinitionUnavailable(activeSessionServer, agentLabel);
-		const source = getMcpEntrySource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService, plugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)));
+		const source = getMcpEntrySource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService, plugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }));
 		const open = source?.open;
 		const provenance = source && open
 			? { label: source.label, ariaLabel: source.ariaLabel, open }
@@ -3727,7 +3719,7 @@ export class McpListWidget extends Disposable {
 					undefined,
 					true,
 					async () => {
-						this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin));
+						this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label });
 					}
 				)));
 				const requiredByOrganization = isPluginRequiredByPolicy(plugin);

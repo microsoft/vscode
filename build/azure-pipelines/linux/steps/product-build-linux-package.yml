@@ -52,8 +52,6 @@ steps:
       tar -czf $ARCHIVE_PATH -C .. VSCode-linux-$(VSCODE_ARCH)
       echo "##vso[task.setvariable variable=CLIENT_PATH]$ARCHIVE_PATH"
       echo "##vso[task.setvariable variable=CLIENT_ARCHIVE_NAME]$(basename $ARCHIVE_PATH)"
-    env:
-      GITHUB_TOKEN: "$(github-token-code-oss)"
     displayName: Archive client
 
   - ${{ if ne(parameters.VSCODE_ARCH, 'armhf') }}:
@@ -121,14 +119,14 @@ steps:
     displayName: Build rpm package
 
   - ${{ if eq(parameters.VSCODE_ARCH, 'x64') }}:
-    - task: Docker@1
-      inputs:
-        azureSubscriptionEndpoint: vscodehub-ro
-        azureContainerRegistry: vscodehub.azurecr.io
-        command: login
-      displayName: Login to Container Registry
-
     - ${{ if eq(parameters.VSCODE_BUILD_LINUX_SNAP, true) }}:
+      - task: Docker@1
+        inputs:
+          azureSubscriptionEndpoint: vscodehub-ro
+          azureContainerRegistry: vscodehub.azurecr.io
+          command: login
+        displayName: Login to Container Registry
+
       - task: Npm@1
         displayName: Download openssl prebuilt for snap
         inputs:

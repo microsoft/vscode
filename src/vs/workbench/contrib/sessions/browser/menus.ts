@@ -169,4 +169,6 @@ export const SessionActivityBarGroup = {
 	Panel: '2_panel',
 	/** Links to the active chat's pull requests and issues. */
 	GitHub: '3_github',
+	/** Opens the window's notification center. */
+	Notifications: '4_notifications',
 } as const;

@@ -3,15 +3,18 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as dom from '../../../../base/browser/dom.js';
 import { IDelayedHoverOptions } from '../../../../base/browser/ui/hover/hover.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, IReader } from '../../../../base/common/observable.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { dirname } from '../../../../base/common/resources.js';
+import { ThemeIcon, themeColorFromId } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { ISessionSummaryHoverData, ISessionSummaryHoverLocation, ISessionSummaryHoverPullRequest, ISessionSummaryHoverWorkspace, SessionSummaryHoverWidget } from '../../chat/browser/agentSessions/sessionSummaryHover.js';
@@ -19,8 +22,97 @@ import { SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID } from '../common/sessionCo
 import { UNKNOWN_SESSION_APPLICATION_ID } from '../../../services/sessions/common/sessionApplication.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { getHarnessPresentationOrDefault } from '../common/sessionsProvider.js';
-import { BRANCH_CHANGES_CHANGESET_ID, getChatHarness, getSessionOwnedGitHubPullRequestRefs, getSessionPresentationWorkspace, getSessionWorkspaceKind, getUntitledSessionTitle, IChat, ISession, ISessionFolder, ISessionWorkspace, SessionWorkspaceKind } from '../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, getChatHarness, getSessionOwnedGitHubPullRequestRefs, getSessionPresentationWorkspace, getSessionWorkspaceKind, getUntitledSessionTitle, IChat, ISession, ISessionFolder, ISessionWorkspace, SessionStatus, SessionWorkspaceKind } from '../../../services/sessions/common/session.js';
 import { ISessionChangesStats, readChatChangesStats, readSessionChangesStats } from '../../../services/sessions/common/sessionChangesStatsCache.js';
+import { SessionStatusIcon } from './sessionStatusIcon.js';
+import './media/sessionHoverContent.css';
+
+export interface INestedStatusHoverEntry {
+	readonly resource?: URI;
+	readonly label: string;
+	readonly status: SessionStatus;
+	readonly isRead: boolean;
+	readonly isArchived: boolean;
+	readonly completedStateIcon: ThemeIcon | undefined;
+	readonly categoryName: string;
+	readonly run: () => void;
+}
+
+export type NestedStatusHoverSection =
+	| { readonly kind: 'counts'; readonly heading: string; readonly rows: readonly { readonly status: SessionStatus; readonly isRead: boolean; readonly label: string }[] }
+	| { readonly kind: 'previews'; readonly heading: string; readonly entries: readonly INestedStatusHoverEntry[]; readonly more: { readonly label: string; readonly run: () => void } | undefined };
+
+interface IRenderedNestedStatusHoverSection extends IDisposable {
+	getFocusedPreview(): string | undefined;
+	focusPreview(id: string): boolean;
+}
+
+export function appendNestedStatusHoverSection(container: HTMLElement, section: NestedStatusHoverSection, instantiationService: IInstantiationService, onDidRun: () => void): IRenderedNestedStatusHoverSection {
+	const store = new DisposableStore();
+	const previews = new Map<string, HTMLButtonElement>();
+	const sectionElement = dom.append(container, dom.$('.session-summary-hover-section.nested-status-hover-section'));
+	store.add(toDisposable(() => sectionElement.remove()));
+	dom.append(sectionElement, dom.$('.nested-status-hover-heading', undefined, section.heading));
+
+	const appendStatus = (row: HTMLElement, status: SessionStatus, isRead: boolean, isArchived: boolean, completedStateIcon?: ThemeIcon) => {
+		const iconContainer = dom.append(row, dom.$('span.session-summary-hover-icon.nested-status-hover-icon'));
+		iconContainer.setAttribute('aria-hidden', 'true');
+		const icon = store.add(instantiationService.createInstance(SessionStatusIcon, iconContainer));
+		icon.setStatus(status, isRead, isArchived, completedStateIcon);
+	};
+	if (section.kind === 'counts') {
+		for (const item of section.rows) {
+			const row = dom.append(sectionElement, dom.$('.session-summary-hover-row.nested-status-hover-count'));
+			// A read completed count represents PR attention; idle counts are omitted.
+			const completedStateIcon = item.status === SessionStatus.Completed && item.isRead ? { ...Codicon.circleFilled, color: themeColorFromId('list.warningForeground') } : undefined;
+			appendStatus(row, item.status, item.isRead, false, completedStateIcon);
+			dom.append(row, dom.$('span.session-summary-hover-text', undefined, item.label));
+		}
+	} else {
+		sectionElement.classList.add('nested-status-hover-previews');
+		const appendButton = (run: () => void, ariaLabel?: string): HTMLButtonElement => {
+			const button = dom.append(sectionElement, dom.$<HTMLButtonElement>('button.session-summary-hover-row.session-summary-hover-link.nested-status-hover-action'));
+			button.type = 'button';
+			if (ariaLabel) {
+				button.setAttribute('aria-label', ariaLabel);
+			}
+			store.add(dom.addDisposableListener(button, dom.EventType.CLICK, () => {
+				run();
+				onDidRun();
+			}));
+			return button;
+		};
+		for (const entry of section.entries) {
+			const button = appendButton(entry.run, localize('nestedStatusHover.entryAriaLabel', "{0}, {1}", entry.label, entry.categoryName));
+			if (entry.resource) {
+				previews.set(entry.resource.toString(), button);
+			}
+			appendStatus(button, entry.status, entry.isRead, entry.isArchived, entry.completedStateIcon);
+			dom.append(button, dom.$('span.session-summary-hover-text', undefined, entry.label));
+		}
+		if (section.more) {
+			const button = appendButton(section.more.run);
+			previews.set('more', button);
+			dom.append(button, dom.$('span.nested-status-hover-more', undefined, section.more.label));
+		}
+	}
+	return {
+		dispose: () => store.dispose(),
+		getFocusedPreview: () => {
+			for (const [id, button] of previews) {
+				if (dom.isActiveElement(button)) {
+					return id;
+				}
+			}
+			return undefined;
+		},
+		focusPreview: id => {
+			const target = previews.get(id) ?? previews.values().next().value;
+			target?.focus();
+			return !!target;
+		},
+	};
+}
 
 /** Shared session diff counts, omitting entries without line changes. */
 export function getSessionDiffStats(session: ISession, reader?: IReader): ISessionSummaryHoverLocation['changes'] {

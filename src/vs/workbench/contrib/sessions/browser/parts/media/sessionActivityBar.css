@@ -41,6 +41,16 @@
 	--menu-activity-bar-gap: var(--vscode-spacing-size40);
 }
 
+/* Keep the Notifications entry in the lower corner of the full-height docked rail. */
+.monaco-workbench .menu-activity-bar.session-activity-bar.docked .actions-container > .action-item.notifications-activity {
+	margin-block-start: auto;
+}
+
+/* The docked footer is separated by space rather than a divider below the upper entries. */
+.monaco-workbench .session-activity-bar.docked:not(.floating) .notifications-activity-separator > .action-label.separator {
+	display: none;
+}
+
 /* Match the connected panel header's centerline, including its shared bottom stroke. */
 .monaco-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs .menu-activity-bar.session-activity-bar.size-compact:not(.floating) {
 	padding-top: calc((var(--editor-group-tab-height, var(--vscode-spacing-size240)) + var(--vscode-spacing-size80) - var(--vscode-strokeThickness) - var(--menu-activity-bar-item-size)) / 2 - var(--vscode-strokeThickness));

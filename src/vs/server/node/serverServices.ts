@@ -263,22 +263,47 @@ export async function setupServerServices(connectionToken: ServerConnectionToken
 			host: args.host || 'localhost',
 			connectionToken: connectionToken.type === ServerConnectionTokenType.Mandatory ? connectionToken.value : undefined,
 		});
+		// Exits only after the CLI supervisor's marker has been written to the piped stdout.
+		let policyExit: Promise<void> | undefined;
 		const agentHostManager = disposables.add(instantiationService.createInstance(ServerAgentHostManager, agentHostStarter, {
 			githubEnvironment,
 			onGithubEnvironmentReady: environmentId => console.log(`__VSCODE_GITHUB_ENVIRONMENT_READY__:${environmentId}`),
+			onGithubEnvironmentPolicyDisabled: reason => {
+				policyExit ??= (async () => {
+					await new Promise<void>(resolve => process.stdout.write(`__VSCODE_GITHUB_ENVIRONMENT_ERROR__:${reason}\n`, () => resolve()));
+					await agentHostManager.shutdown().catch(error => logService.error('GitHub environment shutdown failed', error));
+					process.exit(1);
+				})();
+			},
 			onRestartLimitReached: githubEnvironment ? () => process.exit(1) : undefined,
 		}));
 		if (githubEnvironment) {
 			const shutdown = () => {
-				void agentHostManager.shutdown().then(() => process.exit(0), error => {
+				// A pending policy exit owns the process exit, so it cannot lose its marker to this one.
+				if (policyExit) {
+					return;
+				}
+				void agentHostManager.shutdown().then(() => {
+					// A policy refusal can arrive while this shutdown waits for startup to settle.
+					if (!policyExit) {
+						process.exit(0);
+					}
+				}, error => {
 					logService.error('GitHub environment shutdown failed', error);
-					process.exit(1);
+					if (!policyExit) {
+						process.exit(1);
+					}
 				});
 			};
 			process.stdin.once('end', shutdown);
 			disposables.add(toDisposable(() => process.stdin.removeListener('end', shutdown)));
 			process.stdin.resume();
-			await agentHostManager.ensureStarted();
+			try {
+				await agentHostManager.ensureStarted();
+			} catch (error) {
+				await policyExit;
+				throw error;
+			}
 		}
 
 		// A runtime-assigned port is not known here, so only bridge dialable spawn endpoints.

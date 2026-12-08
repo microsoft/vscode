@@ -23,12 +23,36 @@ import { ClassifiedEvent, IGDPRProperty, OmitMetadata, StrictPropertyCheck } fro
 import { ITelemetryData, ITelemetryService, TelemetryLevel } from '../../telemetry/common/telemetry.js';
 import { TelemetryLogAppender } from '../../telemetry/common/telemetryLogAppender.js';
 import { TelemetryService } from '../../telemetry/common/telemetryService.js';
-import { getPiiPathsFromEnvironment, getUserContentPathsFromEnvironment, isLoggingOnly, NullTelemetryService, supportsTelemetry, type ITelemetryAppender } from '../../telemetry/common/telemetryUtils.js';
+import { getPiiPathsFromEnvironment, getUserContentPathsFromEnvironment, isLoggingOnly, NullTelemetryService, supportsTelemetry, TelemetryTrustedValue, type ITelemetryAppender } from '../../telemetry/common/telemetryUtils.js';
 import { AgentHostTelemetryLevelConfigKey, agentHostConfigValueToTelemetryLevel } from '../common/agentHostSchema.js';
 import { AgentHostDevDeviceIdEnvKey, AgentHostMachineIdEnvKey, AgentHostSqmIdEnvKey, AgentHostTelemetryLevelEnvKey } from '../common/agentHostTelemetryEnv.js';
 import { AgentHostRestrictedTelemetrySender, IAgentHostGitHubTelemetryContext, IAgentHostRestrictedTelemetry, IAgentHostInternalTelemetryContext, IAgentHostRestrictedTelemetryContext, TelemetryMeasurements, TelemetryProps } from './agentHostRestrictedTelemetry.js';
 import { AgentHostInternalTelemetrySender } from './agentHostMicrosoftTelemetry.js';
 import type { IAgentTelemetryContext } from '../common/agent.js';
+
+/** The common property by which ExP attributes an event to experiment arms. */
+const ASSIGNMENT_CONTEXT_PROPERTY = 'abexp.assignmentcontext';
+
+/**
+ * Carries the initiating client's assignment context on event data. It is a symbol rather than an
+ * event property because {@link ASSIGNMENT_CONTEXT_PROPERTY} is declared as a common property, which
+ * an event must not declare again. Spreads copy it, while property enumeration, JSON and telemetry
+ * cleaning skip it, so event data reused for other telemetry does not leak it.
+ */
+const initiatorAssignmentContextKey = Symbol('initiatorAssignmentContext');
+
+/**
+ * Event data that attributes an event to the assignment context of the client that initiated it,
+ * instead of the host's. Spread it into the event data.
+ */
+export function toInitiatorAssignmentContextTelemetry(assignmentContext: string | undefined): object {
+	return assignmentContext !== undefined ? { [initiatorAssignmentContextKey]: assignmentContext } : {};
+}
+
+function readInitiatorAssignmentContext(data: unknown): string | undefined {
+	const value = typeof data === 'object' && data !== null ? (data as { readonly [initiatorAssignmentContextKey]?: unknown })[initiatorAssignmentContextKey] : undefined;
+	return typeof value === 'string' ? value : undefined;
+}
 
 export interface IAgentHostTelemetryServiceOptions {
 	readonly environmentService: INativeEnvironmentService;
@@ -78,6 +102,8 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 	/** Whether the machine itself is internal, captured before any account can override it. */
 	private readonly _internalMachine: boolean;
 	private readonly _copilotTelemetryProviders = new Map<string, () => IAgentTelemetryContext>();
+	/** Applied here rather than by the delegate, which would overwrite an initiating client's assignment context. */
+	private readonly _experimentProperties = new Map<string, string>();
 
 	constructor(
 		private readonly _delegate: ITelemetryService,
@@ -140,28 +166,48 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 		if (this.telemetryLevel < TelemetryLevel.USAGE) {
 			return;
 		}
-		this._delegate.publicLog(eventName, data);
+		this._delegate.publicLog(eventName, this._withExperimentProperties(data));
 	}
 
 	publicLogError(eventName: string, data?: ITelemetryData): void {
 		if (this.telemetryLevel < TelemetryLevel.ERROR) {
 			return;
 		}
-		this._delegate.publicLogError(eventName, data);
+		this._delegate.publicLogError(eventName, this._withExperimentProperties(data));
 	}
 
 	publicLog2<E extends ClassifiedEvent<OmitMetadata<T>> = never, T extends IGDPRProperty = never>(eventName: string, data?: StrictPropertyCheck<T, E>): void {
 		if (this.telemetryLevel < TelemetryLevel.USAGE) {
 			return;
 		}
-		this._delegate.publicLog2(eventName, data);
+		this._delegate.publicLog2(eventName, this._withExperimentProperties(data));
 	}
 
 	publicLogError2<E extends ClassifiedEvent<OmitMetadata<T>> = never, T extends IGDPRProperty = never>(eventName: string, data?: StrictPropertyCheck<T, E>): void {
 		if (this.telemetryLevel < TelemetryLevel.ERROR) {
 			return;
 		}
-		this._delegate.publicLogError2(eventName, data);
+		this._delegate.publicLogError2(eventName, this._withExperimentProperties(data));
+	}
+
+	/**
+	 * Adds the experiment properties to a copy of the event data. An event that a client
+	 * initiated gets that client's assignment context instead of the host's.
+	 */
+	private _withExperimentProperties<D>(data: D): D {
+		const initiatorAssignmentContext = readInitiatorAssignmentContext(data);
+		if (this._experimentProperties.size === 0 && initiatorAssignmentContext === undefined) {
+			return data;
+		}
+		// Copies string keys only, leaving the symbol behind once its context is applied.
+		const result: ITelemetryData = Object.fromEntries(Object.entries(data ?? {}));
+		for (const [name, value] of this._experimentProperties) {
+			result[name] = new TelemetryTrustedValue(value);
+		}
+		if (initiatorAssignmentContext !== undefined) {
+			result[ASSIGNMENT_CONTEXT_PROPERTY] = new TelemetryTrustedValue(initiatorAssignmentContext);
+		}
+		return result as D;
 	}
 
 	sendGHTelemetryEvent(eventName: string, properties?: TelemetryProps, measurements?: TelemetryMeasurements): void {
@@ -235,7 +281,7 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 	}
 
 	setExperimentProperty(name: string, value: string): void {
-		this._delegate.setExperimentProperty(name, value);
+		this._experimentProperties.set(name, value);
 	}
 
 	setCommonProperty(name: string, value: string | boolean | undefined): void {

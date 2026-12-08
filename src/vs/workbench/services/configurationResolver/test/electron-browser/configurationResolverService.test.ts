@@ -1108,4 +1108,26 @@ suite('ConfigurationResolverExpression', () => {
 			'the-key': 'the-value'
 		});
 	});
+
+	test('inserts resolved values with `$` patterns literally', () => {
+		const expr = ConfigurationResolverExpression.parse({
+			'${env:KEY}': '--pid=${env:PID}',
+			selection: '${selectedText}',
+		});
+
+		for (const r of expr.unresolved()) {
+			if (r.arg === 'KEY') {
+				expr.resolve(r, 'a$&b');
+			} else if (r.arg === 'PID') {
+				expr.resolve(r, '$$');
+			} else {
+				expr.resolve(r, `echo $' $1`);
+			}
+		}
+
+		assert.deepStrictEqual(expr.toObject(), {
+			'a$&b': '--pid=$$',
+			selection: `echo $' $1`
+		});
+	});
 });

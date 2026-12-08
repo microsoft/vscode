@@ -140,9 +140,9 @@ function buildRequest(request: IModelRouterPickRequest, model: string): { readon
 	// Each fact stays one bounded line, so none can pose as another or crowd out the message.
 	const facts = (request.situation ?? []).map(line => line.replace(/\s+/g, ' ').trim().slice(0, modelRouterRequestLimits.situationLine)).filter(line => line).slice(0, modelRouterRequestLimits.situationLines);
 	let situation = facts.length ? facts : undefined;
-	const routes = request.candidates.map(candidate => `${candidate.name}: ${describeRoute(candidate)}`).join('\n');
+	const routes = request.candidates.map(candidate => `${candidate.name}: ${candidate.when}`).join('\n');
 	const guidance = request.guidance ? `\n\nThe user's guidance for every request:\n${request.guidance}` : '';
-	const options = rotateForRequest(request.candidates, request.text).map(candidate => ({ value: candidate.id, description: `${candidate.name}${candidate.facts ? ` (${candidate.facts})` : ''}. Use for: ${describeRoute(candidate)}` }));
+	const options = rotateForRequest(request.candidates, request.text).map(candidate => ({ value: candidate.id, description: `${candidate.name}${candidate.facts ? ` (${candidate.facts})` : ''}. Use for: ${candidate.when}` }));
 	const levels = effortCriteria.map(criterion => ({ label: criterion.slice(0, criterion.indexOf(':')), description: criterion }));
 	const earlierRoutes = followUp ? [...new Set([...followUp.recentTurns.flatMap(turn => turn.route ? [turn.route] : []), followUp.currentModel])] : [];
 	// An answer of its own, which no route's name is.
@@ -210,10 +210,6 @@ function buildRequest(request: IModelRouterPickRequest, model: string): { readon
 		throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'The router\'s routes and guidance leave no room for the request');
 	}
 	return { decisions: built, facts: situation ?? [], newWork, sent: { text: prompt, facts: situation ?? [], recentTurns, routes: options.map(option => ({ id: option.value, description: option.description })), questions: built.questions.map(question => ({ name: question.name, instructions: question.instructions })) } };
-}
-
-function describeRoute(candidate: IModelRouterPickRequest['candidates'][number]): string {
-	return candidate.examples.length ? `${candidate.when} Examples: ${candidate.examples.map(example => JSON.stringify(example)).join('; ')}` : candidate.when;
 }
 
 /** A tied or refused model answer is no pick, so the router falls back rather than choosing between equals. */

@@ -5,15 +5,18 @@
 
 import assert from 'assert';
 import { IPolicyData } from '../../../../base/common/defaultAccount.js';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IConfigurationValue } from '../../../configuration/common/configuration.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../configuration/common/configurationRegistry.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { Registry } from '../../../registry/common/platform.js';
-import { AgentHostOTelEnabledSettingId, AgentHostOTelEnvVars, AgentHostOTelExporterTypeSettingId, AgentHostOTelOutfileSettingId, buildAgentHostOTelEnv, CanvasesEnabledSettingId, readAgentHostOTelPolicySettings } from '../../common/agentService.js';
+import { AgentHostMcpToolRoutingEnabledSettingId, AgentHostOTelEnabledSettingId, AgentHostOTelEnvVars, AgentHostOTelExporterTypeSettingId, AgentHostOTelOutfileSettingId, buildAgentHostOTelEnv, CanvasesEnabledSettingId, readAgentHostOTelPolicySettings } from '../../common/agentService.js';
+import { AgentHostMcpToolRoutingEnabledConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostConfigurationSyncTarget, getGlobalConfigurationValue, resolveAgentHostConfigurationSyncPatch } from '../../common/agentHostConfigurationSync.js';
 import { getAgentHostPolicyGaps } from '../../common/agentHostPolicyReadiness.js';
 
-suite('Agent Host OTel managed policy registration', () => {
+suite('Agent Host starter configuration registration', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
@@ -91,6 +94,37 @@ suite('Agent Host OTel managed policy registration', () => {
 			filePath: env[AgentHostOTelEnvVars.FilePath],
 		};
 	}
+
+	suite('MCP tool routing', () => {
+		test('defaults on and mirrors experiment and user overrides', async () => {
+			const configurationService = new TestConfigurationService();
+			disposables.add(configurationService.onDidChangeConfigurationEmitter);
+			const targets = [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.RemoteExtensionHost, AgentHostConfigurationSyncTarget.Remote];
+			const values = () => [
+				getGlobalConfigurationValue(configurationService, AgentHostMcpToolRoutingEnabledSettingId),
+				...targets.map(target => resolveAgentHostConfigurationSyncPatch(configurationService, target)[AgentHostMcpToolRoutingEnabledConfigKey]),
+			];
+			const mode = registry.getConfigurationProperties()[AgentHostMcpToolRoutingEnabledSettingId].experiment?.mode;
+			const defaults = values();
+			await configurationService.setUserConfiguration(AgentHostMcpToolRoutingEnabledSettingId, false);
+			const userOptOut = values();
+			await configurationService.setUserConfiguration(AgentHostMcpToolRoutingEnabledSettingId, undefined);
+			const treatment = { overrides: { [AgentHostMcpToolRoutingEnabledSettingId]: false }, source: 'test' };
+			disposables.add(toDisposable(() => registry.deregisterDefaultConfigurations([treatment])));
+			registry.registerDefaultConfigurations([treatment]);
+			const experimentOptOut = values();
+			await configurationService.setUserConfiguration(AgentHostMcpToolRoutingEnabledSettingId, true);
+			const userOptIn = values();
+
+			assert.deepStrictEqual({ mode, defaults, userOptOut, experimentOptOut, userOptIn }, {
+				mode: 'auto',
+				defaults: [true, true, true, true],
+				userOptOut: [false, false, false, false],
+				experimentOptOut: [false, false, false, false],
+				userOptIn: [true, true, true, true],
+			});
+		});
+	});
 
 	test('registers managed file selection callbacks', () => {
 		const properties = registry.getConfigurationProperties();

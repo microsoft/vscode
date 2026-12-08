@@ -15,15 +15,17 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { autorun, derived, IObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
-import { dirname, isEqual } from '../../../../../base/common/resources.js';
+import { autorun, derived, IObservable, IReader, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { basename, dirname, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { ActionListItemKind, IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { ISessionWorkspaceBrowseAction } from '../../../../services/sessions/common/session.js';
+import { ISessionWorkspace, ISessionWorkspaceBrowseAction } from '../../../../services/sessions/common/session.js';
+import { getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { getSessionWorkspaceFileName, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { INestedChatFolderInfo, INestedChatWorkspace, INestedChatWorkspaceSupport } from '../../common/sessionsProvider.js';
 import { BranchPicker, IBranchPickerState } from './branchPicker.js';
 import { IsolationPicker } from './isolationPicker.js';
@@ -132,6 +134,32 @@ export function getNestedChatFolderMark(support: INestedChatWorkspaceSupport, ch
 	};
 }
 
+/** How the workspace a session was created in reads in the folder picker, see {@link getNestedChatSessionWorkspace}. */
+export interface INestedChatSessionWorkspace extends INestedChatFolderLabel {
+	readonly icon: ThemeIcon;
+}
+
+/**
+ * The workspace `workspace`, a session's, was created in, while workspaces are enabled, named as the command center and
+ * the sessions list name it. The session folder's choice then stands for it: a nested chat that keeps it works in all of
+ * the session's current folders, not only in the first. Those folders describe it, not the workspace's saved ones, which
+ * can have changed since the session started.
+ */
+export function getNestedChatSessionWorkspace(workspace: ISessionWorkspace | undefined, workspaces: Pick<ISessionWorkspacesService, 'enabled' | 'workspaces' | 'getWorkspace'>, reader: IReader | undefined): INestedChatSessionWorkspace | undefined {
+	const config = workspace?.workspaceConfig;
+	if (!config || !workspaces.enabled.read(reader)) {
+		return undefined;
+	}
+	// Follows a rename of the workspace, or a change of its icon
+	workspaces.workspaces.read(reader);
+	const folderNames = workspace.folders.length > 0 ? workspace.folders.map(folder => folder.name) : config.folders.map(folder => basename(folder));
+	return {
+		label: getSessionWorkspaceFileName(workspace, workspaces) ?? config.name,
+		description: folderNames.join(', '),
+		icon: getSessionWorkspaceIcon(workspaces.getWorkspace(config.uri)?.icon),
+	};
+}
+
 // #endregion
 
 // #region --- View ---
@@ -155,6 +183,8 @@ export interface INestedChatWorkspaceHost {
 	describeNoWorkspace(): INoWorkspaceChoicePresentation;
 	/** How the session's provider labels a folder in New Session's workspace picker, if it does. */
 	describeFolder(folder: URI): INestedChatFolderLabel | undefined;
+	/** The workspace the session was created in, which the session folder's choice reads as; `undefined` for a session of folders alone. */
+	readonly sessionWorkspace?: IObservable<INestedChatSessionWorkspace | undefined>;
 	/**
 	 * Whether the folder is still there (a session folder whose worktree was deleted is not), or `undefined`
 	 * when that can't be told, e.g. the host is disconnected or `token` is cancelled. Never rejects.
@@ -385,8 +415,9 @@ export class NestedChatWorkspaceControls extends Disposable {
 			const canOpen = support.multipleFolders;
 			dom.clearNode(trigger);
 			const mark = getNestedChatFolderMark(support, folder, this._host.describeNoWorkspace().icon);
-			dom.append(trigger, renderIcon(mark.icon)).setAttribute('aria-hidden', 'true');
-			const folderLabel = this._getFolderLabel(folder);
+			const workspace = this._getChoiceWorkspace(support, folder, reader);
+			dom.append(trigger, renderIcon(workspace?.icon ?? mark.icon)).setAttribute('aria-hidden', 'true');
+			const folderLabel = workspace?.label ?? this._getFolderLabel(folder);
 			dom.append(trigger, dom.$('span.sessions-chat-dropdown-label')).textContent = folderLabel;
 			const label = mark.worktreeNote ? localize('nestedChat.folder.labelWithWorktree', "{0}, {1}", folderLabel, mark.worktreeNote) : folderLabel;
 			if (canOpen) {
@@ -505,7 +536,7 @@ export class NestedChatWorkspaceControls extends Disposable {
 		const items: IActionListItem<FolderPickerItem>[] = options.choices.map(choice => ({
 			kind: ActionListItemKind.Action,
 			...this._describeChoice(support, choice),
-			group: { title: '', icon: getNestedChatFolderMark(support, choice, this._host.describeNoWorkspace().icon).icon },
+			group: { title: '', icon: this._getChoiceWorkspace(support, choice, undefined)?.icon ?? getNestedChatFolderMark(support, choice, this._host.describeNoWorkspace().icon).icon },
 			item: { kind: 'choice', choice, checked: isSameNestedChatFolder(choice, current) },
 		}));
 		if (options.browseActions.length || options.openFolder) {
@@ -563,12 +594,17 @@ export class NestedChatWorkspaceControls extends Disposable {
 		if (choice.kind === 'scratch') {
 			return { label: this._getFolderLabel(choice), description: this._host.describeNoWorkspace().description };
 		}
-		const described = this._host.describeFolder(choice.folder) ?? {
+		const worktreeNote = getNestedChatFolderMark(support, choice, this._host.describeNoWorkspace().icon).worktreeNote;
+		const described = this._getChoiceWorkspace(support, choice, undefined) ?? this._host.describeFolder(choice.folder) ?? {
 			label: this._getFolderLabel(choice),
 			description: this._labelService.getUriLabel(dirname(choice.folder), { relative: false }),
 		};
-		const worktreeNote = getNestedChatFolderMark(support, choice, this._host.describeNoWorkspace().icon).worktreeNote;
-		return worktreeNote ? { label: described.label, description: worktreeNote } : described;
+		return worktreeNote ? { label: described.label, description: worktreeNote } : { label: described.label, description: described.description };
+	}
+
+	/** The workspace that `choice` stands for: the session's, for the session folder of a session created in a workspace. */
+	private _getChoiceWorkspace(support: INestedChatWorkspaceSupport, choice: NestedChatFolderChoice, reader: IReader | undefined): INestedChatSessionWorkspace | undefined {
+		return choice.kind === 'folder' && support.sessionFolder && isEqual(choice.folder, support.sessionFolder) ? this._host.sessionWorkspace?.read(reader) : undefined;
 	}
 }
 

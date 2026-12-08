@@ -107,9 +107,9 @@
 			}
 		},
 		"vscode": {
-			"description": "VS Code-specific managed preferences. Preserved by the shared runtime for VS Code to consume; the runtime and other clients do not interpret these preferences. Delivered through server-managed or file-based settings, not native MDM.",
+			"description": "VS Code-specific managed preferences. Preserved unchanged by the shared runtime for VS Code to consume, including keys not declared here; the runtime and other clients do not interpret these preferences. Delivered through server-managed or file-based settings, not native MDM.",
 			"type": "object",
-			"additionalProperties": false,
+			"additionalProperties": true,
 			"x-mdm-delivery": false,
 			"properties": {
 				"temporaryDefaultToLocalHarness": {
@@ -313,14 +313,14 @@
 					"deprecated": true
 				},
 				"disableBypassPermissionsMode": {
-					"description": "Controls bypass-permissions ('allow-all' / 'yolo') escalation. 'disable' blocks combined bypass mode and individual tool, path, and URL allow-all flags across CLI and runtime APIs. Advisory auto-approval remains available because normal prompt paths stay active. Deliberately unconstrained: a client must not reject the document over a value it does not recognize, so a value a newer client or the server understands never fails the whole policy. Because the key is present only to restrict something, a client that cannot interpret the value must fail closed and enforce the most restrictive mode it knows.",
+					"description": "When true, blocks bypass-permissions ('allow-all' / 'yolo') and individual tool, path, and URL allow-all flags. False or omission imposes no default restriction. sandbox.permissions.disableBypassPermissionsMode overrides this default in that source's sandbox context. A relaxing override requires verified mandatory sandbox enforcement with bypass and permissive learning forbidden. Advisory auto-approval remains available. Legacy strings remain accepted: 'disable' means true; unknown strings fail closed.",
 					"type": "string",
 					"x-composition": {
 						"strategy": "most-restrictive-wins",
 						"restrictiveness": [
 							"disable"
 						],
-						"description": "The composed value is the most restrictive one any managed source supplies, ranked by 'restrictiveness' (most restrictive first). An absent key imposes no restriction. Any value outside that list ranks above every listed value and is enforced as the first entry, so an unrecognized string can never relax a restriction another source contributed."
+						"description": "True wins across sources. Each source's sandbox override falls back to its own default before the sandbox-context restrictions are combined, so one source cannot remove another source's restriction. Legacy strings use 'restrictiveness'; an unknown string is enforced as 'disable'."
 					}
 				},
 				"disableAssistedPermissionsMode": {
@@ -1040,6 +1040,21 @@
 			"type": "object",
 			"additionalProperties": false,
 			"properties": {
+				"permissions": {
+					"description": "Permission-mode overrides while sandboxing is enabled. A relaxation takes effect only after mandatory sandbox enforcement is verified.",
+					"type": "object",
+					"additionalProperties": false,
+					"properties": {
+						"disableBypassPermissionsMode": {
+							"description": "Overrides this source's permissions.disableBypassPermissionsMode in the sandbox context. True blocks bypass while sandboxing is enabled. False permits bypass only after mandatory enforcement is verified, sandbox bypass is forbidden, and permissive learning is disabled. Omission inherits this source's default. External tools and host capabilities retain separate authorization.",
+							"type": "boolean",
+							"x-composition": {
+								"strategy": "most-restrictive-wins",
+								"description": "Apply each source's default fallback before combining sandbox restrictions; true from any source wins."
+							}
+						}
+					}
+				},
 				"enabled": {
 					"description": "Force sandboxing on by default. When a managed source sets true, ordinary user configuration, startup flags, and sandbox settings cannot disable the sandbox. If the effective policy also allows bypass, the user may explicitly disable it for the current session from an active sandbox-bypass permission prompt.",
 					"type": "boolean",

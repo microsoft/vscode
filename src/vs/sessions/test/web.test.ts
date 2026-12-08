@@ -6,7 +6,6 @@
 import { ServiceCollection } from '../../platform/instantiation/common/serviceCollection.js';
 import { ILogService } from '../../platform/log/common/log.js';
 import { IBrowserMainWorkbench } from '../../workbench/browser/web.main.js';
-import { DesktopWorkbench as SessionsWorkbench } from '../browser/desktopWorkbench.js';
 import { SessionsBrowserMain } from '../browser/web.main.js';
 import { Emitter, Event } from '../../base/common/event.js';
 import { CancellationToken } from '../../base/common/cancellation.js';
@@ -33,7 +32,7 @@ import { ServiceIdentifier } from '../../platform/instantiation/common/instantia
 import { IWorkbench, IWorkbenchConstructionOptions } from '../../workbench/browser/web.api.js';
 import { isEqual } from '../../base/common/resources.js';
 import { IChatSessionFileChange } from '../../workbench/common/chatSessionFileChange.js';
-import { SessionsWorkbenchFactory } from '../browser/workbenchFactory.js';
+import type { SessionsWorkbenchFactory } from '../browser/workbenchFactory.js';
 import { IAgentHostFilterService } from '../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../workbench/contrib/chat/common/languageModels.js';
 
@@ -572,15 +571,10 @@ export class TestSessionsBrowserMain extends SessionsBrowserMain {
 
 	private _savedDescriptors: [ServiceIdentifier<any>, SyncDescriptor<any>][] = [];
 
-	/**
-	 * @param workbenchFactory Creates the workbench under test. Defaults to the
-	 * classic desktop workbench (never the single-pane variant) so existing E2E
-	 * scenarios keep their layout; the mobile test entry passes the mobile factory.
-	 */
 	constructor(
 		domElement: HTMLElement,
 		configuration: IWorkbenchConstructionOptions,
-		workbenchFactory: SessionsWorkbenchFactory = (parent, options, serviceCollection, logService) => new SessionsWorkbench(parent, options, serviceCollection, logService),
+		workbenchFactory: SessionsWorkbenchFactory,
 	) {
 		super(domElement, configuration, workbenchFactory);
 	}

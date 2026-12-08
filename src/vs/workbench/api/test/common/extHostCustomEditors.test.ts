@@ -5,14 +5,20 @@
 
 import * as assert from 'assert';
 import type * as vscode from 'vscode';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { DeferredPromise } from '../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
+import { Event } from '../../../../base/common/event.js';
+import { basename } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { isUUID } from '../../../../base/common/uuid.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { nullExtensionDescription } from '../../../services/extensions/common/extensions.js';
 import { MainThreadCustomEditorsShape } from '../../common/extHost.protocol.js';
 import { ExtHostCustomEditors } from '../../common/extHostCustomEditors.js';
 import { ExtHostDocuments } from '../../common/extHostDocuments.js';
+import { IExtensionStoragePaths } from '../../common/extHostStoragePaths.js';
 import { ExtHostWebviews } from '../../common/extHostWebview.js';
 import { ExtHostWebviewPanels } from '../../common/extHostWebviewPanels.js';
 import { SingleProxyRPCProtocol } from './testRPCProtocol.js';
@@ -108,5 +114,85 @@ suite('ExtHostCustomEditors document disposal', () => {
 		await open();
 		await editors.$disposeCustomDocument(resource, viewType);
 		assert.strictEqual(disposed, 2);
+	});
+});
+
+suite('ExtHostCustomEditors backups', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const viewType = 'custom-document-backup-test';
+	const resource = URI.file('/test/document');
+
+	let editors: ExtHostCustomEditors;
+	let backups: { readonly destination: string; readonly result: DeferredPromise<vscode.CustomDocumentBackup> }[];
+	let deleted: string[];
+
+	setup(() => {
+		backups = [];
+		deleted = [];
+		const proxy = new class extends mock<MainThreadCustomEditorsShape>() {
+			override $registerCustomEditorProvider(): void { }
+			override $unregisterEditorProvider(): void { }
+		};
+		const storagePaths = new class extends mock<IExtensionStoragePaths>() {
+			override workspaceValue() { return URI.file('/test/backups'); }
+		};
+		editors = new ExtHostCustomEditors(SingleProxyRPCProtocol(proxy), new class extends mock<ExtHostDocuments>() { }, storagePaths,
+			new class extends mock<ExtHostWebviews>() { }, new class extends mock<ExtHostWebviewPanels>() { });
+		const provider: vscode.CustomEditorProvider = {
+			onDidChangeCustomDocument: Event.None,
+			openCustomDocument: uri => ({ uri, dispose: () => { } }),
+			resolveCustomEditor: () => { },
+			saveCustomDocument: async () => { },
+			saveCustomDocumentAs: async () => { },
+			revertCustomDocument: async () => { },
+			backupCustomDocument: (_document, context) => {
+				const result = new DeferredPromise<vscode.CustomDocumentBackup>();
+				backups.push({ destination: context.destination.toString(), result });
+				return result.p;
+			},
+		};
+		store.add(editors.registerCustomEditorProvider(nullExtensionDescription, viewType, provider, {}));
+	});
+
+	function completeBackup(index: number, id: string): void {
+		backups[index].result.complete({ id, delete: () => deleted.push(id) });
+	}
+
+	test('discards a cancelled backup that finishes after a newer backup', async () => {
+		await editors.$createCustomDocument(resource, viewType, undefined, undefined, CancellationToken.None);
+		const cancellation = store.add(new CancellationTokenSource());
+		const first = editors.$backup(resource, viewType, cancellation.token);
+		cancellation.cancel();
+		const second = editors.$backup(resource, viewType, CancellationToken.None);
+
+		completeBackup(1, 'B');
+		const secondId = await second;
+		completeBackup(0, 'A');
+		const firstResult = await first.then(id => id, error => isCancellationError(error) ? 'cancelled' : error);
+		const deletedBeforeSave = [...deleted];
+		await editors.$onSave(resource, viewType, CancellationToken.None);
+		await editors.$disposeCustomDocument(resource, viewType);
+
+		assert.deepStrictEqual({ firstResult, secondId, deletedBeforeSave, deletedAfterSave: deleted }, {
+			firstResult: 'cancelled',
+			secondId: 'B',
+			deletedBeforeSave: ['A'],
+			deletedAfterSave: ['A', 'B'],
+		});
+	});
+
+	test('suggests a new UUID destination for every backup, also after reopening', async () => {
+		for (let i = 0; i < 2; i++) {
+			await editors.$createCustomDocument(resource, viewType, undefined, undefined, CancellationToken.None);
+			const backup = editors.$backup(resource, viewType, CancellationToken.None);
+			completeBackup(i, `backup-${i}`);
+			await backup;
+			await editors.$disposeCustomDocument(resource, viewType);
+		}
+
+		// A counter would restart in a new extension host and reuse the destination of a restored backup
+		const names = backups.map(backup => basename(URI.parse(backup.destination)));
+		assert.deepStrictEqual({ uuids: names.map(isUUID), distinct: names[0] !== names[1] }, { uuids: [true, true], distinct: true });
 	});
 });

@@ -11,6 +11,7 @@ import { $, Dimension, getWindow } from '../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event, ValueWithChangeEvent } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -20,6 +21,7 @@ import { RefCounted } from '../../../../../editor/browser/widget/diffEditor/util
 import { DiffItemSource, IDocumentDiffItem } from '../../../../../editor/browser/widget/multiDiffEditor/model.js';
 import { IResourceLabel, IWorkbenchUIElementFactory } from '../../../../../editor/browser/widget/multiDiffEditor/workbenchUIElementFactory.js';
 import { TestDiffProviderFactoryService } from '../../../../../editor/test/browser/diff/testDiffProviderFactoryService.js';
+import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { IMenu, IMenuActionOptions, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -33,7 +35,7 @@ import { IEditorGroup } from '../../../../../workbench/services/editor/common/ed
 import { IEditorProgressService } from '../../../../../platform/progress/common/progress.js';
 import { INotebookDocumentService } from '../../../../../workbench/services/notebook/common/notebookDocumentService.js';
 import { ITextFileService } from '../../../../../workbench/services/textfile/common/textfiles.js';
-import { ComponentFixtureContext, createEditorServices, createTextModel, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
+import { ComponentFixtureContext, createEditorServices, createTextModel, defineComponentFixture, defineThemedFixtureGroup, FixtureTextModelService, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { TestEditorInput } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { AgentFeedbackEditorInputContribution } from '../../../agentFeedback/browser/agentFeedbackEditorInputContribution.js';
 import { AgentFeedbackOverlayController, IAgentFeedbackOverlayEditorGroup } from '../../../agentFeedback/browser/agentFeedbackEditorOverlay.js';
@@ -54,6 +56,15 @@ const FIXTURE_HEIGHT = 620;
 const DETAIL_WIDTH = 280;
 
 const UNCHANGED_LINES = Array.from({ length: 18 }, (_, index) => `const unchanged${index} = ${index};`).join('\n');
+
+/**
+ * Opens files as text, as on disk, so that the feedback overlay shows for the files of the fixture.
+ */
+class FixtureFileTextModelService extends FixtureTextModelService {
+	override canHandleResource(resource?: URI): boolean {
+		return resource?.scheme === Schemas.file;
+	}
+}
 
 class FixtureAgentFeedbackMenuService implements IMenuService {
 
@@ -263,6 +274,7 @@ async function renderAgentsDiffEditor({ container, disposableStore, disposableSt
 				show: () => ({ total: () => { }, worked: () => { }, done: () => { } }),
 			});
 			reg.defineInstance(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
+			reg.define(ITextModelService, FixtureFileTextModelService);
 		},
 	});
 
