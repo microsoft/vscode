@@ -30,6 +30,8 @@ const OWN_ENVIRONMENT_PREFIX = 'missionControl.ownEnvironment.v1.';
 const CONNECT_TIMEOUT_MS = 60_000;
 /** How often a connection lists environments again when a newer list supersedes its own. */
 const MAX_SUPERSEDED_CONNECT_DISCOVERIES = 2;
+/** How often a connection waits for initialization again when a newer one, such as the one started when the account becomes known, supersedes its own. */
+const MAX_SUPERSEDED_CONNECT_INITIALIZATIONS = 2;
 
 type MissionControlConnectionAttemptEvent = IConnectionTelemetryError & {
 	outcome: 'success' | 'failure' | 'cancelled' | 'timeout';
@@ -294,7 +296,7 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 			if (blocked) {
 				throw new MissionControlConnectBlockedError(blocked);
 			}
-			await raceCancellationError(this.initialize(), source.token);
+			await this._initializeForConnect(source.token);
 			if (!this._accountKey) {
 				throw new MissionControlConnectBlockedError('signedOut');
 			}
@@ -438,6 +440,28 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 			return hostPolicy === 'requireSSOUnsatisfied' ? 'requireSSOUnsatisfied' : 'policyDisabled';
 		}
 		return offSettings.length || this._entitlement.sentiment.hidden ? 'disabled' : undefined;
+	}
+
+	/**
+	 * A window that just started, such as an editor window opening a folder
+	 * on an environment, connects before it knows its account. Learning the
+	 * account restarts initialization, which cancels the one being awaited.
+	 */
+	private async _initializeForConnect(token: CancellationToken): Promise<void> {
+		for (let superseded = 0; ; superseded++) {
+			try {
+				await raceCancellationError(this.initialize(), token);
+				return;
+			} catch (error) {
+				if (!isCancellationError(error) || token.isCancellationRequested || this._store.isDisposed || superseded >= MAX_SUPERSEDED_CONNECT_INITIALIZATIONS) {
+					throw error;
+				}
+				const blocked = this._connectBlockedReason();
+				if (blocked) {
+					throw new MissionControlConnectBlockedError(blocked);
+				}
+			}
+		}
 	}
 
 	/**

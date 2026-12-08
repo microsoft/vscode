@@ -67,6 +67,7 @@ suite('Mission Control inventory', () => {
 		const calls = { lists: 0, lookups: [] as string[], connects: [] as ICloudSandboxConnectOptions[], disconnects: [] as string[], waits: [] as string[] };
 		const events: { eventName: string; data: ITelemetryData | undefined }[] = [];
 		let account: string | undefined = initialAccount;
+		let accountLookup: Promise<void> | undefined;
 		let hidden = false;
 		let own: string | undefined = 'own';
 		let list: Promise<readonly IMissionControlEnvironment[]> = Promise.resolve([host('remote'), { ...host('managed'), kind: 'managed-sandbox' }]);
@@ -97,7 +98,12 @@ suite('Mission Control inventory', () => {
 		}());
 		instantiation.stub(ICloudSandboxApiService, new class extends mock<ICloudSandboxApiService>() {
 			override readonly onDidChangeAccount = accountChanged.event;
-			override async getAccountKey() { return account; }
+			override async getAccountKey() {
+				if (accountLookup) {
+					await accountLookup;
+				}
+				return account;
+			}
 			override async listEnvironments(token: CancellationToken) { discoveryToken = token; calls.lists++; void listed.complete(); return list; }
 			override async getEnvironment(id: string) { calls.lookups.push(id); return environment; }
 			override async deleteEnvironment(id: string, token: CancellationToken, account: string) {
@@ -144,6 +150,7 @@ suite('Mission Control inventory', () => {
 			setRecovering: (result: Promise<void>) => { recovering = result; },
 			setDeleting: (result: Promise<void>) => { deleting = result; },
 			changeAccount: (value: string | undefined) => { account = value; accountChanged.fire(value); },
+			setAccountLookup: (result: Promise<void> | undefined) => { accountLookup = result; },
 			disableAI: () => { hidden = true; sentimentChanged.fire(); },
 			setOwn: (id: string | undefined) => { own = id; },
 			setSharingState: (state: 'disabled' | 'connecting' | 'enabled') => sharingState.set(state, undefined),
@@ -931,6 +938,32 @@ suite('Mission Control inventory', () => {
 		await connected;
 		assert.deepStrictEqual({ lists: context.calls.lists, connects: context.calls.connects.map(options => options.environmentId) }, { lists: 2, connects: ['remote'] });
 	});
+
+	for (const { change, expected } of [
+		{ change: 'the account arriving', expected: { outcome: 'connected', connects: ['remote'], events: ['success'] } },
+		{ change: 'GitHub Environments being disabled', expected: { outcome: 'disabled', connects: [], events: ['cancelled'] } },
+	]) {
+		test(`a connection that starts before the window resolves its account handles ${change}`, async () => {
+			const context = fixture();
+			const lookup = new DeferredPromise<void>();
+			context.setAccountLookup(lookup.p);
+			const connected = context.service.connect('remote', CancellationToken.None);
+			await timeout(0);
+			if (expected.outcome === 'connected') {
+				context.changeAccount(firstAccount);
+			} else {
+				await context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false);
+			}
+			context.setAccountLookup(undefined);
+			await lookup.complete();
+			const outcome = await connected.then(() => 'connected', (error: unknown) => error instanceof MissionControlConnectBlockedError ? error.reason : String(error));
+			assert.deepStrictEqual({
+				outcome,
+				connects: context.calls.connects.map(options => options.environmentId),
+				events: context.events.map(event => event.data?.outcome),
+			}, expected);
+		});
+	}
 
 	test('a disconnect cancels a connection that is still listing environments', async () => {
 		const context = fixture();
