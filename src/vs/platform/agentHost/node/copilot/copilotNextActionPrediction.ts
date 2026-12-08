@@ -16,7 +16,7 @@ import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } fro
 import { withNextActionPredictionSteer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { MessageKind, ResponsePartKind, type Message, type ResponsePart } from '../../common/state/sessionState.js';
-import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion, IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
 
 /** A root `user.message` that is a steer Next Action Prediction applied: the runtime's only agent-authored `autopilot` message. */
@@ -80,13 +80,10 @@ const nextActionPredictionOptionSettings = [
 
 export type NextActionPredictionOptionConfigKey = typeof nextActionPredictionOptionSettings[number]['key'];
 
-export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => IAgentHostConfiguredValue<unknown> | undefined): NextActionPredictionOptions {
-	const options: NextActionPredictionOptions = { enabled: AgentHostNextActionPredictionEnabledDefault };
+export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => unknown): NextActionPredictionOptions {
+	const options: NextActionPredictionOptions = {};
 	for (const { key, option } of nextActionPredictionOptionSettings) {
-		const value = configured(key)?.value;
-		if (typeof value === 'boolean') {
-			options[option] = value;
-		}
+		options[option] = configured(key) === true;
 	}
 	return options;
 }
@@ -97,7 +94,7 @@ export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionO
 	}
 	const update: NextActionPredictionOptions = {};
 	for (const { option } of nextActionPredictionOptionSettings) {
-		if (applied[option] !== now[option]) {
+		if ((applied[option] ?? false) !== (now[option] ?? false)) {
 			update[option] = now[option] ?? false;
 		}
 	}

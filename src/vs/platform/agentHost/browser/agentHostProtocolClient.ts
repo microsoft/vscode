@@ -19,7 +19,6 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable, IReference, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { ArtifactIntegrationRequest, ArtifactIntegrationResponse, ArtifactIntegrationUpdate, IArtifactIntegrationTransport, isArtifactIntegrationRequest, isArtifactIntegrationResponse, isArtifactIntegrationUpdate } from '../../artifactIntegrations/common/artifactIntegrationProtocol.js';
 import { ArtifactIntegrationsSettingId, type ArtifactIntegrationDescriptor } from '../../artifactIntegrations/common/artifactIntegration.js';
-import { ChatAIDisabledSettingId } from '../../chat/common/chatSettings.js';
 import { ArtifactChatAction } from '../common/artifactIntegrationChat.js';
 import { Schemas } from '../../../base/common/network.js';
 import { hasKey } from '../../../base/common/types.js';
@@ -769,14 +768,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const patch: Record<string, unknown> = {};
 			// These keys are host-level and last-writer-wins across windows.
 			const mirrored: string[] = [];
-			// Mirrored values exclude workspace, folder, and memory layers, so changes from those layers cannot affect them,
-			// except `chat.disableAIFeatures`, which turns some of them off from any layer.
-			const globalChange = e.source !== ConfigurationTarget.WORKSPACE && e.source !== ConfigurationTarget.WORKSPACE_FOLDER && e.source !== ConfigurationTarget.MEMORY;
-			const aiFeaturesChanged = e.affectsConfiguration(ChatAIDisabledSettingId);
-			if (globalChange || aiFeaturesChanged) {
+			// Mirrored values exclude workspace, folder, and memory layers, so changes from those layers cannot affect them.
+			if (e.source !== ConfigurationTarget.WORKSPACE && e.source !== ConfigurationTarget.WORKSPACE_FOLDER && e.source !== ConfigurationTarget.MEMORY) {
 				for (const entry of getAgentHostConfigurationSyncEntries(getAgentHostConfigurationSyncTarget(this._resourceIdentity))) {
-					const changed = globalChange && (e.affectsConfiguration(entry.settingId) || (entry.settingId === AgentMergeSettingId.Enabled && e.affectsConfiguration(ArtifactIntegrationsSettingId)));
-					if (!changed && !(aiFeaturesChanged && entry.sync.offWhenAIFeaturesDisabled)) {
+					if (!e.affectsConfiguration(entry.settingId) && !(entry.settingId === AgentMergeSettingId.Enabled && e.affectsConfiguration(ArtifactIntegrationsSettingId))) {
 						continue;
 					}
 					const value = resolveAgentHostConfigurationSyncValue(this._configurationService, entry);

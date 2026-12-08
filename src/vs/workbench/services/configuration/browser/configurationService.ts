@@ -638,7 +638,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	}
 
 	isSettingAppliedForAllProfiles(key: string): boolean {
-		const scope = (this.configurationRegistry.getConfigurationProperties()[key] ?? this.configurationRegistry.getExcludedConfigurationProperties()[key])?.scope;
+		const scope = this.configurationRegistry.getConfigurationProperties()[key]?.scope;
 		if (scope && APPLICATION_SCOPES.includes(scope)) {
 			return true;
 		}
@@ -955,10 +955,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		const change = this._configuration.compareAndUpdateApplicationConfiguration(applicationConfiguration);
 		const currentAllProfilesSettings = this.getValue<string[]>(APPLY_ALL_PROFILES_SETTING) ?? [];
 		const configurationProperties = this.configurationRegistry.getConfigurationProperties();
-		const excludedConfigurationProperties = this.configurationRegistry.getExcludedConfigurationProperties();
 		const changedKeys: string[] = [];
 		for (const changedKey of change.keys) {
-			const scope = (configurationProperties[changedKey] ?? excludedConfigurationProperties[changedKey])?.scope;
+			const scope = configurationProperties[changedKey]?.scope;
 			if (scope && APPLICATION_SCOPES.includes(scope)) {
 				changedKeys.push(changedKey);
 				if (changedKey === APPLY_ALL_PROFILES_SETTING) {

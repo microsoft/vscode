@@ -121,17 +121,8 @@ export class ChatAccessibilityProvider implements IListAccessibilityProvider<Cha
 		if (isScheduledRequestVM(element)) {
 			return getChatScheduledRequestAccessibleText(element);
 		}
-		if (isPendingDividerVM(element)) {
-			if (element.dividerKind === ChatRequestQueueKind.Draft && element.draft) {
-				return [element.draft.label, element.draft.warning].filter(isDefined).join(', ');
-			}
-			if (element.dividerKind === 'scheduled') {
-				return localize('scheduledDividerAria', "Scheduled");
-			}
-			if (element.dividerKind === ChatRequestQueueKind.Steering) {
-				return element.isSystemInitiated ? localize('systemDividerAria', "System notification") : localize('steeringDividerAria', "Steering");
-			}
-			return localize('queuedDividerAria', "Queued");
+		if (isPendingDividerVM(element) && element.draft) {
+			return [element.draft.label, element.draft.warning].filter(isDefined).join(', ');
 		}
 		if (isRequestVM(element)) {
 			const text = getChatRequestText(element).trim()

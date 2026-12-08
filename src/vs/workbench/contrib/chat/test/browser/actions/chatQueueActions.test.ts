@@ -25,7 +25,7 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
-import { ChatAskInSideChatAction, ChatDiscardDraftAction, ChatDismissDraftAction, ChatEditDraftRequestAction, ChatQueueDraftAction, ChatQueueMessageAction, ChatSteerWithDraftAction, ChatSteerWithMessageAction, ChatTakeDraftIntoInputAction, registerChatQueueActions } from '../../../browser/actions/chatQueueActions.js';
+import { ChatAskInSideChatAction, ChatDiscardDraftAction, ChatDismissDraftAction, ChatQueueDraftAction, ChatQueueMessageAction, ChatSteerWithMessageAction, ChatTakeDraftIntoInputAction, registerChatQueueActions } from '../../../browser/actions/chatQueueActions.js';
 import { ChatDraftRequestService } from '../../../browser/sessionObserver/chatDraftRequestService.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSideChatService } from '../../../common/chatSideChatService.js';
@@ -267,7 +267,7 @@ suite('Suggested draft actions', () => {
 		const draft = { id: 'd1', session, text: 'Run tests', label: 'Suggested', createdAt: 0 };
 		drafts.setDraft(draft);
 		const viewModel = upcastPartial<IChatViewModel>({ sessionResource: session });
-		const row = { id: draft.id, message: draft.text, session: viewModel, pendingKind: ChatRequestQueueKind.Draft };
+		const row = { id: draft.id, message: draft.text, sessionResource: session, pendingKind: ChatRequestQueueKind.Draft };
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IChatDraftRequestService, drafts);
 		const sends: unknown[] = [];
@@ -281,37 +281,12 @@ suite('Suggested draft actions', () => {
 				return undefined;
 			},
 		});
-		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getAllWidgets: () => [widget] }));
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getWidgetBySessionResource: () => widget }));
 		const run = () => instantiationService.invokeFunction(accessor => new ChatQueueDraftAction().run(accessor, row));
 		await run();
 		await assert.rejects(run(), /Rejected/);
 		const expected = [draft.text, draft.id, ChatRequestQueueKind.Queued, true];
 		assert.deepStrictEqual({ sends, pending: drafts.getDrafts(session), editing: drafts.editingDraft(session) }, { sends: [expected, expected], pending: [draft], editing: undefined });
-	});
-
-	test('draft row actions use the widget that rendered the row when a session has two widgets', async () => {
-		const session = URI.parse('test:///chat');
-		const drafts = store.add(new ChatDraftRequestService());
-		const draft = { id: 'd2', session, text: 'Run tests', label: 'Suggested', createdAt: 0 };
-		drafts.setDraft(draft);
-		const firstModel = upcastPartial<IChatViewModel>({ sessionResource: session });
-		const targetModel = upcastPartial<IChatViewModel>({ sessionResource: session });
-		const calls: string[] = [];
-		const widget = (viewModel: IChatViewModel, name: string) => upcastPartial<IChatWidget>({
-			viewModel,
-			takeDraftIntoInput: () => { calls.push(`${name}:edit`); },
-			acceptInput: async (_text, options) => { calls.push(`${name}:${options?.queue}`); return undefined; },
-		});
-		const first = widget(firstModel, 'first');
-		const target = widget(targetModel, 'target');
-		const row = { id: draft.id, message: draft.text, session: targetModel, pendingKind: ChatRequestQueueKind.Draft };
-		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(IChatDraftRequestService, drafts);
-		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getAllWidgets: () => [first, target] }));
-		instantiationService.invokeFunction(accessor => new ChatEditDraftRequestAction().run(accessor, row));
-		await instantiationService.invokeFunction(accessor => new ChatQueueDraftAction().run(accessor, row));
-		await instantiationService.invokeFunction(accessor => new ChatSteerWithDraftAction().run(accessor, row));
-		assert.deepStrictEqual(calls, ['target:edit', `target:${ChatRequestQueueKind.Queued}`, `target:${ChatRequestQueueKind.Steering}`]);
 	});
 
 	test('Discard on the draft\'s row reports it dismissed as Escape does', () => {
@@ -321,7 +296,7 @@ suite('Suggested draft actions', () => {
 			getDraft: id => ({ id, session: URI.parse('test://session'), text: 'Run the tests', label: 'Suggested', createdAt: 0 }),
 			resolveDraft: (...args: unknown[]) => { resolved.push(args); },
 		}));
-		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getAllWidgets: () => [] }));
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getWidgetBySessionResource: () => undefined }));
 		const row = { id: 'd1', message: 'Run the tests', pendingKind: ChatRequestQueueKind.Draft };
 		instantiationService.invokeFunction(accessor => new ChatDiscardDraftAction().run(accessor, row));
 		assert.deepStrictEqual(resolved, [['d1', 'discarded', { reason: 'escape' }]]);

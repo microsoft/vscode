@@ -358,34 +358,6 @@ suite('ConfigurationModelParser - Excluded Properties', () => {
 		assert.strictEqual(testObject.configurationModel.getValue('unregisteredProperty'), undefined);
 	});
 
-	test('can include selected hidden properties while skipping unregistered settings', () => {
-		registerTestConfiguration();
-		const parser = new ConfigurationModelParser('test', new NullLogService());
-		parser.parse(JSON.stringify({ excludedNonRestrictedProperty: 'value', excludedProperty: 'other', unregisteredProperty: 'other' }), { skipUnregistered: true, includeExcludedProperties: new Set(['excludedNonRestrictedProperty']) });
-
-		assert.deepStrictEqual({
-			hidden: parser.configurationModel.getValue('excludedNonRestrictedProperty'),
-			otherHidden: parser.configurationModel.getValue('excludedProperty'),
-			unregistered: parser.configurationModel.getValue('unregisteredProperty'),
-		}, { hidden: 'value', otherHidden: undefined, unregistered: undefined });
-	});
-
-	test('stops including a hidden mirrored setting when it is deregistered', () => {
-		const key = 'configurationParser.hiddenMirrored';
-		const node: IConfigurationNode = { properties: { [key]: { type: 'boolean', scope: ConfigurationScope.APPLICATION, included: false, agentHost: { key: 'testHiddenMirrored' } } } };
-		configurationRegistry.registerConfiguration(node);
-		testConfigurationNodes.push(node);
-		const parser = new ConfigurationModelParser('test', new NullLogService());
-		const options = { skipUnregistered: true, includeExcludedProperties: configurationRegistry.getAgentHostSyncConfigurations() };
-		parser.parse(JSON.stringify({ [key]: true }), options);
-		assert.strictEqual(parser.configurationModel.getValue(key), true);
-
-		configurationRegistry.deregisterConfigurations([node]);
-		testConfigurationNodes.pop();
-		parser.reparse(options);
-		assert.strictEqual(parser.configurationModel.getValue(key), undefined);
-	});
-
 	test('excluded properties are found during property schema lookup', () => {
 		registerTestConfiguration();
 

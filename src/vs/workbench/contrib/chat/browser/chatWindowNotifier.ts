@@ -178,9 +178,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				widget?.focusInput();
 			}
 		} finally {
-			if (!cts.token.isCancellationRequested) {
-				this._clearNotification(sessionResource);
-			}
+			this._clearNotification(sessionResource);
 		}
 	}
 
@@ -222,9 +220,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				openedWidget?.focusInput();
 			}
 		} finally {
-			if (!cts.token.isCancellationRequested) {
-				this._clearNotification(model.sessionResource);
-			}
+			this._clearNotification(model.sessionResource);
 		}
 	}
 

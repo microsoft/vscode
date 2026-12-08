@@ -21,9 +21,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			disallowConfigurationDefault: true,
 			description: localize('chat.nextActionPrediction.enabled', "Suggest the next message or a correction in Copilot agent sessions. When enabled, also shares unsent drafts from participating Copilot chats and transcripts of other chats with the Copilot runtime."),
 			scope: ConfigurationScope.APPLICATION,
-			included: false,
 			tags: ['experimental', 'advanced'],
-			agentHost: { key: AgentHostNextActionPredictionEnabledConfigKey, configuredOnly: true, offWhenAIFeaturesDisabled: true },
+			agentHost: { key: AgentHostNextActionPredictionEnabledConfigKey },
 		},
 		[NextActionPredictionNotificationsSettingId]: {
 			type: 'boolean',
@@ -38,7 +37,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			description: localize('chat.nextActionPrediction.workiq.enabled', "Include your Teams chats, meetings, mail and documents through Work IQ."),
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
-			agentHost: { key: AgentHostNextActionPredictionWorkIqConfigKey, configuredOnly: true },
+			agentHost: { key: AgentHostNextActionPredictionWorkIqConfigKey },
 		},
 		[NextActionPredictionHarnessAnswerQuestionsSettingId]: {
 			type: 'boolean',
@@ -46,7 +45,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
-			agentHost: { key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, configuredOnly: true, offWhenAIFeaturesDisabled: true },
+			agentHost: { key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey },
 		},
 		[NextActionPredictionHarnessApplySteersSettingId]: {
 			type: 'boolean',
@@ -54,7 +53,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
-			agentHost: { key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, configuredOnly: true, offWhenAIFeaturesDisabled: true },
+			agentHost: { key: AgentHostNextActionPredictionHarnessApplySteersConfigKey },
 		},
 	},
 });

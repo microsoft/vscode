@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -132,9 +132,10 @@ suite('ChatWindowNotifier', () => {
 		await timeout(0);
 	}
 
-	function createNotifier(model: IChatModel, host = new TestHostService()): TestHostService {
+	function createNotifier(model: IChatModel): TestHostService {
 		const chatService = new TestChatService();
 		chatService.chatModels.set([model], undefined);
+		const host = new TestHostService();
 		store.add(new TestChatWindowNotifier(
 			chatService,
 			new TestChatWidgetService(),
@@ -146,32 +147,6 @@ suite('ChatWindowNotifier', () => {
 		));
 		return host;
 	}
-
-	test('a replaced idle toast cannot cancel a newer input notification', async () => {
-		const { model, endLastResponse, requestNeedsInput } = createModel(store, 'replaced');
-		const pending: DeferredPromise<IToastResult>[] = [];
-		const tokens: CancellationToken[] = [];
-		const host = new class extends TestHostService {
-			override async showToast(options: IToastOptions, token: CancellationToken): Promise<IToastResult> {
-				this.toasts.push(options);
-				tokens.push(token);
-				const result = new DeferredPromise<IToastResult>();
-				pending.push(result);
-				return result.p;
-			}
-		};
-		createNotifier(model, host);
-		endLastResponse();
-		await flushNotifications();
-		requestNeedsInput.set({ title: model.title }, undefined);
-		await flushNotifications();
-		assert.strictEqual(tokens[0].isCancellationRequested, true);
-		assert.strictEqual(tokens[1].isCancellationRequested, false);
-		await pending[0].complete({ supported: true, clicked: false });
-		await flushNotifications();
-		assert.strictEqual(tokens[1].isCancellationRequested, false);
-		await pending[1].complete({ supported: true, clicked: false });
-	});
 
 	test('does not notify while a queued request remains', async () => {
 		const { model, requestInProgress, setPendingRequestCount } = createModel(store, 'queued');

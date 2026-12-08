@@ -20049,13 +20049,13 @@ Use the attached image as context.
 			});
 			await timeout(0);
 			const configuration = (session as unknown as { _configurationService: IAgentConfigurationService })._configurationService;
-			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: true }, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: { value: true } });
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: true, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true });
 			await timeout(0);
-			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: false } });
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: false });
 			await timeout(0);
-			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: { value: true } });
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: true });
 			await timeout(0);
-			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: {}, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: {} });
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: false, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: false });
 			await timeout(0);
 			assert.deepStrictEqual(updates, [{ enabled: true, applySteers: true }, { enabled: false }, { enabled: true }, { enabled: false, applySteers: false }]);
 		});

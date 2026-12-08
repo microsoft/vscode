@@ -11,7 +11,6 @@ import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
-import { inspectValue } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { isNextActionInteractionReason, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -293,7 +292,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _takesClientData(entry: ChatEntry): boolean {
-		return this._aiFeaturesEnabled() && this._supports(entry.connection) && entry.served && inspectValue<boolean>(this._configurationService, NextActionPredictionEnabledSettingId)?.[0] === true;
+		return this._aiFeaturesEnabled() && this._supports(entry.connection) && entry.served && this._configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true;
 	}
 
 	private _updateServed(entry: ChatEntry, resource: URI | undefined): void {

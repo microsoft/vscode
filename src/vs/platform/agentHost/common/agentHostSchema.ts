@@ -579,15 +579,6 @@ export const AgentHostNextActionPredictionHarnessApplySteersConfigKey = 'nextAct
 
 export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
 
-/** A setting mirrored with `configuredOnly`: `{ value }` when the user set it, `{}` when they didn't. */
-export interface IAgentHostConfiguredValue<T> {
-	readonly value?: T;
-}
-
-function configuredValueProperty<T>(title: string, description: string, value: Omit<SessionConfigPropertySchema, 'title'>): ISchemaProperty<IAgentHostConfiguredValue<T>> {
-	return schemaProperty<IAgentHostConfiguredValue<T>>({ type: 'object', title, description, properties: { value: { ...value, title } } });
-}
-
 /**
  * Root config key forwarded from the renderer's `chat.useHooks` setting. When
  * `false`, Copilot sessions launch without repository, user, plugin and custom
@@ -1068,22 +1059,30 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.autoReplyEnabled.description', "Whether VS Code's auto-reply setting is enabled. When `true`, `ask_user` questions are auto-answered instead of blocking on the user, mirroring autopilot mode."),
 		default: false,
 	}),
-	[AgentHostNextActionPredictionEnabledConfigKey]: configuredValueProperty<boolean>(
-		localize('agentHost.config.nextActionPredictionEnabled.title', "Next Action Prediction"),
-		localize('agentHost.config.nextActionPredictionEnabled.description', "When explicitly enabled, Copilot sessions request suggestions and may share drafts and other chat sessions from opted-in clients. Disabled by default."),
-		{ type: 'boolean' }),
-	[AgentHostNextActionPredictionWorkIqConfigKey]: configuredValueProperty<boolean>(
-		localize('agentHost.config.nextActionPredictionWorkIq.title', "Next Action Prediction: Work IQ"),
-		localize('agentHost.config.nextActionPredictionWorkIq.description', "VS Code's `chat.nextActionPrediction.workiq.enabled` setting, when the user set it: the `workIq` option."),
-		{ type: 'boolean' }),
-	[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: configuredValueProperty<boolean>(
-		localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.title', "Next Action Prediction: Answer Questions in Autopilot"),
-		localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.description', "VS Code's `chat.nextActionPrediction.harness.answerQuestions` setting, when the user set it: whether, in autopilot, Next Action Prediction answers the agent's questions with the reply it predicts, instead of telling the agent the user is not available."),
-		{ type: 'boolean' }),
-	[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: configuredValueProperty<boolean>(
-		localize('agentHost.config.nextActionPredictionHarnessApplySteers.title', "Next Action Prediction: Apply Steers in Autopilot"),
-		localize('agentHost.config.nextActionPredictionHarnessApplySteers.description', "VS Code's `chat.nextActionPrediction.harness.applySteers` setting, when the user set it: whether, in autopilot, Next Action Prediction sends its steers to the running agent itself."),
-		{ type: 'boolean' }),
+	[AgentHostNextActionPredictionEnabledConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionEnabled.title', "Next Action Prediction"),
+		description: localize('agentHost.config.nextActionPredictionEnabled.description', "Whether Copilot sessions request suggestions, and may share drafts and other chat sessions from opted-in clients."),
+		default: false,
+	}),
+	[AgentHostNextActionPredictionWorkIqConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionWorkIq.title', "Next Action Prediction: Work IQ"),
+		description: localize('agentHost.config.nextActionPredictionWorkIq.description', "VS Code's `chat.nextActionPrediction.workiq.enabled` setting: the `workIq` option."),
+		default: false,
+	}),
+	[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.title', "Next Action Prediction: Answer Questions in Autopilot"),
+		description: localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.description', "VS Code's `chat.nextActionPrediction.harness.answerQuestions` setting: whether, in autopilot, Next Action Prediction answers the agent's questions with the reply it predicts, instead of telling the agent the user is not available."),
+		default: false,
+	}),
+	[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionHarnessApplySteers.title', "Next Action Prediction: Apply Steers in Autopilot"),
+		description: localize('agentHost.config.nextActionPredictionHarnessApplySteers.description', "VS Code's `chat.nextActionPrediction.harness.applySteers` setting: whether, in autopilot, Next Action Prediction sends its steers to the running agent itself."),
+		default: false,
+	}),
 	[AgentHostSystemProxyEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.systemProxyEnabled.title', "System Proxy Discovery"),

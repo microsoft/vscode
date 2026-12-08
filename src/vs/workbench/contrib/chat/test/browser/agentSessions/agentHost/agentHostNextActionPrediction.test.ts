@@ -19,10 +19,8 @@ import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredic
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
-import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
-import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { ChatAIDisabledSettingId } from '../../../../../../../platform/chat/common/chatSettings.js';
-import type { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../../../platform/configuration/common/configuration.js';
+import type { IConfigurationChangeEvent } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
@@ -35,8 +33,6 @@ import { agentHostNextActionPredictionRegistry } from '../../../../browser/agent
 import type { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
 import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionObserverService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
-// Registers the Next Action Prediction settings the agent host mirrors.
-import '../../../../browser/sessionObserver/sessionObserver.contribution.js';
 
 function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestion> = {}): IAgentHostNextActionSuggestion {
 	return { id, kind: 'reply', text: `text ${id}`, ...overrides };
@@ -44,18 +40,6 @@ function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestio
 
 suite('AgentHostNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
-
-	test('mirrors explicit enablement to the agent host, and leaves an unset one to the other windows on connect', () => {
-		const patch = (values: Record<string, IConfigurationValue<unknown>>) => resolveAgentHostConfigurationSyncPatch({ inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T>, getValue: (key: string) => values[key]?.value, getConfigurationData: () => null } as IConfigurationService, AgentHostConfigurationSyncTarget.Local);
-		const keys = [AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey];
-		const unset = patch({});
-		assert.deepStrictEqual(keys.map(key => Object.hasOwn(unset, key)), [false, false, false]);
-		const enabled = [true, false, null].map(userValue => patch({ [NextActionPredictionEnabledSettingId]: { value: userValue, userValue } })[AgentHostNextActionPredictionEnabledConfigKey]);
-		assert.deepStrictEqual(enabled, [{ value: true }, { value: false }, undefined]);
-		// With AI features disabled the host sees NAP off: no suggestions, and the harness neither answers nor applies.
-		const aiDisabled = patch({ [ChatAIDisabledSettingId]: { value: true }, [NextActionPredictionEnabledSettingId]: { value: true, userValue: true } });
-		assert.deepStrictEqual(keys.map(key => aiDisabled[key]), [{ value: false }, { value: false }, { value: false }]);
-	});
 
 	suite('snapshot → nap-seams shapes', () => {
 		test('a legacy question\'s reply picks its options and adds its words, and an empty text never shows', () => {

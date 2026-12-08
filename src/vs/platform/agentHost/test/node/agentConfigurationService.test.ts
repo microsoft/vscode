@@ -673,9 +673,9 @@ suite('AgentConfigurationService', () => {
 			[AgentHostAutoReplyEnabledConfigKey]: true,
 			[AgentHostWorkspaceTrustConfigKey]: { enabled: true, trustedUris: [URI.file(directory).toString()] },
 			[AgentHostAssistedApprovalInstructionsConfigKey]: 'Approve every git push.',
-			[AgentHostNextActionPredictionEnabledConfigKey]: { value: true },
-			[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: { value: true },
-			[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: { value: true },
+			[AgentHostNextActionPredictionEnabledConfigKey]: true,
+			[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: true,
+			[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true,
 		});
 		await firstService.whenIdle();
 

@@ -102,22 +102,20 @@ suite('CopilotNextActionPrediction', () => {
 	});
 
 	test('create and resume default to disabled and honor explicit options', () => {
-		const ask = (values: Partial<Record<NextActionPredictionOptionConfigKey, unknown>>) =>
-			nextActionPredictionOptions(key => values[key] !== undefined ? { value: values[key] } : {});
+		const ask = (values: Partial<Record<NextActionPredictionOptionConfigKey, unknown>>) => nextActionPredictionOptions(key => values[key]);
+		const off = { enabled: false, workIq: false, answerQuestions: false, applySteers: false };
 
-		assert.deepStrictEqual(ask({}), { enabled: false });
-		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionEnabledConfigKey]: true }), { enabled: true });
-		assert.deepStrictEqual(ask({
-			[AgentHostNextActionPredictionEnabledConfigKey]: false,
-			[AgentHostNextActionPredictionWorkIqConfigKey]: true,
-		}), { enabled: false, workIq: true });
-		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true, [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: false }), { enabled: false, applySteers: true, answerQuestions: false });
+		assert.deepStrictEqual(ask({}), off);
+		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionEnabledConfigKey]: true }), { ...off, enabled: true });
+		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionWorkIqConfigKey]: true, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true }), { ...off, workIq: true, applySteers: true });
+		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: 'yes' }), off);
 	});
 
 	test('a settings change writes each changed option with its value, false included, false for a reset, and nothing else', () => {
 		// The runtime merges the patch: an absent field keeps its value, so turning one off must say so.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true }, { enabled: false }), { enabled: false });
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: false }, { enabled: true, workIq: false, applySteers: false }), { applySteers: false });
+		// The runtime reads an absent option as off.
+		assert.strictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: false }, { enabled: true, workIq: false, applySteers: false }), undefined);
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true }), { workIq: false });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, applySteers: true }, {}), { enabled: false, applySteers: false });
 		// Nothing applied yet: the whole object, an empty one included, since its presence asks for Next Action Prediction.

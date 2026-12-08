@@ -384,7 +384,7 @@ function draftTarget(accessor: ServicesAccessor, args: unknown[]) {
 		return undefined;
 	}
 	const draft = accessor.get(IChatDraftRequestService).getDraft(context.id);
-	return draft && { draft, widget: accessor.get(IChatWidgetService).getAllWidgets().find(widget => widget.viewModel === context.session) };
+	return draft && { draft, widget: accessor.get(IChatWidgetService).getWidgetBySessionResource(context.sessionResource) };
 }
 
 const draftMenu = (order: number) => [{
