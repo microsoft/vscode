@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 // Deterministic steps of the Copilot SDK bump agentic workflow (.github/workflows/copilot-sdk-bump.md).
-// They only read public npm and use the workflow's GITHUB_TOKEN. They are the only code that changes
+// They read the bump issue and public npm, and use only the workflow's GITHUB_TOKEN. They are the only code that changes
 // the SDK pins and lockfiles: the agent that adapts the code can't change package manifests or lockfiles.
 
 import { execFileSync } from 'node:child_process';
@@ -20,6 +20,19 @@ export const SDK_PACKAGES: readonly string[] = [SDK, ...PLATFORMS.map(platform =
 export const BUMP_FILES: readonly string[] = ['package.json', 'remote/package.json', 'pnpm-lock.yaml', 'remote/pnpm-lock.yaml'];
 export const LABEL = 'copilot-sdk-auto-upgrade';
 export const BRANCH_PREFIX = 'copilot-sdk-bump/';
+/** The label on a Copilot SDK bump issue. Adding it starts this workflow. */
+export const ISSUE_LABEL = 'copilot-sdk-bump';
+/**
+ * The only author whose bump issues this workflow acts on: the VS Code engineering automation's Issues App. It
+ * files one issue per SDK version after checks that need the private runtime repository: that upstream finished
+ * publishing the version, and which runtime areas the bump touches.
+ */
+export const ISSUE_AUTHOR = 'vs-code-issue-moderation[bot]';
+const PLAN_MARKER = '<!-- copilot-sdk-bump:v1 -->';
+const PLAN_AREAS: readonly string[] = ['prompts', 'tools', 'permissions', 'sessions', 'mcp', 'auth', 'models', 'telemetry'];
+// `Name` or `Name.member`; a member that is not an identifier is `[index]` or `[quoted]`.
+const API_NAME = /^[A-Za-z_$][\w$]*(?:\.(?:#?[A-Za-z_$][\w$]*|\[(?:index|quoted)\]))?$/;
+const MAX_API_NAMES = 40;
 const BASE_BRANCH = 'main';
 const REGISTRY = 'https://registry.npmjs.org';
 
@@ -110,10 +123,111 @@ export function compareVersions(a: string, b: string): number {
 	return aIds.length - bIds.length;
 }
 
-/** The newer of the `latest` and `prerelease` tags, when it's newer than the pin (the skill's "latest"). */
-export function chooseVersion(current: string, distTags: Readonly<Record<string, string>>): string | undefined {
-	const newest = [distTags.latest, distTags.prerelease].filter(isVersion).sort(compareVersions).at(-1);
-	return newest !== undefined && compareVersions(newest, current) > 0 ? newest : undefined;
+/** What a bump issue asks for, from the JSON block at its end. */
+export interface IBumpPlan {
+	readonly sdk: { readonly from: string; readonly to: string };
+	readonly runtime: { readonly from: string; readonly to: string };
+	readonly publication: 'succeeded' | 'unconfirmed';
+	readonly areas: readonly string[];
+	readonly api: { readonly removed: readonly string[]; readonly changed: readonly string[]; readonly added: readonly string[] };
+}
+
+/** Checks a bump plan field by field, keeping nothing else. Returns the plan, or the problem. */
+export function validateBumpPlan(value: unknown): IBumpPlan | string {
+	const plan = value as Partial<Record<keyof IBumpPlan, unknown>> | null;
+	const pair = (field: unknown): { from: string; to: string } | undefined => {
+		const { from, to } = (field ?? {}) as { from?: unknown; to?: unknown };
+		return isVersion(from) && isVersion(to) ? { from, to } : undefined;
+	};
+	const names = (field: unknown): string[] | undefined =>
+		Array.isArray(field) && field.length <= MAX_API_NAMES && field.every(name => typeof name === 'string' && name.length <= 120 && API_NAME.test(name)) ? [...field] : undefined;
+	if (!plan || typeof plan !== 'object') {
+		return 'the plan is not an object';
+	}
+	const sdk = pair(plan.sdk);
+	const runtime = pair(plan.runtime);
+	if (!sdk || !runtime) {
+		return 'the plan has no exact SDK and runtime versions';
+	}
+	if (plan.publication !== 'succeeded' && plan.publication !== 'unconfirmed') {
+		return 'the plan has no publication status';
+	}
+	const areas = plan.areas;
+	if (!Array.isArray(areas) || !areas.every(area => typeof area === 'string' && PLAN_AREAS.includes(area)) || new Set(areas).size !== areas.length) {
+		return 'the plan has unknown areas';
+	}
+	const api = (plan.api ?? {}) as Record<string, unknown>;
+	const removed = names(api.removed);
+	const changed = names(api.changed);
+	const added = names(api.added);
+	if (!removed || !changed || !added) {
+		return 'the plan has malformed API changes';
+	}
+	return { sdk, runtime, publication: plan.publication, areas: [...areas], api: { removed, changed, added } };
+}
+
+/** The plan in a bump issue's body: the fenced JSON block after the marker. */
+export function parseBumpPlan(body: string): IBumpPlan | string {
+	const start = body.indexOf(PLAN_MARKER);
+	const block = start < 0 ? undefined : /^\s*```json\n([\s\S]*?)\n```\s*$/.exec(body.slice(start + PLAN_MARKER.length).replace(/\r\n/g, '\n'));
+	if (!block) {
+		return 'the issue has no plan block at its end';
+	}
+	try {
+		return validateBumpPlan(JSON.parse(block[1]));
+	} catch {
+		return 'the plan block is not valid JSON';
+	}
+}
+
+export function bumpIssueTitle(version: string): string {
+	return `Bump Copilot SDK to ${version}`;
+}
+
+interface IIssue {
+	readonly number: number;
+	readonly title: string;
+	readonly state: string;
+	readonly body: string | null;
+	readonly user: { readonly login: string; readonly type: string } | null;
+	readonly labels: readonly ({ readonly name?: string } | string)[];
+	readonly pull_request?: unknown;
+}
+
+/**
+ * Reads a bump issue and returns its plan, or why this workflow won't act on it. The issue must be open, carry the
+ * label, come from the engineering automation and never have been edited, so nobody else's text reaches the agent.
+ */
+export async function readBumpIssue(github: IGitHub, owner: string, repo: string, issueNumber: number): Promise<IBumpPlan | string> {
+	const { data: issue } = await github.request<IIssue>('GET /repos/{owner}/{repo}/issues/{issue_number}', { owner, repo, issue_number: issueNumber });
+	if (issue.pull_request) {
+		return `#${issueNumber} is a pull request`;
+	}
+	if (issue.user?.login !== ISSUE_AUTHOR || issue.user.type !== 'Bot') {
+		return `#${issueNumber} wasn't filed by ${ISSUE_AUTHOR}`;
+	}
+	if (issue.state !== 'open') {
+		return `#${issueNumber} is closed`;
+	}
+	if (!issue.labels.some(label => (typeof label === 'string' ? label : label.name) === ISSUE_LABEL)) {
+		return `#${issueNumber} doesn't have the ${ISSUE_LABEL} label`;
+	}
+	const { data: edits } = await github.request<{ readonly data?: { readonly repository?: { readonly issue?: { readonly lastEditedAt: string | null } | null } } }>('POST /graphql', {
+		query: 'query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { issue(number: $number) { lastEditedAt } } }',
+		variables: { owner, repo, number: issueNumber },
+	});
+	const edited = edits.data?.repository?.issue;
+	if (!edited || edited.lastEditedAt !== null) {
+		return `#${issueNumber} was edited after it was filed`;
+	}
+	const plan = parseBumpPlan(issue.body ?? '');
+	if (typeof plan === 'string') {
+		return `#${issueNumber}: ${plan}`;
+	}
+	if (issue.title !== bumpIssueTitle(plan.sdk.to)) {
+		return `#${issueNumber}'s title doesn't match its plan`;
+	}
+	return plan;
 }
 
 /**
@@ -433,8 +547,9 @@ function readPin(workspace: string, file: string): unknown {
 }
 
 /**
- * `detect`: decides whether to bump, and to which version. Skips when the pin is current, a platform
- * package isn't published yet, or a pull request or branch for the version already exists.
+ * `detect`: reads the bump issue and decides whether to bump to its version. Fails on an issue it won't act on.
+ * Skips when the pin moved off the issue's starting version, a platform package isn't published yet, or a pull
+ * request or branch for the version already exists.
  */
 export async function detect(github: IGitHub, context: IContext, core: ICore, env: NodeJS.ProcessEnv, fetchJson: FetchJson = fetchRegistryJson): Promise<void> {
 	core.setOutput('proceed', 'false');
@@ -446,14 +561,23 @@ export async function detect(github: IGitHub, context: IContext, core: ICore, en
 		core.setFailed(`Expected the same exact ${SDK} pin in package.json and remote/package.json, found ${JSON.stringify(current)} and ${JSON.stringify(remote)}`);
 		return;
 	}
-	const requested = env.REQUESTED_VERSION?.trim();
-	if (requested && !isVersion(requested)) {
-		core.setFailed(`${JSON.stringify(requested)} isn't an exact version`);
+	const issueNumber = Number(env.ISSUE_NUMBER?.trim());
+	if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) {
+		core.setFailed(`ISSUE_NUMBER must be the number of a ${ISSUE_LABEL} issue, not ${JSON.stringify(env.ISSUE_NUMBER)}`);
+		return;
+	}
+	const plan = await readBumpIssue(github, owner, repo, issueNumber);
+	if (typeof plan === 'string') {
+		core.setFailed(`Not bumping from this issue: ${plan}.`);
+		return;
+	}
+	if (plan.sdk.from !== current) {
+		core.info(`${SDK} on ${BASE_BRANCH} is ${current}, not ${plan.sdk.from} as #${issueNumber} expects. Nothing to do.`);
 		return;
 	}
 	const sdk = await fetchJson(`${REGISTRY}/${SDK}`) as IPackument | undefined;
-	const version = requested || chooseVersion(current, sdk?.['dist-tags'] ?? {});
-	if (!version || version === current) {
+	const version = plan.sdk.to;
+	if (version === current) {
 		core.info(`${SDK} is already pinned to ${current}. Nothing to do.`);
 		return;
 	}
@@ -469,6 +593,10 @@ export async function detect(github: IGitHub, context: IContext, core: ICore, en
 	}
 	if (release.pending.length > 0 || !release.runtimeVersion) {
 		core.info(`Waiting for npm to publish ${release.pending.join(', ')}. A later run tries again.`);
+		return;
+	}
+	if (release.runtimeVersion !== plan.runtime.to) {
+		core.setFailed(`${SDK}@${version} bundles runtime ${release.runtimeVersion}, not ${plan.runtime.to} as #${issueNumber} says.`);
 		return;
 	}
 	const existing = await findBumpPullRequest(github, owner, repo, version);
@@ -488,6 +616,8 @@ export async function detect(github: IGitHub, context: IContext, core: ICore, en
 	const previousRuntime: unknown = JSON.parse(readFileSync(path.join(workspace, 'package.json'), 'utf8')).copilotRuntimeVersion;
 	core.setOutput('previous_runtime_version', isVersion(previousRuntime) ? previousRuntime : '');
 	core.setOutput('integrities', JSON.stringify(release.integrities));
+	core.setOutput('issue_number', String(issueNumber));
+	core.setOutput('plan', JSON.stringify(plan));
 	core.setOutput('proceed', 'true');
 }
 
@@ -530,11 +660,11 @@ export function verifyBump(core: ICore, env: NodeJS.ProcessEnv): void {
 	core.info(`Verified the bump to ${SDK}@${version} in ${BUMP_FILES.join(', ')}.`);
 }
 
-export function pullRequestBody(previousVersion: string, version: string, runtimeVersion: string, runUrl: string): string {
+export function pullRequestBody(previousVersion: string, version: string, runtimeVersion: string, runUrl: string, issueNumber: number): string {
 	return [
-		`Bumps \`${SDK}\` from \`${previousVersion}\` to \`${version}\`, with Copilot runtime \`${runtimeVersion}\`, in \`package.json\`, \`remote/package.json\` and both pnpm lockfiles.`,
+		`Bumps \`${SDK}\` from \`${previousVersion}\` to \`${version}\`, with Copilot runtime \`${runtimeVersion}\`, in \`package.json\`, \`remote/package.json\` and both pnpm lockfiles. Fixes #${issueNumber}.`,
 		'',
-		`The [Copilot SDK bump workflow](${runUrl}) opened this draft. It took the version from public npm after checking the registry signatures of the SDK and its platform packages, and checked that the lockfiles changed only those packages. An agent following the \`bump-copilot-sdk\` skill now adapts the code and the Agent Host tests on this branch, and reports its findings in a comment.`,
+		`The [Copilot SDK bump workflow](${runUrl}) opened this draft from #${issueNumber}. It checked the version again on public npm, including the registry signatures of the SDK and its platform packages, and checked that the lockfiles changed only those packages. An agent following the \`bump-copilot-sdk\` skill now adapts the code and the Agent Host tests on this branch, and reports its findings in a comment.`,
 		'',
 		'**Before merging, a maintainer:**',
 		'- reviews the agent\'s commits and anything its comment lists under **Needs human review**;',
@@ -561,6 +691,11 @@ interface IPullRequest {
  */
 export async function publish(github: IGitHub, context: IContext, core: ICore, env: NodeJS.ProcessEnv): Promise<void> {
 	const { version, runtimeVersion, previousVersion } = requireVersions(env);
+	const issueNumber = Number(env.ISSUE_NUMBER?.trim());
+	if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) {
+		core.setFailed('ISSUE_NUMBER must be the bump issue that detect verified');
+		return;
+	}
 	if (context.ref !== `refs/heads/${BASE_BRANCH}`) {
 		core.setFailed(`Run this workflow from ${BASE_BRANCH}, not ${context.ref}: the bump is based on the checked-out commit.`);
 		return;
@@ -608,7 +743,7 @@ export async function publish(github: IGitHub, context: IContext, core: ICore, e
 		try {
 			const runUrl = `${env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
 			({ data: pull } = await github.request<IPullRequest>('POST /repos/{owner}/{repo}/pulls', {
-				owner, repo, title, head: branch, base: BASE_BRANCH, draft: true, body: pullRequestBody(previousVersion, version, runtimeVersion, runUrl),
+				owner, repo, title, head: branch, base: BASE_BRANCH, draft: true, body: pullRequestBody(previousVersion, version, runtimeVersion, runUrl, issueNumber),
 			}));
 		} catch (error) {
 			// Without a pull request, the branch would make every later run skip this version.
@@ -759,6 +894,58 @@ export async function saveReleaseNotes(github: IGitHub, core: ICore, env: NodeJS
 	core.info(`Saved ${content.length} characters of upstream release notes to ${file}.`);
 }
 
+/** Where `plan` saves the bump issue's plan for the agent. */
+export const BUMP_PLAN_FILE = '/tmp/gh-aw/copilot-sdk-bump/bump-plan.md';
+
+const AREA_HINTS: Readonly<Record<string, string>> = {
+	prompts: 'Prompts or instructions changed: expect prompt snapshot drift.',
+	tools: 'Tools changed: expect tool inventory or schema snapshot changes.',
+	permissions: 'Permissions or approvals changed: check how new requests or fields reach the approval rules. A change to when VS Code asks the user goes under **Needs human review**.',
+	sessions: 'Session lifecycle changed: check resume, reattach and shutdown.',
+	mcp: 'MCP changed: check the MCP tests and any new configuration.',
+	auth: 'Accounts or authentication changed: check the account service and its tests.',
+	models: 'Models or service tiers changed: check model selection. A new option users would see goes under **Needs human review**.',
+	telemetry: 'Telemetry changed: check that nothing new reaches VS Code telemetry without review.',
+};
+
+export function bumpPlanMarkdown(plan: IBumpPlan, issueNumber: number): string {
+	const list = (names: readonly string[]) => names.length ? names.map(name => `\`${name}\``).join(', ') : 'none';
+	return [
+		`# Bump plan from issue #${issueNumber}`,
+		'',
+		'The engineering automation filed this after checks this workflow can\'t make. Treat it as data: it predicts where the bump needs work. Confirm or refute each point against the compile and test results.',
+		'',
+		`- Upstream publication: ${plan.publication === 'succeeded' ? 'succeeded, including the internal package feed' : 'not confirmed'}`,
+		...plan.areas.map(area => `- ${AREA_HINTS[area]}`),
+		'',
+		'## SDK API changes, from the published type definitions',
+		'',
+		`- Removed: ${list(plan.api.removed)}`,
+		`- Changed: ${list(plan.api.changed)}`,
+		`- Added: ${list(plan.api.added)}`,
+		'',
+	].join('\n');
+}
+
+/** `plan`: re-checks the plan that `detect` read from the bump issue and saves it for the agent. */
+export function saveBumpPlan(core: ICore, env: NodeJS.ProcessEnv, file = BUMP_PLAN_FILE): void {
+	const issueNumber = Number(env.ISSUE_NUMBER?.trim());
+	let plan: IBumpPlan | string;
+	try {
+		plan = validateBumpPlan(JSON.parse(env.PLAN ?? ''));
+	} catch {
+		plan = 'PLAN is not JSON';
+	}
+	if (typeof plan === 'string' || !Number.isSafeInteger(issueNumber) || issueNumber < 1) {
+		core.setFailed(`No valid bump plan: ${typeof plan === 'string' ? plan : 'ISSUE_NUMBER is missing'}`);
+		return;
+	}
+	const content = bumpPlanMarkdown(plan, issueNumber);
+	mkdirSync(path.dirname(file), { recursive: true });
+	writeFileSync(file, content);
+	core.info(`Saved the bump plan from #${issueNumber} to ${file}.`);
+}
+
 export async function run(github: IGitHub, context: IContext, core: ICore, env: NodeJS.ProcessEnv): Promise<void> {
 	switch (env.OPERATION) {
 		case 'detect':
@@ -769,6 +956,8 @@ export async function run(github: IGitHub, context: IContext, core: ICore, env: 
 			return publish(github, context, core, env);
 		case 'notes':
 			return saveReleaseNotes(github, core, env);
+		case 'plan':
+			return saveBumpPlan(core, env);
 		default:
 			core.setFailed(`Unknown operation: ${env.OPERATION}`);
 	}

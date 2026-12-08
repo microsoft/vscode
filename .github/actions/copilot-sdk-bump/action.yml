@@ -4,10 +4,11 @@ description: Runs a deterministic step of the Copilot SDK bump agentic workflow 
 inputs:
   operation:
     description: >-
-      `detect` sets `proceed` and the versions when a newer, signed `@microsoft/copilot-sdk` is on npm and no pull request bumps to it yet.
+      `detect` reads the bump issue `ISSUE_NUMBER`, filed by the engineering automation, and sets `proceed`, the versions and the plan when its version is signed on npm and no pull request bumps to it yet.
       `verify` sets `copilotRuntimeVersion` after `pnpm update`, then checks that only the SDK pins and lockfile records changed.
       `publish` commits the bump on a `copilot-sdk-bump/<version>` branch and opens a labeled draft pull request.
       `notes` saves the public release notes of the Copilot runtime and the SDK for the versions in the bump, for the agent.
+      `plan` saves the plan from the bump issue for the agent.
     required: true
 
 outputs:
@@ -29,6 +30,12 @@ outputs:
   integrities:
     description: "For `detect`, a JSON object of the integrity of each SDK package whose npm signature verified. `verify` requires exactly these in the lockfiles."
     value: ${{ steps.run.outputs.integrities }}
+  issue_number:
+    description: "For `detect`, the bump issue the pull request fixes."
+    value: ${{ steps.run.outputs.issue_number }}
+  plan:
+    description: "For `detect`, the issue's plan as JSON: versions, publication status, areas and API changes."
+    value: ${{ steps.run.outputs.plan }}
   pr_number:
     description: "For `publish`, the number of the draft pull request."
     value: ${{ steps.run.outputs.pr_number }}
