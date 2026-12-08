@@ -51,8 +51,10 @@ import { ChatEditorInput, getChatEditorInputDetails, ChatEditorView, registerSes
 import { IChatEditorComposer } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditorContent.js';
 import { ChatWindowSessionDropTarget } from '../../browser/chatWindowSessionDropTarget.js';
 import '../../../../../workbench/contrib/sessions/browser/media/chatBackground.css';
-// The background of the session view of a chat editor
+// What paints the layers of the session view of a chat editor, and the color of a chat that is not the active one
 import '../../../../../workbench/contrib/sessions/browser/parts/media/sessionsGridContent.css';
+import '../../../../../workbench/contrib/sessions/browser/parts/media/chatGroupsView.css';
+import '../../../../../workbench/contrib/sessions/browser/parts/media/sessionView.css';
 
 suite('Session chat view editor', () => {
 
@@ -283,12 +285,13 @@ suite('Session chat view editor', () => {
 		});
 	});
 
-	test('in an editor part that is not a chat surface, such as the side pane with a side chat, a chat editor paints the active session color behind all of its chat, which follows the theme; over a chat surface, it shows the surface through', () => {
+	test('in an editor part that is not a chat surface, such as the side pane with a side chat, a chat editor paints the active session color once behind all of its chat, also a translucent one, and a chat that is not the active one the inactive color over it; over a chat surface, it shows the surface through', () => {
 		const { instantiationService } = createServices();
+		const active = observableValue('active', true);
 		const host: ISessionChatViewHost = {
 			content: constObservable(testPaneContentOf(createTestActiveSession('session', true), () => { })),
 			window: constObservable(undefined),
-			active: constObservable(true),
+			active,
 			attach: () => Disposable.None,
 			view: constObservable(undefined),
 		};
@@ -296,20 +299,28 @@ suite('Session chat view editor', () => {
 		const workbench = mainWindow.document.body.appendChild($('.monaco-workbench'));
 		disposables.add(toDisposable(() => workbench.remove()));
 		workbench.style.setProperty('--vscode-activeSessionView-background', '#112233');
+		workbench.style.setProperty('--vscode-inactiveSessionView-background', '#445566');
 		const part = workbench.appendChild($('.part.editor'));
 		part.appendChild(view.element);
-		const read = () => mainWindow.getComputedStyle(view.sessionView.element).backgroundColor;
+		// The layers of a chat editor that the session view background styles, each over the one before it
+		const layers = [view.sessionView.element, ...view.element.querySelectorAll('.session-view-content, .chat-group-view, .chat-group-view-surface')];
+		const read = () => layers.map(layer => mainWindow.getComputedStyle(layer).backgroundColor);
 
 		const sidePane = read();
-		workbench.style.setProperty('--vscode-activeSessionView-background', '#aabbcc');
-		const themeChanged = read();
+		workbench.style.setProperty('--vscode-activeSessionView-background', 'rgba(170, 187, 204, 0.5)');
+		const translucent = read();
+		active.set(false, undefined);
+		const inactiveChat = read();
+		active.set(true, undefined);
 		part.classList.add('sessions-chat-surface');
 		const chatSurface = read();
 
-		assert.deepStrictEqual({ sidePane, themeChanged, chatSurface }, {
-			sidePane: 'rgb(17, 34, 51)',
-			themeChanged: 'rgb(170, 187, 204)',
-			chatSurface: 'rgba(0, 0, 0, 0)',
+		const none = 'rgba(0, 0, 0, 0)';
+		assert.deepStrictEqual({ sidePane, translucent, inactiveChat, chatSurface }, {
+			sidePane: ['rgb(17, 34, 51)', none, none, none],
+			translucent: ['rgba(170, 187, 204, 0.5)', none, none, none],
+			inactiveChat: ['rgba(170, 187, 204, 0.5)', none, 'rgb(68, 85, 102)', none],
+			chatSurface: [none, none, none, none],
 		});
 	});
 
