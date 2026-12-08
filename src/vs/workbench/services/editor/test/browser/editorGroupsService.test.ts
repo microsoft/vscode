@@ -2452,7 +2452,9 @@ suite('EditorGroupsService', () => {
 	});
 
 	test('working sets - apply state keeps survivors when an equal editor fails to resolve', async function () {
-		const [part] = await createPart();
+		const [part, instantiationService] = await createPart();
+		const accessor = instantiationService.createInstance(TestServiceAccessor);
+		accessor.fileDialogService.setConfirmResult(ConfirmResult.CANCEL);
 
 		const input = createTestFileEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID);
 		const input2 = createTestFileEditorInput(URI.file('foo/bar2'), TEST_EDITOR_INPUT_ID);
@@ -2464,11 +2466,15 @@ suite('EditorGroupsService', () => {
 		input.dirty = true;
 		input2.dirty = true;
 
-		// The editors that the state restores for `input` fail to resolve
+		// The editors that the state restores for `input` start dirty (as restored from the state) and fail to resolve
 		const sandbox = createSandbox();
 		const resolve = TestFileEditorInput.prototype.resolve;
 		sandbox.stub(TestFileEditorInput.prototype, 'resolve').callsFake(function (this: TestFileEditorInput) {
-			return this !== input && isEqual(this.resource, input.resource) ? Promise.reject(new Error('fails')) : resolve.call(this);
+			if (this !== input && isEqual(this.resource, input.resource)) {
+				this.dirty = true;
+				return Promise.reject(new Error('fails'));
+			}
+			return resolve.call(this);
 		});
 		const errors: unknown[] = [];
 		const unexpectedErrorHandler = errorHandler.getUnexpectedErrorHandler();
@@ -2478,14 +2484,44 @@ suite('EditorGroupsService', () => {
 		} finally {
 			setUnexpectedErrorHandler(unexpectedErrorHandler);
 			sandbox.restore();
+			accessor.fileDialogService.setConfirmResult(ConfirmResult.DONT_SAVE);
 		}
 
 		const editors = part.groups.flatMap(group => group.editors);
 		assert.strictEqual(editors.length, 2);
-		assert.ok(editors.includes(input)); // takes the place of the editor that failed to resolve
-		assert.ok(editors.some(editor => editor === input2 || editor.matches(input2)));
+		assert.strictEqual(editors[0], input); // takes the place of the editor that failed to resolve, without asking to save it
+		assert.ok(editors[1] === input2 || editors[1].matches(input2));
 		assert.strictEqual(input.isDisposed(), false);
 		assert.strictEqual(errors.length, 1);
+	});
+
+	test('working sets - apply state keeps a survivor when its equal editor closes while it resolves', async function () {
+		const [part] = await createPart();
+
+		const input = createTestFileEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID);
+		await part.activeGroup.openEditor(input, { pinned: true });
+
+		const state = part.createState();
+
+		input.dirty = true;
+
+		// The editor that the state restores for `input` is closed while it resolves
+		const sandbox = createSandbox();
+		const resolve = TestFileEditorInput.prototype.resolve;
+		sandbox.stub(TestFileEditorInput.prototype, 'resolve').callsFake(async function (this: TestFileEditorInput) {
+			if (this !== input && isEqual(this.resource, input.resource)) {
+				await part.groups.find(group => group.contains(this, { strictEquals: true }))?.closeEditor(this);
+			}
+			return resolve.call(this);
+		});
+		try {
+			await part.applyState(state);
+		} finally {
+			sandbox.restore();
+		}
+
+		assert.deepStrictEqual(part.groups.flatMap(group => group.editors), [input]);
+		assert.strictEqual(input.isDisposed(), false);
 	});
 
 	test('working sets - apply state when the part has never been laid out does not throw and registers restored groups', async function () {
