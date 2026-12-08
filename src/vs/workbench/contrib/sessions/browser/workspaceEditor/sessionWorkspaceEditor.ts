@@ -806,8 +806,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.renderFolders();
 		if (!submitting) {
 			this.submitButton.label = this.submitLabel;
-			// The workspaces listed while saving failed, which the notice did not follow meanwhile
-			this.renderDuplicate();
+			// The workspaces listed while saving failed, which the notice did not follow meanwhile: a match found meanwhile is
+			// told to screen readers, as anywhere else, and one shown before the write is not told again
+			const duplicate = this.renderDuplicate();
+			if (duplicate) {
+				status(duplicate);
+			}
 			const focus = this.focusBeforeSubmit;
 			this.focusBeforeSubmit = undefined;
 			if (focus?.isConnected && DOM.isAncestorOfActiveElement(this.submitButton.element)) {

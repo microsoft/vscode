@@ -69,6 +69,21 @@
 	min-width: 0;
 }
 
+/* The message wraps, also inside a long workspace name, with the icon on its first line */
+.session-workspace-editor-duplicate {
+	align-items: flex-start;
+	line-height: 18px;
+
+	> .codicon {
+		height: 18px;
+		line-height: 18px;
+	}
+}
+
+.session-workspace-editor-duplicate-message {
+	overflow-wrap: anywhere;
+}
+
 .session-workspace-editor-missing-actions {
 	display: flex;
 	gap: var(--vscode-spacing-size80);

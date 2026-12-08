@@ -957,7 +957,7 @@ suite('SessionWorkspaceEditor', () => {
 		const superset = named('Superset', [vscode, docs, URI.file('/work/extra')]);
 		const reordered = named('Reordered', [docs, vscode]);
 		const otherCase = named('Other Case', [URI.file('/WORK/VSCode/'), URI.file('/work/vscode-docs/')]);
-		const find = (folders: URI[], workspaces: { readonly uri: URI; readonly name: string; readonly folders: readonly URI[] }[], comparer = extUriIgnorePathCase, exclude?: URI) =>
+		const find = (folders: URI[], workspaces: { readonly uri: URI; readonly name: string; readonly folders: readonly URI[]; readonly missing?: boolean }[], comparer = extUriIgnorePathCase, exclude?: URI) =>
 			findWorkspaceWithSameFolders(folders, workspaces, comparer, exclude)?.name;
 
 		assert.deepStrictEqual({
@@ -969,6 +969,10 @@ suite('SessionWorkspaceEditor', () => {
 			subsetOrSuperset: find([vscode, docs], [subset, superset]),
 			excluded: find([vscode, docs], [reordered], extUriIgnorePathCase, URI.file('/user/AgentsWorkspaces/Reordered.code-workspace')),
 			noFolders: find([], [named('Empty', [])]),
+			// The workspace picker cannot open a workspace whose file is missing, so a later one is named
+			missingSkipped: find([vscode, docs], [{ ...named('Missing', [vscode, docs]), missing: true }, reordered]),
+			repeatedSeparators: find([vscode, docs], [named('Repeated', [URI.file('/work/vscode//'), docs])], extUri),
+			shareRoot: find([URI.parse('file://server/share'), vscode], [named('Share', [URI.parse('file://server/share/'), vscode])], extUri),
 		}, {
 			reordered: 'Reordered',
 			firstOfSeveral: 'Reordered',
@@ -978,6 +982,9 @@ suite('SessionWorkspaceEditor', () => {
 			subsetOrSuperset: undefined,
 			excluded: undefined,
 			noFolders: undefined,
+			missingSkipped: 'Reordered',
+			repeatedSeparators: 'Repeated',
+			shareRoot: 'Share',
 		});
 	});
 
@@ -1059,6 +1066,25 @@ suite('SessionWorkspaceEditor', () => {
 				describedBy: ['A workspace with these folders already exists: Agents Copy'],
 				submit: 'Save',
 			},
+		});
+	});
+
+	test('a workspace that gets the same folders elsewhere while Save writes is told to screen readers once Save fails', async () => {
+		const announced = trackAnnouncements();
+		const written = new DeferredPromise<void>();
+		const { container, widget, typeName, button, setOtherWorkspaces } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, new Error('refused'), written.p);
+		typeName('Agents Mine');
+		button('Save').click();
+		// Another window copies the workspace while Save writes
+		setOtherWorkspaces([{ ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents Copy.code-workspace'), name: 'Agents Copy' }]);
+		const notice = container.querySelector<HTMLElement>('.session-workspace-editor-duplicate')!;
+		const whileSaving = notice.hidden ? undefined : notice.textContent;
+		written.complete();
+		await widget.flush();
+
+		assert.deepStrictEqual({ whileSaving, failed: { notice: duplicateNotice(container).notice, announced: announced() } }, {
+			whileSaving: undefined,
+			failed: { notice: 'A workspace with these folders already exists: Agents Copy', announced: 'A workspace with these folders already exists: Agents Copy' },
 		});
 	});
 
