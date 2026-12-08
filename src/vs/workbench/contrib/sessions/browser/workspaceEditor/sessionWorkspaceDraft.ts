@@ -125,6 +125,24 @@ export class SessionWorkspaceDraftModel {
 		};
 	}
 
+	/** Makes this draft `baseline` again, such as the workspace as opened or saved last, discarding what the user changed. */
+	reset(baseline: ISessionWorkspaceDraft, nameEdited: boolean): void {
+		this._name = baseline.name;
+		this._nameEdited = nameEdited;
+		this._folders = [...baseline.folders];
+		this._icon = baseline.icon;
+		this._color = baseline.color;
+	}
+
+	/**
+	 * Whether this draft differs from `baseline`, such as the workspace as opened or saved last, in any field: its name,
+	 * also an emptied one, its icon, its color, or its folders, including their order, which sets the default folder.
+	 */
+	hasChanges(baseline: ISessionWorkspaceDraft): boolean {
+		const draft = this.draft;
+		return draft.name !== baseline.name || draft.icon !== baseline.icon || draft.color !== baseline.color || !this.isSameFolders(draft.folders, baseline.folders);
+	}
+
 	/**
 	 * Takes a change made to the workspace elsewhere, from `applied` to `current`: each field that the user did not change
 	 * since `applied` becomes `current`'s, and each one they did change stays theirs. Returns whether the draft changed.

@@ -337,7 +337,12 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 		if (editors.length) {
 			await editorService.closeEditors(editors);
 		}
-		await Promise.all(inputs.filter(input => input.isDisposed()).map(input => input.whenClosed()));
+		// An editor kept open, such as when the user cancelled saving its changes, or could not save them, keeps the workspace
+		if (inputs.some(input => !input.isDisposed())) {
+			log(action, 'cancelled', workspace.folders.length);
+			return;
+		}
+		await Promise.all(inputs.map(input => input.whenClosed()));
 		// A pending rename can have moved the workspace to another file
 		const current = workspacesService.getWorkspace(workspace.uri) ?? workspace;
 
