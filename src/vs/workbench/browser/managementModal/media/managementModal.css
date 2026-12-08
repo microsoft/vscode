@@ -167,19 +167,29 @@
 	outline-offset: -1px;
 }
 
-/* High contrast: focus on the current destination or the checked segment draws inside its outline, so both show. */
-.hc-black :where(.management-modal) :is(.management-modal-nav-item[aria-current="page"], .management-modal-segment[aria-checked="true"]):focus-visible,
-.hc-light :where(.management-modal) :is(.management-modal-nav-item[aria-current="page"], .management-modal-segment[aria-checked="true"]):focus-visible {
+/* High contrast: focus on the current destination or the checked segment draws inside its outline, so both show. Each selector ends in the control's own class, so only those controls are checked. */
+.hc-black :where(.management-modal) .management-modal-nav-item[aria-current="page"]:focus-visible,
+.hc-light :where(.management-modal) .management-modal-nav-item[aria-current="page"]:focus-visible,
+.hc-black :where(.management-modal) .management-modal-segment[aria-checked="true"]:focus-visible,
+.hc-light :where(.management-modal) .management-modal-segment[aria-checked="true"]:focus-visible {
 	box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-contrastActiveBorder);
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: -3px;
 }
 
 /* High contrast: pointing at a control draws a dashed outline; focus and the current or checked state keep theirs. */
-.hc-black :where(.management-modal) :is(.management-modal-nav-item, .management-modal-segment, .management-modal-sort-header, .management-modal-row-action):not(:focus-visible, [aria-current="page"], [aria-checked="true"], [disabled]):hover,
-.hc-light :where(.management-modal) :is(.management-modal-nav-item, .management-modal-segment, .management-modal-sort-header, .management-modal-row-action):not(:focus-visible, [aria-current="page"], [aria-checked="true"], [disabled]):hover,
-.hc-black :where(.management-modal) .monaco-button:is(.management-modal-facet, .management-modal-icon-button):not(:focus-visible, .disabled):hover,
-.hc-light :where(.management-modal) .monaco-button:is(.management-modal-facet, .management-modal-icon-button):not(:focus-visible, .disabled):hover {
+.hc-black :where(.management-modal) .management-modal-nav-item:not(:focus-visible, [aria-current="page"]):hover,
+.hc-light :where(.management-modal) .management-modal-nav-item:not(:focus-visible, [aria-current="page"]):hover,
+.hc-black :where(.management-modal) .management-modal-segment:not(:focus-visible, [aria-checked="true"]):hover,
+.hc-light :where(.management-modal) .management-modal-segment:not(:focus-visible, [aria-checked="true"]):hover,
+.hc-black :where(.management-modal) .management-modal-sort-header:not(:focus-visible):hover,
+.hc-light :where(.management-modal) .management-modal-sort-header:not(:focus-visible):hover,
+.hc-black :where(.management-modal) .management-modal-row-action:not(:focus-visible, [disabled]):hover,
+.hc-light :where(.management-modal) .management-modal-row-action:not(:focus-visible, [disabled]):hover,
+.hc-black :where(.management-modal) .monaco-button.management-modal-facet:not(:focus-visible, .disabled):hover,
+.hc-light :where(.management-modal) .monaco-button.management-modal-facet:not(:focus-visible, .disabled):hover,
+.hc-black :where(.management-modal) .monaco-button.management-modal-icon-button:not(:focus-visible, .disabled):hover,
+.hc-light :where(.management-modal) .monaco-button.management-modal-icon-button:not(:focus-visible, .disabled):hover {
 	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
 	outline-offset: -1px;
 }
