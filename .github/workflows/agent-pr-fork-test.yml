@@ -1,0 +1,301 @@
+name: Agent PR Fork Test
+
+# Tests the path of agent pull requests from the microsoft/vscode-mirror fork, which uses two GitHub Apps:
+# vs-code-fork-owner pushes branches to the fork, and vs-code-pr-opener opens pull requests on microsoft/vscode.
+# A run checks that neither App can do the other's part, pushes a branch with one text file to the fork, opens a
+# draft pull request from it, and writes to the job summary who GitHub shows as its author and which checks run or
+# wait for approval. Dispatch it again with the number of that pull request to close it and delete its branch.
+on:
+  workflow_dispatch:
+    inputs:
+      cleanup-pr:
+        description: Number of a test pull request to close, deleting its branch, instead of opening one
+        type: string
+        default: ''
+      watch-minutes:
+        description: Minutes to watch the checks of the new pull request (1 to 30)
+        type: string
+        default: '10'
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  FORK: vscode-mirror
+  FORK_OWNER_CLIENT_ID: Iv23ctrXPBdTpmbuXHFu
+  PR_OPENER_CLIENT_ID: Iv23ct6Mgog3QzCQH6Xn
+
+jobs:
+  open:
+    name: Open a test pull request
+    if: github.repository == 'microsoft/vscode' && github.ref == 'refs/heads/main' && inputs.cleanup-pr == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Holds the private keys of both Apps and is limited to main
+    environment: agent-prs
+    # GITHUB_TOKEN only reads the runs, checks, statuses and comments of the test pull request
+    permissions:
+      actions: read
+      checks: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - name: Create a vs-code-fork-owner token for microsoft/vscode-mirror
+        id: fork-owner
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ env.FORK_OWNER_CLIENT_ID }}
+          private-key: ${{ secrets.VS_CODE_FORK_OWNER_KEY }}
+          owner: microsoft
+          repositories: ${{ env.FORK }}
+          permission-contents: write
+          # Syncing the fork and pushing a branch on top of it fail without it whenever upstream changed a workflow
+          permission-workflows: write
+
+      - name: Create a vs-code-pr-opener token for microsoft/vscode and microsoft/vscode-mirror
+        id: opener
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ env.PR_OPENER_CLIENT_ID }}
+          private-key: ${{ secrets.VS_CODE_PR_OPENER_KEY }}
+          owner: microsoft
+          repositories: vscode,${{ env.FORK }}
+          permission-pull-requests: write
+
+      # Fails as long as vs-code-fork-owner is installed on microsoft/vscode-mirror only, which the next step checks.
+      # It asks for a permission that the App has, so that the installation is the only reason to fail.
+      - name: Try to create a vs-code-fork-owner token for microsoft/vscode (expected to fail)
+        id: fork-owner-upstream
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ env.FORK_OWNER_CLIENT_ID }}
+          private-key: ${{ secrets.VS_CODE_FORK_OWNER_KEY }}
+          owner: microsoft
+          repositories: vscode
+          permission-contents: write
+
+      - name: Check that neither App can do the other's part
+        env:
+          FORK_OWNER_TOKEN: ${{ steps.fork-owner.outputs.token }}
+          OPENER_TOKEN: ${{ steps.opener.outputs.token }}
+          FORK_OWNER_UPSTREAM_OUTCOME: ${{ steps.fork-owner-upstream.outcome }}
+        run: |
+          set -euo pipefail
+          # Prints the HTTP status of a request. Each request below has inputs that make it fail with 422 without
+          # writing anything when the token is allowed to make it, so only 403 and 404 show that the App is blocked.
+          status() { # <token> <method> <path> <JSON body>
+            curl -sS -o /dev/null -w '%{http_code}' -X "$2" \
+              -H "Authorization: Bearer $1" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+              "$GITHUB_API_URL/$3" -d "$4" || true
+          }
+          failed=0
+          row() { # <check> <observed> <blocked: true or false>
+            if [[ "$3" == true ]]; then result=blocked; else result='**not blocked**'; failed=1; fi
+            echo "| $1 | $2 | $result |" >> "$GITHUB_STEP_SUMMARY"
+          }
+          check() { # <check> <HTTP status>
+            if [[ "$2" == 403 || "$2" == 404 ]]; then row "$1" "HTTP $2" true; else row "$1" "HTTP $2" false; fi
+          }
+          zero_sha=0000000000000000000000000000000000000000
+          {
+            echo '## App separation'
+            echo
+            echo '| Check | Observed | Result |'
+            echo '| --- | --- | --- |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$FORK_OWNER_UPSTREAM_OUTCOME" == failure ]]; then
+            row 'vs-code-fork-owner gets a token that writes to microsoft/vscode' 'token creation failed' true
+          else
+            row 'vs-code-fork-owner gets a token that writes to microsoft/vscode' "token creation: $FORK_OWNER_UPSTREAM_OUTCOME" false
+          fi
+          check 'vs-code-fork-owner opens a pull request on microsoft/vscode' \
+            "$(status "$FORK_OWNER_TOKEN" POST repos/microsoft/vscode/pulls "{\"title\":\"test\",\"head\":\"microsoft:agent-pr-test/missing-$GITHUB_RUN_ID\",\"head_repo\":\"$FORK\",\"base\":\"main\"}")"
+          check "vs-code-pr-opener pushes a branch to microsoft/$FORK" \
+            "$(status "$OPENER_TOKEN" POST "repos/microsoft/$FORK/git/refs" "{\"ref\":\"refs/heads/agent-pr-test/opener-$GITHUB_RUN_ID\",\"sha\":\"$zero_sha\"}")"
+          check 'vs-code-pr-opener pushes a branch to microsoft/vscode' \
+            "$(status "$OPENER_TOKEN" POST repos/microsoft/vscode/git/refs "{\"ref\":\"refs/heads/agent-pr-test/opener-$GITHUB_RUN_ID\",\"sha\":\"$zero_sha\"}")"
+          if (( failed )); then
+            echo '::error::An App can do more than its part. See the job summary.'
+            exit 1
+          fi
+
+      - name: Sync microsoft/vscode-mirror and push a test branch to it
+        id: push
+        env:
+          GH_TOKEN: ${{ steps.fork-owner.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/microsoft/$FORK/merge-upstream" -f branch=main --jq '"Synced main: \(.merge_type) (\(.message))"'
+          base=$(gh api "repos/microsoft/$FORK/git/ref/heads/main" --jq .object.sha)
+          base_tree=$(gh api "repos/microsoft/$FORK/git/commits/$base" --jq .tree.sha)
+          tree=$(jq -n --arg base_tree "$base_tree" '{
+            base_tree: $base_tree,
+            tree: [{
+              path: "test/agent-pr-fork-test.txt", mode: "100644", type: "blob",
+              content: "This file only tests pull requests from microsoft/vscode-mirror, and is never merged.\n"
+            }]
+          }' | gh api -X POST "repos/microsoft/$FORK/git/trees" --input - --jq .sha)
+          commit=$(jq -n --arg tree "$tree" --arg base "$base" '{
+            message: "Test a pull request from microsoft/vscode-mirror (do not merge)", tree: $tree, parents: [$base]
+          }' | gh api -X POST "repos/microsoft/$FORK/git/commits" --input -)
+          sha=$(jq -r .sha <<< "$commit")
+          branch="agent-pr-test/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh api -X POST "repos/microsoft/$FORK/git/refs" -f ref="refs/heads/$branch" -f sha="$sha" --silent
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          {
+            echo '## Branch'
+            echo
+            echo "Pushed \`$branch\` to microsoft/$FORK: commit \`$sha\` on top of \`$base\`, signature verified: $(jq -r .verification.verified <<< "$commit")."
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open a draft pull request on microsoft/vscode
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.opener.outputs.token }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+        run: |
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          pr=$(jq -n --arg head "microsoft:$BRANCH" --arg head_repo "$FORK" --arg run_url "$run_url" '{
+            title: "[test] Pull request from microsoft/vscode-mirror, do not merge",
+            body: "Tests opening a pull request on microsoft/vscode from the microsoft/vscode-mirror fork with GitHub Apps. It adds one text file and is closed without merging.\n\nOpened by \($run_url).",
+            head: $head, head_repo: $head_repo, base: "main", draft: true, maintainer_can_modify: false
+          }' | gh api -X POST repos/microsoft/vscode/pulls --input -)
+          echo "number=$(jq -r .number <<< "$pr")" >> "$GITHUB_OUTPUT"
+          jq -r '"## Pull request\n\n[#\(.number)](\(.html_url)) by `\(.user.login)` (\(.user.type)), author association `\(.author_association)`, from `\(.head.repo.full_name)`.\n"' \
+            <<< "$pr" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Watch the checks of the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+          SHA: ${{ steps.push.outputs.sha }}
+          WATCH_MINUTES: ${{ inputs.watch-minutes }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$WATCH_MINUTES" =~ ^[0-9]+$ ]] || (( WATCH_MINUTES < 1 || WATCH_MINUTES > 30 )); then
+            echo '::error::watch-minutes must be a whole number from 1 to 30.'
+            exit 1
+          fi
+          start=$SECONDS
+          # Runs that wait for approval complete at once with the conclusion action_required, so keep watching for at
+          # least 3 minutes for workflows and apps that start later
+          while (( SECONDS - start < WATCH_MINUTES * 60 )); do
+            sleep 30
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&per_page=100")
+            if (( SECONDS - start >= 180 )) && jq -e '.total_count > 0 and all(.workflow_runs[]; .status == "completed")' <<< "$runs" > /dev/null; then
+              break
+            fi
+          done
+          {
+            echo "## Workflow runs after $(( (SECONDS - start) / 60 )) min"
+            echo
+            echo '| Workflow | Event | Status | Conclusion | Actor | Triggering actor |'
+            echo '| --- | --- | --- | --- | --- | --- |'
+            jq -r '.workflow_runs[] | "| [\(.name)](\(.html_url)) | \(.event) | \(.status) | \(.conclusion // "") | \(.actor.login // "") | \(.triggering_actor.login // "") |"' <<< "$runs"
+            echo
+            echo '## Check runs'
+            echo
+            echo '| Check | App | Status | Conclusion |'
+            echo '| --- | --- | --- | --- |'
+            checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?filter=all&per_page=100")
+            jq -r '.check_runs[] | select(.conclusion != "skipped") | "| \(.name) | \(.app.slug) | \(.status) | \(.conclusion // "") |"' <<< "$checks"
+            echo
+            echo "$(jq '[.check_runs[] | select(.conclusion == "skipped")] | length' <<< "$checks") skipped check runs aren't listed."
+            echo
+            echo '## Commit statuses'
+            echo
+            echo '| Context | State | Creator | Description |'
+            echo '| --- | --- | --- | --- |'
+            gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/statuses?per_page=100" \
+              --jq '.[] | "| \(.context) | \(.state) | \(.creator.login) | \(.description // "") |"'
+            echo
+            echo '## Comments'
+            echo
+            gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments?per_page=100" \
+              --jq '.[] | "- **\(.user.login)**: \(.body | split("\n") | map(select(length > 0)) | first // "" | .[0:200])"'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete the test branch when no pull request was opened
+        if: failure() && steps.push.outputs.branch != '' && steps.pr.outputs.number == ''
+        env:
+          GH_TOKEN: ${{ steps.fork-owner.outputs.token }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+        run: gh api -X DELETE "repos/microsoft/$FORK/git/refs/heads/$BRANCH"
+
+  cleanup:
+    name: Close a test pull request
+    if: github.repository == 'microsoft/vscode' && github.ref == 'refs/heads/main' && inputs.cleanup-pr != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: agent-prs
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Check that it is a test pull request
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.cleanup-pr }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$NUMBER" =~ ^[0-9]+$ ]]; then
+            echo '::error::cleanup-pr must be the number of a pull request.'
+            exit 1
+          fi
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
+          if ! jq -e --arg fork "microsoft/$FORK" \
+            '.user.login == "vs-code-pr-opener[bot]" and .head.repo.full_name == $fork and (.head.ref | startswith("agent-pr-test/"))' \
+            <<< "$pr" > /dev/null; then
+            echo "::error::#$NUMBER isn't a pull request that this workflow opened."
+            exit 1
+          fi
+          echo "branch=$(jq -r .head.ref <<< "$pr")" >> "$GITHUB_OUTPUT"
+          echo "state=$(jq -r .state <<< "$pr")" >> "$GITHUB_OUTPUT"
+
+      - name: Create a vs-code-pr-opener token for microsoft/vscode
+        id: opener
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ env.PR_OPENER_CLIENT_ID }}
+          private-key: ${{ secrets.VS_CODE_PR_OPENER_KEY }}
+          owner: microsoft
+          repositories: vscode
+          permission-pull-requests: write
+
+      - name: Create a vs-code-fork-owner token for microsoft/vscode-mirror
+        id: fork-owner
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ env.FORK_OWNER_CLIENT_ID }}
+          private-key: ${{ secrets.VS_CODE_FORK_OWNER_KEY }}
+          owner: microsoft
+          repositories: ${{ env.FORK }}
+          permission-contents: write
+
+      - name: Close the pull request
+        if: steps.check.outputs.state == 'open'
+        env:
+          GH_TOKEN: ${{ steps.opener.outputs.token }}
+          NUMBER: ${{ inputs.cleanup-pr }}
+        run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -f state=closed --jq '"#\(.number) is \(.state)"'
+
+      - name: Delete its branch
+        env:
+          GH_TOKEN: ${{ steps.fork-owner.outputs.token }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/microsoft/$FORK/git/ref/heads/$BRANCH" --silent 2> /dev/null; then
+            gh api -X DELETE "repos/microsoft/$FORK/git/refs/heads/$BRANCH"
+            echo "Deleted $BRANCH"
+          else
+            echo "$BRANCH was already deleted"
+          fi
