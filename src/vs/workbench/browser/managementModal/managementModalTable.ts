@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../base/browser/dom.js';
+import { HoverStyle, IHoverLifecycleOptions } from '../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../base/browser/ui/iconLabel/iconLabels.js';
 import { ITableRenderer } from '../../../base/browser/ui/table/table.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
@@ -62,6 +63,7 @@ export class ManagementModalRowActionsRenderer<T> implements ITableRenderer<T, I
 		private readonly getActions: (row: T) => readonly IManagementModalRowAction[],
 		private readonly beforeRun: (row: T) => void,
 		private readonly hoverService: IHoverService,
+		private readonly hoverLifecycleOptions?: IHoverLifecycleOptions,
 	) { }
 
 	renderTemplate(container: HTMLElement): IRowActionsTemplate {
@@ -78,7 +80,7 @@ export class ManagementModalRowActionsRenderer<T> implements ITableRenderer<T, I
 			button.dataset.action = action.id;
 			button.setAttribute('aria-label', action.ariaLabel);
 			dom.append(button, renderIcon(action.icon)).setAttribute('aria-hidden', 'true');
-			template.disposables.add(this.hoverService.setupDelayedHover(button, { content: action.label }));
+			template.disposables.add(this.hoverService.setupDelayedHover(button, { content: action.label, style: HoverStyle.Pointer }, this.hoverLifecycleOptions));
 			template.disposables.add(dom.addDisposableListener(button, dom.EventType.CLICK, event => {
 				// Without this the row would also open its details.
 				dom.EventHelper.stop(event, true);

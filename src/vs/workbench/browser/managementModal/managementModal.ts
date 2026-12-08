@@ -9,6 +9,7 @@ import { IActionViewItem } from '../../../base/browser/ui/actionbar/actionbar.js
 import { IActionViewItemOptions } from '../../../base/browser/ui/actionbar/actionViewItems.js';
 import { status } from '../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../base/browser/ui/button/button.js';
+import { HoverStyle, IHoverLifecycleOptions } from '../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../base/browser/ui/iconLabel/iconLabels.js';
 import { InputBox } from '../../../base/browser/ui/inputbox/inputBox.js';
 import { IVerticalSashLayoutProvider, Orientation, Sash, SashState } from '../../../base/browser/ui/sash/sash.js';
@@ -19,10 +20,12 @@ import { disposableTimeout } from '../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { Codicon } from '../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../base/common/event.js';
+import { escapeIcons } from '../../../base/common/iconLabels.js';
 import { KeyCode } from '../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { ScrollbarVisibility } from '../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import { localize, localize2 } from '../../../nls.js';
 import { EditorContextKeys } from '../../../editor/common/editorContextKeys.js';
 import { MenuWorkbenchToolBar } from '../../../platform/actions/browser/toolbar.js';
@@ -194,6 +197,11 @@ export interface IManagementModalFormOptions {
 	didClose?(saved: boolean): void;
 	/** Moves focus after the form closes; return false to let the widget decide. */
 	restoreFocus?(saved: boolean, opener: Element | null): boolean;
+	/**
+	 * Asked before Escape, the form's Close button or choosing a destination cancels the form, so a draft with changes
+	 * can confirm first. Resolve false to keep the form open. Calls to {@link ManagementModalWidget.closeForm} ask too.
+	 */
+	canClose?(): Promise<boolean>;
 }
 
 /** Lets cell renderers register the focusable controls they render, by row, so focus can follow a control across updates. */
@@ -276,11 +284,11 @@ registerAction2(class extends Action2 {
 });
 
 /** Creates a borderless icon button with a hover, styled like the modal's other icon buttons. */
-export function createManagementModalIconButton(container: HTMLElement, hoverService: IHoverService, label: string, icon: ThemeIcon, store: DisposableStore): Button {
+export function createManagementModalIconButton(container: HTMLElement, hoverService: IHoverService, label: string, icon: ThemeIcon, store: DisposableStore, hoverLifecycleOptions?: IHoverLifecycleOptions): Button {
 	const button = store.add(new Button(container, { ...managementModalIconButtonStyles, supportIcons: true, ariaLabel: label }));
 	button.element.classList.add('management-modal-icon-button');
 	button.label = `$(${icon.id})`;
-	store.add(hoverService.setupDelayedHover(button.element, { content: label }));
+	store.add(hoverService.setupDelayedHover(button.element, { content: label, style: HoverStyle.Pointer }, hoverLifecycleOptions));
 	return button;
 }
 
@@ -288,8 +296,7 @@ export function createManagementModalIconButton(container: HTMLElement, hoverSer
 export function getManagementModalAccessibilityHelp(): string[] {
 	return [
 		localize('managementModal.help.keyboard', "Use Tab and Shift+Tab to move between the navigation, the filters, search, the page actions, the column headers and the table. In the column headers, use Left and Right Arrow to move between columns, and Enter or Space to sort by one; choose it again to reverse the order. Use Down Arrow from search or a column header to enter the table, then Up and Down Arrow to move between rows."),
-		localize('managementModal.help.details', "Enter opens the focused row's details beside the table, and Shift+F10 opens its context menu, which offers the same actions as the row's buttons. Close Details returns focus to the table. Escape closes a form first, then the details, then the modal, which returns focus to what opened it."),
-		localize('managementModal.help.narrow', "At narrow widths, the navigation, the table and the details stack vertically; scroll to reach the details."),
+		localize('managementModal.help.details', "Enter opens the focused row's details beside the table, and Shift+F10 opens its context menu, which offers the same actions as the row's buttons. {0} closes a form first, then the details, then the modal.", '<keybinding:workbench.action.managementModal.closePanel>'),
 	];
 }
 
@@ -319,6 +326,17 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 	private readonly content: HTMLElement;
 	private readonly heading: HTMLElement;
 	private readonly description: HTMLElement;
+	private readonly headerActions: HTMLElement | undefined;
+	/** Neighboring targets share a hover group, so moving between them shows the next hover without waiting again. */
+	private readonly filterHovers: IHoverLifecycleOptions = { groupId: generateUuid() };
+	private readonly tableHovers: IHoverLifecycleOptions = { groupId: generateUuid() };
+	private readonly panelHovers: IHoverLifecycleOptions = { groupId: generateUuid() };
+	/** Controls the details cover, kept out of the tab order while they're covered. */
+	private readonly coveredControls = new Set<HTMLElement>();
+	private readonly coverUpdate = this._register(new MutableDisposable());
+	private coverUpdateScheduled = false;
+	/** A covered control still had focus at the last update, so it's taken out once focus moves on. */
+	private coverPending = false;
 	private readonly collectionStatus: HTMLElement;
 	private readonly collection: HTMLElement;
 	private readonly collectionInner: HTMLElement;
@@ -424,12 +442,12 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			dom.append(element, dom.$('span.management-modal-nav-label')).textContent = entry.label;
 			const count = entry.showsCount ? dom.append(element, dom.$('span.management-modal-nav-count')) : undefined;
 			this.navigationItems.set(entry.id, { item: entry, element, count });
-			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => this.selectNavigation(entry.id)));
+			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => this.chooseNavigation(entry.id)));
 		}
 
 		// Main column: the filter bar, the page and the details over it.
 		this.main = dom.append(this.domNode, dom.$('.management-modal-main'));
-		this.filterBar = dom.append(this.main, dom.$('.management-modal-filters', { role: 'toolbar', 'aria-label': options.filterBar.ariaLabel }));
+		this.filterBar = dom.append(this.main, dom.$('.management-modal-filters', { role: 'group', 'aria-label': options.filterBar.ariaLabel }));
 		for (const item of options.filterBar.items) {
 			switch (item.kind) {
 				case 'segments':
@@ -448,7 +466,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 				case 'notices':
 					this.noticesContainer = dom.append(this.filterBar, dom.$('.management-modal-notices.empty'));
 					this.noticeItems = dom.append(this.noticesContainer, dom.$('.management-modal-notice-items', { role: 'status', 'aria-live': 'polite' }));
-					this._register(this.hoverService.setupDelayedHover(this.noticeItems, () => ({ content: this.noticesText })));
+					this._register(this.hoverService.setupDelayedHover(this.noticeItems, () => ({ content: this.noticesText, style: HoverStyle.Pointer }), this.filterHovers));
 					break;
 				case 'search': {
 					const searchContainer = dom.append(this.filterBar, dom.$('.management-modal-search'));
@@ -480,7 +498,8 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.description = dom.append(titles, dom.$('p.management-modal-description'));
 		const actions = options.actions;
 		if (actions) {
-			this._register(scopedInstantiationService.createInstance(MenuWorkbenchToolBar, dom.append(header, dom.$('.management-modal-actions')), actions.menuId, {
+			this.headerActions = dom.append(header, dom.$('.management-modal-actions'));
+			this._register(scopedInstantiationService.createInstance(MenuWorkbenchToolBar, this.headerActions, actions.menuId, {
 				ariaLabel: actions.ariaLabel,
 				actionRunner: actions.actionRunner,
 				menuOptions: actions.menuOptions,
@@ -515,7 +534,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 
 		const table = options.table;
 		const rowActions = table.rowActions;
-		const actionsRenderer = rowActions && new ManagementModalRowActionsRenderer<T>(row => rowActions.getActions(row), row => this.focusRow(row), hoverService);
+		const actionsRenderer = rowActions && new ManagementModalRowActionsRenderer<T>(row => rowActions.getActions(row), row => this.focusRow(row), hoverService, this.tableHovers);
 		const columns = [
 			...table.columns.map(column => ({
 				id: column.id, label: column.label, weight: column.weight, minimumWidth: column.minimumWidth, maximumWidth: column.maximumWidth,
@@ -543,11 +562,18 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		// Details: over the table instead of narrowing it, with a draft form stacked on top.
 		this.detail = dom.append(this.main, dom.$('section.management-modal-detail', { 'aria-label': options.details.ariaLabel }));
 		this.detail.hidden = true;
-		// Clicking outside the details closes them; selecting another row opens its details instead.
+		// Clicking outside the details closes them, and what was clicked takes focus; selecting another row opens its
+		// details instead. Details a filter hides stay, so they come back with their row.
 		this._register(dom.addDisposableListener(this.main, dom.EventType.MOUSE_DOWN, event => {
 			const target = event.target;
-			if (this.selected && !this.form && dom.isHTMLElement(target) && !this.detail.contains(target) && !target.closest('.monaco-list-row, .monaco-sash')) {
-				this.closeDetails();
+			if (this.selected && !this.detail.hidden && !this.form && dom.isHTMLElement(target) && !this.detail.contains(target) && !target.closest('.monaco-list-row, .monaco-sash')) {
+				this.closeDetails(false);
+			}
+		}));
+		// A covered control that had focus leaves the tab order once focus moves on.
+		this._register(dom.addDisposableListener(this.domNode, dom.EventType.FOCUS_IN, () => {
+			if (this.coverPending) {
+				this.updateCoveredControls();
 			}
 		}));
 		this.detailLayer = dom.append(this.detail, dom.$('.management-modal-panel-layer.details'));
@@ -558,7 +584,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.closeDetailButton = this._register(new Button(this.detailHeader, { ...managementModalIconButtonStyles, supportIcons: true, ariaLabel: closeDetailsLabel }));
 		this.closeDetailButton.element.classList.add('management-modal-icon-button');
 		this.closeDetailButton.label = `$(${Codicon.close.id})`;
-		this._register(this.hoverService.setupDelayedHover(this.closeDetailButton.element, { content: closeDetailsLabel }));
+		this._register(this.hoverService.setupDelayedHover(this.closeDetailButton.element, { content: closeDetailsLabel, style: HoverStyle.Pointer }, this.panelHovers));
 		this._register(this.closeDetailButton.onDidClick(() => this.closeDetails()));
 		this.detailsContent = dom.append(this.detailLayer, dom.$('.management-modal-detail-content'));
 		this.formLayer = dom.append(this.detail, dom.$('.management-modal-panel-layer.form'));
@@ -568,7 +594,8 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		const cancelForm = this._register(new Button(formHeader, { ...managementModalIconButtonStyles, supportIcons: true, ariaLabel: options.form.cancelLabel }));
 		cancelForm.element.classList.add('management-modal-icon-button');
 		cancelForm.label = `$(${Codicon.close.id})`;
-		this._register(cancelForm.onDidClick(() => this.form?.cancellation.cancel()));
+		this._register(this.hoverService.setupDelayedHover(cancelForm.element, { content: options.form.cancelLabel, style: HoverStyle.Pointer }, this.panelHovers));
+		this._register(cancelForm.onDidClick(() => void this.closeForm()));
 		this.formHost = dom.append(this.formLayer, dom.$('.management-modal-form-host'));
 		this.sash = this._register(new Sash(this.main, this, { orientation: Orientation.VERTICAL }));
 		this.sash.state = SashState.Disabled;
@@ -636,6 +663,19 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.showNavigation(changed);
 	}
 
+	/** Someone chose a destination: a form protecting a draft is asked first. */
+	private chooseNavigation(id: string): void {
+		if (!this.form?.options?.canClose) {
+			this.selectNavigation(id);
+			return;
+		}
+		void this.closeForm().then(closed => {
+			if (closed && !this._store.isDisposed) {
+				this.selectNavigation(id);
+			}
+		});
+	}
+
 	private showNavigation(announce: boolean): void {
 		this.selected = undefined;
 		this.form?.cancellation.cancel();
@@ -670,7 +710,11 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.filterBar.hidden = !!page;
 		this.collectionMessage.hidden = !!page || this.collectionMessage.childElementCount === 0;
 		for (const [id, { element }] of this.navigationItems) {
-			element.setAttribute('aria-pressed', String(id === this.navigation));
+			if (id === this.navigation) {
+				element.setAttribute('aria-current', 'page');
+			} else {
+				element.removeAttribute('aria-current');
+			}
 		}
 		for (const container of this.pages.values()) {
 			container.hidden = container !== page;
@@ -714,7 +758,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			dom.append(element, dom.$('span.management-modal-segment-label')).textContent = segment.label;
 			const count = dom.append(element, dom.$('span.management-modal-segment-count'));
 			this.segments.push({ id: segment.id, element, count });
-			this._register(this.hoverService.setupDelayedHover(element, { content: segment.description }));
+			this._register(this.hoverService.setupDelayedHover(element, { content: segment.description, style: HoverStyle.Pointer }, this.filterHovers));
 			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => this.setSegment(segment.id)));
 			this._register(dom.addDisposableListener(element, dom.EventType.KEY_DOWN, event => {
 				const keyboardEvent = new StandardKeyboardEvent(event);
@@ -791,8 +835,14 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 
 	private renderFacet(facet: { readonly button: Button; readonly allLabel: string; readonly values: readonly string[]; readonly value: string | undefined }): void {
 		const label = facet.value ?? facet.allLabel;
-		facet.button.element.hidden = facet.values.length < 2;
-		facet.button.label = `${label} $(${Codicon.chevronDown.id})`;
+		const hidden = facet.values.length < 2;
+		if (facet.button.element.hidden !== hidden) {
+			facet.button.element.hidden = hidden;
+			// The filters after it move, maybe under the details or out from under them.
+			this.updateCoveredControls();
+		}
+		// Values are data, such as a folder name, so icon syntax in them stays text.
+		facet.button.label = `${escapeIcons(label)} $(${Codicon.chevronDown.id})`;
 		facet.button.element.classList.toggle('active', facet.value !== undefined);
 		facet.button.element.setAttribute('aria-label', localize('managementModal.facetFilter', "Filter: {0}", label));
 	}
@@ -1037,18 +1087,20 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			icon.setAttribute('aria-hidden', 'true');
 			const entry: ISortHeader = { column: column.id, header, button, icon };
 			this.sortHeaders.push(entry);
-			this._register(this.hoverService.setupDelayedHover(button, () => ({ content: this.sortHeaderDescription(column) })));
+			this._register(this.hoverService.setupDelayedHover(button, () => ({ content: this.sortHeaderDescription(column), style: HoverStyle.Pointer }), this.tableHovers));
 			this._register(dom.addDisposableListener(button, dom.EventType.CLICK, () => this.sortBy(column.id)));
 			this._register(dom.addDisposableListener(button, dom.EventType.KEY_DOWN, event => {
 				const keyboardEvent = new StandardKeyboardEvent(event);
-				const position = this.sortHeaders.indexOf(entry);
+				// Headers under the details are out of reach until they close.
+				const reachable = this.sortHeaders.filter(candidate => candidate === entry || !this.coveredControls.has(candidate.header));
+				const position = reachable.indexOf(entry);
 				const target = keyboardEvent.keyCode === KeyCode.RightArrow ? position + 1
 					: keyboardEvent.keyCode === KeyCode.LeftArrow ? position - 1
 						: keyboardEvent.keyCode === KeyCode.Home ? 0
-							: keyboardEvent.keyCode === KeyCode.End ? this.sortHeaders.length - 1 : undefined;
+							: keyboardEvent.keyCode === KeyCode.End ? reachable.length - 1 : undefined;
 				if (target !== undefined) {
 					dom.EventHelper.stop(event, true);
-					this.sortHeaders[(target + this.sortHeaders.length) % this.sortHeaders.length].button.focus();
+					reachable[(target + reachable.length) % reachable.length].button.focus();
 				} else if (keyboardEvent.keyCode === KeyCode.Enter || keyboardEvent.keyCode === KeyCode.Space) {
 					// The table's list keybindings would otherwise take Enter and Space from its header.
 					dom.EventHelper.stop(event, true);
@@ -1093,11 +1145,13 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.renderDetails();
 	}
 
-	/** Closes the details and returns focus to the table. */
-	closeDetails(): void {
+	/** Closes the details and returns focus to the table, unless a click elsewhere is taking it. */
+	closeDetails(focusTable = true): void {
 		this.selected = undefined;
-		this.renderDetails();
-		this.table.domFocus();
+		this.renderDetails(false);
+		if (focusTable) {
+			this.table.domFocus();
+		}
 	}
 
 	/** Forgets the open details without moving focus, such as when their item went away. */
@@ -1148,7 +1202,8 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		}
 	}
 
-	private renderDetails(): void {
+	/** @param keepFocus Gives focus to search when the details had it and close, unless the caller moves it itself. */
+	private renderDetails(keepFocus = true): void {
 		const table = this.options.table;
 		const details = this.options.details;
 		const row = this.showsCollection ? this.rows.find(candidate => table.getId(candidate) === this.selected) : undefined;
@@ -1168,7 +1223,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 				details.clear?.();
 			}
 			this.updatePanel(false);
-			if (hadDetailFocus) {
+			if (hadDetailFocus && keepFocus) {
 				this.focusSearch();
 			} else if (removed) {
 				// A confirmation dialog returns focus to the removed panel, so give it to the table instead.
@@ -1195,13 +1250,22 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.detailTitle.textContent = details.getTitle(row);
 		details.render(row);
 		this.updatePanel(false);
-		this.layout();
+		// Stacked details take room from the table, so it lays out again. Beside the table they only need placing when
+		// they open; updates to rows while they show leave the layout as it is.
+		if (this.narrow) {
+			this.layout();
+		} else if (!wasShown) {
+			this.layoutPanel();
+		}
 		this.restoreDetailsFocus(focusKey);
 	}
 
 	// --- Draft form
 
-	/** Opens a draft form over the details, closing any form already open. Returns undefined once the widget is gone. */
+	/**
+	 * Opens a draft form over the details, closing any form already open without asking it; call {@link closeForm}
+	 * first when that form may protect a draft. Returns undefined once the widget is gone.
+	 */
 	openForm(title: string, options?: IManagementModalFormOptions): IManagementModalForm | undefined {
 		if (this._store.isDisposed || !this.domNode.isConnected) {
 			return undefined;
@@ -1223,19 +1287,28 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 				if (this.form !== form || this._store.isDisposed) {
 					return;
 				}
+				// Focus comes back only when the form had it, or lost it as it closed; choosing a destination, for one,
+				// has already moved it.
+				const active = dom.getActiveElement();
+				const restoreFocus = dom.isAncestorOfActiveElement(this.formLayer) || !active || active === active.ownerDocument.body;
 				this.form = undefined;
 				this.updatePanel();
 				options?.didClose?.(saved);
+				if (!restoreFocus) {
+					return;
+				}
 				// The form finishes disposing after it reports done, which drops focus; return it to
-				// whatever opened the form, or to the table when that is gone.
+				// whatever opened the form, or to the table, or on a page to its navigation item.
 				this.pendingFocus.value = disposableTimeout(() => {
 					if (options?.restoreFocus?.(saved, opener)) {
 						return;
 					}
 					if (dom.isHTMLElement(opener) && opener.isConnected && this.domNode.contains(opener) && !saved) {
 						opener.focus();
-					} else {
+					} else if (this.showsCollection) {
 						this.table.domFocus();
+					} else {
+						this.focus();
 					}
 				}, 0);
 			},
@@ -1246,10 +1319,28 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		return !!this.form;
 	}
 
+	/**
+	 * Closes the open form, asking it first when it protects a draft ({@link IManagementModalFormOptions.canClose}).
+	 * Resolves whether no form is open any more.
+	 */
+	async closeForm(): Promise<boolean> {
+		const form = this.form;
+		if (!form) {
+			return true;
+		}
+		if (form.options?.canClose && !await form.options.canClose()) {
+			return false;
+		}
+		if (this.form === form) {
+			form.cancellation.cancel();
+		}
+		return true;
+	}
+
 	/** Escape closes the form on top first, then the details. */
 	closeTopLayer(): boolean {
 		if (this.form) {
-			this.form.cancellation.cancel();
+			void this.closeForm();
 			return true;
 		}
 		if (this.selected) {
@@ -1360,6 +1451,59 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.sash.layout();
 		if (resized && !this.detail.hidden) {
 			this.options.details.didResize?.();
+		}
+		this.updateCoveredControls();
+	}
+
+	/**
+	 * Beside the table, the details cover the end of the filter bar, the page actions and the last columns. The controls
+	 * they cover leave the tab order and the accessibility tree, so keyboard focus never lands out of sight; they come
+	 * back when the details close. Measuring waits until this task's layout writes are done.
+	 */
+	private updateCoveredControls(): void {
+		if (this.detail.hidden || this.narrow) {
+			this.coverUpdate.clear();
+			this.coverUpdateScheduled = false;
+			this.coverPending = false;
+			for (const element of this.coveredControls) {
+				element.toggleAttribute('inert', false);
+			}
+			this.coveredControls.clear();
+			return;
+		}
+		if (!this.coverUpdateScheduled) {
+			this.coverUpdateScheduled = true;
+			this.coverUpdate.value = disposableTimeout(() => {
+				this.coverUpdateScheduled = false;
+				this.coverControls();
+			}, 0);
+		}
+	}
+
+	private coverControls(): void {
+		if (this.detail.hidden || this.narrow) {
+			return;
+		}
+		this.coverPending = false;
+		const edge = this.detail.getBoundingClientRect().left;
+		const candidates = [...this.filterBar.children, this.headerActions, ...this.sortHeaders.map(sortHeader => sortHeader.header)];
+		for (const element of candidates) {
+			if (!dom.isHTMLElement(element)) {
+				continue;
+			}
+			const bounds = element.getBoundingClientRect();
+			let covered = bounds.width > 0 && bounds.left >= edge - 1;
+			if (covered && dom.isAncestorOfActiveElement(element)) {
+				// Taking focus away would drop it on the page, so the control keeps it until it moves on.
+				covered = false;
+				this.coverPending = true;
+			}
+			element.toggleAttribute('inert', covered);
+			if (covered) {
+				this.coveredControls.add(element);
+			} else {
+				this.coveredControls.delete(element);
+			}
 		}
 	}
 

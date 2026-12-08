@@ -21,6 +21,7 @@ component:
     - "ManagementModalWidget.setCollectionMessage"
     - "ManagementModalWidget.openDetails"
     - "ManagementModalWidget.openForm"
+    - "ManagementModalWidget.closeForm"
     - "ManagementModalWidget.getViewState"
     - "ManagementModalWidget.onDidChangeNavigation"
     - "ManagementModalWidget.onDidChangeFilter"
@@ -35,10 +36,11 @@ component:
 
 ## Overview
 
-The content of a [management modal](../../../../../.github/skills/design-system/patterns/modal.design.md): navigation, a filter bar, a page header, a sortable table or a custom page, and details beside the table.
+The content of a [management modal](../../../../../.github/skills/design-system/patterns/modal.design.md) for a table-led collection: navigation, a filter bar, a page header, a sortable table or a custom page, and details beside the table.
 
 ## Usage
 
+- Use it when the collection reads best as a table. Lists with collapsible groups, cards, or details that replace the list aren't supported yet.
 - Host it in a modal editor that asks for a compact header; the host owns the task title and Close.
 - The consumer owns the data. It filters the rows, renders cells, details and pages, and supplies the menus. The widget owns layout, sorting, selection, the detail panel, the draft form, Escape order and view state.
 - Use collection destinations for scopes of one collection, and page destinations for different content, such as history or templates.
@@ -46,6 +48,8 @@ The content of a [management modal](../../../../../.github/skills/design-system/
 - Treat row actions as shortcuts: the row's context menu offers the same actions, for keyboard and screen reader users.
 - Call `selectNavigation` once the consumer is ready, or `restoreViewState` to reopen where it was.
 - Show loading and failures that leave the rows usable as notices. Use a collection message when there are no rows to show.
+- Give a form that holds a draft `canClose`, so Escape, Close and choosing a destination ask before discarding it. Call `closeForm` before opening another form over it.
+- Two differences from the pattern while this is a draft: the details open over the end of the table instead of beside a narrower one, and narrow widths stack the navigation, table and details instead of drilling in with Back. Controls the details cover leave the tab order until the details close.
 
 ## Accessibility
 

@@ -183,7 +183,7 @@ suite('ManagementModalWidget', () => {
 		const navigation = container.querySelector('nav.management-modal-nav')!;
 		assert.deepStrictEqual({
 			navigation: navigation.getAttribute('aria-label'),
-			items: [...navigation.querySelectorAll<HTMLElement>('.management-modal-nav-item')].map(item => [item.textContent, item.getAttribute('aria-pressed')]),
+			items: [...navigation.querySelectorAll<HTMLElement>('.management-modal-nav-item')].map(item => [item.textContent, item.getAttribute('aria-current')]),
 			separators: navigation.querySelectorAll('[role="separator"]').length,
 			filters: [container.querySelector('.management-modal-filters')!.getAttribute('role'), container.querySelector('.management-modal-filters')!.getAttribute('aria-label')],
 			segments: [...container.querySelectorAll<HTMLElement>('.management-modal-segment')].map(segment => [segment.dataset.segment, segment.getAttribute('aria-checked'), segment.tabIndex]),
@@ -191,9 +191,9 @@ suite('ManagementModalWidget', () => {
 			rows: names(),
 		}, {
 			navigation: 'Sections',
-			items: [['History', 'false'], ['All items', 'true'], ['Kind A', 'false']],
+			items: [['History', null], ['All items', 'page'], ['Kind A', null]],
 			separators: 1,
-			filters: ['toolbar', 'Item filters'],
+			filters: ['group', 'Item filters'],
 			segments: [['all', 'true', 0], ['big', 'false', -1], ['small', 'false', -1]],
 			title: 'Items',
 			rows: ['Alpha', 'Bravo', 'Charlie'],
@@ -326,6 +326,69 @@ suite('ManagementModalWidget', () => {
 		});
 	});
 
+	test('clicking outside the details closes them without moving focus, and leaves details a filter hides alone', () => {
+		const { container, widget } = create();
+		const detail = container.querySelector<HTMLElement>('.management-modal-detail')!;
+		const segment = container.querySelector<HTMLElement>('.management-modal-segment')!;
+		const search = container.querySelector<HTMLInputElement>('.management-modal-search input')!;
+		widget.openDetails('two');
+		widget.setRows(items.filter(item => item.id !== 'two'));
+		segment.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		widget.setRows(items);
+		const hiddenByFilter = { selected: widget.selectedId, back: !detail.hidden };
+		search.focus();
+		segment.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		assert.deepStrictEqual({ hiddenByFilter, closed: { selected: widget.selectedId, hidden: detail.hidden, focusStayed: dom.getActiveElement() === search } }, {
+			hiddenByFilter: { selected: 'two', back: true },
+			closed: { selected: undefined, hidden: true, focusStayed: true },
+		});
+	});
+
+	test('controls the details cover leave the tab order until the details close, and a focused one keeps focus until it moves on', async () => {
+		const { container, widget } = create();
+		const search = container.querySelector<HTMLElement>('.management-modal-search')!;
+		const segments = container.querySelector<HTMLElement>('.management-modal-segments')!;
+		const covered = () => ({ search: search.inert, segments: segments.inert });
+		widget.openDetails('one');
+		await timeout(0);
+		const open = covered();
+		widget.closeDetails();
+		const closed = covered();
+		search.querySelector('input')!.focus();
+		widget.openDetails('one');
+		await timeout(0);
+		const focused = covered();
+		widget.table.domFocus();
+		// The test window never has focus, so the browser sends no focus events; send the one it would.
+		widget.table.getHTMLElement().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		await timeout(0);
+		const movedOn = covered();
+		widget.closeDetails();
+		assert.deepStrictEqual({ open, closed, focused, movedOn }, {
+			open: { search: true, segments: false },
+			closed: { search: false, segments: false },
+			focused: { search: false, segments: false },
+			movedOn: { search: true, segments: false },
+		});
+	});
+
+	test('rows changing while details show beside the table leave the layout alone, and stacked details lay it out again', () => {
+		let layouts = 0;
+		const wide = create({ didLayout: () => layouts++ });
+		layouts = 0;
+		wide.widget.openDetails('one');
+		for (const query of ['a', 'al', 'alp']) {
+			wide.widget.searchValue = query;
+			wide.setRows(items);
+		}
+		wide.widget.closeDetails();
+		const beside = layouts;
+		const narrow = create({ didLayout: () => layouts++ }, 600);
+		layouts = 0;
+		narrow.widget.openDetails('one');
+		assert.deepStrictEqual({ beside, stacked: layouts, rendered: wide.rendered }, { beside: 0, stacked: 1, rendered: ['one', 'one', 'one', 'one'] });
+	});
+
 	test('a re-render gives focus back to the same control in the details', () => {
 		const { container, widget } = create();
 		widget.openDetails('one');
@@ -334,18 +397,61 @@ suite('ManagementModalWidget', () => {
 		assert.deepStrictEqual({ focused: dom.getActiveElement()?.textContent, key: widget.getDetailsFocusKey() }, { focused: 'Open Alpha', key: 'open' });
 	});
 
-	test('closing the form returns focus to its opener when cancelled and to the table when saved', async () => {
+	test('closing the form returns focus to its opener when cancelled, to the table when saved, and stays put once focus moved on', async () => {
 		const { container, widget } = create();
 		const opener = container.querySelector<HTMLElement>('.management-modal-nav-item')!;
-		opener.focus();
 		const closed: boolean[] = [];
-		widget.openForm('New item', { didClose: saved => closed.push(saved) })!.done(false);
+		const openWithFocus = () => {
+			opener.focus();
+			const form = widget.openForm('New item', { didClose: saved => closed.push(saved) })!;
+			dom.append(form.container, dom.$<HTMLInputElement>('input')).focus();
+			return form;
+		};
+		openWithFocus().done(false);
 		await timeout(0);
 		const afterCancel = dom.getActiveElement() === opener;
-		opener.focus();
-		widget.openForm('New item', { didClose: saved => closed.push(saved) })!.done(true);
+		openWithFocus().done(true);
 		await timeout(0);
-		assert.deepStrictEqual({ afterCancel, afterSave: widget.table.getHTMLElement().contains(dom.getActiveElement()), closed, form: widget.hasForm }, { afterCancel: true, afterSave: true, closed: [false, true], form: false });
+		const afterSave = widget.table.getHTMLElement().contains(dom.getActiveElement());
+		// Choosing another destination takes focus and cancels the form, which reports done afterwards.
+		const form = openWithFocus();
+		const destination = widget.getNavigationElement('a')!;
+		destination.focus();
+		form.done(false);
+		await timeout(0);
+		assert.deepStrictEqual({ afterCancel, afterSave, movedOn: dom.getActiveElement() === destination, closed, form: widget.hasForm }, { afterCancel: true, afterSave: true, movedOn: true, closed: [false, true, false], form: false });
+	});
+
+	test('a form saved on a page returns focus to the page\'s navigation item', async () => {
+		const { widget } = create();
+		widget.selectNavigation('history');
+		const form = widget.openForm('New item')!;
+		dom.append(form.container, dom.$<HTMLInputElement>('input')).focus();
+		form.done(true);
+		await timeout(0);
+		assert.strictEqual(dom.getActiveElement(), widget.getNavigationElement('history'));
+	});
+
+	test('a form protecting a draft is asked before Escape, Close or another destination discards it', async () => {
+		const { container, widget } = create();
+		let keep = true;
+		let asked = 0;
+		const form = widget.openForm('Edit Alpha', { canClose: async () => { asked++; return !keep; } })!;
+		widget.closeTopLayer();
+		container.querySelector<HTMLElement>('.management-modal-panel-layer.form .monaco-button')!.click();
+		widget.getNavigationElement('a')!.click();
+		await timeout(0);
+		const kept = { cancelled: form.token.isCancellationRequested, form: widget.hasForm, navigation: widget.navigationId };
+		keep = false;
+		widget.getNavigationElement('a')!.click();
+		await timeout(0);
+		const discarded = { cancelled: form.token.isCancellationRequested, navigation: widget.navigationId };
+		form.done(false);
+		assert.deepStrictEqual({ asked, kept, discarded }, {
+			asked: 4,
+			kept: { cancelled: false, form: true, navigation: 'all' },
+			discarded: { cancelled: true, navigation: 'a' },
+		});
 	});
 
 	test('choosing another destination cancels the form and clears the details', () => {
@@ -445,13 +551,21 @@ suite('ManagementModalWidget', () => {
 			headerTable: [headerTable.getAttribute('role'), headerTable.getAttribute('aria-label')],
 			actionsHeader: container.querySelectorAll<HTMLElement>('.monaco-table-th')[3].getAttribute('aria-label'),
 			sortDescription: container.querySelector<HTMLElement>('.management-modal-sort-header')!.getAttribute('aria-description'),
-			help: getManagementModalAccessibilityHelp().length,
+			help: getManagementModalAccessibilityHelp().map(line => line.includes('<keybinding:workbench.action.managementModal.closePanel>')),
 		}, {
 			headerTable: ['table', 'Item columns'],
 			actionsHeader: 'Actions',
 			sortDescription: 'Sorted by Name, A to Z. Select to sort Z to A.',
-			help: 3,
+			help: [false, true],
 		});
+	});
+
+	test('a facet shows icon syntax in a value as text', () => {
+		const { container, widget } = create();
+		widget.setFacetValues('kind', ['$(alert) a', 'b']);
+		widget.setFacet('kind', '$(alert) a');
+		const facet = container.querySelector<HTMLElement>('.management-modal-facet')!;
+		assert.deepStrictEqual({ literal: facet.textContent?.includes('$(alert)'), icons: [...facet.querySelectorAll('.codicon')].map(icon => icon.className.includes('codicon-alert') ? 'alert' : 'chevron') }, { literal: true, icons: ['chevron'] });
 	});
 
 	test('sorts and shows a large collection without rendering every row', () => {

@@ -278,7 +278,9 @@ async function render(ctx: ComponentFixtureContext, state: FixtureState, width =
 			created.searchValue = 'review';
 			break;
 		case 'details':
+			// As if someone opened the row: it's selected beside its details.
 			created.openDetails('accessibility-review');
+			created.revealRow('accessibility-review');
 			break;
 		case 'empty':
 			created.setCollectionMessage({ kind: 'empty', title: 'No skills yet', description: 'Skills give agents instructions and tools for a kind of task. Create one, or browse the marketplace.', actions: [toAction({ id: 'create', label: 'Create Skill', run: () => { } }), toAction({ id: 'browse', label: 'Browse Marketplace', run: () => { } })] });
@@ -292,6 +294,7 @@ async function render(ctx: ComponentFixtureContext, state: FixtureState, width =
 			break;
 		case 'form': {
 			created.openDetails('release-notes');
+			created.revealRow('release-notes');
 			const form = created.openForm('Edit Release notes');
 			if (form) {
 				const name = ctx.disposableStore.add(new InputBox(form.container, contextViewService, { ariaLabel: 'Name', inputBoxStyles: defaultInputBoxStyles }));

@@ -51,7 +51,7 @@
 	background-color: var(--vscode-list-hoverBackground);
 }
 
-:where(.management-modal) .management-modal-nav-item[aria-pressed="true"] {
+:where(.management-modal) .management-modal-nav-item[aria-current="page"] {
 	background-color: var(--vscode-list-inactiveSelectionBackground);
 	color: var(--vscode-list-inactiveSelectionForeground, var(--vscode-foreground));
 	font-weight: var(--vscode-fontWeight-semiBold);
@@ -62,8 +62,8 @@
 	outline-offset: -1px;
 }
 
-.hc-black :where(.management-modal) .management-modal-nav-item[aria-pressed="true"],
-.hc-light :where(.management-modal) .management-modal-nav-item[aria-pressed="true"] {
+.hc-black :where(.management-modal) .management-modal-nav-item[aria-current="page"],
+.hc-light :where(.management-modal) .management-modal-nav-item[aria-current="page"] {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
 	outline-offset: -1px;
 }
@@ -164,6 +164,23 @@
 
 :where(.management-modal) .management-modal-segment:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* High contrast: focus on the current destination or the checked segment draws inside its outline, so both show. */
+.hc-black :where(.management-modal) :is(.management-modal-nav-item[aria-current="page"], .management-modal-segment[aria-checked="true"]):focus-visible,
+.hc-light :where(.management-modal) :is(.management-modal-nav-item[aria-current="page"], .management-modal-segment[aria-checked="true"]):focus-visible {
+	box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-contrastActiveBorder);
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -3px;
+}
+
+/* High contrast: pointing at a control draws a dashed outline; focus and the current or checked state keep theirs. */
+.hc-black :where(.management-modal) :is(.management-modal-nav-item, .management-modal-segment, .management-modal-sort-header, .management-modal-row-action):not(:focus-visible, [aria-current="page"], [aria-checked="true"], [disabled]):hover,
+.hc-light :where(.management-modal) :is(.management-modal-nav-item, .management-modal-segment, .management-modal-sort-header, .management-modal-row-action):not(:focus-visible, [aria-current="page"], [aria-checked="true"], [disabled]):hover,
+.hc-black :where(.management-modal) .monaco-button:is(.management-modal-facet, .management-modal-icon-button):not(:focus-visible, .disabled):hover,
+.hc-light :where(.management-modal) .monaco-button:is(.management-modal-facet, .management-modal-icon-button):not(:focus-visible, .disabled):hover {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
 	outline-offset: -1px;
 }
 
@@ -481,6 +498,7 @@
 
 /* Column separators in the header only. */
 :where(.management-modal) .management-modal-collection .monaco-table > .monaco-split-view2 > .sash-container > .monaco-sash.vertical::before {
+	top: 0;
 	height: 28px;
 }
 
@@ -562,8 +580,6 @@
 	min-width: 0;
 	border-left: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
 	background-color: var(--vscode-editor-background);
-	/* Re-rendering the details stays inside them. Popups from inside (menus, hovers, editor suggestions) render outside the modal, so nothing is clipped. */
-	contain: content;
 }
 
 :where(.management-modal) .management-modal-detail[hidden] {
@@ -647,7 +663,7 @@
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow-y: auto;
-	padding: var(--vscode-spacing-size160, 16px) var(--vscode-spacing-size160, 16px) 28px;
+	padding: var(--vscode-spacing-size160, 16px) var(--vscode-spacing-size160, 16px) var(--vscode-spacing-size280, 28px);
 	overflow-wrap: anywhere;
 }
 
