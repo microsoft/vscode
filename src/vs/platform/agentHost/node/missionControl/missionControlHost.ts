@@ -543,9 +543,10 @@ export class MissionControlHost extends Disposable {
 					this._logService.error('[AgentHost] Mission Control mirror admission failed', error);
 				}
 			}));
-			// Ingesting a publication can create or reactivate a task, so an archived session's task is repaired after it.
+			// Ingesting a publication can create or reactivate a task, so an archived session's task is repaired after it,
+			// even when the session was evicted before the acknowledgement arrived.
 			sources.add(mirror.onDidAcknowledge(resource => {
-				const session = this._stateManager.getSessionSummary(resource);
+				const session = this._stateManager.getSessionSummary(resource) ?? this._stateManager.getSurfacedSessionSummary(resource);
 				if (session && isSessionStatusArchived(session.status) && !readSessionExternal(session._meta)) {
 					archiveSync.observeArchivedSession(resource);
 				}
