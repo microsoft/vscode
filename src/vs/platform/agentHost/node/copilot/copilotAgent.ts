@@ -26,7 +26,7 @@ import { hasKey, isDefined } from '../../../../base/common/types.js';
 import { generateUuid, isUUID } from '../../../../base/common/uuid.js';
 import { parseFrontMatter, parse as parseYaml, type YamlParseError } from '../../../../base/common/yaml.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
-import { hasRawManagedSettings, isThirdPartyHarnessDeniedByManagedSettings, normalizeManagedSettings } from '../../../policy/common/copilotManagedSettings.js';
+import { isManagedGovernanceActiveInLayers, isThirdPartyHarnessDeniedByManagedSettings, normalizeManagedSettings } from '../../../policy/common/copilotManagedSettings.js';
 import { CopilotForkTiming } from './copilotForkTiming.js';
 import { isCopilotJournalCorruptionError, recoverCopilotSessionHistory } from './copilotSessionHistoryRecovery.js';
 import { readCopilotRepositoryPluginEnablement, setCopilotRepositoryPluginEnabled } from './copilotRepositoryPluginSettings.js';
@@ -4130,13 +4130,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private async _queryHarnessDenials(client: CopilotClient): Promise<ReadonlySet<AgentProvider>> {
-		const { resolved } = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token);
+		const { resolved, layers } = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token);
 		const raw = resolved.settings ?? {};
 		if (resolved.failClosed || typeof raw !== 'object' || Array.isArray(raw)) {
 			throw new Error('Unable to determine harness policy from managed settings');
 		}
 		const settings = normalizeManagedSettings(raw);
-		const active = hasRawManagedSettings(raw);
+		const active = isManagedGovernanceActiveInLayers(layers);
 		return new Set([CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID].filter(harness => isThirdPartyHarnessDeniedByManagedSettings(harness, settings, active)));
 	}
 

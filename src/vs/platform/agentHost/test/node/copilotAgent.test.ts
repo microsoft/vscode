@@ -4021,6 +4021,25 @@ suite('CopilotAgent', () => {
 		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: ['claude'], after: ['codex'] });
 	});
 
+	test('host harness governance ignores device keys VS Code does not read', async () => {
+		const client = new TestCopilotClient([]);
+		const device = { remoteControl: { mode: 'requireSSO' } };
+		const server = { permissions: { deny: ['shell(rm)'] } };
+		let governed = false;
+		client.resolveManagedSettings = async () => ({
+			...client.managedSettingsResolution,
+			resolved: { ...client.managedSettingsResolution.resolved, settings: governed ? { ...device, ...server } : device },
+			layers: governed ? [{ source: 'device', settings: device }, { source: 'server', settings: server }] : [{ source: 'device', settings: device }],
+		});
+		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const { deniedHarnesses: deviceOnly } = await managedSettingsService.resolve();
+		governed = true;
+		await agent.authenticate('https://api.github.com', 'governed-token');
+		const { deniedHarnesses: withServer } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.size > 0);
+		assert.deepStrictEqual({ deviceOnly: [...deviceOnly], withServer: [...withServer] }, { deviceOnly: [], withServer: ['claude', 'codex'] });
+	});
+
 	test('managed settings keep eager config resolution pending and apply restrictive approval modes', async () => {
 		const client = new TestCopilotClient([]);
 		const gate = new DeferredPromise<ManagedSettingsResolveResult>();

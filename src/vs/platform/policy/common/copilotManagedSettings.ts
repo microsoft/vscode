@@ -527,6 +527,59 @@ export function isThirdPartyHarnessDeniedByManagedSettings(harness: ManagedThird
 }
 
 /**
+ * Device managed-settings keys VS Code reads: the native MDM watcher's control definitions plus every
+ * key a configuration policy declares under `managedSettings`. Keep this in sync when declaring a new
+ * policy key. Device keys VS Code does not read (runtime-only controls) never governed the client, so
+ * they must not govern the Agent Host either.
+ */
+const DEVICE_GOVERNANCE_KEYS: ReadonlySet<string> = new Set([
+	...Object.keys(MANAGED_SETTINGS_CONTROL_DEFINITIONS),
+	COPILOT_ALLOWED_MCP_SERVERS_KEY,
+	COPILOT_ALLOW_MANAGED_HOOKS_ONLY_KEY,
+	COPILOT_ALLOW_MANAGED_MCP_SERVERS_ONLY_KEY,
+	COPILOT_DENIED_MCP_SERVERS_KEY,
+	COPILOT_ENABLED_PLUGINS_KEY,
+	COPILOT_EXTRA_MARKETPLACES_KEY,
+	COPILOT_MODEL_KEY,
+	COPILOT_STRICT_PLUGIN_ONLY_CUSTOMIZATION_KEY,
+	COPILOT_TOP_LEVEL_MODEL_KEY,
+	COPILOT_OTEL_CAPTURE_CONTENT_KEY,
+	COPILOT_OTEL_CAPTURE_IDENTITY_KEY,
+	COPILOT_OTEL_ENABLED_KEY,
+	COPILOT_OTEL_ENDPOINT_KEY,
+	COPILOT_OTEL_FILE_PATH_KEY,
+	COPILOT_OTEL_HEADERS_KEY,
+	COPILOT_OTEL_LOCK_CAPTURE_CONTENT_KEY,
+	COPILOT_OTEL_PROTOCOL_KEY,
+	COPILOT_OTEL_RESOURCE_ATTRIBUTES_KEY,
+	COPILOT_OTEL_SERVICE_NAME_KEY,
+	COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY,
+]);
+
+/** One managed-settings channel as reported by the Copilot runtime's `managedSettings.resolve`. */
+export interface IManagedSettingsLayer {
+	readonly source: string;
+	readonly settings?: unknown;
+}
+
+/**
+ * Presence-based governance across the Copilot runtime's managed-settings channels, counted per channel
+ * the way the client counts its own: the device channel counts only keys VS Code reads, and any other
+ * channel counts any governance key.
+ */
+export function isManagedGovernanceActiveInLayers(layers: readonly IManagedSettingsLayer[]): boolean {
+	return layers.some(({ source, settings }) => {
+		if (!isManagedSettingsObject(settings)) {
+			return false;
+		}
+		if (source === 'device') {
+			return Object.keys(normalizeManagedSettings(settings)).some(key => DEVICE_GOVERNANCE_KEYS.has(key) && isManagedSettingGovernanceActive(key));
+		}
+		return hasRawManagedSettings(settings);
+	});
+}
+
+/**
  * Account preview-features restriction shared by `Claude3PIntegration` and `Codex3PIntegration`.
  * The Agent Host decides managed-settings availability separately.
  */
