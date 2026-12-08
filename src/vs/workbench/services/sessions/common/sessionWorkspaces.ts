@@ -5,7 +5,7 @@
 
 import { ErrorNoTelemetry } from '../../../../base/common/errors.js';
 import type { IObservable } from '../../../../base/common/observable.js';
-import { dirname, extUriBiasedIgnorePathCase, joinPath } from '../../../../base/common/resources.js';
+import { dirname, extUriBiasedIgnorePathCase, IExtUri, joinPath } from '../../../../base/common/resources.js';
 import type { URI } from '../../../../base/common/uri.js';
 import type { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -18,19 +18,22 @@ export function getOwnedSessionWorkspacesHome(environmentService: IEnvironmentSe
 	return joinPath(dirname(environmentService.untitledWorkspacesHome), 'AgentsWorkspaces');
 }
 
-/** Whether `uri` is a workspace file that {@link ISessionWorkspacesService.createWorkspace} wrote: `<home>/<id>/<name>.code-workspace`. */
-function isOwnedSessionWorkspaceFile(uri: URI, environmentService: IEnvironmentService): boolean {
-	return extUriBiasedIgnorePathCase.isEqual(dirname(dirname(uri)), getOwnedSessionWorkspacesHome(environmentService));
+/**
+ * Whether `uri` is a workspace file that {@link ISessionWorkspacesService.createWorkspace} wrote: `<home>/<id>/<name>.code-workspace`.
+ * @param extUri compares the folder of `uri` with the home, such as without case where paths ignore it
+ */
+export function isOwnedSessionWorkspaceFile(uri: URI, environmentService: IEnvironmentService, extUri: IExtUri): boolean {
+	return extUri.isEqual(dirname(dirname(uri)), getOwnedSessionWorkspacesHome(environmentService));
 }
 
 /**
  * Whether trusting a session's workspace `workspaceFile` takes trusting the file itself, with its folders, as an editor
  * window trusts a workspace: a saved workspace file can carry settings and tasks of its own. An untitled workspace's file
  * is VS Code's own, and a file the Agents window owns is one it wrote itself, in the user data folder, whose trust is
- * that of its folders.
+ * that of its folders. Compared as {@link isSavedWorkspace} compares, without the file system's case sensitivity.
  */
 export function isSessionWorkspaceFileTrustRequired(workspaceFile: URI, environmentService: IEnvironmentService): boolean {
-	return isSavedWorkspace(workspaceFile, environmentService) && !isOwnedSessionWorkspaceFile(workspaceFile, environmentService);
+	return isSavedWorkspace(workspaceFile, environmentService) && !isOwnedSessionWorkspaceFile(workspaceFile, environmentService, extUriBiasedIgnorePathCase);
 }
 
 /** What a dialog that asks to trust the folders of an agent session says, for one folder and for several. */

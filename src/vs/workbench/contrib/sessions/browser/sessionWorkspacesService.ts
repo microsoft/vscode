@@ -26,7 +26,7 @@ import { hasWorkspaceFileExtension } from '../../../../platform/workspace/common
 import { isRecentWorkspace, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { observableSessionWorkspacesEnabled } from '../common/sessionConfig.js';
 import { ISessionWorkspaceFileContent, ISessionWorkspaceFileEdit, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
-import { getOwnedSessionWorkspacesHome, IRecentSessionWorkspace, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getOwnedSessionWorkspacesHome, IRecentSessionWorkspace, isOwnedSessionWorkspaceFile, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsRecentWorkspacesService } from './sessionsRecentWorkspacesService.js';
 
 const STORAGE_KEY_WORKSPACES = 'sessions.workspaces';
@@ -93,7 +93,6 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 
 	readonly workspaces: IObservable<readonly IRecentSessionWorkspace[]> = derived(this, reader => [...this._managedWorkspaces.read(reader), ...this.recentWorkspaceFiles.read(reader)]);
 
-	private readonly ownedWorkspacesHome: URI;
 	private readonly untitledWorkspacesHome: URI;
 	private readonly _workspaceFile: SessionWorkspaceFile;
 
@@ -131,7 +130,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		@IFileService private readonly fileService: IFileService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
-		@IEnvironmentService environmentService: IEnvironmentService,
+		@IEnvironmentService private readonly environmentService: IEnvironmentService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@ILogService private readonly logService: ILogService,
 		@ISessionsRecentWorkspacesService private readonly recentWorkspacesService: ISessionsRecentWorkspacesService,
@@ -143,7 +142,6 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 
 		this._workspaceFile = new SessionWorkspaceFile(uriIdentityService.extUri);
 		this.untitledWorkspacesHome = environmentService.untitledWorkspacesHome;
-		this.ownedWorkspacesHome = getOwnedSessionWorkspacesHome(environmentService);
 		this.enabled = observableSessionWorkspacesEnabled(configurationService, productService);
 
 		this._managedWorkspaces.set(this._readStorage(), undefined);
@@ -245,7 +243,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		if (!folders.length) {
 			throw new Error(localize('workspaceWithoutFolders', "A workspace needs at least one folder."));
 		}
-		const uri = joinPath(this.ownedWorkspacesHome, generateUuid(), this._workspaceFile.toFileName(name));
+		const uri = joinPath(getOwnedSessionWorkspacesHome(this.environmentService), generateUuid(), this._workspaceFile.toFileName(name));
 		const content = this._workspaceFile.stringify(uri, { name, folders, icon: appearance?.icon ?? null, color: appearance?.color ?? null }, { forceAbsolute: true });
 		await this.fileService.writeFile(uri, VSBuffer.fromString(content));
 		this._setLocalAppearance(uri, undefined);
@@ -490,9 +488,8 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		return workspace.folders.length === 1 && this.uriIdentityService.extUri.isEqual(workspace.uri, workspace.folders[0]);
 	}
 
-	/** Whether the file is one that {@link createWorkspace} wrote: `<home>/<id>/<name>.code-workspace`. */
 	private _isOwnedWorkspaceFile(uri: URI): boolean {
-		return this.uriIdentityService.extUri.isEqual(dirname(dirname(uri)), this.ownedWorkspacesHome);
+		return isOwnedSessionWorkspaceFile(uri, this.environmentService, this.uriIdentityService.extUri);
 	}
 
 	/**
