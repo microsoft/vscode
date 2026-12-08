@@ -7700,8 +7700,12 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				}
 				folders.add(folder.folderKey);
 				const state = this._getAgentMergeSessionState(session.sessionId, folder);
+				// Most sessions never run Agent Merge, and this runs for every cached session: read the setting only for those that do
+				if (!state?.enabled) {
+					continue;
+				}
 				const readyIgnoredChecks = this._getAgentMergeReadyIgnoredChecks(session, chat, repository);
-				if (!state?.enabled || structuralEquals(state.readyIgnoredChecks, readyIgnoredChecks)
+				if (structuralEquals(state.readyIgnoredChecks, readyIgnoredChecks)
 					|| (fillOnly && (state.readyIgnoredChecks !== undefined || readyIgnoredChecks === undefined))) {
 					continue;
 				}

@@ -845,7 +845,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			}
 			this._renderTrigger(trigger, session.sessionId, property, schema, value, isReadOnly);
 			if (isolationPresentation) {
-				const label = this._getLabel(session.sessionId, property, schema, value);
+				const label = this._getDefaultFolderWorktreeLabel(session.sessionId, property, schema, value) ?? this._getLabel(session.sessionId, property, schema, value);
 				this._renderDisposables.add(isolationPresentation.renderTrigger({
 					trigger, sessionId: session.sessionId, title: schema.title, label,
 					ariaLabel: triggerAriaLabel(schema.title, label, false, false),
@@ -1076,7 +1076,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			: undefined;
 
 		const labelSpan = dom.append(trigger, dom.$('span.sessions-chat-dropdown-label'));
-		const label = this._getLabel(sessionId, property, schema, value);
+		const label = this._getDefaultFolderWorktreeLabel(sessionId, property, schema, value) ?? this._getLabel(sessionId, property, schema, value);
 		const repositoryName = this._getScopedRepositoryName(sessionId, presentation);
 		const repositories = repositoryName ? this._repositoryBranches.get() : [];
 		let title = withRepositoryName(schema.title, repositoryName);
@@ -1342,13 +1342,15 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				}
 				isolationRecommendation?.onSelect(item.value === WORKTREE_FOR_ALL_FOLDERS_VALUE ? 'worktree' : item.value);
 
+				// The isolation labels can name the default folder, so telemetry reports the option IDs in their place
+				const isIsolation = presentation === SessionConfigKey.Isolation;
 				reportNewChatPickerClosed(this._telemetryService, {
 					id: 'NewChatAgentHostSessionConfigPicker',
 					name: `NewChatAgentHostSessionConfigPicker.${property}`,
 					optionIdBefore: typeof currentValue === 'string' ? currentValue : undefined,
 					optionIdAfter: item.value,
-					optionLabelBefore: currentItem?.label,
-					optionLabelAfter: item.label,
+					optionLabelBefore: isIsolation ? currentItem?.value : currentItem?.label,
+					optionLabelAfter: isIsolation ? item.value : item.label,
 					isPII: !!schema.enumDynamic,
 				});
 
@@ -1598,7 +1600,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			const worktreeDisabled = !this._isDevContainerWorktreeEnabled() && provider.isDevContainerEnabled?.(sessionId) === true;
 			return [schema.enum?.includes('workspace') ? 'workspace' : 'folder', 'worktree'].filter(value => schema.enum?.includes(value)).map((value): IConfigPickerItem => ({
 				value,
-				label: this._getLabel(sessionId, property, schema, value),
+				label: this._getDefaultFolderWorktreeLabel(sessionId, property, schema, value) ?? this._getLabel(sessionId, property, schema, value),
 				description: value === 'worktree'
 					? worktreeDisabled
 						? localize('agentHostSessionConfig.isolation.devContainerDisabled', "New Worktree cannot be combined with Dev Container execution.")
@@ -1631,13 +1633,13 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		return (schema.enum ?? []).map((value, index): IConfigPickerItem => value === 'worktree' && worktreeDisabled
 			? {
 				value,
-				label: schema.enumLabels?.[index] ?? value,
+				label: this._getDefaultFolderWorktreeLabel(sessionId, property, schema, value) ?? schema.enumLabels?.[index] ?? value,
 				description: localize('agentHostSessionConfig.isolation.devContainerDisabled', "New Worktree cannot be combined with Dev Container execution."),
 				disabled: true,
 			}
 			: {
 				value: String(value),
-				label: schema.enumLabels?.[index] ?? String(value),
+				label: this._getDefaultFolderWorktreeLabel(sessionId, property, schema, value) ?? schema.enumLabels?.[index] ?? String(value),
 				description: (isolationChoice ? this._getSeveralRepositoriesIsolationDescription(provider, sessionId, String(value)) : undefined) ?? schema.enumDescriptions?.[index],
 			}).concat(this._getWorktreeForAllFoldersItems(provider, sessionId, property, schema, worktreeDisabled));
 	}
@@ -1790,6 +1792,20 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			return index >= 0 ? schema.enumLabels?.[index] ?? value : value;
 		}
 		return schema.title;
+	}
+
+	/**
+	 * The label of New Worktree when the new session also offers New Worktree for All Folders: it names the default
+	 * folder, the only one New Worktree then isolates; `undefined` otherwise. Unlike {@link _getLabel}, it can name a
+	 * folder, so telemetry reports the option's ID instead.
+	 */
+	private _getDefaultFolderWorktreeLabel(sessionId: string, property: string, schema: SessionConfigPropertySchema, value: unknown): string | undefined {
+		const session = this._session.get();
+		const provider = session?.sessionId === sessionId ? this._getProvider(session.providerId, sessionId) : undefined;
+		const folder = value === 'worktree' && provider && this._isNewSessionIsolationChoice(sessionId, property, schema) && this._offersWorktreeForAllFolders(provider, sessionId)
+			? session?.workspace.get()?.folders[0]
+			: undefined;
+		return folder && localize('agentHostSessionConfig.isolation.worktreeForFolder', "New Worktree for \"{0}\"", folder.name);
 	}
 
 	/**
@@ -2063,7 +2079,8 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 							optionIdBefore: typeof beforeValue === 'string' ? beforeValue : undefined,
 							optionIdAfter: selection.value,
 							optionLabelBefore: undefined,
-							optionLabelAfter: selection.label,
+							// The isolation labels can name the default folder, so telemetry reports the option IDs in their place
+							optionLabelAfter: selection.property === isolationProperty ? selection.value : selection.label,
 							isPII: selection.isPII,
 						});
 						this._setSessionConfigValue(provider, sessionId, selection.property, selection.value).catch(onUnexpectedError);
