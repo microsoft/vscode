@@ -2797,6 +2797,7 @@ suite('ChatQuestionCarouselPart', () => {
 		type SuggestedAnswer = { questionId?: string; selectedOptions?: string[]; freeform?: string; questions?: { selectedOptions?: string[]; freeform?: string }[] };
 		function stubSuggestions(initial: SuggestedAnswer) {
 			const reported: { kind: string; selected: readonly string[]; text: string }[] = [];
+			const questions: unknown[] = [];
 			const interactions: string[] = [];
 			let claims = 0;
 			let answer = initial;
@@ -2808,7 +2809,7 @@ suite('ChatQuestionCarouselPart', () => {
 						get answer() { return kind === 'answer' && requestId === (answer.questionId ?? 'input-request') ? answer : undefined; },
 						onDidChangeAnswer: changed.event,
 						dispose: () => { claims--; },
-						submit: (selected, text) => reported.push({ kind, selected, text }),
+						submit: (selected, text, byQuestion) => { reported.push({ kind, selected, text }); questions.push(byQuestion); },
 						reportInteraction: state => interactions.push(state),
 					};
 				},
@@ -2817,7 +2818,7 @@ suite('ChatQuestionCarouselPart', () => {
 				answer = next;
 				changed.fire();
 			};
-			return { service, reported, interactions, claims: () => claims, suggest };
+			return { service, reported, questions, interactions, claims: () => claims, suggest };
 		}
 		const runner = (): IChatQuestionCarousel['questions'][number] => ({
 			id: 'q1', type: 'singleSelect', title: 'Which runner?', defaultValue: 'a',
@@ -2841,6 +2842,29 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'vitest', freeformValue: undefined });
 			assert.deepStrictEqual(s.reported, [{ kind: 'answer', selected: ['vitest'], text: '' }]);
 			assert.strictEqual(s.claims(), 0, 'released once answered');
+		});
+
+		test('reports each answer as the labels picked and the words given, for every answer shape, and never a password', () => {
+			const s = stubSuggestions({ questions: [{}, { selectedOptions: ['Vitest'] }, { selectedOptions: ['Reminders'], freeform: 'a weekly review' }, { freeform: 'Personal' }] });
+			createWidget(createPendingCarousel([
+				{ id: 'q1', type: 'text', title: 'Password', password: true },
+				{ ...runner(), id: 'q2', options: [{ id: 'a', label: 'Mocha', value: 'mocha' }, { id: 'b', label: 'Vitest', value: 'vitest' }] },
+				{ id: 'q3', type: 'multiSelect', title: 'Which features?', options: [{ id: 'a', label: 'Subtasks', value: 'subtasks' }, { id: 'b', label: 'Reminders', value: 'reminders' }] },
+				{ id: 'q4', type: 'text', title: 'One list to create?' },
+			]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const password = widget.domNode.querySelector<HTMLInputElement>('.chat-question-answers input')!;
+			password.value = 'private-password';
+			password.dispatchEvent(new Event('input'));
+			for (let i = 0; i < 3; i++) {
+				widget.navigateToNextQuestion();
+			}
+			submit();
+
+			assert.deepStrictEqual({ submitted: submittedAnswers?.get('q1'), reported: s.reported, questions: s.questions }, {
+				submitted: 'private-password',
+				reported: [{ kind: 'answer', selected: ['Vitest', 'Reminders'], text: 'a weekly review\nPersonal' }],
+				questions: [[{ selected: [], words: '' }, { selected: ['Vitest'], words: '' }, { selected: ['Reminders'], words: 'a weekly review' }, { selected: [], words: 'Personal' }]],
+			});
 		});
 
 		test('a suggestion that comes while the carousel is collapsed is reported shown once it is expanded', () => {

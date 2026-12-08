@@ -1467,27 +1467,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			return;
 		}
 		const byQuestion = this.carousel.questions.map(question => {
-			const selected: string[] = [];
-			const texts: string[] = [];
 			// A password never leaves the carousel: the suggestion's owner learns only the other answers.
 			const value = question.password ? undefined : answers.get(question.id);
-			const labelOf = (v: string) => question.options?.find(o => o.value === v || o.id === v)?.label ?? v;
-			if (typeof value === 'string') {
-				texts.push(value);
-			} else if (value && hasKey(value, { selectedValues: true })) {
-				selected.push(...value.selectedValues.map(labelOf));
-				if (value.freeformValue) {
-					texts.push(value.freeformValue);
-				}
-			} else if (value) {
-				if (value.selectedValue) {
-					selected.push(labelOf(value.selectedValue));
-				}
-				if (value.freeformValue) {
-					texts.push(value.freeformValue);
-				}
+			if (typeof value !== 'object') {
+				return { selected: [], words: value ?? '' };
 			}
-			return { selected, words: texts.join('\n') };
+			const picked = hasKey(value, { selectedValues: true }) ? value.selectedValues : value.selectedValue ? [value.selectedValue] : [];
+			return { selected: picked.map(v => question.options?.find(o => o.value === v || o.id === v)?.label ?? v), words: value.freeformValue ?? '' };
 		});
 		this._answerClaim.value.submit(byQuestion.flatMap(q => q.selected), byQuestion.map(q => q.words).filter(Boolean).join('\n'), byQuestion);
 		this._answerClaim.clear();
