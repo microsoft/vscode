@@ -111,6 +111,7 @@
 			".github/actions/setup-pnpm/**",
 			".github/actions/restore-pnpm-store/**",
 			".github/actions/install-linux-packages/**",
+			".github/actions/install-playwright-webkit-deps/**",
 			"build/azure-pipelines/linux/apt-retry.sh",
 			"build/azure-pipelines/linux/xvfb.init"
 		],
