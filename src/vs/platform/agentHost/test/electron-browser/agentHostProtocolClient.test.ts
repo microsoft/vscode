@@ -7322,6 +7322,49 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
+		for (const transientFailure of [false, true]) {
+			test(`does not replay advertised sign-out after reconciliation is disabled (failure=${transientFailure})`, async () => {
+				let enabled = true;
+				const resource = advertisedAgent.protectedResources[0];
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, immediateReconnectPolicy, undefined, undefined, {
+					resolveAdvertisedAuthentication: async () => enabled ? [{ resource: resource.resource, scopes: resource.scopes_supported, token: '' }] : [],
+				});
+				const connecting = client.connect();
+				const rejected = transientFailure ? assert.rejects(connecting, /transient sign-out fault/) : undefined;
+				await initializeAdvertised(transports[0]);
+				const initial = await waitForRequestAtWithin(transports[0], 'authenticate', 0);
+				const stateBeforeAcknowledgement = client.connectionState;
+				enabled = false;
+				const reconnected = Event.toPromise(client.onDidReconnect);
+				transports[0].fireMessage({
+					jsonrpc: '2.0', id: initial.id,
+					...(transientFailure ? { error: { code: JsonRpcErrorCodes.InternalError, message: 'transient sign-out fault' } } : { result: {} }),
+				});
+				if (transientFailure) {
+					await rejected;
+				} else {
+					await connecting;
+					transports[0].fireClose();
+				}
+				const replacement = await waitForTransport(transports, 1);
+				const replayed: string[] = [];
+				disposables.add(replacement.onDidSend(() => {
+					const request = replacement.sentMessages.at(-1);
+					if (request && hasKey(request, { id: true, method: true }) && request.method === 'authenticate') {
+						replayed.push((request.params as AuthenticateParams).token);
+						queueMicrotask(() => replacement.fireMessage({ jsonrpc: '2.0', id: request.id, result: {} }));
+					}
+				}));
+				replacement.connectDeferred.complete();
+				const reconnect = await waitForRequestAtWithin(replacement, 'reconnect', 0);
+				replacement.fireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				await reconnected;
+				assert.deepStrictEqual({ initialToken: (initial.params as AuthenticateParams).token, stateBeforeAcknowledgement, replayed, state: client.connectionState }, {
+					initialToken: '', stateBeforeAcknowledgement: AgentHostClientState.Connecting, replayed: [], state: AgentHostClientState.Connected,
+				});
+			});
+		}
+
 		test('unavailable advertised authentication retries without publishing a ready or incompatible connection', async () => {
 			let ready = false;
 			const { client, transports } = createFactoryClient(undefined, undefined, undefined, immediateReconnectPolicy, undefined, undefined, {

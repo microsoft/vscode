@@ -17,6 +17,7 @@ import { AuthenticateTargetKind, type McpServerAuthenticateTarget } from '../../
 import { AuthRequiredReason } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostMcpOAuthMetadataService, IAgentHostMcpOAuthMetadataService } from '../../../../../../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';
+import { CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING } from '../../../../../../platform/agentHost/common/automationConfig.js';
 import { readAgentEntitlementHint } from '../../../../../../platform/agentHost/common/meta/agentEntitlementHintMeta.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import type { IDefaultAccount } from '../../../../../../base/common/defaultAccount.js';
@@ -2426,6 +2427,143 @@ suite('authenticateProtectedResources', () => {
 	});
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('cached sign-out reconciliation follows the latest connected account and deduplicates clears', async () => {
+		const resource = gitHubCopilotResource(deriveGitHubEndpoints(undefined));
+		let sessions: readonly AuthenticationSession[] = [];
+		const authentication = createMockAuthService({
+			getOrActivateProviderIdForServer: async () => 'github',
+			getSessions: async () => sessions,
+		});
+		const instantiation = createAuthInstantiationService(disposables, authentication);
+		instantiation.stub(IConfigurationService, new TestConfigurationService({ [CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: true }));
+		const requests: IAgentHostAuthenticateRequest[] = [];
+		const advertised = [new class extends mock<AgentInfo>() {
+			override readonly protectedResources = [resource];
+		}()];
+		const authenticate = async (authTokenCache: AgentHostAuthTokenCache) => instantiation.invokeFunction(authenticateProtectedResources, advertised, {
+			logPrefix: '[test]', authTokenCache, authenticate: async request => { requests.push(request); },
+		});
+		for (const account of ['A', 'B']) {
+			sessions = [{ id: `session-${account}`, scopes: resource.scopes_supported ?? [], accessToken: `token-${account}`, account: { id: account, label: account } }];
+			await authenticate(new AgentHostAuthTokenCache());
+		}
+		sessions = [];
+		const reconnected = new AgentHostAuthTokenCache();
+		await authenticate(reconnected);
+		await authenticate(reconnected);
+		assert.deepStrictEqual(requests.map(request => ({ resource: request.resource, scopes: request.scopes, token: request.token, accountId: request.accountId })), [
+			{ resource: resource.resource, scopes: resource.scopes_supported, token: 'token-A', accountId: '["github","A",null]' },
+			{ resource: resource.resource, scopes: resource.scopes_supported, token: 'token-B', accountId: '["github","B",null]' },
+			{ resource: resource.resource, scopes: resource.scopes_supported, token: '', accountId: undefined },
+		]);
+	});
+
+	for (const scenario of ['unknown provider', 'failed lookup', 'insufficient scopes', 'quarantined session', 'mixed providers', 'no authorization servers'] as const) {
+		test(`cached sign-out reconciliation preserves credentials with ${scenario}`, async () => {
+			const copilot = gitHubCopilotResource(deriveGitHubEndpoints(undefined));
+			const surviving: AuthenticationSession = {
+				id: 'surviving', scopes: scenario === 'insufficient scopes' ? ['read:user'] : copilot.scopes_supported ?? [],
+				accessToken: 'surviving-token', account: { id: 'account', label: 'Account' },
+			};
+			const resource = {
+				...copilot,
+				authorization_servers: scenario === 'no authorization servers' ? [] : [...copilot.authorization_servers ?? [], ...(scenario === 'mixed providers' ? ['https://unknown.example'] : [])],
+			};
+			const authentication = createMockAuthService({
+				getOrActivateProviderIdForServer: async server => scenario === 'unknown provider' || server.authority === 'unknown.example' ? undefined : 'github',
+				getSessions: async () => {
+					if (scenario === 'failed lookup') {
+						throw new Error('Synthetic session lookup failure');
+					}
+					return scenario === 'insufficient scopes' || scenario === 'quarantined session' ? [surviving] : [];
+				},
+			});
+			const instantiation = createAuthInstantiationService(disposables, authentication);
+			instantiation.stub(IConfigurationService, new TestConfigurationService({ [CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: true }));
+			const requests: IAgentHostAuthenticateRequest[] = [];
+			const authTokenCache = new AgentHostAuthTokenCache();
+			if (scenario === 'quarantined session') {
+				authTokenCache.rejectSession(resource.resource, resource.scopes_supported, surviving);
+			}
+			await instantiation.invokeFunction(authenticateProtectedResources, [new class extends mock<AgentInfo>() {
+				override readonly protectedResources = [resource];
+			}()], {
+				logPrefix: '[test]', authTokenCache,
+				authenticate: async request => { requests.push(request); },
+			});
+			assert.deepStrictEqual(requests, []);
+		});
+	}
+
+	for (const change of ['setting disabled', 'stale connection', 'default account changed'] as const) {
+		test(`cached sign-out reconciliation does not forward after ${change} during lookup`, async () => {
+			const resource = gitHubCopilotResource(deriveGitHubEndpoints(undefined));
+			const lookup = new DeferredPromise<readonly AuthenticationSession[]>();
+			const started = new DeferredPromise<void>();
+			const authentication = createMockAuthService({
+				getOrActivateProviderIdForServer: async () => 'github',
+				getSessions: () => { started.complete(); return lookup.p; },
+			});
+			const instantiation = createAuthInstantiationService(disposables, authentication);
+			const configuration = new TestConfigurationService({ [CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: true });
+			instantiation.stub(IConfigurationService, configuration);
+			let account: IDefaultAccount | null = null;
+			instantiation.stub(IDefaultAccountService, {
+				get currentDefaultAccount() { return account; },
+				getDefaultAccountAuthenticationProvider: () => ({ id: 'github', name: 'GitHub', enterprise: false }),
+			});
+			let current = true;
+			const requests: IAgentHostAuthenticateRequest[] = [];
+			const pending = instantiation.invokeFunction(authenticateProtectedResources, [new class extends mock<AgentInfo>() {
+				override readonly protectedResources = [resource];
+			}()], {
+				logPrefix: '[test]', isCurrent: () => current,
+				authenticate: async request => { requests.push(request); },
+			});
+			const completed = change === 'setting disabled' ? pending : assert.rejects(pending, CancellationError);
+			await started.p;
+			if (change === 'setting disabled') {
+				await configuration.setUserConfiguration(CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING, false);
+			} else if (change === 'stale connection') {
+				current = false;
+			} else {
+				account = {
+					sessionId: 'new-session', accountName: 'New Account', enterprise: false,
+					authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false },
+				};
+			}
+			await lookup.complete([]);
+			await completed;
+			assert.deepStrictEqual(requests, []);
+		});
+	}
+
+	test('cached sign-out reconciliation retries an unacknowledged clear', async () => {
+		const resource = gitHubCopilotResource(deriveGitHubEndpoints(undefined));
+		const instantiation = createAuthInstantiationService(disposables, createMockAuthService({
+			getOrActivateProviderIdForServer: async () => 'github',
+		}));
+		instantiation.stub(IConfigurationService, new TestConfigurationService({ [CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: true }));
+		const requests: IAgentHostAuthenticateRequest[] = [];
+		const authTokenCache = new AgentHostAuthTokenCache();
+		const options: IAgentHostAuthenticationOptions = {
+			logPrefix: '[test]', authTokenCache,
+			authenticate: async request => {
+				requests.push(request);
+				if (requests.length === 1) {
+					throw new Error('Synthetic transport failure');
+				}
+			},
+		};
+		const agents = [new class extends mock<AgentInfo>() { override readonly protectedResources = [resource]; }()];
+		await assert.rejects(instantiation.invokeFunction(authenticateProtectedResources, agents, options), /Synthetic transport failure/);
+		await instantiation.invokeFunction(authenticateProtectedResources, agents, options);
+		assert.deepStrictEqual(requests, [
+			{ resource: resource.resource, scopes: resource.scopes_supported, token: '' },
+			{ resource: resource.resource, scopes: resource.scopes_supported, token: '' },
+		]);
+	});
 
 	for (const required of [true, false]) {
 		test(`forwards a broader primary sign-in through an exact-scope provider for ${required ? 'required' : 'optional'} resources`, async () => {

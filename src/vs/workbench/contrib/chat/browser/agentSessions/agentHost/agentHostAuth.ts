@@ -19,6 +19,7 @@ import { readAgentModelByokIdentifier } from '../../../../../../platform/agentHo
 import { IAgentHostMcpOAuthMetadataService } from '../../../../../../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';
 import { copilotEntraDiscoveryResource, copilotEntraResources, copilotServiceForResource } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
 import { AgentHostAuthenticationPendingError } from '../../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
+import { CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING } from '../../../../../../platform/agentHost/common/automationConfig.js';
 import { agentEntitlementHintMeta, readAgentEntitlementHint, type IAgentEntitlementHint } from '../../../../../../platform/agentHost/common/meta/agentEntitlementHintMeta.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID, type IDefaultAccount } from '../../../../../../base/common/defaultAccount.js';
@@ -39,6 +40,7 @@ import { ILabelService } from '../../../../../../platform/label/common/label.js'
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { localize } from '../../../../../../nls.js';
+import { getGitHubEnterpriseUri } from '../../../../../services/accounts/common/githubEnterprise.js';
 import { IAuthenticationMcpAccessService } from '../../../../../services/authentication/browser/authenticationMcpAccessService.js';
 import { IAuthenticationMcpService } from '../../../../../services/authentication/browser/authenticationMcpService.js';
 import { IAuthenticationMcpUsageService } from '../../../../../services/authentication/browser/authenticationMcpUsageService.js';
@@ -250,8 +252,8 @@ export class AgentHostAuthTokenCache {
 
 type AuthenticationSessionResolution =
 	| { readonly kind: 'resolved'; readonly providerId: string; readonly session: AuthenticationSession; readonly match: 'exact' | 'superset'; readonly entitlement?: IAgentEntitlementHint }
-	/** `accountMismatch` is set when the preferred account cannot satisfy the resource but other accounts are signed in. */
-	| { readonly kind: 'signedOut'; readonly accountMismatch?: true }
+	/** `noSessions` requires successful empty enumeration from every advertised provider; `accountMismatch` means other accounts remain signed in. */
+	| { readonly kind: 'signedOut'; readonly accountMismatch?: true; readonly noSessions?: true }
 	| { readonly kind: 'unavailable'; readonly reason: 'provider' | 'sessions' };
 
 interface RejectedAuthenticationSession {
@@ -582,6 +584,7 @@ async function resolveAuthenticationSessionForResource(
 	let hasUnavailableProvider = false;
 	let hasLoadingProvider = false;
 	let accountMismatch = false;
+	let noSessions = authorizationServers.length > 0;
 	let scopedAcquisitionFailure: { readonly error: unknown } | undefined;
 	const requestedSet = new Set(scopes);
 	for (const server of authorizationServers) {
@@ -597,6 +600,7 @@ async function resolveAuthenticationSessionForResource(
 		}
 		throwIfDefaultAccountChanged(defaultAccountService, defaultAccount);
 		if (!providerId) {
+			noSessions = false;
 			const declaredProvider = authenticationService.declaredProviders.find(provider =>
 				!authenticationService.isAuthenticationProviderRegistered(provider.id)
 				&& provider.authorizationServerGlobs?.some(glob => match(glob, serverUri.toString(true), { ignoreCase: true }))
@@ -628,6 +632,7 @@ async function resolveAuthenticationSessionForResource(
 				continue;
 			}
 			throwIfDefaultAccountChanged(defaultAccountService, defaultAccount);
+			noSessions &&= sessions.length === 0;
 			const exactSession = sessions.find(session => scopes.every(scope => session.scopes.includes(scope))
 				&& (!session.authorizationServer || isEqual(session.authorizationServer, serverUri))
 				&& isAuthenticationSessionCandidate(session, rejectedSession) &&
@@ -655,6 +660,7 @@ async function resolveAuthenticationSessionForResource(
 			continue;
 		}
 		throwIfDefaultAccountChanged(defaultAccountService, defaultAccount);
+		noSessions &&= allSessions.length === 0;
 		const preferredIdentity = preferredSessionId || usesDefaultAccount
 			? allSessions.find(session => session.id === (preferredSessionId ?? defaultAccount?.sessionId))
 			: undefined;
@@ -716,7 +722,7 @@ async function resolveAuthenticationSessionForResource(
 	if (hasUnavailableProvider) {
 		return { kind: 'unavailable', reason: hasLoadingProvider ? 'provider' : 'sessions' };
 	}
-	return accountMismatch ? { kind: 'signedOut', accountMismatch: true } : { kind: 'signedOut' };
+	return accountMismatch ? { kind: 'signedOut', accountMismatch: true } : { kind: 'signedOut', ...(noSessions ? { noSessions: true } : {}) };
 }
 
 export interface IAgentHostAuthenticateRequest {
@@ -847,6 +853,7 @@ export async function resolveProtectedResourceAuthentication(
 	logPrefix: string,
 ): Promise<IAgentHostAuthenticateRequest | undefined> {
 	const logService = accessor.get(ILogService);
+	const configurationService = accessor.get(IConfigurationService);
 	const resolution = await resolveExistingProtectedResourceSession(accessor, resource, logPrefix);
 	if (resolution.kind === 'unavailable') {
 		if (resolution.reason === 'provider') {
@@ -857,6 +864,9 @@ export async function resolveProtectedResourceAuthentication(
 	}
 	if (resolution.kind === 'signedOut') {
 		logAuthenticationSessionResolution(logService, logPrefix, resource.resource, resolution);
+		if (resolution.noSessions && shouldClearCachedAuthentication(configurationService, resource)) {
+			return toAuthenticateRequest(resource.resource, resource.scopes_supported ?? [], undefined);
+		}
 		return undefined;
 	}
 	return toAuthenticateRequest(resource.resource, resource.scopes_supported ?? [], resolution.session, resolution.providerId, resolution.entitlement);
@@ -880,6 +890,20 @@ function throwIfAuthenticationStale(options: Pick<IAgentHostAuthenticationOption
 	}
 }
 
+function shouldClearCachedAuthentication(configurationService: IConfigurationService, resource: ProtectedResourceMetadata): boolean {
+	if (configurationService.getValue<boolean>(CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING) !== true) {
+		return false;
+	}
+	if (resource.resource === deriveGitHubEndpoints(undefined).apiBaseUri) {
+		return true;
+	}
+	// A signed-out Enterprise account no longer supplies its selected endpoint.
+	return (resource.authorization_servers ?? []).some(server => {
+		const enterpriseUri = getGitHubEnterpriseUri(URI.parse(server));
+		return enterpriseUri !== undefined && resource.resource === deriveGitHubEndpoints(enterpriseUri.toString(true)).apiBaseUri;
+	});
+}
+
 /**
  * Resolves and forwards bearer tokens for the protected resources declared by
  * the agents currently published from an agent host.
@@ -892,6 +916,7 @@ export async function authenticateProtectedResources(
 	const authenticationService = accessor.get(IAuthenticationService);
 	const defaultAccountService = accessor.get(IDefaultAccountService);
 	const logService = accessor.get(ILogService);
+	const configurationService = accessor.get(IConfigurationService);
 	const resolvedOptions = resolveAuthenticationOptions(accessor, options);
 	// Read once: a service remembered while this pass looks up a credential must not make it forward a second service.
 	const rememberedService = defaultAccountService.currentDefaultAccount?.copilotService;
@@ -908,7 +933,7 @@ export async function authenticateProtectedResources(
 				// An earlier challenge answer may have sent this credential already; the host takes it as the choice only now, so it is sent again.
 				resolvedOptions.authTokenCache?.invalidate(resource.resource, resource.scopes_supported);
 			}
-			await authenticateProtectedResourceWithServices(authenticationService, defaultAccountService, logService, resource, resolvedOptions);
+			await authenticateProtectedResourceWithServices(authenticationService, defaultAccountService, logService, configurationService, resource, resolvedOptions);
 		}
 	}
 }
@@ -1059,13 +1084,14 @@ export async function authenticateProtectedResource(
 	resource: ProtectedResourceMetadata,
 	options: IAgentHostAuthenticationOptions,
 ): Promise<boolean> {
-	return authenticateProtectedResourceWithServices(accessor.get(IAuthenticationService), accessor.get(IDefaultAccountService), accessor.get(ILogService), resource, resolveAuthenticationOptions(accessor, options));
+	return authenticateProtectedResourceWithServices(accessor.get(IAuthenticationService), accessor.get(IDefaultAccountService), accessor.get(ILogService), accessor.get(IConfigurationService), resource, resolveAuthenticationOptions(accessor, options));
 }
 
 async function authenticateProtectedResourceWithServices(
 	authenticationService: IAuthenticationService,
 	defaultAccountService: IDefaultAccountService,
 	logService: ILogService,
+	configurationService: IConfigurationService,
 	resource: ProtectedResourceMetadata,
 	options: IResolvedAgentHostAuthenticationOptions,
 ): Promise<boolean> {
@@ -1084,6 +1110,10 @@ async function authenticateProtectedResourceWithServices(
 	}
 	if (resolution.kind !== 'resolved') {
 		logAuthenticationSessionResolution(logService, options.logPrefix, resource.resource, resolution);
+		if (resolution.kind === 'signedOut' && resolution.noSessions && shouldClearCachedAuthentication(configurationService, resource)
+			&& await forwardAuthenticationToken(options, resource.resource, resource.scopes_supported ?? [], undefined)) {
+			logService.info(`${options.logPrefix} Clearing cached authentication for signed-out resource: ${resource.resource}`);
+		}
 		return false;
 	}
 	if (resource.required === false && !await isGrantedByDefaultSignIn(authenticationService, defaultAccountService, logService, resource, resolution, options)) {

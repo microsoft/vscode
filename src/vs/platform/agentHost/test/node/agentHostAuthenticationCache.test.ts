@@ -7,11 +7,12 @@ import assert from 'assert';
 import { execFile, type ChildProcess } from 'child_process';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
+import sinon from 'sinon';
 import { DeferredPromise, raceCancellationError, Sequencer, timeout } from '../../../../base/common/async.js';
 import { cancelOnDispose, CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, observableValue, type IReader } from '../../../../base/common/observable.js';
 import { join } from '../../../../base/common/path.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -69,18 +70,23 @@ suite('AgentHostAuthenticationCache', () => {
 	const resource = 'https://api.github.com';
 	const credential = { resource, token: 'synthetic-access-token', scopes: ['read:user'], expiresIn: 60 };
 
-	function create(enabled = false, storage = new TestKeychain(), accepts = true) {
+	function create<T extends IAgentHostAuthenticationCache = TestKeychain>(enabled = false, storage?: T, accepts = true) {
+		const cache = storage ?? new TestKeychain();
 		const changed = store.add(new Emitter<void>());
 		const calls: string[] = [];
+		const errors: string[] = [];
 		const provider = new class extends mock<IAgent>() {
 			override getProtectedResources() { return [{ resource, scopes_supported: credential.scopes }]; }
 			override async authenticate(_resource: string, token: string) { calls.push(token); return accepts; }
 		}();
-		const service = store.add(new AgentHostAuthenticationService(new NullLogService(), fetch, undefined, {
-			storage, isEnabled: () => enabled, getResource: () => ({ resource, scopes_supported: credential.scopes }), onDidChange: changed.event,
+		const log = store.add(new class extends NullLogService {
+			override error(...args: unknown[]): void { errors.push(args.map(String).join(' ')); }
+		}());
+		const service = store.add(new AgentHostAuthenticationService(log, fetch, undefined, {
+			storage: cache, isEnabled: () => enabled, getResource: () => ({ resource, scopes_supported: credential.scopes }), onDidChange: changed.event,
 		}));
 		return {
-			service, provider, storage, calls,
+			service, provider, storage: cache, calls, errors,
 			configure: async (value: boolean) => { enabled = value; changed.fire(); await timeout(0); },
 		};
 	}
@@ -596,6 +602,254 @@ suite('AgentHostAuthenticationCache', () => {
 			await fs.rm(directory, { recursive: true, force: true });
 		});
 
+		function nativeFixture(afterOperation?: (operation: string) => void) {
+			const keychainPath = join(directory, 'synthetic-keychain');
+			const operations: string[] = [];
+			let failure: string | undefined;
+			const createStorage = (fileSystem?: ConstructorParameters<typeof AgentHostAuthenticationCache>[3]) => new AgentHostAuthenticationCache('test-cli', storagePath, (_command, args, options, callback) => {
+				const operation = args[2];
+				operations.push(operation);
+				return execFile(process.execPath, ['-e', `
+					const fs = require('fs');
+					const [operation, file, fail] = process.argv.slice(1);
+					let input = '';
+					process.stdin.setEncoding('utf8');
+					process.stdin.on('data', chunk => input += chunk);
+					process.stdin.on('end', () => {
+						if (fail === 'true') { process.exitCode = 1; return; }
+						if (operation === 'set') { fs.writeFileSync(file, input); }
+						if (operation === 'get' && fs.existsSync(file)) { process.stdout.write(fs.readFileSync(file)); }
+						if (operation === 'delete') { fs.rmSync(file, { force: true }); }
+					});
+				`, operation, keychainPath, String(failure === operation)], {
+					...options, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+				}, (error, stdout) => {
+					callback(error, stdout);
+					if (!error) {
+						afterOperation?.(operation);
+					}
+				});
+			}, fileSystem);
+			return { createStorage, operations, fail: (operation?: string) => { failure = operation; } };
+		}
+
+		for (const operation of ['sign-out', 'disable'] as const) {
+			test(`durable revocation blocks failed ${operation} deletion across enabled restarts`, async () => {
+				const native = nativeFixture();
+				const first = create(true, native.createStorage());
+				await first.service.authenticate(credential, [first.provider]);
+				native.fail('delete');
+				if (operation === 'sign-out') {
+					await assert.rejects(first.service.authenticate({ ...credential, token: '' }, [first.provider]), /cache could not be cleared/);
+				} else {
+					await first.configure(false);
+				}
+				await first.service.shutdown();
+				first.service.dispose();
+
+				const retry = create(true, native.createStorage());
+				await assert.rejects(retry.service.recoverCachedAuthentication([retry.provider]), /Unable to read/);
+				const retained = JSON.parse(await fs.readFile(`${storagePath}.auth-cache`, 'utf8'));
+				native.fail();
+				const restarted = create(true, native.createStorage());
+				const recovered = await restarted.service.recoverCachedAuthentication([restarted.provider]);
+				assert.deepStrictEqual({
+					recovered, retained, providerCalls: [...retry.calls, ...restarted.calls],
+					operations: native.operations, files: await fs.readdir(directory), errors: first.errors.length,
+				}, {
+					recovered: false, retained: { version: 1, state: 'revoked' }, providerCalls: [],
+					operations: ['set', 'delete', 'delete', 'delete'], files: [], errors: 1,
+				});
+			});
+		}
+
+		test('durable revocation blocks a failed replacement but permits a later accepted credential', async () => {
+			const native = nativeFixture();
+			const first = create(true, native.createStorage());
+			await first.service.authenticate(credential, [first.provider]);
+			native.fail('set');
+			const replacement = { ...credential, token: 'synthetic-replacement' };
+			const accepted = await first.service.authenticate(replacement, [first.provider]);
+			await first.service.shutdown();
+			first.service.dispose();
+			native.fail();
+
+			const restarted = create(true, native.createStorage());
+			const recoveredOld = await restarted.service.recoverCachedAuthentication([restarted.provider]);
+			const callsBeforeSignIn = [...restarted.calls];
+			await restarted.service.authenticate(replacement, [restarted.provider]);
+			await restarted.service.shutdown();
+			restarted.service.dispose();
+			const final = create(true, native.createStorage());
+			assert.deepStrictEqual({
+				accepted, recoveredOld, callsBeforeSignIn,
+				recoveredNew: await final.service.recoverCachedAuthentication([final.provider]),
+				calls: final.calls, errors: first.errors.length, operations: native.operations,
+				record: await fs.readFile(`${storagePath}.auth-cache`, 'utf8'),
+			}, {
+				accepted: { authenticated: true }, recoveredOld: false, callsBeforeSignIn: [],
+				recoveredNew: true, calls: [replacement.token], errors: 1,
+				operations: ['set', 'set', 'delete', 'set', 'get', 'set'], record: JSON.stringify({ version: 1, state: 'usable' }),
+			});
+		});
+
+		test('durable revocation treats legacy empty records as cleanup-only', async () => {
+			const native = nativeFixture();
+			await native.createStorage().set('test-key', 'synthetic-value');
+			await fs.writeFile(`${storagePath}.auth-cache`, '');
+			const recovered = await native.createStorage().get();
+			assert.deepStrictEqual({ recovered, operations: native.operations, files: await fs.readdir(directory) }, {
+				recovered: undefined, operations: ['set', 'delete'], files: [],
+			});
+		});
+
+		test('durable revocation rejects malformed, unsupported and oversized records without native reads', async () => {
+			const native = nativeFixture();
+			for (const record of ['{', 'null', '{"version":2,"state":"usable"}', '{"version":1,"state":"pending"}', '{"version":1,"state":"usable","extra":true}', `${' '.repeat(1024)}{"version":1,"state":"usable"}`]) {
+				await fs.writeFile(`${storagePath}.auth-cache`, record);
+				await assert.rejects(native.createStorage().get(), /authentication cache/);
+			}
+			assert.deepStrictEqual(native.operations, []);
+		});
+
+		test('durable revocation invalidates existing credentials even when the bridge is unavailable', async () => {
+			const native = nativeFixture();
+			await native.createStorage().set('test-key', 'synthetic-value');
+			const unavailable = new AgentHostAuthenticationCache(undefined, storagePath);
+			await assert.rejects(unavailable.set('test-key', 'synthetic-replacement'), /requires a keychain-capable VS Code CLI/);
+			const recovered = await native.createStorage().get();
+			assert.deepStrictEqual({ recovered, operations: native.operations, files: await fs.readdir(directory) }, {
+				recovered: undefined, operations: ['set', 'delete'], files: [],
+			});
+		});
+
+		test('durable revocation never publishes a native write cancelled at completion', async () => {
+			const lifetime = store.add(new DisposableStore());
+			const token = cancelOnDispose(lifetime);
+			const native = nativeFixture(operation => {
+				if (operation === 'set') {
+					lifetime.dispose();
+				}
+			});
+			await assert.rejects(native.createStorage().set('test-key', 'synthetic-value', token), CancellationError);
+			const recovered = await native.createStorage().get();
+			assert.deepStrictEqual({ recovered, operations: native.operations, files: await fs.readdir(directory) }, {
+				recovered: undefined, operations: ['set', 'delete'], files: [],
+			});
+		});
+
+		for (const afterKeychain of [false, true]) {
+			for (const failure of ['create', 'write', 'flush', 'rename'] as const) {
+				test(`cache state ${failure} failure ${afterKeychain ? 'after' : 'before'} keychain replacement preserves the previous record`, async () => {
+					const native = nativeFixture();
+					await native.createStorage().set('test-key', 'synthetic-original');
+					const failingPhase = () => (native.operations.length > 1) === afterKeychain;
+					const cache = native.createStorage({
+						...fs,
+						open: async (...args) => {
+							const fail = args[1] === 'wx' && failingPhase();
+							if (fail && failure === 'create') {
+								throw new Error('Synthetic private file error');
+							}
+							const file = await fs.open(...args);
+							if (fail && (failure === 'write' || failure === 'flush')) {
+								const stub = sinon.stub(file, failure === 'write' ? 'writeFile' : 'sync').rejects(new Error('Synthetic private file error'));
+								store.add(toDisposable(() => stub.restore()));
+							}
+							return file;
+						},
+						rename: async (...args) => {
+							if (failingPhase() && failure === 'rename') {
+								throw new Error('Synthetic private file error');
+							}
+							await fs.rename(...args);
+						},
+					});
+					await assert.rejects(cache.set('test-key', 'synthetic-replacement'), /^Error: Unable to persist the Agent Host authentication cache state\.$/);
+					const record = JSON.parse(await fs.readFile(`${storagePath}.auth-cache`, 'utf8'));
+					const temporaryFiles = (await fs.readdir(directory)).filter(file => file.endsWith('.tmp'));
+					const recovered = await native.createStorage().get();
+					assert.deepStrictEqual({ record, temporaryFiles, recovered, operations: native.operations }, {
+						record: { version: 1, state: afterKeychain ? 'revoked' : 'usable' }, temporaryFiles: [],
+						recovered: afterKeychain ? undefined : 'synthetic-original',
+						operations: afterKeychain ? ['set', 'set', 'delete'] : ['set', 'get'],
+					});
+				});
+			}
+		}
+
+		for (const duringRename of [false, true]) {
+			test(`cancellation ${duringRename ? 'during' : 'before'} usable record publication retains revocation`, async () => {
+				const lifetime = store.add(new DisposableStore());
+				const token = cancelOnDispose(lifetime);
+				const native = nativeFixture();
+				const cache = native.createStorage({
+					...fs,
+					open: async (...args) => {
+						const file = await fs.open(...args);
+						if (!duringRename && native.operations.length > 0) {
+							lifetime.dispose();
+						}
+						return file;
+					},
+					rename: async (...args) => {
+						await fs.rename(...args);
+						if (duringRename && native.operations.length > 0) {
+							lifetime.dispose();
+						}
+					},
+				});
+				await assert.rejects(cache.set('test-key', 'synthetic-value', token), CancellationError);
+				const record = JSON.parse(await fs.readFile(`${storagePath}.auth-cache`, 'utf8'));
+				const recovered = await native.createStorage().get();
+				assert.deepStrictEqual({ record, recovered, operations: native.operations, files: await fs.readdir(directory) }, {
+					record: { version: 1, state: 'revoked' }, recovered: undefined, operations: ['set', 'delete'], files: [],
+				});
+			});
+		}
+
+		test('exclusive cache state creation never removes an unowned temporary file', async () => {
+			const native = nativeFixture();
+			let collision: string | undefined;
+			const cache = native.createStorage({
+				...fs,
+				open: async (...args) => {
+					collision = String(args[0]);
+					await fs.writeFile(collision, 'unowned temporary file', { flag: 'wx' });
+					throw new Error('Synthetic exclusive creation collision');
+				},
+			});
+			await assert.rejects(cache.set('test-key', 'synthetic-value'), /Unable to persist/);
+			assert.ok(collision);
+			assert.deepStrictEqual({ contents: await fs.readFile(collision, 'utf8'), operations: native.operations }, {
+				contents: 'unowned temporary file', operations: [],
+			});
+		});
+
+		test('cache state reads fail explicitly without native access when the record is unreadable', async () => {
+			const native = nativeFixture();
+			await native.createStorage().set('test-key', 'synthetic-value');
+			const cache = native.createStorage({
+				...fs,
+				open: async () => { throw new Error('Synthetic private file error'); },
+			});
+			await assert.rejects(cache.get(), /^Error: Unable to read the Agent Host authentication cache state\.$/);
+			assert.deepStrictEqual(native.operations, ['set']);
+		});
+
+		test('cache state reads accept at most 1024 bytes', async () => {
+			const native = nativeFixture();
+			await native.createStorage().set('test-key', 'synthetic-value');
+			const record = JSON.stringify({ version: 1, state: 'usable' }).padEnd(1024);
+			await fs.writeFile(`${storagePath}.auth-cache`, record);
+			const recovered = await native.createStorage().get();
+			await fs.writeFile(`${storagePath}.auth-cache`, `${record} `);
+			await assert.rejects(native.createStorage().get(), /Unable to read/);
+			assert.deepStrictEqual({ recovered, operations: native.operations }, {
+				recovered: 'synthetic-value', operations: ['set', 'get'],
+			});
+		});
+
 		test('reset profiles do not restore credentials without their cleanup marker', async () => {
 			let reads = 0;
 			const createCache = () => new AgentHostAuthenticationCache('test-cli', storagePath, (_command, _args, options, callback) => {
@@ -604,7 +858,7 @@ suite('AgentHostAuthenticationCache', () => {
 					...options, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
 				}, callback);
 			});
-			await fs.writeFile(`${storagePath}.auth-cache`, '');
+			await fs.writeFile(`${storagePath}.auth-cache`, JSON.stringify({ version: 1, state: 'usable' }));
 			const beforeReset = await createCache().get();
 			await fs.rm(`${storagePath}.auth-cache`);
 			const afterReset = await createCache().get();
@@ -638,7 +892,7 @@ suite('AgentHostAuthenticationCache', () => {
 
 		for (const failure of ['cancellation', 'input failure'] as const) {
 			test(`native ${failure} waits for the helper process to close`, async () => {
-				await fs.writeFile(`${storagePath}.auth-cache`, '');
+				await fs.writeFile(`${storagePath}.auth-cache`, JSON.stringify({ version: 1, state: 'usable' }));
 				const lifetime = store.add(new DisposableStore());
 				const token = cancelOnDispose(lifetime);
 				const started = new DeferredPromise<ChildProcess>();

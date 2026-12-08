@@ -8,8 +8,10 @@ import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import { DeferredPromise } from '../../../base/common/async.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
-import { CancellationError } from '../../../base/common/errors.js';
+import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
+import { isObject } from '../../../base/common/types.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import type { ISecretStorageProvider } from '../../secrets/common/secrets.js';
 
 /** Operations honor cancellation and settle only after their native work has stopped. */
@@ -27,7 +29,12 @@ export class AgentHostAuthenticationCache implements IAgentHostAuthenticationCac
 	private readonly _namespace: string;
 	private readonly _cleanupMarker: string;
 
-	constructor(private readonly _command: string | undefined, storagePath: string, private readonly _execute: ExecuteCacheCommand = execFile) {
+	constructor(
+		private readonly _command: string | undefined,
+		storagePath: string,
+		private readonly _execute: ExecuteCacheCommand = execFile,
+		private readonly _fileSystem: Pick<typeof fs, 'open' | 'stat' | 'rename' | 'rm'> = fs,
+	) {
 		this._namespace = createHash('sha256').update(storagePath).digest('hex');
 		this._cleanupMarker = `${storagePath}.auth-cache`;
 	}
@@ -36,33 +43,110 @@ export class AgentHostAuthenticationCache implements IAgentHostAuthenticationCac
 		if (!await this._hasCleanupMarker()) {
 			return undefined;
 		}
+		if (await this._readState() === 'revoked') {
+			await this.delete(_key, token);
+			return undefined;
+		}
 		return await this._run('get', token) || undefined;
 	}
 
 	async set(_key: string, value: string, token = CancellationToken.None): Promise<void> {
-		this._getCommand();
-		// This marker contains no credential and survives a failed keychain deletion or host restart.
-		await fs.writeFile(this._cleanupMarker, '', { mode: 0o600 });
+		if (!await this._hasCleanupMarker()) {
+			this._getCommand();
+		}
+		await this._writeState('revoked');
 		await this._run('set', token, value);
+		try {
+			await this._writeState('usable', token);
+		} finally {
+			// Cancellation can arrive while the final rename is pending.
+			if (token.isCancellationRequested) {
+				await this._writeState('revoked');
+			}
+		}
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
 	}
 
 	async delete(_key?: string, token = CancellationToken.None): Promise<void> {
 		if (!await this._hasCleanupMarker()) {
 			return;
 		}
+		await this._writeState('revoked');
 		await this._run('delete', token);
-		await fs.rm(this._cleanupMarker, { force: true });
+		await this._fileSystem.rm(this._cleanupMarker, { force: true });
 	}
 
 	private async _hasCleanupMarker(): Promise<boolean> {
 		try {
-			await fs.stat(this._cleanupMarker);
+			await this._fileSystem.stat(this._cleanupMarker);
 			return true;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
 				return false;
 			}
 			throw new Error('Unable to check the Agent Host authentication cache cleanup marker.');
+		}
+	}
+
+	private async _readState(): Promise<'usable' | 'revoked'> {
+		try {
+			const file = await this._fileSystem.open(this._cleanupMarker, 'r');
+			try {
+				const buffer = Buffer.alloc(1025);
+				let length = 0;
+				while (length < buffer.length) {
+					const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);
+					if (bytesRead === 0) {
+						break;
+					}
+					length += bytesRead;
+				}
+				// Legacy empty markers cannot distinguish a valid credential from failed cleanup.
+				if (length === 0) {
+					return 'revoked';
+				}
+				if (length === buffer.length) {
+					throw new Error('Oversized cache state');
+				}
+				const record: { version?: unknown; state?: unknown } = JSON.parse(buffer.toString('utf8', 0, length));
+				if (!isObject(record) || Object.keys(record).sort().join(',') !== 'state,version'
+					|| record.version !== 1 || (record.state !== 'usable' && record.state !== 'revoked')) {
+					throw new Error('Invalid cache state');
+				}
+				return record.state;
+			} finally {
+				await file.close();
+			}
+		} catch {
+			throw new Error('Unable to read the Agent Host authentication cache state.');
+		}
+	}
+
+	private async _writeState(state: 'usable' | 'revoked', token = CancellationToken.None): Promise<void> {
+		const temporary = `${this._cleanupMarker}.${generateUuid()}.tmp`;
+		try {
+			const file = await this._fileSystem.open(temporary, 'wx', 0o600);
+			try {
+				try {
+					await file.writeFile(JSON.stringify({ version: 1, state }));
+					await file.sync();
+				} finally {
+					await file.close();
+				}
+				if (token.isCancellationRequested) {
+					throw new CancellationError();
+				}
+				await this._fileSystem.rename(temporary, this._cleanupMarker);
+			} finally {
+				await this._fileSystem.rm(temporary, { force: true });
+			}
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
+			throw new Error('Unable to persist the Agent Host authentication cache state.');
 		}
 	}
 
@@ -99,17 +183,22 @@ export class AgentHostAuthenticationCache implements IAgentHostAuthenticationCac
 				}
 			});
 			const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+			let output: string;
 			try {
 				child.stdin?.once('error', () => {
 					child.kill('SIGKILL');
 					void result.error(token.isCancellationRequested ? new CancellationError() : new Error('Agent Host authentication keychain input failed.'));
 				});
 				child.stdin?.end(value);
-				return await result.p;
+				output = await result.p;
 			} finally {
 				// execFile can report an abort before the helper actually exits.
 				await closed;
 			}
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
+			return output;
 		} finally {
 			lifetime.dispose();
 		}

@@ -1735,6 +1735,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 					this._authentication.delete(key);
 				}
 				this._logService.warn(`[AgentHostProtocolClient] Failed to restore authentication for ${params.resource}: ${error instanceof Error ? error.message : String(error)}`);
+			} finally {
+				// Re-resolve signed-out state on reconnect instead of replaying an old revocation.
+				if (!params.token && this._authentication.get(key) === authentication) {
+					this._authentication.delete(key);
+				}
 			}
 		};
 		if (this._isWebPubSubRelay()) {

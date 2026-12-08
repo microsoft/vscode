@@ -8,13 +8,14 @@ import { DeferredPromise, timeout } from '../../../../../../base/common/async.js
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, observableValue, waitForState } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentConnection, type AuthenticateParams } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostAdvertisedAuthenticationResolver } from '../../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostMcpAuthenticationRequest } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
+import { CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING } from '../../../../../../platform/agentHost/common/automationConfig.js';
 import { ICloudSandboxAgentHostService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IRemoteAgentHostConnectionInfo, type IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
@@ -36,7 +37,7 @@ import { IAgentHostFileSystemService } from '../../../../../services/agentHost/c
 import { IAuthenticationMcpAccessService } from '../../../../../services/authentication/browser/authenticationMcpAccessService.js';
 import { IAuthenticationMcpService } from '../../../../../services/authentication/browser/authenticationMcpService.js';
 import { IAuthenticationMcpUsageService } from '../../../../../services/authentication/browser/authenticationMcpUsageService.js';
-import { IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
+import { IAuthenticationService, type AuthenticationSession, type AuthenticationSessionsChangeEvent } from '../../../../../services/authentication/common/authentication.js';
 import { IDynamicAuthenticationProviderStorageService } from '../../../../../services/authentication/common/dynamicAuthenticationProviderStorage.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
@@ -69,12 +70,16 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		},
 	};
 
-	function fixture(customization?: IRemoteAgentHostConnectionCustomization, allowed = true, isSessionsWindow = true, address = 'cloudsandbox:remote', configuredEntries: readonly IRemoteAgentHostEntry[] = [], initialAgents?: AgentInfo[]) {
+	function fixture(customization?: IRemoteAgentHostConnectionCustomization, allowed = true, isSessionsWindow = true, address = 'cloudsandbox:remote', configuredEntries: readonly IRemoteAgentHostEntry[] = [], initialAgents?: AgentInfo[], cacheEnabled = false) {
 		const instantiation = store.add(new TestInstantiationService());
 		const connectionsChanged = store.add(new Emitter<void>());
+		const sessionsChanged = store.add(new Emitter<{ providerId: string; label: string; event: AuthenticationSessionsChangeEvent }>());
 		const notifications = store.add(new Emitter<INotification>());
 		const opened: { steps: IProgressStep[]; settled: Promise<unknown> }[] = [];
 		const sent: AuthenticateParams[] = [];
+		const delivered: AuthenticateParams[] = [];
+		let sessions: readonly AuthenticationSession[] = [{ id: 'docs-session', scopes: ['read'], accessToken: 'docs-token', account: { id: 'account', label: 'Docs Account' } }];
+		let connectionStatus = RemoteAgentHostConnectionStatus.connected;
 		const sessionOptions: boolean[] = [];
 		const authenticationSent = new DeferredPromise<void>();
 		const authenticationError = new DeferredPromise<void>();
@@ -103,6 +108,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 				sent.push(params);
 				void authenticationSent.complete();
 				await gate?.(params);
+				delivered.push(params);
 				return { authenticated: true };
 			}
 		}();
@@ -114,20 +120,20 @@ suite('Remote Agent Host silent MCP authentication', () => {
 				return registered ? [new class extends mock<IRemoteAgentHostConnectionInfo>() {
 					override readonly address = address;
 					override readonly clientId = connection.clientId;
-					override readonly status = RemoteAgentHostConnectionStatus.connected;
+					override readonly status = connectionStatus;
 				}()] : [];
 			}
 			override getConnection() { return connection; }
 		}());
 		instantiation.stub(IAuthenticationService, new class extends mock<IAuthenticationService>() {
 			override readonly onDidRegisterAuthenticationProvider = providersRegistered.event;
-			override readonly onDidChangeSessions = Event.None;
+			override readonly onDidChangeSessions = sessionsChanged.event;
 			override isDynamicAuthenticationProvider() { return true; }
 			override isAuthenticationProviderRegistered() { return true; }
 			override async getOrActivateProviderIdForServer() { return 'docs-provider'; }
 			override async getSessions(_providerId: string, _scopes: string[] | undefined, options?: { silent?: boolean }) {
 				sessionOptions.push(options?.silent === true);
-				return [{ id: 'docs-session', scopes: ['read'], accessToken: 'docs-token', account: { id: 'account', label: 'Docs Account' } }];
+				return sessions;
 			}
 		}());
 		instantiation.stub(IDefaultAccountService, { onDidChangeDefaultAccount: Event.None });
@@ -189,7 +195,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 				return settled;
 			}
 		}());
-		instantiation.stub(IConfigurationService, new TestConfigurationService());
+		instantiation.stub(IConfigurationService, new TestConfigurationService({ [CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: cacheEnabled }));
 		instantiation.stub(ILogService, store.add(new class extends NullLogService {
 			override error(...args: unknown[]) {
 				errors.push(args);
@@ -202,7 +208,35 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stub(IWorkspaceContextService, { onDidChangeWorkspaceFolders: Event.None, onDidChangeWorkbenchState: Event.None });
 		instantiation.stub(IAgentHostConnectionsService, {});
 		store.add(instantiation.createInstance(RemoteAgentHostContribution));
+		const whenReady = async () => {
+			const reference = authenticationService.acquire(address);
+			try {
+				await waitForState(reference.object, pending => !pending);
+			} finally {
+				reference.dispose();
+			}
+		};
 		return {
+			delivered, whenReady,
+			signOut: () => {
+				const removed = sessions;
+				sessions = [];
+				sessionsChanged.fire({ providerId: 'docs-provider', label: 'Docs', event: { removed, added: [], changed: [] } });
+			},
+			disconnect: () => {
+				connectionStatus = RemoteAgentHostConnectionStatus.disconnected;
+				gate = async () => { throw new Error('Synthetic disconnected transport'); };
+				connectionsChanged.fire();
+			},
+			reconnect: async () => {
+				registered = false;
+				connectionsChanged.fire();
+				gate = undefined;
+				registered = true;
+				connectionStatus = RemoteAgentHostConnectionStatus.connected;
+				connectionsChanged.fire();
+				await whenReady();
+			},
 			initializeResult, harnesses, pluginManagementDisposals: () => pluginManagementDisposals,
 			authenticate: (value: IAgentHostMcpAuthenticationRequest) => { assert.ok(handler); return handler(value); }, sent, sessionOptions,
 			notifications, opened, authenticationSent: authenticationSent.p, authenticationError: authenticationError.p, errors,
@@ -220,6 +254,29 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			},
 			shown: () => handler !== undefined,
 		};
+	}
+
+	for (const cacheEnabled of [false, true]) {
+		test(`cached sign-out reconciliation retries a disconnected sign-out after reconnect (enabled=${cacheEnabled})`, async () => {
+			const resource = { resource: 'https://api.github.com', authorization_servers: ['https://issuer.example'], scopes_supported: ['read'] };
+			const agents: AgentInfo[] = [{ provider: 'conforming-host', displayName: 'Test', description: '', models: [], protectedResources: [resource] }];
+			const context = fixture(undefined, true, true, 'ws://owned.example:8081', [], agents, cacheEnabled);
+			await context.whenReady();
+			context.disconnect();
+			context.signOut();
+			await context.authenticationError;
+			await context.reconnect();
+			assert.deepStrictEqual({
+				attemptedRevocations: context.sent.filter(request => request.token === '').length,
+				delivered: context.delivered.map(request => ({ resource: request.resource, token: request.token })),
+			}, {
+				attemptedRevocations: cacheEnabled ? 2 : 1,
+				delivered: [
+					{ resource: resource.resource, token: 'docs-token' },
+					...(cacheEnabled ? [{ resource: resource.resource, token: '' }] : []),
+				],
+			});
+		});
 	}
 
 	test('remote harness plugin providers follow negotiated capability without exposing unsupported SDK operations', () => {

@@ -11,12 +11,15 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { AgentHostAuthenticationPendingError } from '../../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
+import { CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING } from '../../../../../../platform/agentHost/common/automationConfig.js';
 import { copilotEntraAuthorizationServer, copilotEntraDiscoveryResource } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
+import { gitHubCopilotResource, gitHubRepoResource } from '../../../../../../platform/agentHost/common/githubEndpoints.js';
 import { readAgentEntitlementHint } from '../../../../../../platform/agentHost/common/meta/agentEntitlementHintMeta.js';
 import type { AgentInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
+import { deriveGitHubEndpoints } from '../../../../../../platform/github/common/githubEndpoints.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IAuthenticationService, type AuthenticationSession, type AuthenticationSessionsChangeEvent } from '../../../../../services/authentication/common/authentication.js';
@@ -35,7 +38,7 @@ suite('RemoteAgentHostAuthenticationResolver', () => {
 		expiresAfter: 1500, authorizationServer: URI.parse('https://example.com'),
 	};
 
-	function fixture(options?: { editor?: boolean; transform?: boolean; smokeTest?: boolean; testToken?: string; providerId?: string; accountOnlyEnumeration?: boolean; lookup?: () => Promise<readonly AuthenticationSession[]> }) {
+	function fixture(options?: { editor?: boolean; transform?: boolean; smokeTest?: boolean; testToken?: string; providerId?: string; accountOnlyEnumeration?: boolean; cacheEnabled?: boolean; lookup?: () => Promise<readonly AuthenticationSession[]> }) {
 		const instantiationService = store.add(new TestInstantiationService());
 		const extensions = new DeferredPromise<boolean>();
 		const sessionChanges = store.add(new Emitter<{ providerId: string; label: string; event: AuthenticationSessionsChangeEvent }>());
@@ -50,7 +53,11 @@ suite('RemoteAgentHostAuthenticationResolver', () => {
 		};
 		instantiationService.stub(ILogService, NullLogService);
 		instantiationService.stub(IDefaultAccountService, { currentDefaultAccount: null });
-		instantiationService.stub(IConfigurationService, new TestConfigurationService({ 'chat.agentHost.unsafeTestToken': options?.testToken }));
+		const configuration = new TestConfigurationService({
+			'chat.agentHost.unsafeTestToken': options?.testToken,
+			[CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: options?.cacheEnabled,
+		});
+		instantiationService.stub(IConfigurationService, configuration);
 		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: !options?.editor, enableSmokeTestDriver: options?.smokeTest });
 		instantiationService.stub(IExtensionService, new class extends mock<IExtensionService>() {
 			override whenInstalledExtensionsRegistered(): Promise<boolean> {
@@ -84,7 +91,7 @@ suite('RemoteAgentHostAuthenticationResolver', () => {
 		}());
 		const manager = instantiationService.createInstance(RemoteAgentHostAuthenticationResolver);
 		const resolver = store.add(manager.createResolver('host'));
-		return { resolver, manager, instantiationService, extensions, state, sessionChanges };
+		return { resolver, manager, instantiationService, extensions, state, sessionChanges, configuration };
 	}
 
 	test('waits for extension registration and builds the same request as ongoing authentication', async () => {
@@ -209,6 +216,69 @@ suite('RemoteAgentHostAuthenticationResolver', () => {
 			assert.deepStrictEqual(await resolver.resolve(agents), []);
 		});
 	}
+
+	for (const cacheEnabled of [undefined, false, true]) {
+		test(`cached sign-out reconciliation during initial authentication requires opt-in (${cacheEnabled})`, async () => {
+			const { resolver, instantiationService, extensions, state } = fixture({ cacheEnabled });
+			await extensions.complete(true);
+			state.sessions = [];
+			const copilot = gitHubCopilotResource(deriveGitHubEndpoints(undefined));
+			const advertised = [{ ...agents[0], protectedResources: [copilot, gitHubRepoResource(deriveGitHubEndpoints(undefined)), resource] }];
+			const initial = await resolver.resolve(advertised);
+			const ongoing: object[] = [];
+			await instantiationService.invokeFunction(authenticateProtectedResources, advertised, {
+				logPrefix: 'test', authenticate: async request => { ongoing.push(request); },
+			});
+			const expected = cacheEnabled ? [{ resource: copilot.resource, scopes: copilot.scopes_supported, token: '' }] : [];
+			assert.deepStrictEqual({ initial, ongoing }, { initial: expected, ongoing: expected });
+		});
+	}
+
+	for (const enterpriseUri of ['https://example.ghe.com', 'https://github.example.com']) {
+		test(`cached sign-out reconciliation follows the advertised enterprise after losing its signed-in endpoint (${enterpriseUri})`, async () => {
+			const { resolver, extensions, state, instantiationService } = fixture({ cacheEnabled: true });
+			await extensions.complete(true);
+			state.sessions = [];
+			instantiationService.stub(IDefaultAccountService, {
+				currentDefaultAccount: null,
+				getDefaultAccountAuthenticationProvider: () => ({ id: 'test', name: 'Test', enterprise: true }),
+				resolveGitHubUrl: () => undefined,
+			});
+			const copilot = gitHubCopilotResource(deriveGitHubEndpoints(enterpriseUri));
+			assert.deepStrictEqual(await resolver.resolve([{ ...agents[0], protectedResources: [copilot, gitHubRepoResource(deriveGitHubEndpoints(enterpriseUri)), resource] }]), [
+				{ resource: copilot.resource, scopes: copilot.scopes_supported, token: '' },
+			]);
+		});
+	}
+
+	test('cached sign-out reconciliation does not clear on failed or unavailable initial authentication', async () => {
+		const { resolver, extensions, state } = fixture({ cacheEnabled: true });
+		await extensions.complete(true);
+		state.sessions = [];
+		const copilot = gitHubCopilotResource(deriveGitHubEndpoints(undefined));
+		state.sessionError = true;
+		const failed = await resolver.resolve([{ ...agents[0], protectedResources: [copilot] }]);
+		state.sessionError = false;
+		state.registered = false;
+		const absent = await resolver.resolve([{ ...agents[0], protectedResources: [copilot] }]);
+		await assert.rejects(resolver.resolve([{ ...agents[0], protectedResources: [{ ...copilot, authorization_servers: resource.authorization_servers }] }]), AgentHostAuthenticationPendingError);
+		assert.deepStrictEqual({ failed, absent }, { failed: [], absent: [] });
+	});
+
+	test('cached sign-out reconciliation observes disable during initial lookup', async () => {
+		const lookup = new DeferredPromise<readonly AuthenticationSession[]>();
+		const started = new DeferredPromise<void>();
+		const { resolver, extensions, configuration } = fixture({
+			cacheEnabled: true,
+			lookup: () => { started.complete(); return lookup.p; },
+		});
+		await extensions.complete(true);
+		const pending = resolver.resolve([{ ...agents[0], protectedResources: [gitHubCopilotResource(deriveGitHubEndpoints(undefined))] }]);
+		await started.p;
+		await configuration.setUserConfiguration(CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING, false);
+		await lookup.complete([]);
+		assert.deepStrictEqual(await pending, []);
+	});
 
 	test('deduplicates advertised resources without losing distinct scopes', async () => {
 		const { resolver, extensions, state } = fixture();
