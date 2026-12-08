@@ -47,16 +47,22 @@ jobs:
             previous_version: ${{ steps.detect.outputs.previous_version }}
             previous_runtime_version: ${{ steps.detect.outputs.previous_runtime_version }}
             integrities: ${{ steps.detect.outputs.integrities }}
+            base_sha: ${{ steps.base.outputs.sha }}
         steps:
+            # main as it is now, not the commit the event fired on: a run can wait in the queue while another bump merges.
             - name: Check out the pins and the bump action
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
+                  ref: main
                   sparse-checkout: |
                       /.github/actions/copilot-sdk-bump/
                       /package.json
                       /remote/package.json
                   sparse-checkout-cone-mode: false
                   persist-credentials: false
+            - name: Record the commit the bump starts from
+              id: base
+              run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
             - name: Read the bump issue and check its release on npm
               id: detect
               uses: ./.github/actions/copilot-sdk-bump
@@ -91,9 +97,11 @@ jobs:
             PREVIOUS_VERSION: ${{ needs.detect.outputs.previous_version }}
             INTEGRITIES: ${{ needs.detect.outputs.integrities }}
         steps:
+            # The commit detect checked, so the bump starts from the pins it verified.
             - name: Checkout microsoft/vscode
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
+                  ref: ${{ needs.detect.outputs.base_sha }}
                   persist-credentials: false
             - name: Setup Node.js
               uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

@@ -703,6 +703,23 @@ export async function publish(github: IGitHub, context: IContext, core: ICore, e
 	const { owner, repo } = context.repo;
 	const workspace = workspaceOf(env);
 	const baseSha = git(workspace, 'rev-parse', 'HEAD').trim();
+	// A run can wait in the concurrency queue while another bump merges. Publish only while main still pins the
+	// version this bump starts from, so a stale bump never opens a pull request.
+	const mainSha = await branchCommit(github, owner, repo, BASE_BRANCH);
+	if (mainSha === undefined) {
+		core.setFailed(`Couldn't read the head of ${BASE_BRANCH}.`);
+		return;
+	}
+	if (mainSha !== baseSha) {
+		for (const file of ['package.json', 'remote/package.json']) {
+			const { data } = await github.request<{ readonly content: string }>('GET /repos/{owner}/{repo}/contents/{path}', { owner, repo, path: file, ref: mainSha });
+			const pin: unknown = JSON.parse(Buffer.from(data.content, 'base64').toString('utf8')).dependencies?.[SDK];
+			if (pin !== previousVersion) {
+				core.info(`${SDK} on ${BASE_BRANCH} is now ${String(pin)} in ${file}, not ${previousVersion}. Nothing to publish.`);
+				return;
+			}
+		}
+	}
 	const { data: baseCommit } = await github.request<{ readonly tree: { readonly sha: string } }>('GET /repos/{owner}/{repo}/git/commits/{commit_sha}', { owner, repo, commit_sha: baseSha });
 	const tree = [];
 	for (const file of BUMP_FILES) {
