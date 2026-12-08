@@ -49,7 +49,7 @@ import { IChatAttachmentResolveService } from '../../../browser/attachments/chat
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
-import { agentHostNextActionPredictionRegistry } from '../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
+import { AgentHostNextActionPredictionRegistry, IAgentHostNextActionPredictionRegistry } from '../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { AgentHostInputCompletions } from '../../../browser/widget/input/editor/agentHostInputCompletions.js';
 import { IChatVariablesService, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
@@ -1256,6 +1256,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 	});
 	instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 	instantiationService.stub(IChatSessionReviewPreferencesService, disposables.add(instantiationService.createInstance(ChatSessionReviewPreferencesService)));
+	instantiationService.stub(IAgentHostNextActionPredictionRegistry, disposables.add(new AgentHostNextActionPredictionRegistry()));
 	instantiationService.stub(ICustomizationHarnessService, {
 		registerExternalHarness: () => toDisposable(() => { }),
 	});
@@ -13123,7 +13124,8 @@ suite('AgentHostChatContribution', () => {
 		}));
 
 		test('answer editor publishes restored text on sharing and flushes edits on disposal', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const { sessionHandler, agentHostService, chatAgentService, modelService } = createContribution(disposables);
+			const { sessionHandler, agentHostService, chatAgentService, modelService, instantiationService } = createContribution(disposables);
+			const agentHostNextActionPredictionRegistry = instantiationService.get(IAgentHostNextActionPredictionRegistry);
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-answer-draft-sync' });
 			const answerUri = URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/answer', query: sessionResource.toString(), fragment: 'q0of1@input-1' });
 			modelService.setModelContent(answerUri, 'restored answer');

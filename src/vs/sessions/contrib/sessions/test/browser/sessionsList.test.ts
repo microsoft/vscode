@@ -156,6 +156,7 @@ import { SessionWorkspaceEditorAvailableContext } from '../../../../../workbench
 // The workspace rows' menus, which the Workspace editor contributes
 import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 
 /** The environment of the Agents window, which adopts the Sessions list state of older builds. */
 const agentsWindowEnvironment = upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true });
@@ -566,7 +567,7 @@ suite('Sessions - SessionsList', () => {
 				approvalRowMaxLines: 0,
 				aggregateChatApprovals: false,
 				nestedStatus: { ...nestedStatus, mainChatFailingCI: constObservable(new Set([fixture.session.sessionId])) },
-			});
+			}, undefined, undefined, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 			const label = provider.getAriaLabel(fixture.session);
 			assert.ok(label && typeof label !== 'string');
 			assert.deepStrictEqual({

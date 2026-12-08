@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { WeakCachedFunction } from '../../../../../../base/common/cache.js';
-import { Emitter } from '../../../../../../base/common/event.js';
-import { toDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Emitter, type Event } from '../../../../../../base/common/event.js';
+import { Disposable, toDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import type { URI } from '../../../../../../base/common/uri.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import type { INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
+import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
 
 export interface IAgentHostNextActionPredictionBinding {
 	readonly resource: URI;
@@ -17,28 +19,47 @@ export interface IAgentHostNextActionPredictionBinding {
 	readonly connection: IAgentConnection;
 }
 
-let nextConnectionId = 0;
-const connectionIds = new WeakCachedFunction<IAgentConnection, number>(() => ++nextConnectionId);
+export const IAgentHostNextActionPredictionRegistry = createDecorator<IAgentHostNextActionPredictionRegistry>('agentHostNextActionPredictionRegistry');
 
-/** Host-advertised chat URIs are opaque and unique only within their connection. */
-export function nextActionChatKey(connection: IAgentConnection, chat: string): string {
-	return JSON.stringify([connectionIds.get(connection), chat]);
+/** Which agent host chat each chat session shows, whether its host takes this window's data, and who attributes its sends. */
+export interface IAgentHostNextActionPredictionRegistry {
+	readonly _serviceBrand: undefined;
+	readonly onDidBind: Event<IAgentHostNextActionPredictionBinding>;
+	readonly onDidUnbind: Event<IAgentHostNextActionPredictionBinding>;
+	readonly onDidChangeServed: Event<URI>;
+	/** Host-advertised chat URIs are opaque and unique only within their connection. */
+	chatKey(connection: IAgentConnection, chat: string): string;
+	/** Shows `chat` in `resource`; disposing the result releases the binding unless another has replaced it since. */
+	bind(resource: URI, chat: string, connection: IAgentConnection): IDisposable;
+	forResource(resource: URI): IAgentHostNextActionPredictionBinding | undefined;
+	forChat(connection: IAgentConnection, chat: string): IAgentHostNextActionPredictionBinding | undefined;
+	isServed(resource: URI, connection: IAgentConnection): boolean;
+	setServed(resource: URI, connection: IAgentConnection, chat: string, served: boolean): void;
+	registerAttribution(attribution: (resource: URI, text: string) => INextActionSuggestionTake | undefined): IDisposable;
+	attributionFor(connection: IAgentConnection, resource: URI, text: string): INextActionSuggestionTake | undefined;
 }
 
-class AgentHostNextActionPredictionRegistry {
+export class AgentHostNextActionPredictionRegistry extends Disposable implements IAgentHostNextActionPredictionRegistry {
+	declare readonly _serviceBrand: undefined;
+
+	private nextConnectionId = 0;
+	private readonly connectionIds = new WeakCachedFunction<IAgentConnection, number>(() => ++this.nextConnectionId);
 	private readonly byResource = new ResourceMap<IAgentHostNextActionPredictionBinding>();
 	private readonly byChat = new Map<string, IAgentHostNextActionPredictionBinding>();
 	private readonly served = new ResourceMap<IAgentHostNextActionPredictionBinding>();
 	private attribution: ((resource: URI, text: string) => INextActionSuggestionTake | undefined) | undefined;
 
-	private readonly _onDidBind = new Emitter<IAgentHostNextActionPredictionBinding>();
+	private readonly _onDidBind = this._register(new Emitter<IAgentHostNextActionPredictionBinding>());
 	readonly onDidBind = this._onDidBind.event;
-	private readonly _onDidUnbind = new Emitter<IAgentHostNextActionPredictionBinding>();
+	private readonly _onDidUnbind = this._register(new Emitter<IAgentHostNextActionPredictionBinding>());
 	readonly onDidUnbind = this._onDidUnbind.event;
-	private readonly _onDidChangeServed = new Emitter<URI>();
+	private readonly _onDidChangeServed = this._register(new Emitter<URI>());
 	readonly onDidChangeServed = this._onDidChangeServed.event;
 
-	/** Shows `chat` in `resource`; disposing the result releases the binding unless another has replaced it since. */
+	chatKey(connection: IAgentConnection, chat: string): string {
+		return JSON.stringify([this.connectionIds.get(connection), chat]);
+	}
+
 	bind(resource: URI, chat: string, connection: IAgentConnection): IDisposable {
 		const current = this.byResource.get(resource);
 		if (current?.chat === chat && current.connection === connection) {
@@ -47,7 +68,7 @@ class AgentHostNextActionPredictionRegistry {
 		if (current) {
 			this.unbind(current);
 		}
-		const key = nextActionChatKey(connection, chat);
+		const key = this.chatKey(connection, chat);
 		const previous = this.byChat.get(key);
 		if (previous) {
 			this.unbind(previous);
@@ -72,7 +93,7 @@ class AgentHostNextActionPredictionRegistry {
 
 	private unbind(binding: IAgentHostNextActionPredictionBinding): void {
 		this.byResource.delete(binding.resource);
-		this.byChat.delete(nextActionChatKey(binding.connection, binding.chat));
+		this.byChat.delete(this.chatKey(binding.connection, binding.chat));
 		this.setServed(binding.resource, binding.connection, binding.chat, false);
 		this._onDidUnbind.fire(binding);
 	}
@@ -82,7 +103,7 @@ class AgentHostNextActionPredictionRegistry {
 	}
 
 	forChat(connection: IAgentConnection, chat: string): IAgentHostNextActionPredictionBinding | undefined {
-		return this.byChat.get(nextActionChatKey(connection, chat));
+		return this.byChat.get(this.chatKey(connection, chat));
 	}
 
 	isServed(resource: URI, connection: IAgentConnection): boolean {
@@ -116,4 +137,4 @@ class AgentHostNextActionPredictionRegistry {
 	}
 }
 
-export const agentHostNextActionPredictionRegistry = new AgentHostNextActionPredictionRegistry();
+registerSingleton(IAgentHostNextActionPredictionRegistry, AgentHostNextActionPredictionRegistry, InstantiationType.Delayed);

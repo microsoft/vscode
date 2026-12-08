@@ -6,7 +6,9 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../../base/common/event.js';
 import { Disposable, DisposableMap, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -14,7 +16,7 @@ import { FocusMode } from '../../../../../platform/native/common/native.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IChatService } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.js';
-import { IChatSessionAttentionService, IChatSessionNotification } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSessionAttention, IChatSessionAttentionService, IChatSessionNotification } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService } from '../chat.js';
 
 export class ChatSessionAttentionService extends Disposable implements IChatSessionAttentionService {
@@ -22,6 +24,9 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 
 	private readonly toasts = this._register(new DisposableMap<string>());
 	private sessionOpener: ((session: URI) => Promise<void>) | undefined;
+	private readonly attention = new ResourceMap<IChatSessionAttention>();
+	private readonly _onDidChangeAttention = this._register(new Emitter<URI>());
+	readonly onDidChangeAttention = this._onDidChangeAttention.event;
 
 	constructor(
 		@IHostService private readonly hostService: IHostService,
@@ -30,6 +35,25 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 		@IChatService private readonly chatService: IChatService,
 	) {
 		super();
+	}
+
+	setAttention(session: URI, attention: IChatSessionAttention | undefined): void {
+		if (attention) {
+			this.attention.set(session, attention);
+		} else if (!this.attention.delete(session)) {
+			return;
+		}
+		this._onDidChangeAttention.fire(session);
+	}
+
+	getAttention(...resources: (URI | undefined)[]): IChatSessionAttention | undefined {
+		for (const resource of resources) {
+			const attention = resource && this.attention.get(resource);
+			if (attention) {
+				return attention;
+			}
+		}
+		return undefined;
 	}
 
 	async notify(session: URI, notification: IChatSessionNotification): Promise<void> {

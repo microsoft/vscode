@@ -5,12 +5,11 @@
 
 import assert from 'assert';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { chatSessionAttentionRegistry } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
+import { ChatSessionAttentionService } from '../../../../../workbench/contrib/chat/browser/sessionObserver/chatSessionAttentionService.js';
 import { SessionChatItem, SessionsGrouping } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISessionRowConfig, SessionsAccessibilityProvider } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 import { IChat, ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
@@ -37,7 +36,8 @@ suite('Sessions attention accessibility', () => {
 			useCompactQuickChatRows: false, deriveStatusFromMainChat: false, approvalModel: undefined,
 			approvalRowMaxLines: 1, aggregateChatApprovals: false, collapsedSessionIds: collapsed,
 		};
-		const provider = new SessionsAccessibilityProvider(config);
+		const attention = store.add(new ChatSessionAttentionService(upcastPartial({}), upcastPartial({}), upcastPartial({}), upcastPartial({})));
+		const provider = new SessionsAccessibilityProvider(config, undefined, undefined, attention);
 		const parent = provider.getAriaLabel(session);
 		const child = provider.getAriaLabel(new SessionChatItem(session, peer));
 		assert.ok(parent && typeof parent !== 'string');
@@ -45,15 +45,14 @@ suite('Sessions attention accessibility', () => {
 		let parentLabel = '';
 		let childLabel = '';
 		store.add(autorun(reader => { parentLabel = parent.read(reader); childLabel = child.read(reader); }));
-		store.add(toDisposable(() => chatSessionAttentionRegistry.set(peer.resource, undefined)));
-		chatSessionAttentionRegistry.set(peer.resource, { icon: Codicon.sparkle, tooltip: 'Review peer' });
+		attention.setAttention(peer.resource, { icon: Codicon.sparkle, tooltip: 'Review peer' });
 		assert.ok(parentLabel.includes('suggested action: Review peer'));
 		assert.ok(childLabel.includes('suggested action: Review peer'));
 		collapsed.set(new Set(), undefined);
 		assert.ok(!parentLabel.includes('suggested action'));
 		mainChat.set(peer, undefined);
 		assert.ok(parentLabel.includes('suggested action: Review peer'));
-		chatSessionAttentionRegistry.set(peer.resource, undefined);
+		attention.setAttention(peer.resource, undefined);
 		assert.ok(!parentLabel.includes('suggested action'));
 		assert.ok(!childLabel.includes('suggested action'));
 	});

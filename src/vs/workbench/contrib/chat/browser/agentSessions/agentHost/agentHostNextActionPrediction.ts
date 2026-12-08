@@ -24,10 +24,10 @@ import type { ICodeEditor } from '../../../../../../editor/browser/editorBrowser
 import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, optionalService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, optionalService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService } from '../../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
-import { agentHostNextActionPredictionRegistry, nextActionChatKey } from './agentHostNextActionPredictionRegistry.js';
+import { IAgentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
@@ -91,11 +91,7 @@ class ChatEntry {
 	replyKey: string | undefined;
 	replyId: string | undefined;
 	steerId: string | undefined;
-	readonly key: string;
-
-	constructor(readonly chat: string, readonly session: string, readonly connection: IAgentConnection) {
-		this.key = nextActionChatKey(connection, chat);
-	}
+	constructor(readonly chat: string, readonly session: string, readonly connection: IAgentConnection, readonly key: string) { }
 
 	/** Workbench draft IDs are window-wide; only the original suggestion ID goes back on the wire. */
 	localId(id: string): string {
@@ -165,12 +161,13 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@ILogService private readonly _logService: ILogService,
 		@IStorageService private readonly _storage: IStorageService,
 		@ICodeEditorService private readonly _codeEditors: ICodeEditorService,
+		@IAgentHostNextActionPredictionRegistry private readonly _registry: IAgentHostNextActionPredictionRegistry,
 	) {
 		super();
-		const registry = agentHostNextActionPredictionRegistry;
+		const registry = this._registry;
 		this._register(registry.registerAttribution((resource, text) => this.attributionFor(resource, text)));
 		this._register(registry.onDidUnbind(({ connection, chat, resource }) => {
-			const entry = this._entries.get(nextActionChatKey(connection, chat));
+			const entry = this._entries.get(this._registry.chatKey(connection, chat));
 			if (entry) {
 				this._render(entry, resource);
 				const draft = this._drafts.editingDraft(resource);
@@ -298,11 +295,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private _updateServed(entry: ChatEntry, resource: URI | undefined): void {
 		const granted = resource && this._takesClientData(entry) ? resource : undefined;
 		if (entry.servedResource && !isEqual(entry.servedResource, granted)) {
-			agentHostNextActionPredictionRegistry.setServed(entry.servedResource, entry.connection, entry.chat, false);
+			this._registry.setServed(entry.servedResource, entry.connection, entry.chat, false);
 		}
 		entry.servedResource = granted;
 		if (granted) {
-			agentHostNextActionPredictionRegistry.setServed(granted, entry.connection, entry.chat, true);
+			this._registry.setServed(granted, entry.connection, entry.chat, true);
 		}
 	}
 
@@ -383,7 +380,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _forget(chat: string, connection: IAgentConnection): void {
-		const key = nextActionChatKey(connection, chat);
+		const key = this._registry.chatKey(connection, chat);
 		const entry = this._entries.get(key);
 		if (!entry) {
 			return;
@@ -400,12 +397,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _entryForResource(resource: URI): ChatEntry | undefined {
-		const binding = agentHostNextActionPredictionRegistry.forResource(resource);
-		return binding ? this._entries.get(nextActionChatKey(binding.connection, binding.chat)) : undefined;
+		const binding = this._registry.forResource(resource);
+		return binding ? this._entries.get(this._registry.chatKey(binding.connection, binding.chat)) : undefined;
 	}
 
 	private _resourceFor(entry: ChatEntry): URI | undefined {
-		const bound = agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
+		const bound = this._registry.forChat(entry.connection, entry.chat);
 		if (bound) {
 			return bound.resource;
 		}
@@ -417,14 +414,14 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const session = URI.parse(entry.session);
 		const resource = service.findSessionResource(session, owner.authority);
 		const resolved = resource && service.resolveSessionResource(resource);
-		return resource && resolved?.connection === entry.connection && isEqual(resolved.backendSession, session) && !agentHostNextActionPredictionRegistry.forResource(resource) ? resource : undefined;
+		return resource && resolved?.connection === entry.connection && isEqual(resolved.backendSession, session) && !this._registry.forResource(resource) ? resource : undefined;
 	}
 
 	private _onSnapshot(connection: IAgentConnection, snapshot: IAgentHostNextActionPredictionSnapshot, source: 'push' | 'bind' | 'list'): void {
-		const key = nextActionChatKey(connection, snapshot.chat);
+		const key = this._registry.chatKey(connection, snapshot.chat);
 		let entry = this._entries.get(key);
 		if (!entry) {
-			entry = new ChatEntry(snapshot.chat, snapshot.session, connection);
+			entry = new ChatEntry(snapshot.chat, snapshot.session, connection, key);
 			this._entries.set(key, entry);
 		}
 		const tookClientData = this._takesClientData(entry);
@@ -448,7 +445,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _render(entry: ChatEntry, resource: URI): void {
-		const bound = this._aiFeaturesEnabled() && !!agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
+		const bound = this._aiFeaturesEnabled() && !!this._registry.forChat(entry.connection, entry.chat);
 		const reply = bound ? entry.reply : undefined;
 		const steer = bound ? entry.steer : undefined;
 
@@ -513,7 +510,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const entry = this._entryForResource(resource);
 		const steer = entry?.steer;
 		const waiting = entry && steer && this._drafts.getDraft(entry.localId(steer.id)) ? steer.text : undefined;
-		chatSessionAttentionRegistry.set(resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
+		this._attention.setAttention(resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
 	}
 
 	private async _notify(resource: URI, steer: IAgentHostNextActionSuggestion): Promise<void> {
@@ -585,7 +582,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const byConnection = new Map<IAgentConnection, IAgentHostNextActionPredictionPresence[]>();
 		const focused = this._hostService.hasFocus;
 		for (const entry of this._entries.values()) {
-			const resource = agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat)?.resource;
+			const resource = this._registry.forChat(entry.connection, entry.chat)?.resource;
 			if (!this._aiFeaturesEnabled() || !this._supports(entry.connection) || !resource) {
 				continue;
 			}
@@ -636,7 +633,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			const resource = this._resourceFor(entry);
 			this._updateServed(entry, undefined);
 			if (resource) {
-				chatSessionAttentionRegistry.set(resource, undefined);
+				this._attention.setAttention(resource, undefined);
 			}
 		}
 		this._entries.clear();

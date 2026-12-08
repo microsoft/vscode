@@ -3,9 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Event } from '../../../../../base/common/event.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
-import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { createDecorator, IInstantiationService, ServiceIdentifier } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -111,33 +110,6 @@ export interface IChatSessionAttention {
 	readonly tooltip: string;
 }
 
-class ChatSessionAttentionRegistry {
-	private readonly bySession = new ResourceMap<IChatSessionAttention>();
-	private readonly _onDidChange = new Emitter<URI>();
-	readonly onDidChange = this._onDidChange.event;
-
-	set(session: URI, attention: IChatSessionAttention | undefined): void {
-		if (attention) {
-			this.bySession.set(session, attention);
-		} else if (!this.bySession.delete(session)) {
-			return;
-		}
-		this._onDidChange.fire(session);
-	}
-
-	get(...resources: (URI | undefined)[]): IChatSessionAttention | undefined {
-		for (const resource of resources) {
-			const attention = resource && this.bySession.get(resource);
-			if (attention) {
-				return attention;
-			}
-		}
-		return undefined;
-	}
-}
-
-export const chatSessionAttentionRegistry = new ChatSessionAttentionRegistry();
-
 export interface IChatSessionNotification {
 	readonly body: string;
 }
@@ -145,6 +117,11 @@ export interface IChatSessionNotification {
 export const IChatSessionAttentionService = createDecorator<IChatSessionAttentionService>('chatSessionAttentionService');
 export interface IChatSessionAttentionService {
 	readonly _serviceBrand: undefined;
+	/** Fires with the session whose attention mark changed. */
+	readonly onDidChangeAttention: Event<URI>;
+	setAttention(session: URI, attention: IChatSessionAttention | undefined): void;
+	/** The mark of the first of `resources` that has one. */
+	getAttention(...resources: (URI | undefined)[]): IChatSessionAttention | undefined;
 	notify(session: URI, notification: IChatSessionNotification): Promise<void>;
 	registerSessionOpener(opener: (session: URI) => Promise<void>): IDisposable;
 	clear(): void;

@@ -7,7 +7,7 @@ import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ChatDraftRequestService } from '../../../browser/sessionObserver/chatDraftRequestService.js';
-import { chatSessionAttentionRegistry, IChatDraftResolution, IChatInputSuggestionEvent, IChatRequestSubmission } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftResolution, IChatInputSuggestionEvent, IChatRequestSubmission } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -21,7 +21,6 @@ import { ChatRequestQueueKind, IChatRequestAcceptedEvent, IChatService } from '.
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 
@@ -402,18 +401,6 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(calls, ['stop']);
 	});
 
-	test('attention: a mark per session, found by the session or its chat', () => {
-		const session = URI.parse('agent-host-copilotcli:/s10');
-		const chat = URI.parse('vscode-chat-session://local/s10');
-		const changed: string[] = [];
-		store.add(chatSessionAttentionRegistry.onDidChange(uri => changed.push(uri.toString())));
-		chatSessionAttentionRegistry.set(chat, { icon: ThemeIcon.fromId('comment-draft'), tooltip: 'A steer to review' });
-		assert.strictEqual(chatSessionAttentionRegistry.get(session), undefined);
-		assert.strictEqual(chatSessionAttentionRegistry.get(session, chat)?.tooltip, 'A steer to review');
-		chatSessionAttentionRegistry.set(chat, undefined);
-		assert.strictEqual(chatSessionAttentionRegistry.get(session, chat), undefined);
-		assert.strictEqual(changed.length, 2);
-	});
 
 	test('attention: an OS notification goes the needs-input way (window attention, then a toast that opens the session), unless notifications are off', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s11');

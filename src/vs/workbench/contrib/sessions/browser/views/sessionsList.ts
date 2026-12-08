@@ -1446,7 +1446,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				new SessionShortcutListDelegate(),
 				[new SessionShortcutListRenderer(shortcutSectionRenderer)],
 				{
-					accessibilityProvider: new SessionsAccessibilityProvider(rowConfig, shortcutSectionRenderer.automationStatus, {
+					accessibilityProvider: instantiationService.createInstance(SessionsAccessibilityProvider, rowConfig, shortcutSectionRenderer.automationStatus, {
 						widgetAriaLabel: localize('sessionsNavigation', "Sessions Navigation"),
 						customizationsCount,
 						customizationMigrationsAvailable,
@@ -1525,7 +1525,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				new PendingSessionRenderer(instantiationService, (item, anchor) => this.showPendingSessionContextMenu(item, anchor), error => this.notificationService.error(error)),
 			].map((renderer: ITreeRenderer<SessionListItem, FuzzyScore, unknown>) => indentGuides.wrapRenderer(renderer)),
 			{
-				accessibilityProvider: new SessionsAccessibilityProvider(rowConfig, sectionRenderer.automationStatus, {
+				accessibilityProvider: instantiationService.createInstance(SessionsAccessibilityProvider, rowConfig, sectionRenderer.automationStatus, {
 					widgetAriaLabel: localize('sessionsPrimaryList', "Sessions"),
 					getChatHarnessLabel: (session, chat, reader) => getDistinctChatHarnessLabel(session, chat, this._sessionsProvidersService, reader),
 					showUnreadInCollapsedSections,

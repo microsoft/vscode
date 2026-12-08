@@ -68,7 +68,7 @@ import { ISessionChangesStats, readChatChangesStats } from '../../../../services
 import { AgentSessionApprovalModel, agentSessionApprovalId, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { getTerminalExecutionTargetDescription, getTerminalExecutionTargetMessage } from '../../../chat/common/chat.js';
 import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
-import { chatSessionAttentionRegistry } from '../../../chat/common/sessionObserver/chatSessionObserver.js';
+import { IChatSessionAttentionService } from '../../../chat/common/sessionObserver/chatSessionObserver.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -398,8 +398,8 @@ function sessionAttentionResources(session: ISession, rowConfig: ISessionRowConf
 	return [session.resource, session.mainChat.read(reader).resource, ...(collapsed ? session.chats.read(reader).map(chat => chat.resource) : [])];
 }
 
-function attentionChanged(owner: object, resources: () => readonly URI[]): IObservable<void> {
-	return observableSignalFromEvent(owner, Event.filter(chatSessionAttentionRegistry.onDidChange, resource => resources().some(candidate => isEqual(candidate, resource))));
+function attentionChanged(owner: object, attentionService: IChatSessionAttentionService, resources: () => readonly URI[]): IObservable<void> {
+	return observableSignalFromEvent(owner, Event.filter(attentionService.onDidChangeAttention, resource => resources().some(candidate => isEqual(candidate, resource))));
 }
 
 export interface ISessionsTreeDelegateLayoutOptions {
@@ -694,6 +694,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionChatItemTemplate {
@@ -757,15 +758,15 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		}
 
 		template.elementDisposables.clear();
-		const attentionSignal = attentionChanged(this, () => [element.chat.resource]);
+		const attentionSignal = attentionChanged(this, this.attentionService, () => [element.chat.resource]);
 		template.elementDisposables.add(autorun(reader => {
 			attentionSignal.read(reader);
-			const attention = chatSessionAttentionRegistry.get(element.chat.resource);
+			const attention = this.attentionService.getAttention(element.chat.resource);
 			template.attentionIndicator.className = 'session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
 		}));
 		template.elementDisposables.add(this.hoverService.setupManagedHover(
 			getDefaultHoverDelegate('element'), template.attentionIndicator,
-			() => chatSessionAttentionRegistry.get(element.chat.resource)?.tooltip ?? '',
+			() => this.attentionService.getAttention(element.chat.resource)?.tooltip ?? '',
 		));
 		this.options.scheduledIndicatorRenderer?.render(() => element.chat.resource, template, () => this.options.focusChat?.(element));
 		template.titleToolbar.context = element;
@@ -1537,6 +1538,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		@IVoicePlaybackService private readonly _voicePlaybackService: IVoicePlaybackService,
 		@ISessionAgentMergeService private readonly sessionAgentMergeService: ISessionAgentMergeService,
 		@INotificationService notificationService: INotificationService,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) {
 		this.scheduledIndicatorRenderer = new ScheduledRequestsIndicatorRenderer(hoverService, notificationService, rowConfig.scheduledRequests);
 	}
@@ -1866,16 +1868,16 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.pendingVoiceIndicator.classList.toggle('visible', this._voicePlaybackService.hasPendingResponse(pendingVoiceResource));
 		}));
 
-		const attentionSignal = attentionChanged(this, () => sessionAttentionResources(element, this.rowConfig));
+		const attentionSignal = attentionChanged(this, this.attentionService, () => sessionAttentionResources(element, this.rowConfig));
 		template.elementDisposables.add(autorun(reader => {
 			attentionSignal.read(reader);
-			const attention = chatSessionAttentionRegistry.get(...sessionAttentionResources(element, this.rowConfig, reader));
+			const attention = this.attentionService.getAttention(...sessionAttentionResources(element, this.rowConfig, reader));
 			template.attentionIndicator.className = 'session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
 		}));
 		template.elementDisposables.add(this.hoverService.setupManagedHover(
 			getDefaultHoverDelegate('element'),
 			template.attentionIndicator,
-			() => chatSessionAttentionRegistry.get(...sessionAttentionResources(element, this.rowConfig))?.tooltip ?? '',
+			() => this.attentionService.getAttention(...sessionAttentionResources(element, this.rowConfig))?.tooltip ?? '',
 		));
 
 		// Toolbar context
@@ -3876,8 +3878,9 @@ export interface ISessionsAccessibilityProviderOptions {
 export class SessionsAccessibilityProvider {
 	constructor(
 		private readonly rowConfig: ISessionRowConfig,
-		private readonly automationStatus?: IObservable<SessionStatus | undefined>,
-		private readonly options?: ISessionsAccessibilityProviderOptions,
+		private readonly automationStatus: IObservable<SessionStatus | undefined> | undefined,
+		private readonly options: ISessionsAccessibilityProviderOptions | undefined,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) { }
 
 	getWidgetAriaLabel(): string {
@@ -3889,7 +3892,7 @@ export class SessionsAccessibilityProvider {
 			return getPendingSessionAriaLabel(element);
 		}
 		if (isSessionChatItem(element)) {
-			const attentionSignal = attentionChanged(this, () => [element.chat.resource]);
+			const attentionSignal = attentionChanged(this, this.attentionService, () => [element.chat.resource]);
 			return derived(this, reader => {
 				attentionSignal.read(reader);
 				const title = this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader);
@@ -3926,7 +3929,7 @@ export class SessionsAccessibilityProvider {
 				if (this.rowConfig.scheduledRequests?.read(reader).get(getComparisonKey(element.chat.resource))?.length) {
 					label = localize('scheduledSessionAria', "{0}, has scheduled messages", label);
 				}
-				const attention = chatSessionAttentionRegistry.get(element.chat.resource);
+				const attention = this.attentionService.getAttention(element.chat.resource);
 				if (attention) {
 					label = localize('sessionChatAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip);
 				}
@@ -4034,7 +4037,7 @@ export class SessionsAccessibilityProvider {
 				? localize('sessionPlaceholderAria', "{0}. {1}", element.label, element.hover)
 				: element.label;
 		}
-		const attentionSignal = attentionChanged(this, () => sessionAttentionResources(element, this.rowConfig));
+		const attentionSignal = attentionChanged(this, this.attentionService, () => sessionAttentionResources(element, this.rowConfig));
 		return derived(this, reader => {
 			attentionSignal.read(reader);
 			const title = this.rowConfig.getComparisonAttemptLabel?.(element) ?? element.title.read(reader);
@@ -4050,7 +4053,7 @@ export class SessionsAccessibilityProvider {
 				label = updatedAt ? localize('sessionItemAria', "{0}, updated {1}", title, fromNow(updatedAt, true)) : title;
 			}
 			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
-			const attention = chatSessionAttentionRegistry.get(...sessionAttentionResources(element, this.rowConfig, reader));
+			const attention = this.attentionService.getAttention(...sessionAttentionResources(element, this.rowConfig, reader));
 			if (attention) {
 				label = localize('sessionAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip);
 			}

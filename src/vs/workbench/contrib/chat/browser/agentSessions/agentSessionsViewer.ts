@@ -55,7 +55,7 @@ import { compareIgnoreCase } from '../../../../../base/common/strings.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { IChatSessionsService } from '../../common/chatSessionsService.js';
 import { IVoicePlaybackService } from '../../common/voicePlaybackService.js';
-import { chatSessionAttentionRegistry } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSessionAttentionService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { createPixelSpinner, IPixelSpinner } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
@@ -66,14 +66,14 @@ function agentSessionAttentionResources(session: IAgentSession): URI[] {
 	return [session.resource, ...(session.children?.map(child => child.resource) ?? [])];
 }
 
-function renderAttention(indicator: HTMLElement, resources: readonly URI[], store: DisposableStore): void {
+function renderAttention(attentionService: IChatSessionAttentionService, indicator: HTMLElement, resources: readonly URI[], store: DisposableStore): void {
 	const render = () => {
-		const attention = chatSessionAttentionRegistry.get(...resources);
+		const attention = attentionService.getAttention(...resources);
 		indicator.className = 'agent-session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
 		indicator.title = attention?.tooltip ?? '';
 	};
 	render();
-	store.add(chatSessionAttentionRegistry.onDidChange(resource => {
+	store.add(attentionService.onDidChangeAttention(resource => {
 		if (resources.some(candidate => isEqual(resource, candidate))) {
 			render();
 		}
@@ -290,6 +290,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IVoicePlaybackService private readonly voicePlaybackService: IVoicePlaybackService,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) {
 		super();
 	}
@@ -444,7 +445,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 			updatePendingVoice();
 		}));
 
-		renderAttention(template.attentionIndicator, agentSessionAttentionResources(session.element), template.elementDisposable);
+		renderAttention(this.attentionService, template.attentionIndicator, agentSessionAttentionResources(session.element), template.elementDisposable);
 
 		// Badge
 		const hasBadge = this.renderBadge(session, template);
@@ -833,6 +834,7 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) { }
 
 	renderTemplate(container: HTMLElement): IAgentSessionChatItemTemplate {
@@ -887,7 +889,7 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 		}
 
 		template.elementDisposable.clear();
-		renderAttention(template.attentionIndicator, [session.element.resource], template.elementDisposable);
+		renderAttention(this.attentionService, template.attentionIndicator, [session.element.resource], template.elementDisposable);
 		ChatContextKeys.agentSessionChildCanArchive.bindTo(template.contextKeyService).set(session.element.canArchive === true);
 		ChatContextKeys.isArchivedAgentSession.bindTo(template.contextKeyService).set(session.element.isArchived());
 		template.titleToolbar.context = session.element;
@@ -1190,6 +1192,8 @@ export class AgentSessionsListDelegate implements IListVirtualDelegate<AgentSess
 
 export class AgentSessionsAccessibilityProvider implements IListAccessibilityProvider<AgentSessionListItem> {
 
+	constructor(@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService) { }
+
 	getWidgetRole(): AriaRole {
 		return 'tree';
 	}
@@ -1234,8 +1238,8 @@ export class AgentSessionsAccessibilityProvider implements IListAccessibilityPro
 			label = localize('agentSessionItemAriaLabel', "{0} session {1} ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
 		}
 		const resources = agentSessionAttentionResources(element);
-		return observableFromEvent(this, Event.filter(chatSessionAttentionRegistry.onDidChange, resource => resources.some(candidate => isEqual(candidate, resource))), () => {
-			const attention = chatSessionAttentionRegistry.get(...resources);
+		return observableFromEvent(this, Event.filter(this.attentionService.onDidChangeAttention, resource => resources.some(candidate => isEqual(candidate, resource))), () => {
+			const attention = this.attentionService.getAttention(...resources);
 			return attention ? localize('agentSessionAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip) : label;
 		});
 	}

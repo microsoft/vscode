@@ -29,10 +29,10 @@ import type { ICodeEditor } from '../../../../../../../editor/browser/editorBrow
 import type { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import { AgentHostNextActionPredictionContribution, reportForDraftResolution, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
-import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
+import { AgentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
-import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionObserverService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
+import { type IActiveChatSession, type IChatSessionAttention, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionObserverService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
 function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestion> = {}): IAgentHostNextActionSuggestion {
 	return { id, kind: 'reply', text: `text ${id}`, ...overrides };
@@ -40,8 +40,10 @@ function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestio
 
 suite('AgentHostNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	let agentHostNextActionPredictionRegistry: AgentHostNextActionPredictionRegistry;
+	setup(() => agentHostNextActionPredictionRegistry = disposables.add(new AgentHostNextActionPredictionRegistry()));
 
-	suite('snapshot → nap-seams shapes', () => {
+	suite('snapshot → chat input suggestions and drafts', () => {
 		test('a legacy question\'s reply picks its options and adds its words, and an empty text never shows', () => {
 			assert.deepStrictEqual(toInputSuggestion(suggestion('r', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })),
 				{ id: 'r', answer: { questionId: 'ahp-1', selectedOptions: ['Blue'] } });
@@ -166,9 +168,12 @@ suite('AgentHostNextActionPrediction', () => {
 			const notifications: { readonly body: string }[] = [];
 			const configuration = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: options.enabled === 'unset' ? undefined : options.enabled ?? true });
 			let attentionCleared = 0;
+			const marks = new ResourceMap<IChatSessionAttention>();
 			const attention = upcastPartial<IChatSessionAttentionService>({
 				notify: async (_session, n) => { notifications.push(n); },
 				clear: () => { attentionCleared++; },
+				setAttention: (session, mark) => mark ? marks.set(session, mark) : marks.delete(session),
+				getAttention: session => session && marks.get(session),
 			});
 			const activeSessions: IActiveChatSession[] = [];
 			const activeChanged = store.add(new Emitter<readonly IActiveChatSession[]>());
@@ -202,6 +207,7 @@ suite('AgentHostNextActionPrediction', () => {
 					listCodeEditors: () => [], onCodeEditorAdd: Event.None, onCodeEditorRemove: Event.None,
 					getFocusedCodeEditor: () => focusedAnswer ? upcastPartial<ICodeEditor>({ getModel: () => upcastPartial<ITextModel>({ uri: focusedAnswer! }) }) : null,
 				}),
+				agentHostNextActionPredictionRegistry,
 			));
 			if (!options.unbound) {
 				disposables.add(agentHostNextActionPredictionRegistry.bind(resource, chat, host.connection));
@@ -233,10 +239,9 @@ suite('AgentHostNextActionPrediction', () => {
 				await configuration.setUserConfiguration(ChatAIDisabledSettingId, value);
 				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: id => id === ChatAIDisabledSettingId }));
 			};
-			store.add(toDisposable(() => chatSessionAttentionRegistry.set(resource, undefined)));
 			const focusAnswer = (uri: URI | undefined) => focusedAnswer = uri;
 			const setFocus = (focused: boolean) => focusChanged.fire(hasFocus = focused);
-			return { feeder, ...host, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, setComposer, connections, focusAnswer, setFocus };
+			return { feeder, ...host, attention, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, setComposer, connections, focusAnswer, setFocus };
 		}
 
 		test('renders the reply and reports each outcome once', () => {
@@ -292,7 +297,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(host.suggestions.getSuggestion(host.resource), undefined);
 			assert.deepStrictEqual(host.drafts.getDrafts(host.resource), []);
 			assert.strictEqual(host.drafts.editingDraft(host.resource), undefined);
-			assert.strictEqual(chatSessionAttentionRegistry.get(host.resource), undefined);
+			assert.strictEqual(host.attention.getAttention(host.resource), undefined);
 			assert.strictEqual(host.attentionCleared(), 1);
 			assert.deepStrictEqual(host.presence.at(-1), []);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(host.connection, host.resource, 'text reply'), undefined);
@@ -349,11 +354,11 @@ suite('AgentHostNextActionPrediction', () => {
 		});
 
 		test('renders the steer and marks the session with its text, notifies of it, and reports each outcome', async () => {
-			const { resource, connection, reports, drafts, notifications, push } = setup();
+			const { resource, connection, reports, drafts, notifications, push, attention } = setup();
 			push([suggestion('s1', { kind: 'steer' })]);
 			const [draft] = drafts.getDrafts(resource);
 			assert.strictEqual(draft.text, 'text s1');
-			assert.strictEqual(chatSessionAttentionRegistry.get(resource)?.tooltip, 'text s1');
+			assert.strictEqual(attention.getAttention(resource)?.tooltip, 'text s1');
 			await timeout(0);
 			// The body is the steer's text; the title is the session's own, which the notifier adds.
 			assert.deepStrictEqual(notifications, [{ body: 'text s1' }]);
@@ -365,7 +370,7 @@ suite('AgentHostNextActionPrediction', () => {
 			push([]);
 			assert.strictEqual(drafts.editingDraft(resource)?.id, draft.id);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Unrelated send during editing'), undefined);
-			assert.strictEqual(chatSessionAttentionRegistry.get(resource), undefined);
+			assert.strictEqual(attention.getAttention(resource), undefined);
 
 			// One that's withdrawn before anyone took it expires; an applied one is no offer, and never notifies.
 			push([suggestion('s2', { kind: 'steer' })]);

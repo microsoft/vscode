@@ -97,6 +97,7 @@ import { workbenchInstantiationService } from '../../../../../workbench/test/bro
 import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel, IChatResponseModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { toPasteVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
@@ -920,6 +921,7 @@ suite('AutomationsCardsWidget', () => {
 			override readonly onDidChangeProviders = Event.None;
 			override getProviders() { return []; }
 		});
+		instantiationService.stub(IChatSessionAttentionService, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 		instantiationService.stub(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() {
 			override readonly pendingResponseVersion = constObservable(0);
 			override hasPendingResponse() { return false; }

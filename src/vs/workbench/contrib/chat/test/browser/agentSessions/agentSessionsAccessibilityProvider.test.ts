@@ -11,8 +11,8 @@ import { AgentSessionSection, IAgentSession, IAgentSessionSection } from '../../
 import { ChatSessionStatus } from '../../../common/chatSessionsService.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { autorun } from '../../../../../../base/common/observable.js';
-import { toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { chatSessionAttentionRegistry } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 
 suite('AgentSessionsAccessibilityProvider', () => {
 
@@ -64,8 +64,11 @@ suite('AgentSessionsAccessibilityProvider', () => {
 		};
 	}
 
+	let attention: ChatSessionAttentionService;
+
 	setup(() => {
-		accessibilityProvider = new AgentSessionsAccessibilityProvider();
+		attention = store.add(new ChatSessionAttentionService(upcastPartial({}), upcastPartial({}), upcastPartial({}), upcastPartial({})));
+		accessibilityProvider = new AgentSessionsAccessibilityProvider(attention);
 	});
 
 	function labelOf(element: IAgentSession | IAgentSessionSection): string | null {
@@ -155,10 +158,9 @@ suite('AgentSessionsAccessibilityProvider', () => {
 		assert.ok(childLabel && typeof childLabel !== 'string');
 		const labels: string[][] = [];
 		store.add(autorun(reader => labels.push([parentLabel.read(reader), childLabel.read(reader)])));
-		store.add(toDisposable(() => chatSessionAttentionRegistry.set(child.resource, undefined)));
-		chatSessionAttentionRegistry.set(child.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
+		attention.setAttention(child.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
 		assert.ok(labels.at(-1)?.every(label => label.includes('suggested action: Review the steer')));
-		chatSessionAttentionRegistry.set(child.resource, undefined);
+		attention.setAttention(child.resource, undefined);
 		assert.ok(labels.at(-1)?.every(label => !label.includes('suggested action')));
 	});
 });

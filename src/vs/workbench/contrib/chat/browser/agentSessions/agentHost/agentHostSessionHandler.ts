@@ -201,7 +201,7 @@ import { findSameModel } from '../../widget/input/chatInputModelUtils.js';
 import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
-import { agentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
+import { IAgentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { readNextActionSuggestion, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
@@ -1642,6 +1642,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		@ITextFileService textFileService: ITextFileService,
 		@IComputerUseSetupService private readonly _computerUseSetupService: IComputerUseSetupService,
 		@IChatSessionReviewPreferencesService reviewPreferences: IChatSessionReviewPreferencesService,
+		@IAgentHostNextActionPredictionRegistry private readonly _nextActionPredictionRegistry: IAgentHostNextActionPredictionRegistry,
 	) {
 		super();
 		this._config = config;
@@ -2695,7 +2696,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const key = JSON.stringify([sessionResource.toString(), pendingId]);
 		let take = this._nextActionSuggestionByPendingId.get(key);
 		if (take === undefined) {
-			take = readNextActionSuggestion(metadata) ?? (known ? undefined : agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text)) ?? null;
+			take = readNextActionSuggestion(metadata) ?? (known ? undefined : this._nextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text)) ?? null;
 			this._nextActionSuggestionByPendingId.set(key, take);
 			if (this._nextActionSuggestionByPendingId.size > 256) {
 				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
@@ -2967,9 +2968,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private _setChatURI(sessionResource: URI, chatURI: string): void {
 		this._chatURIsBySessionResource.set(sessionResource, chatURI);
-		const bound = agentHostNextActionPredictionRegistry.forResource(sessionResource);
+		const bound = this._nextActionPredictionRegistry.forResource(sessionResource);
 		if (!this._nextActionPredictionBindings.has(sessionResource) || bound?.chat !== chatURI || bound.connection !== this._config.connection) {
-			this._nextActionPredictionBindings.set(sessionResource, agentHostNextActionPredictionRegistry.bind(sessionResource, chatURI, this._config.connection));
+			this._nextActionPredictionBindings.set(sessionResource, this._nextActionPredictionRegistry.bind(sessionResource, chatURI, this._config.connection));
 		}
 	}
 
@@ -4059,7 +4060,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// Dispatch session/turnStarted — the server will call sendMessage on
 		// the provider as a side effect.
 		const metadata = request.isSystemInitiated || readNextActionSuggestion(request.metadata) ? request.metadata
-			: withNextActionSuggestion(request.metadata, agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, request.sessionResource, request.message));
+			: withNextActionSuggestion(request.metadata, this._nextActionPredictionRegistry.attributionFor(this._config.connection, request.sessionResource, request.message));
 		const turnAction: ChatTurnStartedAction = {
 			type: ActionType.ChatTurnStarted,
 			turnId,
@@ -5821,7 +5822,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 		const watching = store.add(new MutableDisposable<DisposableStore>());
 		const update = () => {
-			if (part$.get().response !== undefined || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
+			if (part$.get().response !== undefined || !this._nextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
 				watching.clear();
 				return;
 			}
@@ -5838,7 +5839,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				}
 				const modelStore = new DisposableStore();
 				const publish = () => {
-					if (part$.get().response !== undefined || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
+					if (part$.get().response !== undefined || !this._nextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
 						return;
 					}
 					const text = model.getValue();
@@ -5866,7 +5867,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			part$.read(reader);
 			update();
 		}));
-		store.add(agentHostNextActionPredictionRegistry.onDidChangeServed(resource => {
+		store.add(this._nextActionPredictionRegistry.onDidChangeServed(resource => {
 			if (isEqual(resource, opts.sessionResource)) {
 				update();
 			}
@@ -7897,7 +7898,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		};
 		store.add(autorun(reader => {
 			const state = inputModel.state.read(reader);
-			const delay = agentHostNextActionPredictionRegistry.isServed(sessionResource, this._config.connection) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
+			const delay = this._nextActionPredictionRegistry.isServed(sessionResource, this._config.connection) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
 			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));
 		store.add(chatSubscription.onDidChange(() => {

@@ -281,7 +281,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(focus().slice(count + 2), [['composer', false, undefined]]);
 	});
 
-	test('an answer box\'s unsent text is what 0.6.7 read as an answer\'s text: words and numbers, never a pick', () => {
+	test('an answer box\'s unsent text is read as an answer\'s text: words and numbers, never a pick', () => {
 		const draft = (value: Parameters<typeof answerText>[0]) => answerText(value);
 		assert.deepStrictEqual([
 			draft({ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'blue' } }),
