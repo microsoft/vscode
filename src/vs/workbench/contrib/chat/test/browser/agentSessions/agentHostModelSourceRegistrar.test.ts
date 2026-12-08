@@ -668,7 +668,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		});
 	});
 
-	test('reports how many models of each vendor go direct, and why the others keep using the bridge, once that settles after a change', () => runWithFakedTimers({ startTime: 0 }, async () => {
+	test('reports how many models of each vendor connected hosts call directly, and why the others don\'t, once that settles after a change', () => runWithFakedTimers({ startTime: 0 }, async () => {
 		const exampleGroup = (streaming: boolean): ILanguageModelsProviderGroup => ({
 			name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [
 				{ id: 'gpt-x', url: PUBLIC_URL, toolCalling: true },
@@ -688,34 +688,43 @@ suite('AgentHostModelSourceRegistrar', () => {
 			keys: new Map([['customendpoint/Example', 'key-1']]),
 		});
 		const turnedOff = createRegistrar({ languageModels: languageModels(), enabled: false });
+		// A remote host gets only the endpoints it can reach.
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
 		const { telemetryService, changeGroups, models } = createRegistrar({ languageModels: languageModels() });
 		await timeout(0);
 		const beforeSettling = telemetryService.routes.length;
 		await timeout(30_000);
 		const settled = telemetryService.routes.splice(0);
+		const remoteSettled = remote.telemetryService.routes.splice(0);
 		// A refresh with the same result reports nothing.
 		changeGroups(() => { });
+		// The host declines the group, as a host that can't read its definition does.
+		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
 		await timeout(30_000);
 		const unchanged = telemetryService.routes.splice(0);
 		changeGroups(() => { models.groups[0] = exampleGroup(true); });
 		await timeout(30_000);
 
-		assert.deepStrictEqual({ beforeSettling, settled, unchanged, changed: telemetryService.routes, turnedOff: turnedOff.telemetryService.routes }, {
+		assert.deepStrictEqual({ beforeSettling, settled, unchanged, changed: telemetryService.routes, turnedOff: turnedOff.telemetryService.routes, remote: [remoteSettled, remote.telemetryService.routes] }, {
 			beforeSettling: 0,
 			// Never a model id, group name, URL or anything else the user typed.
 			settled: [
 				{ vendor: 'customendpoint', route: 'direct', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'responsesReasoning', modelCount: 1 },
 				{ vendor: 'customendpoint', route: 'streaming', modelCount: 1 },
-				{ vendor: 'customendpoint', route: 'thinking', modelCount: 1 },
 				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
 			],
 			unchanged: [],
 			changed: [
 				{ vendor: 'customendpoint', route: 'direct', modelCount: 2 },
-				{ vendor: 'customendpoint', route: 'thinking', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'responsesReasoning', modelCount: 1 },
 				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
 			],
 			turnedOff: [],
+			remote: [
+				[{ vendor: 'customendpoint', route: 'direct', modelCount: 1 }, { vendor: 'customendpoint', route: 'privateEndpoint', modelCount: 1 }],
+				[{ vendor: 'customendpoint', route: 'hostDeclined', modelCount: 1 }, { vendor: 'customendpoint', route: 'privateEndpoint', modelCount: 1 }],
+			],
 		});
 	}));
 

@@ -121,7 +121,12 @@ type IByokVendorModelResolution =
  * these names are reported, with the vendor, never anything the user typed.
  */
 type ByokModelRoute =
+	/** A host that takes the window's sources gets the model, and hasn't declined its group. */
 	| 'direct'
+	/** Only remote hosts take the window's sources, and the model's endpoint is one they can't reach. */
+	| 'privateEndpoint'
+	/** Every host that got the model's group reported an error for it, as a host that can't read its definition does. */
+	| 'hostDeclined'
 	| CustomEndpointBridgeReason
 	/** The model isn't in its group's `models`, or the group discovers its models at a `url`. */
 	| 'notConfigured'
@@ -142,6 +147,12 @@ type ByokModelRoute =
 class ByokModelRoutes {
 
 	private readonly _counts = new Map<string, Map<ByokModelRoute, number>>();
+
+	constructor(from?: ByokModelRoutes) {
+		for (const { vendor, route, modelCount } of from?.entries() ?? []) {
+			this.add(vendor, route, modelCount);
+		}
+	}
 
 	add(vendor: string, route: ByokModelRoute, count = 1): void {
 		if (count <= 0) {
@@ -242,16 +253,12 @@ function toByokEndpointModel(identifier: string, metadata: ILanguageModelChatMet
  * hasn't listed its models, or failed to list a group's models, the sources from
  * `previous` are kept if their group's credential is unchanged, so an extension
  * host restart or a network error doesn't withdraw them. `routes`, when given,
- * counts how the runtime calls each model.
+ * counts why each model left out keeps using the bridge.
  */
 export function getByokModelSources(languageModelsService: ILanguageModelsService, languageModelsConfigurationService: ILanguageModelsConfigurationService, logService: ILogService, previous: readonly IByokModelSource[] = [], microsoftAccount?: AuthenticationSessionAccount, routes?: ByokModelRoutes): IByokModelSource[] {
 	const configuredGroups = languageModelsConfigurationService.getLanguageModelsProviderGroups();
-	const keepPrevious = (vendor: string, group?: string) => {
-		const kept = previous.filter(source => source.vendor === vendor && (group === undefined || source.group === group)
-			&& configuredGroups.some(candidate => candidate.vendor === vendor && candidate.name === source.group && getAccountId(candidate, microsoftAccount) === source.accountId));
-		routes?.add(vendor, 'direct', kept.reduce((count, source) => count + source.definition.models.length, 0));
-		return kept;
-	};
+	const keepPrevious = (vendor: string, group?: string) => previous.filter(source => source.vendor === vendor && (group === undefined || source.group === group)
+		&& configuredGroups.some(candidate => candidate.vendor === vendor && candidate.name === source.group && getAccountId(candidate, microsoftAccount) === source.accountId));
 	const sources: IByokModelSource[] = [];
 	for (const vendorSources of byokVendorModelSources) {
 		const { vendor } = vendorSources;
@@ -269,6 +276,8 @@ export function getByokModelSources(languageModelsService: ILanguageModelsServic
 				sources.push(...keepPrevious(vendor, configured.name));
 				continue;
 			}
+			// A provider can list a model twice, which the window still has once.
+			const uniqueIdentifiers = new Set(modelIdentifiers);
 			const secretKey = getLanguageModelSecretStorageKey(configured.apiKey);
 			const signsIn = signsInWithMicrosoft(configured);
 			const groupRoute: ByokModelRoute | undefined = signsIn
@@ -276,40 +285,38 @@ export function getByokModelSources(languageModelsService: ILanguageModelsServic
 				: (configured.apiKey !== undefined || vendorSources.requiresKey) && !secretKey ? 'apiKeyNotInSecretStorage' : undefined;
 			if (groupRoute) {
 				logService.trace(`[AgentHostModelSourceRegistrar] The ${vendor} group ${configured.name} keeps using the bridge: ${groupRoute}`);
-				routes?.add(vendor, groupRoute, modelIdentifiers.filter(identifier => languageModelsService.lookupLanguageModel(identifier)).length);
+				routes?.add(vendor, groupRoute, [...uniqueIdentifiers].filter(identifier => languageModelsService.lookupLanguageModel(identifier)).length);
 				continue;
 			}
 			const models: IByokEndpointModel[] = [];
 			const identifiers = new Map<string, string>();
-			for (const identifier of modelIdentifiers) {
+			for (const identifier of uniqueIdentifiers) {
 				const metadata = languageModelsService.lookupLanguageModel(identifier);
 				if (!metadata) {
 					continue;
 				}
 				const resolution = vendorSources.resolve(configured, metadata, signsIn);
 				const model = resolution.endpoint && toByokEndpointModel(identifier, metadata, resolution);
-				let route: ByokModelRoute;
+				let bridgeReason: ByokModelRoute;
 				if (!resolution.endpoint) {
-					route = resolution.bridgeReason;
+					bridgeReason = resolution.bridgeReason;
 				} else if (!secretKey && !signsIn && resolution.endpoint.type === 'azure') {
 					// Without a credential, the runtime would authenticate Azure requests with the machine's Azure identity.
-					route = 'noCredential';
+					bridgeReason = 'noCredential';
 				} else if (!model) {
-					route = 'unsupported';
+					bridgeReason = 'unsupported';
 				} else if (identifiers.has(model.id)) {
-					route = 'duplicate';
+					bridgeReason = 'duplicate';
 				} else if (models.length >= MAX_BYOK_ENDPOINTS_MODELS) {
 					// Models past the most a definition holds keep using the bridge, in the order the provider lists them.
-					route = 'tooManyModels';
+					bridgeReason = 'tooManyModels';
 				} else {
 					models.push(model);
 					identifiers.set(model.id, identifier);
-					route = 'direct';
+					continue;
 				}
-				routes?.add(vendor, route);
-				if (route !== 'direct') {
-					logService.trace(`[AgentHostModelSourceRegistrar] ${identifier} keeps using the bridge: ${route}`);
-				}
+				routes?.add(vendor, bridgeReason);
+				logService.trace(`[AgentHostModelSourceRegistrar] ${identifier} keeps using the bridge: ${bridgeReason}`);
 			}
 			if (models.length) {
 				// In a stable order, so the definition key only changes with the definition.
@@ -419,7 +426,7 @@ type ByokModelRouteEvent = {
 
 type ByokModelRouteClassification = {
 	vendor: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The built-in BYOK vendor: customendpoint, customoai, azure, openai, anthropic, gemini, xai, openrouter or ollama.' };
-	route: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'direct when the agent host\'s runtime calls the models at their endpoints, else why they keep using the window\'s BYOK bridge: a model setting the runtime can\'t reproduce (apiType, streaming, modelOptions, requestHeaders, url, apiPath, query, thinking, reasoningEffortFormat), notConfigured, noCredential, unsupported, duplicate, tooManyModels, apiKeyNotInSecretStorage or microsoftAccountNotSignedIn.' };
+	route: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'direct when a connected agent host\'s runtime calls the models at their endpoints; privateEndpoint when only remote hosts are connected and none can reach them; hostDeclined when every host that got their group reported an error for it; else why they keep using the window\'s BYOK bridge: a model setting the runtime can\'t reproduce (apiType, streaming, modelOptions, requestHeaders, url, apiPath, query, responsesReasoning, thinkingBudget, thinking, reasoningEffortFormat), notConfigured, noCredential, unsupported, duplicate, tooManyModels, apiKeyNotInSecretStorage or microsoftAccountNotSignedIn.' };
 	modelCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of the vendor\'s models with this route.' };
 	owner: 'lramos15';
 	comment: 'Reports, for each BYOK vendor, how many of a window\'s models agent hosts call directly and why the others keep using the bridge, once that has settled after a change, while direct endpoints are on and a host would serve them.';
@@ -465,10 +472,10 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	 */
 	private _candidateSources: readonly IByokModelSource[] = [];
 	private _experimentTriggerLogged = false;
-	/** How the runtime calls this window's BYOK models, while the window registers them. */
-	private _routes: ByokModelRoutes | undefined;
-	/** The routes waiting to be reported, as the JSON of their {@link ByokModelRoutes.entries}. */
-	private _pendingRoutesKey: string | undefined;
+	/** Why the BYOK models this window leaves out of its sources keep using the bridge, while it registers them. */
+	private _bridgeRoutes: ByokModelRoutes | undefined;
+	/** The routes waiting to be reported, and the JSON of their {@link ByokModelRoutes.entries} that identifies them. */
+	private _pendingRoutes: { readonly key: string; readonly routes: ByokModelRoutes } | undefined;
 	private _reportedRoutesKey: string | undefined;
 	private readonly _routesReport = this._register(new RunOnceScheduler(() => this._reportRoutes(), BYOK_MODEL_ROUTES_REPORT_DELAY));
 
@@ -519,7 +526,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		const previous = this._sources;
 		const routes = enabled && this._configurationReady ? new ByokModelRoutes() : undefined;
 		this._sources = enabled ? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, this._logService, previous, this._microsoftAccount, routes) : [];
-		this._routes = routes;
+		this._bridgeRoutes = routes;
 		this._candidateSources = !this._experimentTriggerLogged && this._configurationReady && couldEnableByokModelSources(this._configurationService, this._chatEntitlementService)
 			? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, new NullLogService(), [], ANY_MICROSOFT_ACCOUNT)
 			: [];
@@ -657,6 +664,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		const locallyServed = new Set<string>();
 		const servingAuthorities = new Set<string>();
 		const servableAuthorities = new Set<string>();
+		const hosts: IByokModelSourceHost[] = [];
 		for (const info of this._connectionsService.connections) {
 			const registrar = info.connection && this._connections.get(info.connection);
 			if (!registrar) {
@@ -664,6 +672,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			}
 			if (enabled && registrar.takesSources) {
 				servableAuthorities.add(info.authority);
+				hosts.push({ registrar, isLocal: info.connection?.clientConnectionKind === AgentHostClientConnectionKind.Local });
 			}
 			if (registrar.serving) {
 				servingAuthorities.add(info.authority);
@@ -675,32 +684,46 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			}
 		}
 		this._statusService.setServedModels(locallyServed, servingAuthorities, servableAuthorities);
-		this._scheduleRoutesReport(servableAuthorities.size > 0);
+		this._scheduleRoutesReport(hosts);
 	}
 
 	/**
 	 * Reports how the runtime calls this window's BYOK models once they have stayed the same for a while, if that
-	 * differs from what was last reported: only while a host would serve them, since there is no bridge without one.
+	 * differs from what was last reported: only while `hosts`, the hosts that take this window's sources, are connected.
 	 */
-	private _scheduleRoutesReport(served: boolean): void {
-		const key = served && this._routes ? JSON.stringify(this._routes.entries()) : undefined;
-		if (key === undefined || key === this._reportedRoutesKey) {
-			this._pendingRoutesKey = undefined;
+	private _scheduleRoutesReport(hosts: readonly IByokModelSourceHost[]): void {
+		const routes = this._bridgeRoutes && hosts.length ? this._getRoutes(this._bridgeRoutes, hosts) : undefined;
+		const key = routes && JSON.stringify(routes.entries());
+		if (!routes || !key || key === this._reportedRoutesKey) {
+			this._pendingRoutes = undefined;
 			this._routesReport.cancel();
-		} else if (key !== this._pendingRoutesKey || !this._routesReport.isScheduled()) {
-			this._pendingRoutesKey = key;
+		} else if (key !== this._pendingRoutes?.key) {
+			this._pendingRoutes = { key, routes };
 			this._routesReport.schedule();
 		}
 	}
 
+	/** `bridgeRoutes` with the route of each model of this window's sources, by what `hosts` get and serve. */
+	private _getRoutes(bridgeRoutes: ByokModelRoutes, hosts: readonly IByokModelSourceHost[]): ByokModelRoutes {
+		const routes = new ByokModelRoutes(bridgeRoutes);
+		for (const source of this._sources) {
+			for (const model of source.definition.models) {
+				// A remote host gets only the endpoints it can reach (see `getRemoteSources`).
+				const reached = hosts.filter(host => host.isLocal || isReachableFromRemoteAgentHost(model.endpoint.baseUrl));
+				routes.add(source.vendor, !reached.length ? 'privateEndpoint' : reached.every(host => host.registrar.declines(source)) ? 'hostDeclined' : 'direct');
+			}
+		}
+		return routes;
+	}
+
 	private _reportRoutes(): void {
-		const routes = this._routes;
-		if (!routes || this._pendingRoutesKey === undefined) {
+		const pending = this._pendingRoutes;
+		if (!pending) {
 			return;
 		}
-		this._reportedRoutesKey = this._pendingRoutesKey;
-		this._pendingRoutesKey = undefined;
-		for (const entry of routes.entries()) {
+		this._reportedRoutesKey = pending.key;
+		this._pendingRoutes = undefined;
+		for (const entry of pending.routes.entries()) {
 			this._telemetryService.publicLog2<ByokModelRouteEvent, ByokModelRouteClassification>('agentHost.byokModelRoute', entry);
 		}
 	}
@@ -741,6 +764,12 @@ interface IModelSourceCredential {
 	readonly expiresIn?: number;
 }
 
+/** A connected host that takes this window's sources. */
+interface IByokModelSourceHost {
+	readonly registrar: ByokConnectionModelSourceRegistrar;
+	readonly isLocal: boolean;
+}
+
 interface IByokConnectionModelSourceDelegate {
 	resolveCredential(source: IByokModelSource): Promise<IModelSourceCredential | undefined>;
 	/** Whether `accountId` names a key of the group the user replaced. */
@@ -773,6 +802,8 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 	/** The renewal of each source's credential that the host holds as a lease, before the lease ends. */
 	private readonly _renewals = this._register(new DisposableMap<string>());
 	private _servedModels: ReadonlySet<string> = new Set();
+	/** The groups, by {@link groupKey}, whose registration the host declined or reported an error for. */
+	private _declinedGroups: ReadonlySet<string> = new Set();
 	private _serving = false;
 	private _takesSources = false;
 
@@ -799,6 +830,11 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 		return this._takesSources;
 	}
 
+	/** Whether the host declined the source's registration, or reported an error for it. */
+	declines(source: IByokModelSource): boolean {
+		return this._declinedGroups.has(groupKey(source.vendor, source.group));
+	}
+
 	protected override _onDidFindRegistered(existing: ModelSource, entry: IDesiredModelSource<IByokModelSource>): void {
 		this._deliverCredential(existing, entry);
 	}
@@ -822,13 +858,18 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 
 	private _updateServedModels(desired: ReadonlyMap<string, IDesiredModelSource<IByokModelSource>>, current: ReadonlyMap<string, ModelSource>): void {
 		const served = new Set<string>();
+		const declined = new Set<string>();
 		let serving = false;
 		for (const [id, entry] of desired) {
 			const { source } = entry;
 			const existing = current.get(id);
 			if (!existing) {
 				// This window registers it, unless the host declined it or another client removed it.
-				serving ||= !this._wasRejected(entry) && !this._wasRemovedElsewhere(id);
+				const rejected = this._wasRejected(entry);
+				if (rejected) {
+					declined.add(groupKey(source.vendor, source.group));
+				}
+				serving ||= !rejected && !this._wasRemovedElsewhere(id);
 			} else if (this._isSameModelSource(existing, entry)) {
 				switch (existing.state.kind) {
 					case ModelSourceStatus.Ready:
@@ -841,6 +882,7 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 						serving ||= needsCredential(existing, source.accountId, accountId => this._delegate.wasReplaced(source, accountId));
 						break;
 					case ModelSourceStatus.Error:
+						declined.add(groupKey(source.vendor, source.group));
 						break;
 					default:
 						// The host is still setting it up.
@@ -850,8 +892,9 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 		}
 		// The host lists its agents in its state, which may arrive or change after this window connected.
 		const takesSources = acceptsModelSourceFormat(this._connection, BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT);
-		if (serving !== this._serving || takesSources !== this._takesSources || !setEquals(served, this._servedModels)) {
+		if (serving !== this._serving || takesSources !== this._takesSources || !setEquals(served, this._servedModels) || !setEquals(declined, this._declinedGroups)) {
 			this._servedModels = served;
+			this._declinedGroups = declined;
 			this._serving = serving;
 			this._takesSources = takesSources;
 			this._delegate.onDidChangeServedModels();
