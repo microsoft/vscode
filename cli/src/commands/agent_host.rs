@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::watch;
 
 use crate::auth::{Auth, AuthProvider};
 use crate::constants;
@@ -23,7 +22,6 @@ use crate::tunnels::agent_host::{
 	AgentHostSidecar, GithubEnvironmentConfig, LoopbackAuth,
 };
 use crate::tunnels::agent_host_registry::{self, AgentHostEndpointIdentity, AgentHostServerType};
-use crate::tunnels::agent_host_wake;
 use crate::tunnels::code_server::CodeServerArgs;
 use crate::tunnels::idle_timeout::{self, TokioIdleSleeper};
 use crate::tunnels::legal;
@@ -328,7 +326,6 @@ async fn run_supervisor(mut ctx: CommandContext, mut args: AgentHostArgs) -> Res
 			connection_token: None,
 			connection_token_file: None,
 			client_forwarding: args.client_forwarding,
-			backend_marker_dir: backend_marker_dir(&args),
 		},
 		// The backend counts as activity while it runs, so the idle timeout
 		// can't kill agent sessions that are still working after the last
@@ -424,35 +421,7 @@ async fn run_supervisor(mut ctx: CommandContext, mut args: AgentHostArgs) -> Res
 	}
 
 	let shutdown_rx = ShutdownRequest::create_rx([ShutdownRequest::CtrlC]);
-	// Lets the scheduled wake keep an idle-timeout supervisor up while it has
-	// work pending. Protect the initial persisted-intent read before it can
-	// establish that hold, even if the idle timeout expires immediately.
-	let (wake_pending, wake_hold) = match idle_timeout_duration {
-		Some(_) => {
-			let (tx, rx) = watch::channel(true);
-			(Some(tx), Some(rx))
-		}
-		None => (None, None),
-	};
-	let scheduled_wake = async {
-		match scheduled_wake_file(&args) {
-			Some(file) => {
-				agent_host_wake::run_wake_loop(
-					ctx.log.clone(),
-					manager.clone(),
-					file,
-					wake_pending,
-					&TokioIdleSleeper,
-				)
-				.await
-			}
-			None => {
-				drop(wake_pending);
-				std::future::pending::<()>().await
-			}
-		}
-	};
-	match (idle_timeout_duration, activity_rx, wake_hold) {
+	match (idle_timeout_duration, activity_rx) {
 		_ if args.github_environment => {
 			tokio::select! {
 				result = sidecar.serve(shutdown_rx) => {
@@ -464,28 +433,22 @@ async fn run_supervisor(mut ctx: CommandContext, mut args: AgentHostArgs) -> Res
 				}
 			}
 		}
-		(Some(duration), Some(rx), Some(hold)) => {
+		(Some(duration), Some(rx)) => {
 			tokio::select! {
 				result = sidecar.serve(shutdown_rx) => {
 					result?;
 				}
-				_ = scheduled_wake => {}
-				_ = idle_timeout::wait_for_idle_timeout_unless_held(duration, rx, hold, &TokioIdleSleeper) => {
+				_ = idle_timeout::wait_for_idle_timeout(duration, rx, &TokioIdleSleeper) => {
 					info!(
 						ctx.log,
-						"Agent host supervisor idle for {}s with no connected clients or pending scheduled work; shutting down",
+						"Agent host supervisor idle for {}s with no connected clients; shutting down",
 						duration.as_secs()
 					);
 				}
 			}
 		}
 		_ => {
-			tokio::select! {
-				result = sidecar.serve(shutdown_rx) => {
-					result?;
-				}
-				_ = scheduled_wake => {}
-			}
+			sidecar.serve(shutdown_rx).await?;
 		}
 	}
 	sidecar.shutdown().await;
@@ -493,38 +456,11 @@ async fn run_supervisor(mut ctx: CommandContext, mut args: AgentHostArgs) -> Res
 	Ok(0)
 }
 
-/// Returns the next-wake file the supervisor watches to restart its backend
-/// for scheduled Automation work after the backend retires for lack of
-/// clients, or `None` when it doesn't wake. GitHub environments keep their
-/// backend running. A supervisor with `--idle-timeout` (such as one an SSH or
-/// WSL client starts) also wakes; it outlives its idle timeout only while the
-/// persisted background opt-in is enabled and the file holds work it hasn't
-/// yet woken the backend for.
-fn scheduled_wake_file(args: &AgentHostArgs) -> Option<PathBuf> {
-	if args.github_environment {
-		return None;
-	}
-	resolve_server_data_dir(args).map(|dir| agent_host_wake::next_wake_file(&dir))
-}
-
-/// Returns where the backend is marked as running for other supervisors
-/// sharing its server data directory, so a supervisor that wakes it doesn't
-/// start a second backend beside it.
-fn backend_marker_dir(args: &AgentHostArgs) -> Option<PathBuf> {
-	if args.github_environment {
-		return None;
-	}
-	resolve_server_data_dir(args).and_then(|dir| {
-		agent_host_wake::next_wake_file(&dir)
-			.parent()
-			.map(PathBuf::from)
-	})
-}
-
-fn resolve_server_data_dir(args: &AgentHostArgs) -> Option<PathBuf> {
-	// Match server.main.ts: `--server-data-dir`, then `VSCODE_AGENT_FOLDER`,
-	// then `~/<serverDataFolderName>`.
-	args.server_data_dir
+fn acquire_github_environment_lock(args: &AgentHostArgs) -> Result<FileLock, AnyError> {
+	// Match server.main.ts: the backend's data directory owns the MC identity,
+	// independently of the CLI credential cache and endpoint registry.
+	let server_data_dir = args
+		.server_data_dir
 		.as_deref()
 		.filter(|path| !path.is_empty())
 		.map(PathBuf::from)
@@ -534,17 +470,12 @@ fn resolve_server_data_dir(args: &AgentHostArgs) -> Option<PathBuf> {
 				.map(PathBuf::from)
 		})
 		.or_else(|| dirs::home_dir().map(|home| home.join(constants::SERVER_DATA_PARENT_DIR)))
-}
-
-fn acquire_github_environment_lock(args: &AgentHostArgs) -> Result<FileLock, AnyError> {
-	// Match server.main.ts: the backend's data directory owns the MC identity,
-	// independently of the CLI credential cache and endpoint registry.
-	let server_data_dir = resolve_server_data_dir(args).ok_or_else(|| {
-		wrap(
-			"",
-			"Could not resolve the GitHub environment server data directory",
-		)
-	})?;
+		.ok_or_else(|| {
+			wrap(
+				"",
+				"Could not resolve the GitHub environment server data directory",
+			)
+		})?;
 	let user_data_dir = server_data_dir.join("data");
 	let mut builder = fs::DirBuilder::new();
 	builder.recursive(true);
@@ -1330,34 +1261,6 @@ mod tests {
 			[server_data_dir.clone(), server_data_dir.join("data")]
 				.map(|path| fs::metadata(path).unwrap().permissions().mode() & 0o777),
 			[0o700, 0o700]
-		);
-	}
-
-	#[test]
-	fn scheduled_wake_watches_server_data_except_for_a_github_environment() {
-		let server = std::path::Path::new("server-data");
-		let base = AgentHostArgs {
-			server_data_dir: Some("server-data".into()),
-			..Default::default()
-		};
-		let woken = |args: AgentHostArgs| scheduled_wake_file(&args);
-		assert_eq!(
-			[
-				woken(base.clone()),
-				woken(AgentHostArgs {
-					idle_timeout: Some(300),
-					..base.clone()
-				}),
-				woken(AgentHostArgs {
-					github_environment: true,
-					..base.clone()
-				}),
-			],
-			[
-				Some(agent_host_wake::next_wake_file(server)),
-				Some(agent_host_wake::next_wake_file(server)),
-				None
-			]
 		);
 	}
 
