@@ -468,8 +468,8 @@ function resourceForChoice(choice: ICopilotServiceChoice): ProtectedResourceMeta
 }
 
 async function readActiveAccount(session: CopilotSession): Promise<ICopilotServiceChoice> {
-	const { account } = await session.rpc.accounts.getActive();
-	if (!account?.active || !account.derivedFrom) {
+	const account = await session.rpc.accounts.getActive();
+	if (!account?.derivedFrom) {
 		throw new ProtocolError(AhpErrorCodes.AuthRequired, 'The runtime did not confirm an active derived Copilot account.');
 	}
 	return toServiceChoice(account);
