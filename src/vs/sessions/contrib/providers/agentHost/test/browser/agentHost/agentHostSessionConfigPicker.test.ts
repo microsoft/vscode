@@ -788,13 +788,53 @@ suite('Agent Host Session Config Picker', () => {
 		assert.deepStrictEqual(offers, [
 			{
 				values: ['folder', 'worktree', 'worktree:allFolders'],
-				descriptions: ['Works in the existing folders', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+				descriptions: ['Works in the existing folders', 'Creates a separate copy of repo; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
 				label: 'New Worktree',
 			},
 			notOffered,
 			notOffered,
 			notOffered,
 			notOffered,
+		]);
+	});
+
+	test('names the default folder\'s repository in the base branch chip of a session of several Git repositories', async () => {
+		const services = setupServices(store);
+		const hovers = new Map<HTMLElement, unknown>();
+		services.instantiationService.stub(IHoverService, {
+			...NullHoverService,
+			setupManagedHover: (delegate, target, content, options) => {
+				hovers.set(target, content);
+				return NullHoverService.setupManagedHover(delegate, target, content, options);
+			},
+		});
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const config = makeWorktreeFoldersConfig('worktree');
+		services.provider.config = { ...config, schema: { ...config.schema, properties: { ...config.schema.properties, [SessionConfigKey.Branch]: { ...config.schema.properties[SessionConfigKey.Branch], description: 'The branch to start from' } } } };
+		const { container } = renderPicker(store, services);
+		const chips = [];
+		for (const workspace of [
+			makeMultiFolderWorkspace(['/repo', '/other']),
+			// Set as Default makes the other repository's folder the first
+			makeMultiFolderWorkspace(['/other', '/repo']),
+			makeWorkspace(undefined),
+		]) {
+			services.workspaceObs.set(workspace, undefined);
+			const trigger = branchSlot(container)!.querySelector<HTMLElement>('.action-label')!;
+			const hover = hovers.get(trigger);
+			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+			await timeout(0);
+			chips.push({
+				label: branchLabel(container),
+				ariaLabel: trigger.getAttribute('aria-label'),
+				hover: typeof hover === 'function' ? hover() : hover,
+				worktreeDescription: services.actionWidget.items.find(item => item.item?.value === 'worktree')?.item?.description,
+			});
+		}
+		assert.deepStrictEqual(chips, [
+			{ label: 'repo: main', ariaLabel: 'Base Branch (repo): main', hover: 'The branch to start from (repo)', worktreeDescription: 'Creates a separate copy of repo; uses the other folders as they are' },
+			{ label: 'other: main', ariaLabel: 'Base Branch (other): main', hover: 'The branch to start from (other)', worktreeDescription: 'Creates a separate copy of other; uses the other folders as they are' },
+			{ label: 'main', ariaLabel: 'Base Branch: main', hover: 'The branch to start from', worktreeDescription: 'Creates a separate copy for this session' },
 		]);
 	});
 
@@ -889,7 +929,7 @@ suite('Agent Host Session Config Picker', () => {
 			label: container.textContent,
 		}, {
 			offered: ['Folder (checked)', 'Worktree', 'New Worktree for All Folders', 'main (checked)', 'dev'],
-			descriptions: ['Works in the existing folders', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+			descriptions: ['Works in the existing folders', 'Creates a separate copy of repo; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
 			// Only the isolation rows wrap their descriptions; the branch rows keep theirs on one line
 			wrapped: [true, true, true, false, false],
 			writes: ['isolation=worktree', 'worktreeFolders=all'],
