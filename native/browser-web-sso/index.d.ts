@@ -58,7 +58,10 @@ export interface ISingleSignOnError {
 export interface ISingleSignOnCompletion {
 	readonly response?: { readonly statusCode: number; readonly headers: Readonly<Record<string, string>> };
 	readonly error?: ISingleSignOnError;
-	/** Read when the request completed. */
+	/**
+	 * Whether a single sign-on extension could perform authorization for the URL. When `false`, no request was
+	 * made, and there is no `response` or `error`.
+	 */
 	readonly canPerformAuthorization: boolean;
 	/** Whether AuthenticationServices asked for a presentation window. */
 	readonly presentationRequested: boolean;
@@ -71,13 +74,18 @@ export interface ISingleSignOnRequestOptions {
 }
 
 export interface ISingleSignOnRequest {
-	/** Cancels the request on macOS 13 and later. The callback still runs, with an error. Earlier versions wait for the extension. */
+	/**
+	 * Cancels the request. Once the request reached the extension on macOS 13 and later, the callback still runs, with
+	 * an error. Before that, and on earlier versions, the request is abandoned and the callback doesn't run.
+	 */
 	cancel(): void;
 }
 
 /**
  * macOS only. Performs an `ASAuthorizationSingleSignOnRequest` without user interface. Must be called
- * on the main thread. Returns `undefined` without a request when no single sign-on extension can
- * perform authorization for the URL. Otherwise, calls `callback` exactly once, unless the process exits.
+ * on the main thread. First checks `canPerformAuthorization` on a background queue, because it can
+ * block; when no single sign-on extension can perform authorization for the URL, no request is made
+ * and the completion reports `canPerformAuthorization: false`. Calls `callback` at most once, unless
+ * the request is cancelled or the process exits.
  */
-export function performSingleSignOnRequest(options: ISingleSignOnRequestOptions, callback: (completion: ISingleSignOnCompletion) => void): ISingleSignOnRequest | undefined;
+export function performSingleSignOnRequest(options: ISingleSignOnRequestOptions, callback: (completion: ISingleSignOnCompletion) => void): ISingleSignOnRequest;

@@ -7,6 +7,7 @@ import assert from 'assert';
 import type { ISingleSignOnCompletion, ISingleSignOnRequestOptions } from '@vscode/browser-web-sso';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { MacEnterpriseSsoNative, MacEnterpriseSsoProvider, readMacSsoUrls } from '../../electron-main/macEnterpriseSsoProvider.js';
@@ -15,7 +16,7 @@ class FakeNative implements MacEnterpriseSsoNative {
 	readonly requests: { readonly options: ISingleSignOnRequestOptions; readonly complete: (completion: ISingleSignOnCompletion) => void }[] = [];
 	cancelled = 0;
 
-	constructor(private readonly canPerformAuthorization = true) { }
+	constructor(private readonly canPerformAuthorization: boolean | undefined = true) { }
 
 	readExtensibleSsoConfiguration() {
 		return { extensionIdentifier: 'com.microsoft.CompanyPortalMac.ssoextension', teamIdentifier: 'UBF8T346G9', urls: ['https://login.microsoftonline.com'] };
@@ -26,10 +27,13 @@ class FakeNative implements MacEnterpriseSsoNative {
 	}
 
 	performSingleSignOnRequest(options: ISingleSignOnRequestOptions, complete: (completion: ISingleSignOnCompletion) => void) {
-		if (!this.canPerformAuthorization) {
-			return undefined;
+		// `undefined` models a capability check that never returns.
+		if (this.canPerformAuthorization === false) {
+			// Like the native callback, which is queued to the JS thread.
+			queueMicrotask(() => complete({ canPerformAuthorization: false, presentationRequested: false }));
+		} else if (this.canPerformAuthorization) {
+			this.requests.push({ options, complete });
 		}
-		this.requests.push({ options, complete });
 		return { cancel: () => { this.cancelled++; } };
 	}
 }
@@ -46,6 +50,13 @@ suite('MacEnterpriseSsoProvider', () => {
 			details: 'No macOS SSO extension can perform authorization for this URL',
 		});
 	});
+
+	test('fails when the capability check does not answer', () => runWithFakedTimers({}, async () => {
+		const native = new FakeNative(undefined);
+		const provider = store.add(new MacEnterpriseSsoProvider(native, new NullLogService()));
+		const error = await provider.acquire(url, CancellationToken.None).then(() => undefined, (e: unknown) => toErrorMessage(e));
+		assert.deepStrictEqual({ error, cancelled: native.cancelled }, { error: 'The macOS SSO extension did not respond within 10000ms.', cancelled: 1 });
+	}));
 
 	test('converts the extension response to sign-in headers', async () => {
 		const native = new FakeNative();

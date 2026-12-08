@@ -76,12 +76,10 @@ export class MacEnterpriseSsoProvider extends Disposable implements IPlatformWeb
 			operation: 'get_sso_cookies',
 			authorizationOptions: [['sso_url', url], ['types_of_header', '0'], ['msg_protocol_ver', '4']],
 		}, completion => this.onCompletion(request, completion));
-		if (!handle) {
-			return { result: { headers: {}, cookies: {}, rejected: [] }, details: 'No macOS SSO extension can perform authorization for this URL' };
-		}
 		const request: IPendingRequest = { handle, started, result, store: new DisposableStore() };
 		this.pending.add(request);
 		request.store.add(token.onCancellationRequested(() => this.abandon(request, new CancellationError())));
+		// The timeout also covers the native capability check, which can stall.
 		request.store.add(disposableTimeout(() => this.abandon(request, new Error(`The macOS SSO extension did not respond within ${requestTimeoutMs}ms.`)), requestTimeoutMs));
 		return result.p;
 	}
@@ -97,7 +95,9 @@ export class MacEnterpriseSsoProvider extends Disposable implements IPlatformWeb
 		}
 		this.pending.delete(request);
 		request.store.dispose();
-		if (completion.response) {
+		if (!completion.canPerformAuthorization && !completion.response && !completion.error) {
+			void request.result.complete({ result: { headers: {}, cookies: {}, rejected: [] }, details: 'No macOS SSO extension can perform authorization for this URL' });
+		} else if (completion.response) {
 			const headers = new Map(Object.entries(completion.response.headers).map(([name, value]) => [name.toLowerCase(), value]));
 			const status = brokerStatusHeaders.filter(name => headers.has(name)).map(name => `${name}=${headers.get(name)}`).join(', ');
 			const ssoCookies = headers.get('sso_cookies');
@@ -116,8 +116,8 @@ export class MacEnterpriseSsoProvider extends Disposable implements IPlatformWeb
 		this.pending.delete(request);
 		request.store.dispose();
 		void request.result.error(error);
-		// On macOS 13 and later, the native request still completes, with a cancellation error that is logged and
-		// ignored. Earlier versions abandon it without a completion.
+		// Once the request reached the extension on macOS 13 and later, it still completes, with a cancellation error
+		// that is logged and ignored. Otherwise, it is abandoned without a completion.
 		request.handle.cancel();
 	}
 

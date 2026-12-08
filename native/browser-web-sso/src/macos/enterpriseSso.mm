@@ -6,7 +6,8 @@
 // Requests single sign-on credentials from an Enterprise SSO extension through AuthenticationServices,
 // like Chromium's ExtensibleEnterpriseSSOProvider, and reads the MDM payload that configures it.
 // Compiled with ARC. AuthenticationServices requests and their delegate callbacks run on the main
-// thread, which is the JavaScript thread of the Electron main process.
+// thread, which is the JavaScript thread of the Electron main process. The `canPerformAuthorization`
+// capability check can block, so like Chromium it runs on a background queue first.
 
 #include "../browserWebSso.h"
 
@@ -117,7 +118,7 @@ using CompletionFunction = Napi::TypedThreadSafeFunction<std::nullptr_t, SsoComp
 @end
 
 @implementation VSCodeBrowserWebSsoDelegate {
-	ASAuthorizationSingleSignOnProvider *_provider;
+	// Set on the main thread once the capability check passed.
 	ASAuthorizationController *_controller;
 	browser_web_sso::CompletionFunction _completion;
 	BOOL _completed;
@@ -130,19 +131,42 @@ using CompletionFunction = Napi::TypedThreadSafeFunction<std::nullptr_t, SsoComp
 	return pending;
 }
 
-- (instancetype)initWithProvider:(ASAuthorizationSingleSignOnProvider *)provider controller:(ASAuthorizationController *)controller completion:(browser_web_sso::CompletionFunction)completion {
+- (instancetype)initWithCompletion:(browser_web_sso::CompletionFunction)completion {
 	if ((self = [super init])) {
-		_provider = provider;
-		_controller = controller;
 		_completion = completion;
-		controller.delegate = self;
-		controller.presentationContextProvider = self;
 	}
 	return self;
 }
 
-- (void)start {
+- (void)startWithIdentityProviderURL:(NSURL *)url operation:(NSString *)operation authorizationOptions:(NSArray<NSURLQueryItem *> *)authorizationOptions {
 	[VSCodeBrowserWebSsoDelegate.pending addObject:self];
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		@autoreleasepool {
+			ASAuthorizationSingleSignOnProvider *provider = [ASAuthorizationSingleSignOnProvider authorizationProviderWithIdentityProviderURL:url];
+			BOOL canPerformAuthorization = provider.canPerformAuthorization;
+			dispatch_async(dispatch_get_main_queue(), ^{
+				[self performRequestWithProvider:canPerformAuthorization ? provider : nil operation:operation authorizationOptions:authorizationOptions];
+			});
+		}
+	});
+}
+
+- (void)performRequestWithProvider:(ASAuthorizationSingleSignOnProvider *)provider operation:(NSString *)operation authorizationOptions:(NSArray<NSURLQueryItem *> *)authorizationOptions {
+	// Cancelled while the capability check ran.
+	if (_completed) {
+		return;
+	}
+	if (!provider) {
+		[self complete:new browser_web_sso::SsoCompletion()];
+		return;
+	}
+	ASAuthorizationSingleSignOnRequest *request = [provider createRequest];
+	request.requestedOperation = operation;
+	request.userInterfaceEnabled = NO;
+	request.authorizationOptions = authorizationOptions;
+	_controller = [[ASAuthorizationController alloc] initWithAuthorizationRequests:@[request]];
+	_controller.delegate = self;
+	_controller.presentationContextProvider = self;
 	[_controller performRequests];
 }
 
@@ -150,15 +174,17 @@ using CompletionFunction = Napi::TypedThreadSafeFunction<std::nullptr_t, SsoComp
 	if (_completed) {
 		return;
 	}
-	if (@available(macOS 13.0, *)) {
-		[_controller cancel];
-	} else {
-		// The controller can't be cancelled before macOS 13, so abandon the request; `_completed` makes a late
-		// delegate callback a no-op.
-		_completed = YES;
-		_completion.Release();
-		[VSCodeBrowserWebSsoDelegate.pending removeObject:self];
+	if (_controller) {
+		if (@available(macOS 13.0, *)) {
+			[_controller cancel];
+			return;
+		}
 	}
+	// Before the capability check returns, or before macOS 13, the request can't be cancelled, so abandon it;
+	// `_completed` makes a late check result or delegate callback a no-op.
+	_completed = YES;
+	_completion.Release();
+	[VSCodeBrowserWebSsoDelegate.pending removeObject:self];
 }
 
 - (void)complete:(browser_web_sso::SsoCompletion *)data {
@@ -167,7 +193,8 @@ using CompletionFunction = Napi::TypedThreadSafeFunction<std::nullptr_t, SsoComp
 		return;
 	}
 	_completed = YES;
-	completion->canPerformAuthorization = _provider.canPerformAuthorization;
+	// Only requests that passed the capability check have a controller.
+	completion->canPerformAuthorization = _controller != nil;
 	completion->presentationRequested = _presentationRequested;
 	// Continue through the event loop so promise reactions run in a JavaScript callback scope.
 	if (_completion.NonBlockingCall(completion.get()) == napi_ok) {
@@ -328,31 +355,22 @@ Napi::Value PerformSingleSignOnRequest(const Napi::CallbackInfo &info) {
 		}
 
 		NSURL *identityProviderUrl = [NSURL URLWithString:@(url.As<Napi::String>().Utf8Value().c_str())];
-		ASAuthorizationSingleSignOnProvider *provider = identityProviderUrl ? [ASAuthorizationSingleSignOnProvider authorizationProviderWithIdentityProviderURL:identityProviderUrl] : nil;
-		if (!provider) {
-			Napi::Error::New(env, "AuthenticationServices did not create a single sign-on provider.").ThrowAsJavaScriptException();
+		if (!identityProviderUrl) {
+			Napi::TypeError::New(env, "Expected a valid identity provider URL.").ThrowAsJavaScriptException();
 			return env.Undefined();
 		}
-		if (!provider.canPerformAuthorization) {
-			return env.Undefined();
-		}
-		ASAuthorizationSingleSignOnRequest *request = [provider createRequest];
-		request.requestedOperation = @(operation.As<Napi::String>().Utf8Value().c_str());
-		request.userInterfaceEnabled = NO;
-		request.authorizationOptions = queryItems;
-		ASAuthorizationController *controller = [[ASAuthorizationController alloc] initWithAuthorizationRequests:@[request]];
 
 		CompletionFunction completion = CompletionFunction::New(env, info[1].As<Napi::Function>(), "browserWebSsoCompletion", 0, 1);
 		// A pending request must not keep the process alive.
 		completion.Unref(env);
-		VSCodeBrowserWebSsoDelegate *delegate = [[VSCodeBrowserWebSsoDelegate alloc] initWithProvider:provider controller:controller completion:completion];
+		VSCodeBrowserWebSsoDelegate *delegate = [[VSCodeBrowserWebSsoDelegate alloc] initWithCompletion:completion];
 
 		auto *handle = new RequestHandle{delegate};
 		Napi::Function cancel = Napi::Function::New(env, CancelRequest, "cancel", handle);
 		cancel.AddFinalizer([](Napi::Env, RequestHandle *data) { delete data; }, handle);
 		Napi::Object result = Napi::Object::New(env);
 		result.Set("cancel", cancel);
-		[delegate start];
+		[delegate startWithIdentityProviderURL:identityProviderUrl operation:@(operation.As<Napi::String>().Utf8Value().c_str()) authorizationOptions:queryItems];
 		return result;
 	}
 }
