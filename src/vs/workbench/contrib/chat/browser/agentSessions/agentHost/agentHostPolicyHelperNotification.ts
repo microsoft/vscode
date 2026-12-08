@@ -287,7 +287,7 @@ export class AgentHostPolicyHelperNotification extends Disposable {
 				? (single.remediation ? truncateText(single.remediation, MAX_DESCRIPTION_LENGTH) : undefined)
 				: truncateText(formatDiagnosticsSummary(diagnostics), MAX_DESCRIPTION_LENGTH),
 			actions,
-			dismissible: false,
+			dismissible: true,
 			autoDismissOnMessage: false,
 			sessionResources: [tracker.sessionResource],
 		});

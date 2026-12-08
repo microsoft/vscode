@@ -209,9 +209,55 @@ suite('AgentHostPolicyHelperNotification', () => {
 					commandArgs: ['https://contoso.com/e'],
 				},
 			],
-			dismissible: false,
+			dismissible: true,
 			autoDismissOnMessage: false,
 			sessionResources: [sessionResource.toString()],
+		});
+	});
+
+	test('allows dismissing diagnostics-only notices and re-shows them when a new revision arrives', async () => {
+		const agentHostService = new TestAgentHostService();
+		agentHostService.result = {
+			diagnostics: [{ code: 'a', severity: 'info', message: 'First notice.' }],
+		};
+		const { notificationService, subscription } = setup(true, 'rev-1', agentHostService);
+		await agentHostService.settled();
+		const initial = notificationService.getActiveNotification();
+		assert.ok(initial);
+
+		// Dismissing hides the notice, and unrelated same-revision updates keep it dismissed.
+		notificationService.dismissNotification(initial.id, initial);
+		const afterDismiss = snapshot(notificationService);
+		subscription.setValue(createState('rev-1', 'Updated title'));
+		await agentHostService.settled();
+		const afterSameRevisionUpdate = snapshot(notificationService);
+
+		// A new policy revision replaces the notification and re-shows it as dismissible.
+		agentHostService.result = {
+			diagnostics: [{ code: 'b', severity: 'warning', message: 'Updated notice.' }],
+		};
+		subscription.setValue(createState('rev-2'));
+		await agentHostService.settled();
+		const afterNewRevision = snapshot(notificationService);
+
+		assert.deepStrictEqual({
+			initialDismissible: initial.dismissible,
+			initialAutoDismissOnMessage: initial.autoDismissOnMessage,
+			afterDismiss,
+			afterSameRevisionUpdate,
+			afterNewRevisionMessage: afterNewRevision?.message,
+			afterNewRevisionSeverity: afterNewRevision?.severity,
+			afterNewRevisionDismissible: afterNewRevision?.dismissible,
+			afterNewRevisionAutoDismissOnMessage: afterNewRevision?.autoDismissOnMessage,
+		}, {
+			initialDismissible: true,
+			initialAutoDismissOnMessage: false,
+			afterDismiss: undefined,
+			afterSameRevisionUpdate: undefined,
+			afterNewRevisionMessage: 'Updated notice.',
+			afterNewRevisionSeverity: ChatInputNotificationSeverity.Warning,
+			afterNewRevisionDismissible: true,
+			afterNewRevisionAutoDismissOnMessage: false,
 		});
 	});
 
@@ -243,12 +289,14 @@ suite('AgentHostPolicyHelperNotification', () => {
 			combinedMessage: combined?.message,
 			combinedDescription: combined?.description,
 			combinedActions: combined?.actions.map(action => action.label),
+			combinedDismissible: combined?.dismissible,
 			activeAfterUnrelatedUpdate: notificationService.getActiveNotification()?.id,
 			fetchCount: agentHostService.calls.length,
 		}, {
 			combinedMessage: 'Warning',
 			combinedDescription: 'Managed policy could not be refreshed. Continuing with the current setup. \u00b7 Check proxy.',
 			combinedActions: ['Learn More', 'Proxy Docs'],
+			combinedDismissible: false,
 			activeAfterUnrelatedUpdate: 'sibling.warning',
 			fetchCount: 1,
 		});
