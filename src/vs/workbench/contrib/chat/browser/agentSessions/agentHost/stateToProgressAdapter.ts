@@ -2332,7 +2332,7 @@ function getTerminalLanguage(tc: ToolCallState) {
  *    line looks broken, so until the command arrives we fall back to the
  *    generic tool widget (the `invocationMessage`).
  * 3. A `Terminal` content block in `tc.content` (Running/Completed only) —
- *    the AHP-side signal for the custom terminal tool (`agenthost-terminal:`
+ *    the AHP-side signal for the custom terminal tool (`ahp-terminal:`
  *    URIs).
  *
  * Without (1) the live invocation would race against the async arrival of the
