@@ -24,7 +24,7 @@ import { Cache } from './cache.js';
 import * as extHostProtocol from './extHost.protocol.js';
 import * as extHostTypes from './extHostTypes.js';
 import { checkProposedApiEnabled, isProposedApiEnabled } from '../../services/extensions/common/extensions.js';
-import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditorOutline.js';
+import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditor.js';
 
 interface CustomTextEditorNavigationEntry {
 	readonly viewType: string;
@@ -176,7 +176,6 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 
 	private readonly _documents = new CustomDocumentStore();
 	private readonly _navigation = new Map<extHostProtocol.WebviewHandle, CustomTextEditorNavigationEntry>();
-	/** The outlines by their panels: how to reveal a symbol by its version and id, and their subscriptions. */
 	private readonly _outlines = new Map<extHostProtocol.WebviewHandle, { readonly viewType: string; readonly reveal: (version: number, id: number, preserveFocus: boolean) => Thenable<void> | void; readonly disposables: DisposableStore }>();
 
 	constructor(
@@ -422,7 +421,6 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		}
 		const { document } = this.getCustomDocumentEntry(viewType, URI.revive(resource));
 		const outline = await provider.provider.resolveCustomEditorOutline?.(document, panel, token);
-		// Unless the panel or the provider was disposed meanwhile
 		if (!outline || this._extHostWebviewPanels.getWebviewPanel(handle) !== panel || this._editorProviders.get(viewType) !== provider) {
 			return false;
 		}
@@ -442,7 +440,7 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 					name: symbol.name,
 					detail: symbol.detail,
 					kind: typeConverters.SymbolKind.from(symbol.kind),
-					children: symbol.children?.map(convert),
+					children: symbol.children?.length ? symbol.children.map(convert) : undefined,
 				});
 				converted = outline.symbols.map(convert);
 			}

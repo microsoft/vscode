@@ -67,7 +67,7 @@ import { WorkbenchMode } from '../../../platform/workspace/common/workspace.js';
 import { SaveReason } from '../../common/editor.js';
 import { IRevealOptions, ITreeItem, IViewBadge } from '../../common/views.js';
 import { CallHierarchyItem } from '../../contrib/callHierarchy/common/callHierarchy.js';
-import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditorOutline.js';
+import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditor.js';
 import { IChatAgentMetadata, IChatAgentRequest, IChatAgentResult, UserSelectedTools } from '../../contrib/chat/common/participants/chatAgents.js';
 import { ICodeMapperRequest, ICodeMapperResult } from '../../contrib/chat/common/editing/chatCodeMapperService.js';
 import { IChatContextItem } from '../../contrib/chat/common/contextContrib/chatContext.js';

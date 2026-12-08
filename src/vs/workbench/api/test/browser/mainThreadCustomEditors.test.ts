@@ -390,8 +390,7 @@ suite('MainThreadCustomEditors', () => {
 			}
 		});
 		const inputs = [1, 2, 3, 4].map(() => fixture.createInput().input);
-		const timeline: unknown[] = [];
-		const record = () => timeline.push({
+		const record = () => ({
 			outlines: inputs.map(input => input.outline?.symbols.map(symbol => symbol.name) ?? 'none'),
 			canceled: pending.map(({ token }) => token.isCancellationRequested),
 			outlineChanges: fixture.outlineChanges(),
@@ -402,25 +401,22 @@ suite('MainThreadCustomEditors', () => {
 		// Like the extension host, send the symbols of a panel before its outline resolves
 		fixture.customEditors.$onDidChangeCustomEditorOutline(pending[0].handle, 1, [{ id: 0, name: 'Introduction', kind: SymbolKind.String }], 0);
 		fixture.customEditors.$onDidChangeCustomEditorOutline(pending[3].handle, 1, [{ id: 0, name: 'Appendix', kind: SymbolKind.String }], 0);
-		record();
+		const pendingResolution = record();
 		// The first resolves, the second fails, and the third closes while it resolves, which a late success doesn't undo
 		pending[0].result.complete(true);
 		pending[1].result.complete(false);
 		inputs[2].dispose();
 		pending[2].result.complete(true);
 		await timeout(0);
-		record();
+		const resolved = record();
 		// The provider goes while the fourth resolves, and a late success doesn't bring the outlines back
 		fixture.customEditors.$unregisterEditorProvider(viewType);
 		pending[3].result.complete(true);
 		await timeout(0);
-		record();
-		assert.deepStrictEqual({ timeline, unexpectedErrors }, {
-			timeline: [
-				{ outlines: [['Introduction'], [], [], ['Appendix']], canceled: [false, false, false, false], outlineChanges: 4 },
-				{ outlines: [['Introduction'], 'none', 'none', ['Appendix']], canceled: [false, true, true, false], outlineChanges: 6 },
-				{ outlines: ['none', 'none', 'none', 'none'], canceled: [true, true, true, true], outlineChanges: 8 },
-			],
+		assert.deepStrictEqual({ pendingResolution, resolved, unregistered: record(), unexpectedErrors }, {
+			pendingResolution: { outlines: [['Introduction'], [], [], ['Appendix']], canceled: [false, false, false, false], outlineChanges: 4 },
+			resolved: { outlines: [['Introduction'], 'none', 'none', ['Appendix']], canceled: [false, true, true, false], outlineChanges: 6 },
+			unregistered: { outlines: ['none', 'none', 'none', 'none'], canceled: [true, true, true, true], outlineChanges: 8 },
 			unexpectedErrors: [],
 		});
 	});

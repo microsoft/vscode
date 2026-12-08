@@ -38,7 +38,7 @@ import { IUntitledTextEditorService } from '../../../services/untitled/common/un
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { WebviewIconPath } from '../../webviewPanel/browser/webviewEditorInput.js';
 import { ICustomTextEditorNavigation } from '../common/customTextEditorNavigation.js';
-import { CustomEditorOutline } from '../common/customEditorOutline.js';
+import { CustomEditorOutline } from './customEditorOutline.js';
 import { TextEditorPaneSelection } from '../../../browser/parts/editor/textEditor.js';
 
 interface CustomEditorInputInitInfo {

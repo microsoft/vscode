@@ -13,7 +13,7 @@ import { Disposable, DisposableMap, DisposableStore, IReference, toDisposable } 
 import { ISelection } from '../../../editor/common/core/selection.js';
 import { IOutlineService } from '../../services/outline/browser/outline.js';
 import { MainThreadCustomTextEditorNavigation } from './mainThreadCustomTextEditorNavigation.js';
-import { CustomEditorOutline, ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditorOutline.js';
+import { CustomEditorOutline } from '../../contrib/customEditor/browser/customEditorOutline.js';
 import { Schemas } from '../../../base/common/network.js';
 import { basename } from '../../../base/common/path.js';
 import { isEqual, isEqualOrParent, toLocalResource } from '../../../base/common/resources.js';
@@ -33,7 +33,7 @@ import { IRevertOptions, ISaveOptions } from '../../common/editor.js';
 import { CustomEditorDiffInput, CustomEditorSideBySideDiffInput } from '../../contrib/customEditor/browser/customEditorDiffInput.js';
 import { CustomEditorInput } from '../../contrib/customEditor/browser/customEditorInput.js';
 import { CustomDocumentBackupData } from '../../contrib/customEditor/browser/customEditorInputFactory.js';
-import { ICustomEditorModel, ICustomEditorService } from '../../contrib/customEditor/common/customEditor.js';
+import { ICustomEditorModel, ICustomEditorOutlineSymbol, ICustomEditorService } from '../../contrib/customEditor/common/customEditor.js';
 import { CustomTextEditorModel } from '../../contrib/customEditor/common/customTextEditorModel.js';
 import { ExtensionKeyedWebviewOriginStore, WebviewExtensionDescription } from '../../contrib/webview/browser/webview.js';
 import { WebviewInput } from '../../contrib/webviewPanel/browser/webviewEditorInput.js';
@@ -418,11 +418,12 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 		// Shown first, to take the symbols that the extension sends while it resolves the outline, and for Go to Symbol opened meanwhile
 		const outline = new CustomEditorOutline((version, id, preserveFocus) => this._proxyCustomEditors.$revealCustomEditorOutlineSymbol(handle, version, id, preserveFocus));
 		this._outlines.set(handle, outline);
-		const cleanup = new DisposableStore();
+		// The caller checked that the provider is not disposed, so it disposes the cleanup with it
+		const cleanup = providerDisposables.add(new DisposableStore());
 		const lifetime = new CancellationTokenSource(token);
+		cleanup.add(toDisposable(() => lifetime.dispose(true)));
 		cleanup.add(toDisposable(() => {
 			providerDisposables.delete(cleanup);
-			lifetime.dispose(true);
 			this._outlines.deleteAndDispose(handle);
 			if (input.outline === outline) {
 				input.outline = undefined;
@@ -430,7 +431,6 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 			}
 		}));
 		cleanup.add(input.onWillDispose(() => cleanup.dispose()));
-		providerDisposables.add(cleanup);
 		input.outline = outline;
 		this._outlineService.notifyOutlineChanged();
 		if (!await this._proxyCustomEditors.$resolveCustomEditorOutline(handle, viewType, resource, lifetime.token).catch(onUnexpectedError)) {

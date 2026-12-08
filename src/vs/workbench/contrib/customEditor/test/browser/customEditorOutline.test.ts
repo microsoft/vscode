@@ -9,9 +9,9 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { SymbolKind } from '../../../../../editor/common/languages.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { OutlineChangeEvent, OutlineTarget } from '../../../../services/outline/browser/outline.js';
-import { CustomEditorOutlineModel } from '../../browser/customEditorOutline.js';
-import { CustomEditorOutline } from '../../common/customEditorOutline.js';
+import { CustomEditorOutline, CustomEditorOutlineModel } from '../../browser/customEditorOutline.js';
 
 suite('CustomEditorOutline', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -19,8 +19,8 @@ suite('CustomEditorOutline', () => {
 	test('shows the symbols of the extension and reveals only those of the latest version', async () => {
 		const revealed: { version: number; id: number; preserveFocus: boolean }[] = [];
 		const outline = store.add(new CustomEditorOutline(async (version, id, preserveFocus) => { revealed.push({ version, id, preserveFocus }); }));
-		let focused = 0;
-		const model = store.add(new CustomEditorOutlineModel(outline, URI.file('/test.pdf'), OutlineTarget.QuickPick, () => focused++, new TestConfigurationService()));
+		const willReveal: IEditorOptions[] = [];
+		const model = store.add(new CustomEditorOutlineModel(outline, URI.file('/test.pdf'), OutlineTarget.QuickPick, options => willReveal.push(options), new TestConfigurationService()));
 		const breadcrumbsModel = store.add(new CustomEditorOutlineModel(outline, URI.file('/test.pdf'), OutlineTarget.Breadcrumbs, () => { }, new TestConfigurationService({ breadcrumbs: { showStrings: false } })));
 		const events: OutlineChangeEvent[] = [];
 		store.add(model.onDidChange(event => events.push(event)));
@@ -39,10 +39,10 @@ suite('CustomEditorOutline', () => {
 		// The document reloads while a picker shows the symbols of the first version
 		outline.update(2, [{ id: 0, name: 'Abstract', kind: SymbolKind.String }], -1);
 		await model.reveal(background, { preserveFocus: true });
-		await model.reveal(outline.symbols[0], {});
+		await model.reveal(outline.symbols[0], { pinned: true });
 		await model.reveal(outline.symbols[0], { preserveFocus: true });
 
-		assert.deepStrictEqual({ quickPick, breadcrumbs, withoutStrings, active, events, revealed, focused }, {
+		assert.deepStrictEqual({ quickPick, breadcrumbs, withoutStrings, active, events, revealed, willReveal }, {
 			quickPick: [
 				{ label: '$(symbol-string) Introduction', description: 'Page 1', ariaLabel: 'Introduction, Page 1' },
 				{ label: '$(symbol-module) Methods', description: undefined, ariaLabel: 'Methods' },
@@ -53,7 +53,7 @@ suite('CustomEditorOutline', () => {
 			active: 'Introduction',
 			events: [{}, { affectOnlyActiveElement: true }, {}],
 			revealed: [{ version: 2, id: 0, preserveFocus: false }, { version: 2, id: 0, preserveFocus: true }],
-			focused: 1,
+			willReveal: [{ preserveFocus: true }, { pinned: true }, { preserveFocus: true }],
 		});
 	});
 });

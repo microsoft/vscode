@@ -5,9 +5,8 @@
 
 import { $, append } from '../../../../base/browser/dom.js';
 import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
-import { ITreeNode, ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
-import { Event } from '../../../../base/common/event.js';
-import { createMatches, FuzzyScore } from '../../../../base/common/filters.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { createMatches } from '../../../../base/common/filters.js';
 import { escapeIcons } from '../../../../base/common/iconLabels.js';
 import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -20,29 +19,40 @@ import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IEditorPane } from '../../../common/editor.js';
 import { IOutline, IOutlineCreator, IOutlineListConfig, IOutlineService, OutlineChangeEvent, OutlineConfigCollapseItemsValues, OutlineConfigKeys, OutlineTarget } from '../../../services/outline/browser/outline.js';
 import { DocumentSymbolFilter } from '../../codeEditor/browser/outline/documentSymbolsTree.js';
-import { CustomEditorOutline, ICustomEditorOutlineSymbol } from '../common/customEditorOutline.js';
+import { ICustomEditorOutlineSymbol } from '../common/customEditor.js';
 import { CustomEditorInput } from './customEditorInput.js';
 
-interface ICustomEditorOutlineTemplate { readonly iconClass: HTMLElement; readonly label: IconLabel }
+/** The outline that an extension provides for a custom editor. */
+export class CustomEditorOutline extends Disposable {
 
-class CustomEditorOutlineRenderer implements ITreeRenderer<ICustomEditorOutlineSymbol, FuzzyScore, ICustomEditorOutlineTemplate> {
+	private readonly _onDidChange = this._register(new Emitter<{ readonly affectOnlyActiveElement?: true }>());
+	readonly onDidChange = this._onDidChange.event;
+	private _version = 0;
+	symbols: readonly ICustomEditorOutlineSymbol[] = [];
+	/** The symbols and their descendants, in document order. */
+	allSymbols: readonly ICustomEditorOutlineSymbol[] = [];
+	activeSymbol: ICustomEditorOutlineSymbol | undefined;
 
-	readonly templateId = 'customEditorOutline';
-
-	constructor(private readonly _showIcons: () => boolean) { }
-
-	renderTemplate(container: HTMLElement): ICustomEditorOutlineTemplate {
-		container.classList.add('outline-element');
-		return { iconClass: append(container, $('.outline-element-icon')), label: new IconLabel(container, { supportHighlights: true }) };
+	constructor(private readonly _reveal: (version: number, id: number, preserveFocus: boolean) => Promise<void>) {
+		super();
 	}
 
-	renderElement({ element, filterData }: ITreeNode<ICustomEditorOutlineSymbol, FuzzyScore>, _index: number, { iconClass, label }: ICustomEditorOutlineTemplate): void {
-		iconClass.className = this._showIcons() ? ['outline-element-icon', 'codicon-colored', ...ThemeIcon.asClassNameArray(SymbolKinds.toIcon(element.kind))].join(' ') : '';
-		label.setLabel(element.name, element.detail, { matches: createMatches(filterData) });
+	update(version: number, symbols: readonly ICustomEditorOutlineSymbol[] | undefined, activeSymbol: number): void {
+		if (symbols) {
+			const flatten = (level: readonly ICustomEditorOutlineSymbol[]): ICustomEditorOutlineSymbol[] => level.flatMap(symbol => [symbol, ...flatten(symbol.children ?? [])]);
+			this._version = version;
+			this.symbols = symbols;
+			this.allSymbols = flatten(symbols);
+		}
+		this.activeSymbol = this.allSymbols.find(symbol => symbol.id === activeSymbol);
+		this._onDidChange.fire(symbols ? {} : { affectOnlyActiveElement: true });
 	}
 
-	disposeTemplate({ label }: ICustomEditorOutlineTemplate): void {
-		label.dispose();
+	async revealSymbol(symbol: ICustomEditorOutlineSymbol, preserveFocus: boolean): Promise<void> {
+		// Not the symbols of an earlier version, e.g. in a picker that was open when they changed
+		if (this.allSymbols.includes(symbol)) {
+			await this._reveal(this._version, symbol.id, preserveFocus);
+		}
 	}
 }
 
@@ -67,7 +77,8 @@ export class CustomEditorOutlineModel extends Disposable implements IOutline<ICu
 		private readonly _outline: CustomEditorOutline,
 		readonly uri: URI,
 		target: OutlineTarget,
-		private readonly _focusEditor: () => void,
+		/** Pins or focuses the editor as the options of a reveal ask. */
+		private readonly _willReveal: (options: IEditorOptions) => void,
 		configurationService: IConfigurationService,
 	) {
 		super();
@@ -94,7 +105,19 @@ export class CustomEditorOutlineModel extends Disposable implements IOutline<ICu
 				},
 			},
 			delegate: { getHeight: () => 22, getTemplateId: () => 'customEditorOutline' },
-			renderers: [new CustomEditorOutlineRenderer(() => configurationService.getValue(OutlineConfigKeys.icons, { resource: uri }) !== false)],
+			renderers: [{
+				templateId: 'customEditorOutline',
+				renderTemplate: container => {
+					container.classList.add('outline-element');
+					return { iconClass: append(container, $('.outline-element-icon')), label: new IconLabel(container, { supportHighlights: true }) };
+				},
+				renderElement: ({ element, filterData }, _index, { iconClass, label }: { iconClass: HTMLElement; label: IconLabel }) => {
+					const showIcons = configurationService.getValue(OutlineConfigKeys.icons, { resource: uri }) !== false;
+					iconClass.className = showIcons ? ['outline-element-icon', 'codicon-colored', ...ThemeIcon.asClassNameArray(SymbolKinds.toIcon(element.kind))].join(' ') : '';
+					label.setLabel(element.name, element.detail, { matches: createMatches(filterData) });
+				},
+				disposeTemplate: ({ label }: { label: IconLabel }) => label.dispose(),
+			}],
 			comparator: {
 				compareByPosition: (a, b) => a.id - b.id,
 				compareByType: (a, b) => a.kind - b.kind || a.id - b.id,
@@ -120,9 +143,7 @@ export class CustomEditorOutlineModel extends Disposable implements IOutline<ICu
 	}
 
 	async reveal(symbol: ICustomEditorOutlineSymbol, options: IEditorOptions): Promise<void> {
-		if (!options.preserveFocus) {
-			this._focusEditor();
-		}
+		this._willReveal(options);
 		await this._outline.revealSymbol(symbol, !!options.preserveFocus);
 	}
 
@@ -151,6 +172,14 @@ export class CustomEditorOutlineCreator extends Disposable implements IOutlineCr
 
 	async createOutline(pane: IEditorPane, target: OutlineTarget): Promise<IOutline<ICustomEditorOutlineSymbol> | undefined> {
 		const input = pane.input;
-		return input instanceof CustomEditorInput && input.outline ? new CustomEditorOutlineModel(input.outline, input.resource, target, () => pane.group.focus(), this._configurationService) : undefined;
+		return input instanceof CustomEditorInput && input.outline ? new CustomEditorOutlineModel(input.outline, input.resource, target, options => {
+			// Like opening a symbol of a text document, e.g. on a double click, which keeps a preview editor
+			if (options.pinned) {
+				pane.group.pinEditor(input);
+			}
+			if (!options.preserveFocus) {
+				pane.group.focus();
+			}
+		}, this._configurationService) : undefined;
 	}
 }

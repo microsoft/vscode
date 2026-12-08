@@ -15,7 +15,7 @@ import { isUUID } from '../../../../base/common/uuid.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { SymbolKind as LanguageSymbolKind } from '../../../../editor/common/languages.js';
-import { ICustomEditorOutlineSymbol } from '../../../contrib/customEditor/common/customEditorOutline.js';
+import { ICustomEditorOutlineSymbol } from '../../../contrib/customEditor/common/customEditor.js';
 import { nullExtensionDescription } from '../../../services/extensions/common/extensions.js';
 import { MainThreadCustomEditorsShape } from '../../common/extHost.protocol.js';
 import { ExtHostCustomEditors } from '../../common/extHostCustomEditors.js';
@@ -209,7 +209,6 @@ suite('ExtHostCustomEditors outline', () => {
 	test('sends the symbols with ids in document order, and reveals only ids of the latest version', async () => {
 		const changes: { version: number; symbols: ICustomEditorOutlineSymbol[] | undefined; activeSymbol: number }[] = [];
 		const revealed: { name: string; preserveFocus: boolean }[] = [];
-		const panelDisposed = store.add(new Emitter<void>());
 		const outlineChanged = store.add(new Emitter<void>());
 		const introduction: vscode.CustomEditorOutlineSymbol = { name: 'Introduction', detail: 'Page 1', kind: SymbolKind.String };
 		const methods: vscode.CustomEditorOutlineSymbol = { name: 'Methods', kind: SymbolKind.String, children: [{ name: 'Background', kind: SymbolKind.String }] };
@@ -219,7 +218,7 @@ suite('ExtHostCustomEditors outline', () => {
 			onDidChange: outlineChanged.event,
 			revealSymbol: ({ name }: vscode.CustomEditorOutlineSymbol, { preserveFocus }: { preserveFocus: boolean }) => { revealed.push({ name, preserveFocus }); },
 		};
-		const panel = new class extends mock<NonNullable<ReturnType<ExtHostWebviewPanels['getWebviewPanel']>>>() { override onDidDispose = panelDisposed.event; };
+		const panel = new class extends mock<NonNullable<ReturnType<ExtHostWebviewPanels['getWebviewPanel']>>>() { override onDidDispose = Event.None; };
 		const editors = new ExtHostCustomEditors(SingleProxyRPCProtocol(new class extends mock<MainThreadCustomEditorsShape>() {
 			override $registerCustomEditorProvider(): void { }
 			override $unregisterEditorProvider(): void { }

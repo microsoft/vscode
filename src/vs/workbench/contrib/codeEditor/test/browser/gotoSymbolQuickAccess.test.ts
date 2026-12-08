@@ -144,10 +144,9 @@ suite('GotoSymbolQuickAccessProvider', () => {
 			override readonly onDidChangeValue = Event.None;
 			override readonly onDidChangeActive = Event.None;
 		};
-		const disposable = provider.pickWithoutTextEditor(picker);
+		store.add(provider.pickWithoutTextEditor(picker));
 		await timeout(0);
 		const loading = { items: picker.items.map(item => item.label), ariaLabel: picker.ariaLabel };
-		// The editor finishes loading
 		labels = ['Introduction', 'Methods'];
 		changed.fire({});
 		const loaded = { items: picker.items.map(item => item.label), ariaLabel: picker.ariaLabel };
@@ -158,6 +157,5 @@ suite('GotoSymbolQuickAccessProvider', () => {
 			loaded: { items: ['Methods'], ariaLabel: undefined },
 			later: ['Methods'],
 		});
-		disposable.dispose();
 	});
 });
