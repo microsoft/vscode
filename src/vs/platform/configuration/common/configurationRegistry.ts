@@ -12,7 +12,7 @@ import * as nls from '../../../nls.js';
 import { getLanguageTagSettingPlainKey } from './configuration.js';
 import { Extensions as JSONExtensions, IJSONContributionRegistry } from '../../jsonschemas/common/jsonContributionRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
-import { IPolicy, IPolicyReference, ManagedSettingValue, PolicyName } from '../../../base/common/policy.js';
+import { IPolicy, IPolicyReference, ManagedSettingsData, ManagedSettingValue, PolicyName } from '../../../base/common/policy.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import product from '../../product/common/product.js';
 
@@ -307,6 +307,13 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 	 * Return undefined when editable. Runtime policy enforcement remains authoritative.
 	 */
 	managedSettingsPresentation?: (read: (key: string) => ManagedSettingValue | undefined, localValue?: unknown) => ManagedSettingsPresentationValue | undefined;
+
+	/**
+	 * Explains a default that the organization supplies through managed settings without locking the
+	 * setting, shown as an informational indicator in the Settings UI. Return undefined when there is
+	 * none. Ignored while the setting has a policy value, which has its own indicator.
+	 */
+	managedDefaultDescription?: (managedSettings: ManagedSettingsData) => string | undefined;
 
 	/**
 	 * When specified, this setting's globally-scoped value is mirrored into the

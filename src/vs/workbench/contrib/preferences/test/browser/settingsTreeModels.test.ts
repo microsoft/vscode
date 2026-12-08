@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { stub } from 'sinon';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ManagedSettingValue } from '../../../../../base/common/policy.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -19,7 +19,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { AgentNetworkDomainSettingId } from '../../../../../platform/networkFilter/common/settings.js';
-import { COPILOT_SANDBOX_ALLOWED_HOSTS_KEY, COPILOT_SANDBOX_ALLOW_BYPASS_KEY, COPILOT_SANDBOX_ALLOW_DEV_TOOL_ACCESS_KEY, COPILOT_SANDBOX_ALLOW_LOCAL_NETWORK_KEY, COPILOT_SANDBOX_ALLOW_OUTBOUND_KEY, COPILOT_SANDBOX_DENIED_PATHS_KEY, COPILOT_SANDBOX_ENABLED_KEY, COPILOT_SANDBOX_LSP_SERVERS_KEY, COPILOT_SANDBOX_MCP_SERVERS_KEY, COPILOT_SANDBOX_READONLY_PATHS_KEY, IManagedSettingsService, NullManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { COPILOT_SANDBOX_ALLOWED_HOSTS_KEY, COPILOT_SANDBOX_ALLOW_BYPASS_KEY, COPILOT_SANDBOX_ALLOW_DEV_TOOL_ACCESS_KEY, COPILOT_SANDBOX_ALLOW_LOCAL_NETWORK_KEY, COPILOT_SANDBOX_ALLOW_OUTBOUND_KEY, COPILOT_SANDBOX_DENIED_PATHS_KEY, COPILOT_SANDBOX_ENABLED_KEY, COPILOT_SANDBOX_LSP_SERVERS_KEY, COPILOT_SANDBOX_MCP_SERVERS_KEY, COPILOT_SANDBOX_READONLY_PATHS_KEY, IManagedSettingsService, ManagedSettingsData, NullManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { IWorkbenchConfigurationService } from '../../../../services/configuration/common/configuration.js';
 import { ExperimentalSettingsService, IExperimentalSettingsService } from '../../../../services/configuration/common/experimentalSettings.js';
@@ -42,15 +42,82 @@ suite('SettingsTree managed default descriptions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const registry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
 	const key = 'test.managedDefaultModelDescription';
+	const editableKey = 'test.managedDefaultEditableDescription';
 	const configurationNode: IConfigurationNode = {
 		id: 'managedDefaultDescriptionTest',
-		properties: { [key]: { type: 'string', default: '', policyValueDescription: getDefaultModelPolicyDescription } },
+		properties: {
+			[key]: { type: 'string', default: '', policyValueDescription: policyValue => getDefaultModelPolicyDescription(policyValue) },
+			[editableKey]: { type: 'string', default: '', managedDefaultDescription: settings => typeof settings.organization === 'string' ? `Organization sets ${settings.organization}` : undefined },
+		},
 	};
 	suiteSetup(() => registry.registerConfiguration(configurationNode));
 	suiteTeardown(() => registry.deregisterConfigurations([configurationNode]));
 
+	test('explains an organization default that leaves the setting editable, and yields to a policy', async () => {
+		const policy = new TestConfigurationService();
+		const configuration = new class extends TestConfigurationService {
+			isSettingAppliedForAllProfiles(): boolean { return false; }
+			override inspect<T>(setting: string): IConfigurationValue<T> {
+				const result = super.inspect<T>(setting);
+				const policyValue = policy.getValue<T>(setting);
+				return { ...result, policyValue, value: policyValue ?? result.value };
+			}
+		}({ [editableKey]: 'gemini' });
+		for (const service of [policy, configuration]) {
+			store.add(service.onDidChangeConfigurationEmitter);
+		}
+		let managedSettings: ManagedSettingsData = { organization: 'opus' };
+		const managedSettingsChanged = store.add(new Emitter<void>());
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IWorkbenchConfigurationService, configuration);
+		instantiationService.stub(ILanguageService, { isRegisteredLanguageId: () => true });
+		instantiationService.stub(IUserDataProfileService, new TestUserDataProfileService());
+		instantiationService.stub(IProductService, TestProductService);
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: false });
+		instantiationService.stub(IExperimentalSettingsService, store.add(new ExperimentalSettingsService()));
+		instantiationService.stub(IManagedSettingsService, new class extends NullManagedSettingsService {
+			override readonly onDidChangeManagedSettings = managedSettingsChanged.event;
+			override getManagedSettings(): ManagedSettingsData { return managedSettings; }
+		}());
+		const presentation = store.add(instantiationService.createInstance(ManagedSettingsPresentationService));
+		let presentationChanges = 0;
+		store.add(presentation.onDidChange(keys => presentationChanges += keys.has(editableKey) ? 1 : 0));
+		instantiationService.stub(IManagedSettingsPresentationService, presentation);
+		const model = store.add(instantiationService.createInstance(SettingsTreeModel, { settingsTarget: ConfigurationTarget.USER_LOCAL }, true));
+		model.update({
+			id: 'test', label: 'Test',
+			settings: [new class extends mock<ISetting>() {
+				override key = editableKey;
+				override type = 'string';
+				override description = [];
+			}()],
+		});
+		const element = model.getElementsByName(editableKey)![0];
+		const read = () => {
+			element.inspectSelf();
+			return {
+				value: element.value,
+				managed: element.hasPolicyValue,
+				description: element.managedDefaultDescription,
+				accessible: getIndicatorsLabelAriaLabel(element, instantiationService.get(IWorkbenchConfigurationService), new class extends mock<IUserDataProfilesService>() { }(), instantiationService.get(ILanguageService)),
+			};
+		};
+		const editable = read();
+		await policy.setUserConfiguration(editableKey, 'auto');
+		const locked = read();
+		await policy.setUserConfiguration(editableKey, undefined);
+		managedSettings = {};
+		managedSettingsChanged.fire();
+		assert.deepStrictEqual({ editable, locked, removed: read(), presentationChanges }, {
+			editable: { value: 'gemini', managed: false, description: 'Organization sets opus', accessible: 'Organization sets opus' },
+			locked: { value: 'auto', managed: true, description: undefined, accessible: 'Managed by your organization; setting value not applied' },
+			removed: { value: 'gemini', managed: false, description: undefined, accessible: '' },
+			presentationChanges: 1,
+		});
+	});
+
 	for (const target of [ConfigurationTarget.USER_LOCAL, ConfigurationTarget.WORKSPACE] as const) {
-		test(`explains the overridden value in scope ${target} and restores it when policy is removed`, async () => {
+		test(`explains the policy value in scope ${target} and restores the saved value when policy is removed`, async () => {
 			const policy = new TestConfigurationService({ [key]: 'opus' });
 			const workspace = new TestConfigurationService({ [key]: 'auto' });
 			const configuration = new class extends TestConfigurationService {
@@ -105,8 +172,8 @@ suite('SettingsTree managed default descriptions', () => {
 				savedUser: configuration.inspect(key).userLocalValue,
 				savedWorkspace: configuration.inspect(key).workspaceValue,
 			}, {
-				managed: { value: 'opus', managed: true, description: getDefaultModelPolicyDescription('opus', saved), accessible: getDefaultModelPolicyDescription('opus', saved) },
-				changed: { value: 'auto', managed: true, description: getDefaultModelPolicyDescription('auto', saved), accessible: getDefaultModelPolicyDescription('auto', saved) },
+				managed: { value: 'opus', managed: true, description: getDefaultModelPolicyDescription('opus'), accessible: getDefaultModelPolicyDescription('opus') },
+				changed: { value: 'auto', managed: true, description: getDefaultModelPolicyDescription('auto'), accessible: getDefaultModelPolicyDescription('auto') },
 				removed: { value: saved, managed: false, description: undefined },
 				savedUser: 'gemini', savedWorkspace: 'auto',
 			});
