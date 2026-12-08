@@ -4402,10 +4402,10 @@ class NewSession extends Disposable {
 		}
 	}
 
-	getConfigCompletions(connection: IAgentConnection, property: string, query: string | undefined) {
+	getConfigCompletions(connection: IAgentConnection, property: string, query: string | undefined, workingDirectory = this.workspaceUri) {
 		return connection.sessionConfigCompletions({
 			provider: this.agentProvider,
-			workingDirectory: this.workspaceUri,
+			workingDirectory,
 			config: this.getConfigValues(),
 			property,
 			query,
@@ -7796,7 +7796,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 	}
 
-	async getSessionConfigCompletions(sessionId: string, property: string, query?: string) {
+	async getSessionConfigCompletions(sessionId: string, property: string, query?: string, workingDirectory?: URI) {
 		const newSession = this._getNewSession(sessionId);
 		const connection = this.connection;
 		if (!newSession || !connection) {
@@ -7805,6 +7805,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const config = await this.whenSessionConfigResolved(sessionId, CancellationToken.None);
 		if (!config?.schema.properties[property]) {
 			throw new Error(`Session configuration '${property}' is not advertised.`);
+		}
+		if (property === getSessionWorkspaceProperties(config.schema).baseBranch?.key && workingDirectory) {
+			const result = await newSession.getConfigCompletions(connection, property, undefined, workingDirectory);
+			return result.items;
 		}
 		if (property === getSessionWorkspaceProperties(config.schema).baseBranch?.key && newSession.workspaceUri) {
 			return newSession.loadBranches(connection);

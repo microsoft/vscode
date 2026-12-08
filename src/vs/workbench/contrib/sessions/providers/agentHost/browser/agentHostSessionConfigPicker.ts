@@ -7,7 +7,7 @@ import './media/agentHostSessionConfigPicker.css';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Gesture, EventType as TouchEventType } from '../../../../../../base/browser/touch.js';
 import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
-import { ActionListItemKind, IActionListDelegate, IActionListItem } from '../../../../../../platform/actionWidget/browser/actionList.js';
+import { ActionListItemKind, IActionListDelegate, IActionListItem, IActionListOptions } from '../../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { AnchorPosition } from '../../../../../../base/common/layout.js';
 import { BaseActionViewItem, IActionViewItemOptions } from '../../../../../../base/browser/ui/actionbar/actionViewItems.js';
@@ -266,6 +266,45 @@ function getPinnedBranchGroups(currentValue: unknown, branchContext: IBranchPick
 			],
 		},
 	];
+}
+
+/** A Git repository of a session of several repositories, as the base branch picker lists it. */
+interface IRepositoryBranch {
+	readonly root: URI;
+	/** The working directory of the session folder the repository was found in. */
+	readonly folder: URI;
+	readonly name: string;
+	/** The branch checked out in the repository, as the host last reported it. */
+	readonly branchName: string | undefined;
+	readonly defaultBranchName: string | undefined;
+	readonly uncommittedChanges: number | undefined;
+	/** Whether the repository is that of the session's default folder, whose branch is the session's base branch. */
+	readonly isDefault: boolean;
+}
+
+/** PROTOTYPE: how the base branch chip of a session of several repositories reads; see `sessions.prototype.repositoryBranchLabel`. */
+type RepositoryBranchLabelVariant = 'prefix' | 'prefixCount' | 'branches' | 'count' | 'summary' | 'all';
+const REPOSITORY_BRANCH_LABEL_SETTING = 'sessions.prototype.repositoryBranchLabel';
+
+function formatRepositoryBranchLabel(variant: RepositoryBranchLabelVariant, repositories: readonly IRepositoryBranch[], defaultLabel: string): { label: string; badge?: string } {
+	const branchOf = (repository: IRepositoryBranch) => repository.isDefault ? defaultLabel : repository.branchName ?? '?';
+	const defaultRepository = repositories.find(repository => repository.isDefault) ?? repositories[0];
+	switch (variant) {
+		case 'prefixCount':
+			return { label: `${defaultRepository.name}: ${defaultLabel}`, badge: `+${repositories.length - 1}` };
+		case 'branches':
+			return { label: repositories.map(branchOf).join(', ') };
+		case 'count':
+			return { label: localize('agentHostSessionConfig.prototype.repositories', "{0} Repositories", repositories.length) };
+		case 'summary': {
+			const branches = new Set(repositories.map(branchOf));
+			return { label: branches.size === 1 ? defaultLabel : localize('agentHostSessionConfig.prototype.branches', "{0} Branches", branches.size), badge: branches.size === 1 ? `×${repositories.length}` : undefined };
+		}
+		case 'all':
+			return { label: repositories.map(repository => `${repository.name}: ${branchOf(repository)}`).join(' · ') };
+		default:
+			return { label: `${defaultRepository.name}: ${defaultLabel}` };
+	}
 }
 
 function isSelectedValue(currentValue: unknown | undefined, itemValue: string): boolean {
@@ -539,6 +578,8 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	 * in several Git repositories; `undefined` otherwise.
 	 */
 	private readonly _defaultRepositoryName: IObservable<string | undefined>;
+	/** The session's Git repositories, in folder order, when its folders are in several; empty otherwise. */
+	private readonly _repositoryBranches: IObservable<readonly IRepositoryBranch[]>;
 
 	constructor(
 		source: ISessionChatSource,
@@ -579,19 +620,36 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			}
 			return roots.size > 1;
 		});
-		this._defaultRepositoryName = derived(this, reader => {
+		this._repositoryBranches = derived(this, reader => {
 			if (!this._hasSeveralGitRepositories.read(reader)) {
-				return undefined;
+				return [];
 			}
 			const workspace = this._session.read(reader)?.workspace.read(reader);
-			const folder = workspace?.folders[0];
-			if (!folder) {
-				return undefined;
+			const defaultFolder = workspace?.folders[0];
+			if (!workspace || !defaultFolder) {
+				return [];
 			}
 			const extUri = this._uriIdentityService.extUri;
-			const repository = workspace.repositories?.find(candidate => candidate.kind === SessionRepositoryKind.Folder && extUri.isEqual(candidate.folder, folder.workingDirectory));
-			return repository ? getSessionRepositoryName(repository, folder, extUri) : folder.name;
+			const repositories: IRepositoryBranch[] = [];
+			for (const folder of workspace.folders) {
+				for (const repository of workspace.repositories ?? []) {
+					if (repository.kind !== SessionRepositoryKind.Folder || !extUri.isEqual(repository.folder, folder.workingDirectory) || repositories.some(listed => extUri.isEqual(listed.root, repository.root))) {
+						continue;
+					}
+					repositories.push({
+						root: repository.root,
+						folder: folder.workingDirectory,
+						name: getSessionRepositoryName(repository, folder, extUri),
+						branchName: repository.gitRepository?.branchName ?? folder.gitRepository?.branchName,
+						defaultBranchName: repository.gitRepository?.defaultBranchName ?? folder.gitRepository?.defaultBranchName,
+						uncommittedChanges: repository.gitRepository?.uncommittedChanges ?? folder.gitRepository?.uncommittedChanges,
+						isDefault: folder === defaultFolder,
+					});
+				}
+			}
+			return repositories;
 		});
+		this._defaultRepositoryName = derived(this, reader => this._repositoryBranches.read(reader).find(repository => repository.isDefault)?.name);
 
 		this._register(autorun(reader => {
 			this._session.read(reader);
@@ -613,7 +671,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		}));
 		this._watchProviders(this._sessionsProvidersService.getProviders({ includeSessionBackends: true }));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(DevContainerWorktreeEnabledSettingId)) {
+			if (e.affectsConfiguration(DevContainerWorktreeEnabledSettingId) || e.affectsConfiguration(REPOSITORY_BRANCH_LABEL_SETTING)) {
 				this._renderConfigPickers();
 			}
 		}));
@@ -1020,14 +1078,33 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		const labelSpan = dom.append(trigger, dom.$('span.sessions-chat-dropdown-label'));
 		const label = this._getLabel(sessionId, property, schema, value);
 		const repositoryName = this._getScopedRepositoryName(sessionId, presentation);
-		labelSpan.textContent = repositoryName
-			? localize({ key: 'agentHostSessionConfig.labelWithRepository', comment: ['{0} is the name of a repository, {1} the value picked for it, such as a branch'] }, "{0}: {1}", repositoryName, label)
-			: label;
-		const title = withRepositoryName(schema.title, repositoryName);
-		trigger.setAttribute('aria-label', triggerAriaLabel(title, label, isReadOnly, false));
+		const repositories = repositoryName ? this._repositoryBranches.get() : [];
+		let title = withRepositoryName(schema.title, repositoryName);
+		let ariaValue = label;
+		let description = withRepositoryName(schema.description ?? schema.title, repositoryName);
+		if (repositories.length > 1) {
+			// PROTOTYPE: the chip of a session of several repositories, which opens the repository list
+			const variant = this._configurationService.getValue<RepositoryBranchLabelVariant>(REPOSITORY_BRANCH_LABEL_SETTING) ?? 'prefix';
+			const { label: chipLabel, badge } = formatRepositoryBranchLabel(variant, repositories, label);
+			labelSpan.textContent = chipLabel;
+			if (badge) {
+				dom.append(trigger, dom.$('span.sessions-chat-repository-count', { 'aria-hidden': 'true', style: 'margin-left:4px;padding:0 5px;border-radius:8px;font-size:10px;background:var(--vscode-badge-background);color:var(--vscode-badge-foreground)' }, badge));
+			}
+			const branches = repositories.map(repository => repository.isDefault
+				? localize({ key: 'agentHostSessionConfig.prototype.defaultRepositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0} (default): {1}", repository.name, label)
+				: localize({ key: 'agentHostSessionConfig.prototype.repositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0}: {1}", repository.name, repository.branchName ?? '?'));
+			title = schema.title;
+			ariaValue = branches.join(', ');
+			description = branches.join('\n');
+		} else {
+			labelSpan.textContent = repositoryName
+				? localize({ key: 'agentHostSessionConfig.labelWithRepository', comment: ['{0} is the name of a repository, {1} the value picked for it, such as a branch'] }, "{0}: {1}", repositoryName, label)
+				: label;
+		}
+		trigger.setAttribute('aria-label', triggerAriaLabel(title, ariaValue, isReadOnly, false));
 
 		if (presentation === SessionConfigKey.Branch && icon && iconElement) {
-			this._trackBranchRepositoryState(trigger, iconElement, icon, title, withRepositoryName(schema.description ?? schema.title, repositoryName), label, value, isReadOnly);
+			this._trackBranchRepositoryState(trigger, iconElement, icon, title, description, ariaValue, value, isReadOnly);
 		} else if (property === SessionConfigKey.AutoApprove) {
 			trigger.classList.toggle('warning', value === 'autopilot' || value === 'assisted');
 			trigger.classList.toggle('info', value === 'autoApprove');
@@ -1163,8 +1240,11 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		this._setSessionConfigValue(provider, sessionId, property, nextValue).catch(onUnexpectedError);
 	}
 
-	/** Shows the picker for `property` below `trigger`, focusing the option for `focusValue`, if any, rather than the selected one. */
-	protected async _showPicker(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement, focusValue?: string): Promise<void> {
+	/**
+	 * Shows the picker for `property` below `trigger`, focusing the option for `focusValue`, if any, rather than the selected one.
+	 * The base branch picker of a session of several repositories lists the repositories first, unless `showDefaultRepositoryBranches`.
+	 */
+	protected async _showPicker(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement, focusValue?: string, showDefaultRepositoryBranches = false): Promise<void> {
 		if (!isSessionConfigWritable(schema, provider.getCreateSessionConfig(sessionId) !== undefined) || this._actionWidgetService.isVisible || !this._isCurrentSession(provider, sessionId)) {
 			return;
 		}
@@ -1184,6 +1264,11 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			if (value !== undefined && this._isCurrentSession(provider, sessionId)) {
 				await this._setSessionConfigValue(provider, sessionId, property, value);
 			}
+			return;
+		}
+		const repositories = presentation === SessionConfigKey.Branch && provider.getCreateSessionConfig(sessionId) !== undefined ? this._repositoryBranches.get() : [];
+		if (repositories.length > 1 && !showDefaultRepositoryBranches) {
+			this._showRepositoryList(provider, sessionId, property, schema, trigger, repositories);
 			return;
 		}
 		const branchCompletions = presentation === SessionConfigKey.Branch && schema.enumDynamic
@@ -1220,6 +1305,9 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			return;
 		}
 		const actionItems = isolationRecommendation?.appendItems(optionItems) ?? optionItems;
+		if (repositories.length > 1) {
+			actionItems.unshift(...this._repositoryListBackItems(provider, sessionId, property, schema, trigger));
+		}
 		const filterItems = async (query: string) => {
 			if (!this._isCurrentSession(provider, sessionId)) {
 				return [];
@@ -1336,6 +1424,122 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		if (focusId !== undefined && actionItems.some(item => item.item?.id === focusId && !item.disabled)) {
 			this._actionWidgetService.focusItemById(focusId);
 		}
+	}
+
+	/** The first step of the base branch picker of a session of several repositories: its repositories, with their branches. */
+	private _showRepositoryList(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement, repositories: readonly IRepositoryBranch[]): void {
+		const config = this._getSessionConfig(provider, sessionId);
+		const defaultBranch = this._getLabel(sessionId, property, schema, config?.values[property] ?? schema.default);
+		const items = repositories.map((repository): IActionListItem<IConfigPickerItem> => {
+			const branch = repository.isDefault ? defaultBranch : repository.branchName ?? '';
+			const detail = repository.isDefault
+				? localize({ key: 'agentHostSessionConfig.prototype.defaultRepositoryDetail', comment: ['{0} is the base branch of the default repository'] }, "{0} · Default", branch)
+				: branch;
+			return {
+				kind: ActionListItemKind.Action,
+				label: repository.name,
+				description: detail,
+				ariaDescription: detail,
+				group: { title: '', icon: Codicon.repo },
+				item: {
+					id: repository.root.toString(),
+					value: repository.root.toString(),
+					label: repository.name,
+					run: () => {
+						const open = repository.isDefault
+							? this._showPicker(provider, sessionId, property, schema, trigger, undefined, true)
+							: this._showRepositoryBranches(provider, sessionId, property, schema, trigger, repository);
+						open.catch(onUnexpectedError);
+					},
+				},
+			};
+		});
+		this._showPickerWidget(sessionId, property, trigger, items, {
+			onSelect: item => {
+				this._actionWidgetService.hide();
+				item.run?.();
+			},
+		}, localize('agentHostSessionConfig.prototype.repositoriesAria', "Repositories"), { minWidth: 255, anchorPosition: AnchorPosition.BELOW });
+		this._actionWidgetService.focusItemById(repositories.find(repository => repository.isDefault)?.root.toString() ?? '');
+	}
+
+	/** The rows that lead back from the branches of one repository to the list of repositories. */
+	private _repositoryListBackItems(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement): IActionListItem<IConfigPickerItem>[] {
+		const label = localize('agentHostSessionConfig.prototype.allRepositories', "All Repositories");
+		return [{
+			kind: ActionListItemKind.Action,
+			label,
+			group: { title: '', icon: Codicon.arrowLeft },
+			item: { value: '', label, run: () => this._showPicker(provider, sessionId, property, schema, trigger).catch(onUnexpectedError) },
+		}, { kind: ActionListItemKind.Separator }];
+	}
+
+	/** The branches of a repository other than the default one; picking one checks it out in that repository. */
+	private async _showRepositoryBranches(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement, repository: IRepositoryBranch): Promise<void> {
+		const completions = await provider.getSessionConfigCompletions(sessionId, property, undefined, repository.folder);
+		if (!this._isCurrentSession(provider, sessionId) || this._actionWidgetService.isVisible) {
+			return;
+		}
+		const toItems = (query?: string) => toActionItems(SessionConfigKey.Branch, filterBranchPickerItems(completions, query).map(item => this._fromCompletionItem(item)), repository.branchName, false, {
+			branchName: repository.branchName,
+			defaultBranchName: repository.defaultBranchName,
+			uncommittedChanges: repository.uncommittedChanges,
+			isWorktree: false,
+			query,
+		});
+		const filterPlaceholder = localize('agentHostSessionConfig.filter', "Filter options...");
+		this._showPickerWidget(sessionId, property, trigger, [...this._repositoryListBackItems(provider, sessionId, property, schema, trigger), ...toItems()], {
+			onSelect: item => {
+				this._actionWidgetService.hide();
+				if (item.run) {
+					item.run();
+					return;
+				}
+				if (item.value !== repository.branchName && this._isCurrentSession(provider, sessionId)) {
+					this._checkoutRepositoryBranch(sessionId, repository, item.value).catch(error => {
+						if (!isCancellationError(error)) {
+							this._notificationService.error(error);
+						}
+					});
+				}
+			},
+			onFilter: async query => toItems(query),
+		}, withRepositoryName(schema.title, repository.name), getBranchPickerListOptions(completions.length, filterPlaceholder));
+		if (repository.branchName) {
+			this._actionWidgetService.focusItemById(repository.branchName);
+		}
+	}
+
+	/** Checks `treeish` out in `repository`, through the Checkout operation of its own Uncommitted changeset. */
+	private async _checkoutRepositoryBranch(sessionId: string, repository: IRepositoryBranch, treeish: string): Promise<void> {
+		const session = this._session.get();
+		const changeset = session?.sessionId === sessionId ? session.getRepositoryChangeset?.(repository.root, UNCOMMITTED_CHANGES_CHANGESET_ID) : undefined;
+		if (!changeset?.operations.get().some(operation => operation.id === AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID)) {
+			throw new Error(localize('agentHostSessionConfig.prototype.checkoutUnavailable', "Branches of {0} cannot be checked out for this session.", repository.name));
+		}
+		await repositoryConfigSequencer.queue(sessionId, () => this._invokeCheckoutOperation(changeset, treeish));
+	}
+
+	/** Shows `items` in the action widget below `trigger`, as the picker of `property`. */
+	private _showPickerWidget(sessionId: string, property: string, trigger: HTMLElement, items: IActionListItem<IConfigPickerItem>[], delegate: Pick<IActionListDelegate<IConfigPickerItem>, 'onSelect' | 'onFilter'>, ariaLabel: string, listOptions: IActionListOptions): void {
+		const repositoryConfigContainer = trigger.closest<HTMLElement>('.new-chat-repo-config-container');
+		this._openedPickerSessionId = sessionId;
+		trigger.setAttribute('aria-expanded', 'true');
+		repositoryConfigContainer?.setAttribute(PICKER_OPEN_ATTRIBUTE, 'true');
+		this._actionWidgetService.show<IConfigPickerItem>(`agentHostSessionConfig.${property}`, false, items, {
+			...delegate,
+			onHide: () => {
+				this._openedPickerSessionId = undefined;
+				trigger.setAttribute('aria-expanded', 'false');
+				repositoryConfigContainer?.removeAttribute(PICKER_OPEN_ATTRIBUTE);
+				if (this._session.get()?.sessionId === sessionId) {
+					trigger.focus();
+				}
+			},
+		}, trigger, undefined, [], {
+			getAriaLabel: item => item.ariaDescription ? localize('agentHostSessionConfig.itemAriaLabelWithDescription', "{0}, {1}", item.label ?? '', item.ariaDescription) : item.label ?? '',
+			getWidgetAriaLabel: () => localize('agentHostSessionConfig.ariaLabel', "{0} Picker", ariaLabel),
+		}, listOptions);
 	}
 
 	protected _isCurrentSession(provider: IAgentHostSessionsProvider, sessionId: string): boolean {
@@ -1698,9 +1902,9 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 		return super._isReadOnlyChip(property, schema, isNewSession) || (!isNewSession && !schema.sessionMutable);
 	}
 
-	protected override async _showPicker(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement, focusValue?: string): Promise<void> {
+	protected override async _showPicker(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement, focusValue?: string, showDefaultRepositoryBranches?: boolean): Promise<void> {
 		if (!isPhoneLayout(this._layoutService)) {
-			return super._showPicker(provider, sessionId, property, schema, trigger, focusValue);
+			return super._showPicker(provider, sessionId, property, schema, trigger, focusValue, showDefaultRepositoryBranches);
 		}
 
 		// Mirror the base `_showPicker` guard (the repo-sheet path below bypasses

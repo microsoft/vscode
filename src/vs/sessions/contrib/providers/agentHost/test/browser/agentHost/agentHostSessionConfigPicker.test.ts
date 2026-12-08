@@ -21,7 +21,7 @@ import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { ActionListItemKind, IActionListDelegate, IActionListItem, IActionListOptions } from '../../../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
-import { checkoutOperationDirtyWorkingTreeErrorData } from '../../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
+import { checkoutOperationDirtyWorkingTreeErrorData, checkoutOperationMeta } from '../../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
 import { SessionConfigKey } from '../../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { ResolveSessionConfigResult, SessionConfigPropertySchema, SessionConfigValueItem } from '../../../../../../../platform/agentHost/common/state/protocol/commands.js';
@@ -262,8 +262,11 @@ class FakeProvider implements Pick<IAgentHostSessionsProvider, 'id' | 'onDidChan
 	trackSessionConfigOperation(_sessionId: string, operation: Promise<void>): void {
 		this.trackedOperations.push(operation);
 	}
-	async getSessionConfigCompletions(_sessionId: string, property: string, query?: string): Promise<readonly SessionConfigValueItem[]> {
+	/** The folders `getSessionConfigCompletions` was asked for the branches of, `undefined` for the default folder. */
+	readonly completionFolders: (string | undefined)[] = [];
+	async getSessionConfigCompletions(_sessionId: string, property: string, query?: string, workingDirectory?: URI): Promise<readonly SessionConfigValueItem[]> {
 		this.completionQueries.push(query);
+		this.completionFolders.push(workingDirectory?.path);
 		await this.completionBarrier?.p;
 		return property === SessionConfigKey.Branch || !query
 			? this.completions
@@ -832,10 +835,58 @@ suite('Agent Host Session Config Picker', () => {
 			});
 		}
 		assert.deepStrictEqual(chips, [
-			{ label: 'repo: main', ariaLabel: 'Base Branch (repo): main', hover: 'The branch to start from (repo)', worktreeDescription: 'Creates a separate copy of repo; uses the other folders as they are' },
-			{ label: 'other: main', ariaLabel: 'Base Branch (other): main', hover: 'The branch to start from (other)', worktreeDescription: 'Creates a separate copy of other; uses the other folders as they are' },
+			{ label: 'repo: main', ariaLabel: 'Base Branch: repo (default): main, other: main', hover: 'repo (default): main\nother: main', worktreeDescription: 'Creates a separate copy of repo; uses the other folders as they are' },
+			{ label: 'other: main', ariaLabel: 'Base Branch: other (default): main, repo: main', hover: 'other (default): main\nrepo: main', worktreeDescription: 'Creates a separate copy of other; uses the other folders as they are' },
 			{ label: 'main', ariaLabel: 'Base Branch: main', hover: 'The branch to start from', worktreeDescription: 'Creates a separate copy for this session' },
 		]);
+	});
+
+	test('PROTOTYPE: lists the repositories of a session of several, and checks a branch out in a repository other than the default', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const workspace = makeMultiFolderWorkspace(['/repo', '/other']);
+		services.workspaceObs.set({ ...workspace, repositories: workspace.repositories!.map((repository, index) => ({ ...repository, gitRepository: { ...workspace.folders[index].gitRepository!, branchName: index === 0 ? 'main' : 'dev' } })) }, undefined);
+		services.provider.config = makeWorktreeFoldersConfig('worktree');
+		services.provider.completions = [{ value: 'dev', label: 'dev' }, { value: 'feature', label: 'feature' }];
+		const checkouts: { root: string; operationId: string; meta: Record<string, unknown> | undefined }[] = [];
+		const otherUncommitted = new class extends mock<ISessionChangeset>() {
+			override readonly id = UNCOMMITTED_CHANGES_CHANGESET_ID;
+			override readonly operations = constObservable([{ id: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, label: 'Checkout', scopes: [SessionChangesetOperationScope.Changeset], status: SessionChangesetOperationStatus.Idle }]);
+			override async invokeOperation(operationId: string, _target?: ISessionChangesetOperationTarget, meta?: Record<string, unknown>): Promise<void> {
+				checkouts.push({ root: '/other', operationId, meta });
+			}
+		}();
+		Object.assign(services.activeSession, { getRepositoryChangeset: (root: URI, changesetId: string) => root.path === '/other' && changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID ? otherUncommitted : undefined });
+		const { container } = renderPicker(store, services);
+		const rows = () => services.actionWidget.items.map(item => item.kind === ActionListItemKind.Separator ? '|' : `${item.label}${item.description ? ` (${item.description})` : ''}`);
+		const select = async (label: string) => {
+			const item = services.actionWidget.items.find(item => item.label === label);
+			assert.ok(item, `No row ${label}: ${rows().join(', ')}`);
+			await services.actionWidget.delegate!.onSelect(item.item!);
+			await timeout(0);
+		};
+		branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const repositories = rows();
+		await select('other');
+		const otherBranches = rows();
+		await select('feature');
+		branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		await select('other');
+		await select('All Repositories');
+		const back = rows();
+		await select('repo');
+		const defaultBranches = rows();
+		assert.deepStrictEqual({ repositories, otherBranches, back, defaultBranches, folders: services.provider.completionFolders, checkouts, writes: services.provider.setSessionConfigValueArguments }, {
+			repositories: ['repo (main · Default)', 'other (dev)'],
+			otherBranches: ['All Repositories', '|', 'dev', '|', 'feature'],
+			back: ['repo (main · Default)', 'other (dev)'],
+			defaultBranches: ['All Repositories', '|', 'main', '|', 'dev'],
+			folders: ['/folder1', '/folder1'],
+			checkouts: [{ root: '/other', operationId: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, meta: checkoutOperationMeta('feature') }],
+			writes: [],
+		});
 	});
 
 	test('offers New Worktree for All Folders as folders are added and the host finds their repositories', async () => {
