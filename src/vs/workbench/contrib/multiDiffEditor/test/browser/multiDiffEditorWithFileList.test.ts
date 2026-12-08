@@ -577,6 +577,32 @@ suite('MultiDiffEditorWithFileListWidget', () => {
 		}
 	});
 
+	test('follows the topmost visible file while scrolling, even past the files above a previously active one that stays on screen', async () => {
+		const lines = (text: string) => Array.from({ length: 6 }, (_, index) => `${text} ${index}`).join('\n');
+		const { widget, viewModel, selection } = await createStructuralDiffFileList(['b', 'c', 'd', 'e'].map(name => [`/repo/${name}.md`, lines('old'), lines('new')] as const));
+		try {
+			// Activates `d.md`, like focusing its diff does, then scrolls back to the beginning without activating another diff.
+			viewModel.items.get()[3].setActive(undefined);
+			widget.setViewState({ scrollState: { top: 0, left: 0 } });
+			const selections: string[] = [];
+			const record = () => {
+				const current = selection().join();
+				if (selections.at(-1) !== current) {
+					selections.push(current);
+				}
+			};
+			record();
+			for (let top = 10; !widget.isScrolledToEnd.get(); top += 10) {
+				widget.setViewState({ scrollState: { top, left: 0 } });
+				record();
+			}
+
+			assert.deepStrictEqual(selections, ['a.ts (focused)', 'b.md (focused)', 'c.md (focused)', 'd.md (focused)']);
+		} finally {
+			widget.setViewModel(undefined);
+		}
+	});
+
 	test('tells screen reader users how to open the accessibility help, unless the hint is turned off', async () => {
 		const configurationService = new TestConfigurationService({ [AccessibilityVerbositySettingId.MultiDiffEditorFileList]: true });
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);

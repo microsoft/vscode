@@ -289,12 +289,21 @@ export class MultiDiffEditorFileList extends Disposable {
 
 		const items = derived(this, reader => this._multiDiffEditorWidget.viewModel.read(reader)?.items.read(reader) ?? []);
 
-		// The active item wins while it is on screen (e.g. a revealed file near the
-		// end that cannot be scrolled to the top), otherwise the topmost visible item.
+		// The active item wins while it is on screen and the diffs have not scrolled since it became active (e.g. a
+		// focused diff below the topmost one), or while they are scrolled to the end (e.g. a revealed file near the end
+		// that cannot be scrolled to the top). Otherwise the list follows the topmost visible item, so scrolling past
+		// the files above a previously active one selects each of them in turn.
+		let lastActiveItem: DocumentDiffItemViewModel | undefined;
+		let scrollTopWhenActivated = 0;
 		const currentItem = derived(this, reader => {
 			const activeItem = this._multiDiffEditorWidget.viewModel.read(reader)?.activeDiffItem.read(reader);
 			const visibleItems = this._multiDiffEditorWidget.visibleDiffItems.read(reader);
-			if (activeItem && visibleItems.includes(activeItem)) {
+			const scrollTop = this._multiDiffEditorWidget.scrollTop.read(reader);
+			if (activeItem !== lastActiveItem) {
+				lastActiveItem = activeItem;
+				scrollTopWhenActivated = scrollTop;
+			}
+			if (activeItem && visibleItems.includes(activeItem) && (scrollTop === scrollTopWhenActivated || this._multiDiffEditorWidget.isScrolledToEnd.read(reader))) {
 				return activeItem;
 			}
 			return visibleItems[0] ?? activeItem;
