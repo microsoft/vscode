@@ -379,6 +379,8 @@ suite('Copilot SDK bump', () => {
 			}
 			run('add', '.');
 			run('commit', '-q', '-m', 'base');
+			const baseSha = run('rev-parse', 'HEAD').toString().trim();
+			const atMain = { 'GET /repos/microsoft/vscode/git/ref/heads/main': { object: { sha: baseSha } } };
 			const env = { GITHUB_WORKSPACE: workspace, VERSION: '2.0.7', RUNTIME_VERSION: '1.0.120', PREVIOUS_VERSION: '2.0.6', ISSUE_NUMBER: '77', GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '1' };
 			const repo = { owner: 'microsoft', repo: 'vscode' };
 			const other = fakeCore();
@@ -389,6 +391,7 @@ suite('Copilot SDK bump', () => {
 			assert.match(noIssue.failure ?? '', /ISSUE_NUMBER must be the bump issue/);
 
 			const github = fakeGitHub({
+				...atMain,
 				'GET /repos/{owner}/{repo}/git/commits/{commit_sha}': { tree: { sha: 'tree0' } },
 				'POST /repos/{owner}/{repo}/git/blobs': { sha: 'blob' },
 				'POST /repos/{owner}/{repo}/git/trees': { sha: 'tree1' },
@@ -407,6 +410,7 @@ suite('Copilot SDK bump', () => {
 			// The agent job runs its host steps only when the branch is still at head_sha.
 			const opened = fakeCore();
 			const openGitHub = fakeGitHub({
+				...atMain,
 				'GET /repos/{owner}/{repo}/git/commits/{commit_sha}': { tree: { sha: 'tree0' } },
 				'POST /repos/{owner}/{repo}/git/blobs': { sha: 'blob' },
 				'POST /repos/{owner}/{repo}/git/trees': { sha: 'tree1' },
@@ -419,10 +423,32 @@ suite('Copilot SDK bump', () => {
 			assert.match(String(openGitHub.calls.find(call => call.route === 'POST /repos/microsoft/vscode/pulls')!.parameters.body), /Fixes #77\.[\s\S]*opened this draft from #77/);
 			assert.deepEqual(opened.outputs, { pr_number: '7', branch: 'copilot-sdk-bump/2.0.7', head_sha: 'commit1' });
 
+			// main moved on while the run waited: it publishes only while main still pins the version the bump starts from.
+			const pinned = (version: string) => ({ content: Buffer.from(JSON.stringify({ dependencies: { [SDK]: version } })).toString('base64') });
+			for (const [pin, publishes] of [['2.0.6', true], ['2.0.7-preview.3', false]] as const) {
+				const moved = fakeCore();
+				const movedGitHub = fakeGitHub({
+					'GET /repos/microsoft/vscode/git/ref/heads/main': { object: { sha: 'newer' } },
+					'GET /repos/{owner}/{repo}/contents/{path}': pinned(pin),
+					'GET /repos/{owner}/{repo}/git/commits/{commit_sha}': { tree: { sha: 'tree0' } },
+					'POST /repos/{owner}/{repo}/git/blobs': { sha: 'blob' },
+					'POST /repos/{owner}/{repo}/git/trees': { sha: 'tree1' },
+					'POST /repos/{owner}/{repo}/git/commits': { sha: 'commit1' },
+					'POST /repos/{owner}/{repo}/git/refs': {},
+					'POST /repos/{owner}/{repo}/pulls': { number: 9, html_url: 'https://github.com/microsoft/vscode/pull/9' },
+					'POST /repos/{owner}/{repo}/issues/{issue_number}/labels': {},
+				});
+				await publish(movedGitHub, { ref: 'refs/heads/main', repo }, moved.core, env);
+				assert.equal(moved.failure, undefined);
+				assert.equal(movedGitHub.calls.some(call => call.route.startsWith('POST ')), publishes);
+				assert.deepEqual(moved.outputs, publishes ? { pr_number: '9', branch: 'copilot-sdk-bump/2.0.7', head_sha: 'commit1' } : {});
+				assert.equal(movedGitHub.calls.find(call => call.route.includes('/contents/'))?.parameters.ref, 'newer');
+			}
+
 			// A rerun after the label request failed resumes this workflow's branch and pull request, and starts the agent.
 			const main = { ref: 'refs/heads/main', repo };
-			const baseSha = run('rev-parse', 'HEAD').toString().trim();
 			const rerun = (branchTree: string, pulls: readonly object[]) => fakeGitHub({
+				...atMain,
 				'GET /repos/{owner}/{repo}/git/commits/{commit_sha}': { tree: { sha: 'tree0' } },
 				'GET /repos/microsoft/vscode/git/ref/heads/copilot-sdk-bump/2.0.7': { object: { sha: 'commit1' } },
 				'GET /repos/microsoft/vscode/git/commits/commit1': { tree: { sha: branchTree }, parents: [{ sha: baseSha }] },
@@ -511,7 +537,7 @@ suite('Copilot SDK bump', () => {
 	});
 
 	test('the compiled workflow keeps the agent away from the manifests, the token and other pull requests', () => {
-		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { permissions: Record<string, string>; concurrency: { group: string }; jobs: Record<string, { if?: string; permissions?: Record<string, string>; steps?: { id?: string; name?: string; uses?: string; if?: string; env?: Record<string, string> }[] }> };
+		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { permissions: Record<string, string>; concurrency: { group: string }; jobs: Record<string, { if?: string; permissions?: Record<string, string>; outputs?: Record<string, string>; steps?: { id?: string; name?: string; uses?: string; if?: string; env?: Record<string, string>; with?: Record<string, string> }[] }> };
 		// A job without its own permissions gets none, rather than the repository's default token permissions.
 		assert.deepEqual(lock.permissions, {});
 		for (const [name, write] of Object.entries(lock.jobs).map(([name, job]) => [name, Object.entries(job.permissions ?? {}).filter(([, access]) => access === 'write').map(([scope]) => scope)] as const)) {
@@ -538,6 +564,11 @@ suite('Copilot SDK bump', () => {
 		// gh-aw's `names` filter doesn't reach detect, and other label events must not replace a waiting bump.
 		const gate = `github.event_name == 'workflow_dispatch' || github.event.label.name == 'copilot-sdk-bump'`;
 		assert.equal(lock.jobs.detect.if, gate);
+		// detect reads main as it is when the run starts, and prepare builds on exactly that commit.
+		const checkout = (job: string) => lock.jobs[job].steps!.find(step => step.uses?.startsWith('actions/checkout@'))!.with!.ref;
+		assert.equal(checkout('detect'), 'main');
+		assert.equal(lock.jobs.detect.outputs!.base_sha, '${{ steps.base.outputs.sha }}');
+		assert.equal(checkout('prepare'), '${{ needs.detect.outputs.base_sha }}');
 		assert.equal(lock.concurrency.group, `\${{ (${gate}) && 'copilot-sdk-bump' || format('copilot-sdk-bump-run-{0}', github.run_id) }}`);
 		assert.ok([...workflow.matchAll(/GH_AW_ALLOWED_BOTS: "([^"]*)"/g)].every(match => match[1] === 'vs-code-issue-moderation[bot]'));
 		assert.deepEqual(lock.jobs.detect.permissions, { contents: 'read', issues: 'read' });
