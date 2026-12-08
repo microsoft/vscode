@@ -5,26 +5,20 @@
 
 import assert from 'assert';
 import { Direction } from '../../../../../base/browser/ui/grid/grid.js';
-import { addDisposableListener, EventHelper, EventType } from '../../../../../base/browser/dom.js';
-import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { EVENT_KEY_CODE_MAP, KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
+import { KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { decodeKeybinding, KeyCodeChord } from '../../../../../base/common/keybindings.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
-import { OperatingSystem, OS } from '../../../../../base/common/platform.js';
+import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import '../../../../../editor/browser/coreCommands.js';
-import '../../../../../editor/contrib/inlineCompletions/browser/inlineCompletions.contribution.js';
 import '../../../../../editor/contrib/wordOperations/browser/wordOperations.js';
-import '../../../../../workbench/browser/actions/listCommands.js';
 import { isICommandActionToggleInfo } from '../../../../../platform/action/common/action.js';
 import { isIMenuItem, isISubmenuItem, MenuId, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -39,6 +33,8 @@ import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/k
 import { KeybindingResolver, ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
+import { TestKeybindingService } from '../../../../../platform/keybinding/test/common/keybindingsTestUtils.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -56,7 +52,7 @@ import { Menus, SessionHeaderMenus } from '../../../../../workbench/contrib/sess
 import { SESSION_CONVERSATION_SIDE_CHATS_GROUP } from '../../../../../workbench/contrib/sessions/browser/sessionConversationGroups.js';
 import { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
 import { createSessionsPartTestHarness, createTestActiveSession, renderTestPanes } from '../../../../test/browser/sessionViewTestUtils.js';
-import { ISessionsPartService, ISessionView } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
+import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ISessionsNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsNavigationService.js';
 import { SessionsServiceNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsServiceNavigationService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
@@ -86,7 +82,7 @@ import { AGENT_HOST_SCHEME, agentHostAuthority, toAgentHostUri } from '../../../
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IAgentHostSessionsProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
-import { IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
+import { ChordRepeatContext, IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { IFocusedSessionHostService, ISessionHost, ISessionHostService, SessionHostKind } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { IChatWindow, IChatWindowService } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
 import { ISessionEditorWorkingSetService, SessionEditorWorkingSetService } from '../../../layout/common/sessionEditorWorkingSet.js';
@@ -1549,7 +1545,7 @@ suite('Sessions - Actions', () => {
 		const items = KeybindingsRegistry.getDefaultKeybindingsForOS(os)
 			.filter(binding => binding.command !== null && (!commands || commands.includes(binding.command)))
 			.flatMap(binding => binding.keybinding ? USLayoutResolvedKeybinding.resolveKeybinding(binding.keybinding, os)
-				.map(resolved => new ResolvedKeybindingItem(resolved, binding.command, binding.commandArgs, binding.when ?? undefined, true, null, false)) : []);
+				.map(resolved => new ResolvedKeybindingItem(resolved, binding.command, binding.commandArgs, binding.when ?? undefined, true, null, false, false, binding.repeat)) : []);
 		return new KeybindingResolver(items, overrides, () => { });
 	}
 
@@ -1649,207 +1645,44 @@ suite('Sessions - Actions', () => {
 		});
 	}
 
-	const gridCommands: readonly string[] = [SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SESSION_GRID_DOCK_COMMANDS].flatMap(commands => Object.values(commands));
-	const repeatOf = (command: string) => `${command}.repeat`;
-	const gridKeyCommands = [...gridCommands, ...gridCommands.map(repeatOf), 'cursorRight', 'cursorEnd', 'cursorWordEndRight', 'cursorRightSelect', 'list.stickyScroll.collapse', 'editor.action.inlineSuggest.acceptNextWord'];
-
-	/** A context in which the chat input of a session pane beside others has focus. */
-	function createSessionPaneContext(): ContextKeyService {
-		const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
-		IsSessionsWindowContext.bindTo(context).set(true);
-		ChatContextKeys.enabled.bindTo(context).set(true);
-		for (const key of ['sessionsFocus', 'multipleSessionsVisible', 'inputFocus', 'textInputFocus']) {
-			context.createKey(key, true);
-		}
-		return context;
-	}
-
 	for (const os of [OperatingSystem.Macintosh, OperatingSystem.Windows, OperatingSystem.Linux]) {
-		test(`while Focus, Move or Dock Session repeats, the last key of its chord alone reaches its repeat, before the keys of the chat input and of a tree's sticky rows but not in a plain text field, a question carousel, or with suggestions or inline suggestions shown, and labels show only the chords (${os})`, () => {
-			const resolver = createKeybindingResolver(os, gridKeyCommands);
-			const context = createSessionPaneContext();
-			const focusKeys: Record<string, string[]> = { input: ['inputFocus', 'textInputFocus'], stickyRow: ['treestickyScrollFocused'], carousel: ['inChatQuestionCarousel'], suggest: ['inputFocus', 'textInputFocus', 'suggestWidgetVisible'], field: ['inputFocus'], inlineSuggestion: ['inputFocus', 'textInputFocus', 'inlineSuggestionVisible', 'cursorBeforeGhostText'] };
-			const resolve = (focus: string, repeating: string | undefined, keybinding: number) => {
-				for (const key of Object.values(focusKeys).flat()) {
-					context.createKey(key, focusKeys[focus].includes(key));
-				}
-				context.createKey('sessionsGridKeyRepeat', repeating);
-				const result = resolver.resolve(context.getContext(mainWindow.document.documentElement), [], USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(keybinding, os)!, os)[0].getDispatchChords()[0]!);
-				return result.kind === ResultKind.KbFound ? result.commandId : undefined;
+		test(`the chords of Focus, Move and Dock Session repeat with their last key alone, without arguments, and not once a user removed them (${os})`, () => {
+			const gridCommands: readonly string[] = [SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SESSION_GRID_DOCK_COMMANDS].flatMap(commands => Object.values(commands));
+			const chord = KeyMod.CtrlCmd | KeyCode.KeyK;
+			// The chat input of a session pane beside others has focus.
+			const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			IsSessionsWindowContext.bindTo(context).set(true);
+			ChatContextKeys.enabled.bindTo(context).set(true);
+			for (const key of ['sessionsFocus', 'multipleSessionsVisible', 'inputFocus', 'textInputFocus']) {
+				context.createKey(key, true);
+			}
+			// Presses `keys` with the keybindings of the session grid and `overrides`, and returns the commands they run.
+			const press = (keys: number[], ...overrides: ResolvedKeybindingItem[]) => {
+				const ran: string[] = [];
+				const commandService = upcastPartial<ICommandService>({ executeCommand: async (command: string) => { ran.push(command); return undefined; } });
+				const keybindingService = new TestKeybindingService(createKeybindingResolver(os, gridCommands, overrides), context, commandService, new TestNotificationService(), os);
+				keys.forEach(key => keybindingService.testDispatch(key));
+				keybindingService.dispose();
+				return ran;
 			};
-			// With the chord of Move Session Left removed in Keyboard Shortcuts.
-			const removal = new ResolvedKeybindingItem(USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.LeftArrow), os)!, os)[0], `-${SESSION_GRID_MOVE_COMMANDS.left}`, null, undefined, false, null, false);
-			const noContext = disposables.add(new ContextKeyService(new TestConfigurationService()));
-			const label = (keys: KeybindingResolver, command: string) => keys.lookupPrimaryKeybinding(command, noContext)?.resolvedKeybinding?.getUserSettingsLabel();
+			const describe = (command: string) => KeybindingsRegistry.getDefaultKeybindingsForOS(os).filter(binding => binding.command === command)
+				.map(binding => `${USLayoutResolvedKeybinding.resolveKeybinding(binding.keybinding!, os)[0].getUserSettingsLabel()}${binding.repeat === ChordRepeatContext ? ' repeats' : ''}${binding.commandArgs === undefined ? '' : ' with arguments'}`);
+			const removal = new ResolvedKeybindingItem(USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(KeyChord(chord, KeyCode.LeftArrow), os)!, os)[0], `-${SESSION_GRID_MOVE_COMMANDS.left}`, null, undefined, false, null, false);
+			const ctrlCmd = os === OperatingSystem.Macintosh ? 'cmd' : 'ctrl';
 
-			const mac = os === OperatingSystem.Macintosh;
-			const ctrlCmd = mac ? 'cmd' : 'ctrl';
-			const end = mac ? 'cursorEnd' : 'cursorWordEndRight';
 			assert.deepStrictEqual({
-				input: [undefined, 'focus', 'move', 'dock'].map(repeating => [KeyMod.CtrlCmd | KeyCode.RightArrow, KeyCode.RightArrow, KeyMod.Shift | KeyCode.RightArrow].map(key => resolve('input', repeating, key))),
-				stickyRow: [undefined, 'move'].map(repeating => resolve('stickyRow', repeating, KeyCode.LeftArrow)),
-				carousel: resolve('carousel', 'move', KeyCode.LeftArrow),
-				suggest: resolve('suggest', 'move', KeyCode.DownArrow),
-				field: resolve('field', 'focus', KeyMod.CtrlCmd | KeyCode.LeftArrow),
-				inlineSuggestion: resolve('inlineSuggestion', 'focus', KeyMod.CtrlCmd | KeyCode.RightArrow),
-				labels: gridCommands.map(command => label(resolver, command)),
-				unbound: label(createKeybindingResolver(os, gridKeyCommands, [removal]), SESSION_GRID_MOVE_COMMANDS.left),
+				keybindings: gridCommands.map(describe),
+				labels: gridCommands.map(command => createKeybindingResolver(os, gridCommands).lookupPrimaryKeybinding(command, context)?.resolvedKeybinding?.getUserSettingsLabel()),
+				pressed: press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, chord, KeyMod.CtrlCmd | KeyCode.RightArrow, KeyMod.CtrlCmd | KeyCode.UpArrow, chord, KeyMod.Shift | KeyCode.RightArrow, KeyMod.Shift | KeyCode.DownArrow]),
+				removed: press([chord, KeyCode.RightArrow, KeyCode.LeftArrow], removal),
 			}, {
-				input: [
-					[end, 'cursorRight', 'cursorRightSelect'],
-					[repeatOf(SESSION_GRID_FOCUS_COMMANDS.right), 'cursorRight', 'cursorRightSelect'],
-					[end, repeatOf(SESSION_GRID_MOVE_COMMANDS.right), 'cursorRightSelect'],
-					[end, 'cursorRight', repeatOf(SESSION_GRID_DOCK_COMMANDS.right)],
-				],
-				stickyRow: ['list.stickyScroll.collapse', repeatOf(SESSION_GRID_MOVE_COMMANDS.left)],
-				carousel: undefined,
-				suggest: undefined,
-				field: undefined,
-				inlineSuggestion: 'editor.action.inlineSuggest.acceptNextWord',
+				keybindings: [`${ctrlCmd}+`, '', 'shift+'].flatMap(modifier => ['left', 'right', 'up', 'down'].map(key => [`${ctrlCmd}+k ${modifier}${key} repeats`])),
 				labels: [`${ctrlCmd}+`, '', 'shift+'].flatMap(modifier => ['left', 'right', 'up', 'down'].map(key => `${ctrlCmd}+k ${modifier}${key}`)),
-				unbound: undefined,
+				pressed: [SESSION_GRID_MOVE_COMMANDS.right, SESSION_GRID_MOVE_COMMANDS.left, SESSION_GRID_FOCUS_COMMANDS.right, SESSION_GRID_FOCUS_COMMANDS.up, SESSION_GRID_DOCK_COMMANDS.right, SESSION_GRID_DOCK_COMMANDS.down],
+				removed: [SESSION_GRID_MOVE_COMMANDS.right],
 			});
 		});
 	}
-
-	test('for a second after its chord runs Focus, Move or Dock Session, which each repeat restarts, the last key of the chord alone repeats it, until another key, a key a widget handles, a click or focus leaving the window', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		// With a user's keybinding of Left, which outranks the repeat of Move Session Left.
-		const resolver = createKeybindingResolver(OS, gridKeyCommands, [new ResolvedKeybindingItem(USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(KeyCode.LeftArrow, OS)!, OS)[0], 'cursorLeft', null, undefined, false, null, false)]);
-		const context = createSessionPaneContext();
-		const ran: string[] = [];
-		const directions = ['up', 'down', 'left', 'right']; // By `Direction`.
-		const host = upcastPartial<ISessionHost>({ kind: SessionHostKind.MainWindow, session: constObservable(undefined), chat: constObservable(undefined) });
-		let pane: ISessionGridPane | undefined = upcastPartial<ISessionGridPane>({});
-		const instantiationService = disposables.add(new TestInstantiationService());
-		instantiationService.stub(IContextKeyService, context);
-		instantiationService.stub(IFocusedSessionHostService, upcastPartial<IFocusedSessionHostService>({ getFocusedHost: () => host }));
-		instantiationService.stub(ISessionHostService, upcastPartial<ISessionHostService>({}));
-		instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({ getActiveSessionView: () => upcastPartial<ISessionView>({ host }) }));
-		instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({
-			getPaneOfHost: () => pane,
-			focusPaneInDirection: (_pane, direction) => {
-				ran.push(`focus ${directions[direction]}`);
-				// The session to the left keeps focus in its webview, and the one below in its chat input.
-				if (direction === Direction.Left) {
-					webview.focus();
-				} else if (direction === Direction.Down) {
-					webview.blur();
-				}
-			},
-			movePaneInDirection: (_pane, direction, dock) => { ran.push(`${dock ? 'dock' : 'move'} ${directions[direction]}`); },
-		}));
-		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
-			override async executeCommand<T>(command: string, ...args: unknown[]): Promise<T | undefined> {
-				run(command, ...args);
-				return undefined;
-			}
-		});
-		const run = (command: string, ...args: unknown[]) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(command)!.handler(accessor, ...args));
-		// The keybinding service, which listens to the window since before any repeat.
-		let pendingChords: string[] = [];
-		disposables.add(addDisposableListener(mainWindow, EventType.KEY_DOWN, e => {
-			const chord = new USLayoutResolvedKeybinding([new StandardKeyboardEvent(e).toKeyCodeChord()], OS).getDispatchChords()[0];
-			if (!chord) {
-				return;
-			}
-			const result = resolver.resolve(context.getContext(mainWindow.document.documentElement), pendingChords, chord);
-			pendingChords = result.kind === ResultKind.MoreChordsNeeded ? [chord] : [];
-			if (result.kind === ResultKind.KbFound && result.commandId?.startsWith('sessions.')) {
-				run(result.commandId, result.commandArgs);
-			} else if (result.kind === ResultKind.KbFound && result.commandId) {
-				ran.push(result.commandId);
-			}
-		}));
-		// Presses `keybinding` where `target` has focus, with the modifiers of the platform the test runs on.
-		const press = (keybinding: number, target: EventTarget = mainWindow.document.body) => {
-			for (const { keyCode, ctrlKey, shiftKey, altKey, metaKey } of decodeKeybinding(keybinding, OS)!.chords as KeyCodeChord[]) {
-				target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, keyCode: Number(Object.keys(EVENT_KEY_CODE_MAP).find(code => EVENT_KEY_CODE_MAP[Number(code)] === keyCode)), ctrlKey, shiftKey, altKey, metaKey }));
-			}
-		};
-		const chord = (key: number) => KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, key);
-		// A widget that handles and stops the keys and clicks it gets, as a question carousel does Enter or its details the
-		// arrows, and a webview in it.
-		const widget = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
-		disposables.add(toDisposable(() => widget.remove()));
-		disposables.add(addDisposableListener(widget, EventType.KEY_DOWN, e => EventHelper.stop(e, true)));
-		disposables.add(addDisposableListener(widget, EventType.POINTER_DOWN, e => e.stopPropagation()));
-		const webview = widget.appendChild(mainWindow.document.createElement('iframe'));
-		// A widget that handles the arrows it gets, as a resize handle or a question carousel's list does.
-		const handle = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
-		disposables.add(toDisposable(() => handle.remove()));
-		disposables.add(addDisposableListener(handle, EventType.KEY_DOWN, e => e.preventDefault()));
-
-		press(chord(KeyCode.RightArrow));
-		await timeout(999);
-		press(KeyCode.UpArrow);
-		await timeout(999);
-		press(KeyCode.DownArrow);
-		// An arrow with other modifiers ends it.
-		press(KeyMod.Shift | KeyCode.RightArrow);
-		press(KeyCode.RightArrow);
-		// A modifier alone does not, but a click does, even one a widget takes.
-		press(chord(KeyMod.Shift | KeyCode.RightArrow));
-		press(KeyMod.Shift | KeyCode.Shift);
-		press(KeyMod.Shift | KeyCode.LeftArrow);
-		widget.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-		press(KeyMod.Shift | KeyCode.RightArrow);
-		// Another key does, even one a widget takes.
-		press(chord(KeyMod.CtrlCmd | KeyCode.RightArrow));
-		press(KeyMod.CtrlCmd | KeyCode.UpArrow);
-		press(KeyCode.Enter, widget);
-		press(KeyMod.CtrlCmd | KeyCode.RightArrow);
-		// A key a widget handles does, even one it stops, as does one another keybinding takes.
-		press(chord(KeyCode.RightArrow));
-		press(KeyCode.DownArrow, handle);
-		press(KeyCode.RightArrow);
-		press(chord(KeyCode.RightArrow));
-		press(KeyCode.DownArrow, widget);
-		press(KeyCode.RightArrow);
-		press(chord(KeyCode.RightArrow));
-		press(KeyCode.LeftArrow);
-		// Even when a modifier alone follows it.
-		press(KeyMod.Shift | KeyCode.Shift);
-		ran.push(context.getContextKeyValue<string>('sessionsGridKeyRepeat') ?? 'ended');
-		press(KeyCode.RightArrow);
-		// Focus leaving the window does, as into a webview.
-		press(chord(KeyCode.RightArrow));
-		mainWindow.dispatchEvent(new FocusEvent('blur'));
-		press(KeyCode.RightArrow);
-		// A second does.
-		press(chord(KeyCode.RightArrow));
-		await timeout(1000);
-		press(KeyCode.RightArrow);
-		// Neither the Command Palette, nor a user's keybinding of a repeat, nor a chord that finds no pane, or that leaves focus
-		// in a webview or starts there, starts it.
-		run(SESSION_GRID_MOVE_COMMANDS.right);
-		run(repeatOf(SESSION_GRID_MOVE_COMMANDS.right), {});
-		press(KeyCode.RightArrow);
-		pane = undefined;
-		press(chord(KeyCode.RightArrow));
-		pane = upcastPartial<ISessionGridPane>({});
-		press(KeyCode.RightArrow);
-		press(chord(KeyMod.CtrlCmd | KeyCode.LeftArrow));
-		press(KeyMod.CtrlCmd | KeyCode.RightArrow);
-		press(chord(KeyMod.CtrlCmd | KeyCode.DownArrow));
-		press(KeyMod.CtrlCmd | KeyCode.RightArrow);
-
-		const wordEnd = OS === OperatingSystem.Macintosh ? 'cursorEnd' : 'cursorWordEndRight';
-		assert.deepStrictEqual(ran, [
-			'move right', 'move up', 'move down',
-			'cursorRightSelect', 'cursorRight',
-			'dock right', 'dock left', 'cursorRightSelect',
-			'focus right', 'focus up', wordEnd,
-			'move right', 'cursorRight',
-			'move right', 'cursorRight',
-			'move right', 'cursorLeft', 'ended', 'cursorRight',
-			'move right', 'cursorRight',
-			'move right', 'cursorRight',
-			'move right', 'move right', 'cursorRight',
-			'cursorRight',
-			'focus left', wordEnd,
-			'focus down', wordEnd,
-		]);
-	}));
 
 	test('the Session Layout menu shows for one session whose chats are split, offering only Reset Session Sizes', () => {
 		const context = disposables.add(new ContextKeyService(new TestConfigurationService()));

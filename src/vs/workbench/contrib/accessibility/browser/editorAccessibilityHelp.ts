@@ -129,6 +129,7 @@ class EditorAccessibilityHelpProvider extends Disposable implements IAccessibleV
 		} else {
 			content.push(AccessibilityHelpNLS.tabFocusModeOffMsg);
 		}
+		content.push(localize('editor.groupKeyRepeat', "For a second after the default shortcut of Focus Left, Right, Above, or Below Editor Group, or of Move Editor Group Left, Right, Up, or Down runs it, Ctrl+arrow (Cmd+arrow on macOS) alone repeats Focus, and an arrow alone Move, in that arrow's direction; each repeat restarts the second."));
 		content.push(AccessibilityHelpNLS.codeFolding);
 		content.push(AccessibilityHelpNLS.intellisense);
 		content.push(AccessibilityHelpNLS.showOrFocusHover);

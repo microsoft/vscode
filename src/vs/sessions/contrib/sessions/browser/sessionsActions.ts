@@ -3,28 +3,26 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { disposableTimeout, raceCancellationError } from '../../../../base/common/async.js';
+import { raceCancellationError } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { fromNow } from '../../../../base/common/date.js';
 import { isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
-import { isModifierKey, KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { combinedDisposable, Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IExtUri } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
-import { InlineCompletionContextKeys } from '../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionContextKeys.js';
-import { Context as SuggestContext } from '../../../../editor/contrib/suggest/browser/suggest.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuRegistry, MenuId, registerAction2, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { MenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService, isConfigured } from '../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { InputFocusedContext } from '../../../../platform/contextkey/common/contextkeys.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IChatWindow, IChatWindowService } from '../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
@@ -37,7 +35,7 @@ import { observableConfigValue } from '../../../../platform/observable/common/pl
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
 import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
-import { ActiveEditorContext, EditorAreaFocusContext, FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, LayoutModeContext } from '../../../../workbench/common/contextkeys.js';
+import { ActiveEditorContext, ChordRepeatContext, EditorAreaFocusContext, FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, LayoutModeContext } from '../../../../workbench/common/contextkeys.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
 import { getQuickNavigateHandler, inQuickPickContext } from '../../../../workbench/browser/quickaccess.js';
@@ -58,8 +56,7 @@ import { WindowCanvasInput } from '../../../../workbench/contrib/sessions/browse
 import { ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getSessionPresentationWorkspace, getSessionWorkspaceKind, getUntitledSessionTitle, IChat, isSideChatOf, ISession, SessionStatus, SessionWorkspaceKind } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionsPartService } from '../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ISessionsListModelService } from '../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
-import { $, addDisposableListener, append, EventHelper, EventLike, EventType, getActiveWindow, getWindow, isMouseEvent, ModifierKeyEmitter, reset } from '../../../../base/browser/dom.js';
-import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
+import { $, append, EventHelper, EventLike, getWindow, isMouseEvent, ModifierKeyEmitter, reset } from '../../../../base/browser/dom.js';
 import { BaseActionViewItem, IActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { NewSplitButtonActionViewItem } from '../../../../workbench/contrib/sessions/browser/newSplitButton/newSplitButtonActionViewItem.js';
@@ -2544,66 +2541,8 @@ for (const item of sessionGridActions) {
 	registerViewNavigationCommand(item.direction, item.focus, sessionGridNavigationWhen);
 }
 
-/** The operation whose last chord key alone repeats it, like tmux's `bind -r`, for a second after its keys ran it. */
-const SessionGridKeyRepeatContext = new RawContextKey<'focus' | 'move' | 'dock' | undefined>('sessionsGridKeyRepeat', undefined);
-/** Passed as this very object only by the default keybindings of Focus, Move and Dock Session and of their repeats, so the Command Palette, menus and user keybindings never start a repeat. */
-const sessionGridKeyArgs = Object.freeze({});
-const sessionGridKeyRepeat = new MutableDisposable();
-
-/** Opens, or restarts, the second in which `operation` repeats; any key but a repeat key or a modifier, a repeat key that something else takes, a click, or focus leaving the window, such as into a webview, ends it. */
-function repeatSessionGridKey(contextKeyService: IContextKeyService, operation: 'focus' | 'move' | 'dock', modifiers: number, fromWebview: boolean): void {
-	const targetWindow = getActiveWindow();
-	// Not from or into a webview with focus: its iframe takes its keys before it forwards them to the window.
-	if (fromWebview || targetWindow.document.activeElement?.tagName === 'IFRAME') {
-		sessionGridKeyRepeat.clear();
-		return;
-	}
-	const repeat = SessionGridKeyRepeatContext.bindTo(contextKeyService);
-	const end = () => sessionGridKeyRepeat.clear();
-	// Whether a repeat key has yet to repeat the operation, which restarts this second, as it never does once a widget or
-	// another keybinding took it: the next key then ends it.
-	let pending = false;
-	sessionGridKeyRepeat.value = combinedDisposable(
-		toDisposable(() => repeat.reset()),
-		disposableTimeout(end, 1000),
-		addDisposableListener(targetWindow, EventType.KEY_DOWN, e => {
-			const event = new StandardKeyboardEvent(e);
-			if (pending || (!isModifierKey(event.keyCode) && !sessionGridActions.some(item => event.equals(modifiers | item.key)))) {
-				end();
-			}
-			pending = !isModifierKey(event.keyCode);
-		}, true),
-		// Before the keybinding service, which listens to the window: a widget that handled the key, such as a resize handle or
-		// a question carousel's list taking an arrow, prevented its default.
-		addDisposableListener(targetWindow.document, EventType.KEY_DOWN, e => {
-			if (e.defaultPrevented) {
-				end();
-			}
-		}),
-		addDisposableListener(targetWindow, EventType.POINTER_DOWN, end, true),
-		addDisposableListener(targetWindow, EventType.BLUR, end),
-	);
-	repeat.set(operation);
-}
-
 for (const item of sessionGridActions) {
 	for (const operation of ['focus', 'move', 'dock', 'resize'] as const) {
-		// Move: the chords of Move Editor Group, which take precedence while a session pane has focus. Dock adds Shift.
-		const modifiers = operation === 'focus' ? KeyMod.CtrlCmd : operation === 'dock' ? KeyMod.Shift : 0;
-		const when = operation === 'focus' ? SessionsFocusContext : ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen);
-		if (operation !== 'resize') {
-			// The repeat key: under a command of its own, so that menus and labels only show the chord; above the keys of the
-			// chat input and of a tree's sticky rows; and not in a plain text field, such as a title being renamed, in a question
-			// carousel, or with suggestions or inline suggestions shown, which take the arrows too.
-			KeybindingsRegistry.registerCommandAndKeybindingRule({
-				id: `${item[operation]}.repeat`,
-				primary: modifiers | item.key,
-				weight: KeybindingWeight.SessionsContrib + 1,
-				when: ContextKeyExpr.and(sessionGridWhen, SessionGridKeyRepeatContext.isEqualTo(operation), SessionsFocusContext, notInPlainTextFieldWhen, ChatContextKeys.inChatQuestionCarousel.negate(), SuggestContext.Visible.negate(), InlineCompletionContextKeys.inlineSuggestionVisible.negate()),
-				args: sessionGridKeyArgs,
-				handler: (accessor, ...args) => accessor.get(ICommandService).executeCommand(item[operation], ...args),
-			});
-		}
 		registerAction2(class extends Action2 {
 			constructor() {
 				super({
@@ -2618,12 +2557,18 @@ for (const item of sessionGridActions) {
 						order: operation === 'dock' ? 4 + item.direction : item.direction,
 						when: MultipleSessionsVisibleContext,
 					},
-					keybinding: operation === 'resize' ? undefined : {
-						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, modifiers | item.key),
+					keybinding: operation === 'focus' ? {
+						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | item.key),
 						weight: KeybindingWeight.SessionsContrib,
-						when,
-						args: sessionGridKeyArgs,
-					},
+						when: SessionsFocusContext,
+						repeat: ChordRepeatContext,
+					} : operation !== 'resize' ? {
+						// Move: the chords of Move Editor Group, which take precedence while a session pane has focus. Dock adds Shift.
+						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, (operation === 'dock' ? KeyMod.Shift : 0) | item.key),
+						weight: KeybindingWeight.SessionsContrib,
+						when: ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen),
+						repeat: ChordRepeatContext,
+					} : undefined,
 				});
 			}
 			run(accessor: ServicesAccessor, ...args: unknown[]): void {
@@ -2632,15 +2577,11 @@ for (const item of sessionGridActions) {
 				}
 				const target = resolvePaneCommandTarget(accessor, args);
 				if (target?.view && target.pane) {
-					const fromWebview = getActiveWindow().document.activeElement?.tagName === 'IFRAME';
 					const service = accessor.get(ISessionsService);
 					if (operation === 'dock') {
 						service.movePaneInDirection(target.pane, item.direction, true);
 					} else {
 						service[`${operation}PaneInDirection`](target.pane, item.direction);
-					}
-					if (operation !== 'resize' && args.includes(sessionGridKeyArgs)) {
-						repeatSessionGridKey(accessor.get(IContextKeyService), operation, modifiers, fromWebview);
 					}
 				}
 			}
