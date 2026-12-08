@@ -1422,11 +1422,14 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		const defaultBranch = this._getLabel(sessionId, property, schema, config?.values[property] ?? schema.default);
 		const items = repositories.map((repository): IActionListItem<IConfigPickerItem> => {
 			const detail = repository.isDefault ? defaultBranch : repository.branchName ?? '';
+			// [branch] name as on the chip, and a chevron, as choosing the repository lists its branches
+			const description = new MarkdownString(detail ? '$(git-branch) ' : '', { supportThemeIcons: true }).appendText(detail).appendMarkdown(' $(chevron-right)');
 			return {
 				kind: ActionListItemKind.Action,
 				label: repository.name,
-				description: detail,
+				description,
 				ariaDescription: detail,
+				className: 'sessions-chat-repository-row',
 				group: { title: '', icon: Codicon.repo },
 				item: {
 					id: repository.root.toString(),

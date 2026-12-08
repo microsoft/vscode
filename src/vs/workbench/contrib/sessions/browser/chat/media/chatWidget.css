@@ -727,8 +727,9 @@
 	margin-left: var(--vscode-spacing-size40);
 	padding: 0 var(--vscode-spacing-size40);
 	border-radius: var(--vscode-cornerRadius-medium);
-	background-color: var(--vscode-badge-background);
-	color: var(--vscode-badge-foreground);
+	/* A quiet pill, as the secondary badges of the pickers, rather than the accent badge */
+	background-color: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-label2);
 	line-height: var(--vscode-spacing-size160);
 }

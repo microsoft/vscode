@@ -860,7 +860,7 @@ suite('Agent Host Session Config Picker', () => {
 		}();
 		Object.assign(services.activeSession, { getRepositoryChangeset: (root: URI, changesetId: string) => root.path === '/other' && changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID ? otherUncommitted : undefined });
 		const { container } = renderPicker(store, services);
-		const rows = () => services.actionWidget.items.map(item => item.kind === ActionListItemKind.Separator ? '|' : `${item.label}${item.description ? ` (${item.description})` : ''}`);
+		const rows = () => services.actionWidget.items.map(item => item.kind === ActionListItemKind.Separator ? '|' : `${item.label}${item.description ? ` (${typeof item.description === 'string' ? item.description : item.description.value})` : ''}`);
 		const select = async (label: string) => {
 			const item = services.actionWidget.items.find(item => item.label === label);
 			assert.ok(item, `No row ${label}: ${rows().join(', ')}`);
@@ -881,9 +881,9 @@ suite('Agent Host Session Config Picker', () => {
 		await select('repo');
 		const defaultBranches = rows();
 		assert.deepStrictEqual({ repositories, otherBranches, back, defaultBranches, folders: services.provider.completionFolders, checkouts, writes: services.provider.setSessionConfigValueArguments }, {
-			repositories: ['repo (main)', 'other (dev)'],
+			repositories: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch) dev $(chevron-right))'],
 			otherBranches: ['All Repositories', '|', 'dev', '|', 'feature'],
-			back: ['repo (main)', 'other (dev)'],
+			back: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch) dev $(chevron-right))'],
 			defaultBranches: ['All Repositories', '|', 'main', '|', 'dev'],
 			folders: ['/folder1', '/folder1'],
 			checkouts: [{ root: '/other', operationId: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, meta: checkoutOperationMeta('feature') }],
