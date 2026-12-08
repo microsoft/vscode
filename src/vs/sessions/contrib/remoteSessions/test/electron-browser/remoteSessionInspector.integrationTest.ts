@@ -33,6 +33,7 @@ import { ProtocolMessage } from '../../../../../platform/agentHost/common/state/
 import { chatTurnStarted } from '../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 // eslint-disable-next-line local/code-import-patterns, local/code-layering -- Exercise the browser client against the existing real-server test harness.
 import { getAgentHostE2ETestTimeout, IServerHandle, startServer, stopServer } from '../../../../../platform/agentHost/test/node/serverIntegrationTestHelpers.js';
+import { IAssignmentService } from '../../../../../platform/assignment/common/assignment.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -81,6 +82,7 @@ suite('RemoteSessionInspector integration', () => {
 				upcastPartial<IWorkspaceTrustEnablementService>({ isWorkspaceTrustEnabled: () => false }),
 				upcastPartial<IWorkspaceTrustManagementService>({ onDidChangeTrust: Event.None, onDidChangeTrustedFolders: Event.None, getTrustedUris: () => [] }),
 				upcastPartial<IWorkspaceTrustRequestService>({}),
+				upcastPartial<IAssignmentService>({ onDidRefetchAssignments: Event.None, getCurrentExperiments: async () => undefined }),
 			));
 			await connection.connect();
 			const backendSession = await connection.createSession({ provider: 'mock', session: URI.parse('ahp-session:/6ab20ae6-d147-4aad-b62c-cd3a6cd15990') });
