@@ -502,7 +502,8 @@ suite('SessionInboxDecisionsService', () => {
 			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
 				if (key === answersKey && this.slow) {
 					this.slow = false;
-					await timeout(40_000);
+					// Leaves time for the request, but not for storing its answer as well.
+					await timeout(20_000);
 				}
 				return super.readApplicationSharedValue(key);
 			}
@@ -519,7 +520,7 @@ suite('SessionInboxDecisionsService', () => {
 		fixture.ready.set(true, undefined);
 		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
 
-		assert.deepStrictEqual({ asks: remainingAtAsk.length, outlastsRequest: remainingAtAsk.every(remaining => remaining > 60_000) }, { asks: 1, outlastsRequest: true });
+		assert.deepStrictEqual({ asks: remainingAtAsk.length, outlastsRequest: remainingAtAsk.every(remaining => remaining > 75_000) }, { asks: 1, outlastsRequest: true });
 	}));
 
 	test('does not pause the new profile when claiming fails for the previous one', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

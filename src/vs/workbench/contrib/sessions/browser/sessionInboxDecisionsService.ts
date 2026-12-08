@@ -49,7 +49,9 @@ const HISTORY_RETRY_MS = 60_000;
 /** How long to wait for a session's chat history or a decision: one that never comes would stop every other session being asked. */
 const HISTORY_LOAD_TIMEOUT_MS = 15_000;
 const DECISIONS_TIMEOUT_MS = 60_000;
-const CLAIM_TIMEOUT_MS = HISTORY_LOAD_TIMEOUT_MS + DECISIONS_TIMEOUT_MS + 15_000;
+/** Time a claim keeps for storing the answer once the decision arrives. */
+const CLAIM_STORE_MARGIN_MS = 15_000;
+const CLAIM_TIMEOUT_MS = HISTORY_LOAD_TIMEOUT_MS + DECISIONS_TIMEOUT_MS + CLAIM_STORE_MARGIN_MS;
 const MIN_RETRY_MS = 1_000;
 const PRIORITIES_HINT_DISMISSED_STORAGE_KEY = 'sessions.inboxDecisions.prioritiesHintDismissed';
 const INBOX_FILE_MAX_BYTES = 32 * 1024;
@@ -453,7 +455,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				return;
 			}
 			// Another window may claim the session once the claim expires, so ask only if the answer can be stored before then.
-			if (Date.now() + DECISIONS_TIMEOUT_MS >= claimExpiresAt) {
+			if (Date.now() + DECISIONS_TIMEOUT_MS + CLAIM_STORE_MARGIN_MS >= claimExpiresAt) {
 				this.logService.trace(`[SessionInboxDecisions] Claim for ${session.sessionId} expires too soon to ask; claiming it again`);
 				return;
 			}
