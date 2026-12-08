@@ -671,8 +671,16 @@ export class WorkspacePicker extends Disposable {
 	/** Removes a folder the user added to the session of the selected folder. */
 	removeSessionFolder(folder: URI): void {
 		const extUri = this.uriIdentityService.extUri;
+		if (this.isRestoringSelection) {
+			// Its pill can show before the selection it belongs to is restored, as after a restart: removed from that selection once restored
+			this._removedWhileRestoring.push(folder);
+			return;
+		}
 		this._setAddedSessionFolders(this._addedSessionFolders.filter(added => !extUri.isEqual(added, folder)));
 	}
+
+	/** The folders the user removed while the selection was still to be restored, which its restore leaves out. */
+	private _removedWhileRestoring: URI[] = [];
 
 	/** Removes the folders the user added, for the next session of the selection. */
 	resetSessionFolders(): void {
@@ -1831,6 +1839,7 @@ export class WorkspacePicker extends Disposable {
 		this._selectionGeneration++;
 		this._hidePicker();
 		this._userHasPicked = true;
+		this._removedWhileRestoring = [];
 		this._connectionStatusWatch.clear();
 		this._selectedFolderUri = undefined;
 		this._selectedResolved = undefined;
@@ -1918,6 +1927,7 @@ export class WorkspacePicker extends Disposable {
 		}
 		this._selectionGeneration++;
 		this._userHasPicked = true;
+		this._removedWhileRestoring = [];
 		this._connectionStatusWatch.clear();
 		// Prefer the caller-supplied providerId hint, then the historical
 		// providerId stored in the recents for this URI, so re-picking a
@@ -2016,9 +2026,16 @@ export class WorkspacePicker extends Disposable {
 			this._watchSelectedWorkspaceFile();
 		}
 		this._restoredSessionWorkspaceFolders = this._selectedSessionWorkspaceUri && this._getSelectedSessionWorkspaceFolders();
-		// The folders added to the restored selection, but none its workspace lists by now
-		this._addedSessionFolders = this._selectedFolderUri ? this._getAddedSessionFolders(this._selectedFolderUri, this._selectedSessionWorkspaceUri, addedSessionFolders) : [];
+		// The folders added to the restored selection, but none its workspace lists by now, nor any the user removed meanwhile
+		const extUri = this.uriIdentityService.extUri;
+		const removed = this._removedWhileRestoring;
+		this._removedWhileRestoring = [];
+		const restoredAdded = this._selectedFolderUri ? this._getAddedSessionFolders(this._selectedFolderUri, this._selectedSessionWorkspaceUri, addedSessionFolders) : [];
+		this._addedSessionFolders = restoredAdded.filter(folder => !removed.some(removedFolder => extUri.isEqual(removedFolder, folder)));
 		this._selectionPersisted = !!resolved && source === NewSessionWorkspacePreselectionSource.CheckedWorkspace && this._shouldPersistSelection();
+		if (this._addedSessionFolders.length < restoredAdded.length) {
+			this._persistAddedSessionFolders(restoredAdded);
+		}
 		if (this._addedSessionFolders.length) {
 			void this._removeMissingAddedSessionFolders();
 		}

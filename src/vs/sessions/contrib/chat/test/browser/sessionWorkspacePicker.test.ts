@@ -49,7 +49,7 @@ import { TestStorageService } from '../../../../../workbench/test/common/workben
 import { IPreferencesService } from '../../../../../workbench/services/preferences/common/preferences.js';
 import { IOutputService } from '../../../../../workbench/services/output/common/output.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { extUri } from '../../../../../base/common/resources.js';
+import { basename, extUri } from '../../../../../base/common/resources.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISendRequestOptions, ISessionChangeEvent, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { AgentHostFilterConnectionStatus, IAgentHostFilterEntry, IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
@@ -1405,6 +1405,40 @@ suite('WorkspacePicker - session folders', () => {
 			restored: { folders: ['/agent-host/app', '/agent-host/lib'], added: ['/agent-host/lib'] },
 			edits: [],
 			pills: ['lib'],
+		});
+	});
+
+	test('after a restart, a pill the user removes before the picker restores its folders stays removed, also after another restart', async () => {
+		const storage = store.add(new TestStorageService());
+		const { picker } = setupPicker({ storage });
+		await picker.dispatchFolder(app, 'local-agent-host');
+		picker.addSessionFolders([lib, docs]);
+		const restarted = setupPicker({ storage, registered: false });
+		// As the composer's backup restores the pills with the text, and the user removes the pill of lib
+		let attachments: IChatRequestVariableEntry[] = [lib, docs].map(folder => ({ kind: 'directory', id: `session-folder:${folder.toString()}`, name: basename(folder), fullName: folder.fsPath, value: folder }));
+		const edits: string[] = [];
+		const composer = {
+			_syncingSessionFolderPills: false,
+			_sendingSessionFolders: false,
+			uriIdentityService: { extUri },
+			_workspacePicker: restarted.picker,
+			_newChatInput: {
+				get attachments() { return attachments; },
+				removeAttachment: (id: string) => { edits.push(`remove ${id}`); attachments = attachments.filter(attachment => attachment.id !== id); },
+				addAttachments: (...entries: IChatRequestVariableEntry[]) => { edits.push(...entries.map(entry => `add ${entry.id}`)); attachments = [...attachments, ...entries]; },
+			},
+		};
+		const sync = () => (Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void).call(composer);
+		attachments = attachments.filter(attachment => !URI.isUri(attachment.value) || !extUri.isEqual(attachment.value, lib));
+		restarted.picker.removeSessionFolder(lib);
+		sync();
+		restarted.register();
+		sync();
+		assert.deepStrictEqual({ restored: restarted.state(), edits, pills: attachments.map(attachment => attachment.name), afterAnotherRestart: setupPicker({ storage }).state() }, {
+			restored: { folders: ['/agent-host/app', '/agent-host/docs'], added: ['/agent-host/docs'] },
+			edits: [],
+			pills: ['docs'],
+			afterAnotherRestart: { folders: ['/agent-host/app', '/agent-host/docs'], added: ['/agent-host/docs'] },
 		});
 	});
 
