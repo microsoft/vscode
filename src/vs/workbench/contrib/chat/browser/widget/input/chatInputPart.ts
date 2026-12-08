@@ -3030,7 +3030,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 	/** Disable draft editing without disabling Stop; in-place composers can retain focus in the read-only editor. */
 	setInputEnabled(enabled: boolean, preserveFocus = false): void {
-		const hadFocus = this.hasFocus();
+		// Only disabling moves focus, off the inert editor. Re-enabling never takes focus back: the editor
+		// still reports focus for a moment after it moved elsewhere, such as to a picker the send opened.
+		const moveFocus = !enabled && !preserveFocus && this.hasFocus();
 		this.inputEnabled = enabled;
 		this._inputEditor.updateOptions({ readOnly: !enabled });
 		this._inputEditorElement.inert = !enabled && !preserveFocus;
@@ -3038,7 +3040,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.inputActionsToolbar.getElement().inert = !enabled;
 		this.secondaryToolbarContainer.inert = !enabled;
 		this.dnd.setDisabledOverlay(!enabled);
-		if (hadFocus && !preserveFocus) {
+		if (moveFocus) {
 			this.focus();
 		}
 	}
