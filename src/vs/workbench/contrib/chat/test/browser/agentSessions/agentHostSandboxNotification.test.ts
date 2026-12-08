@@ -1893,7 +1893,7 @@ suite('AgentHostSandboxNotification', () => {
 			dismissible: true,
 			autoDismissOnMessage: false,
 			sessionResources: [resource],
-			dispatched: [[chat, { type: ActionType.ChatConfigChanged, config: { sandboxPreferences: { update: { source: sourceId, rules: { allowLocalNetwork: true }, key: 'allowLocalNetwork' } } } }]],
+			dispatched: [[chat, { type: ActionType.ChatConfigChanged, config: { sandboxPreferences: { update: { source: sourceId, rules: { allowLocalNetwork: true }, key: 'allowLocalNetwork', policy: {} } } } }]],
 		});
 	});
 

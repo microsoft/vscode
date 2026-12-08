@@ -1094,11 +1094,12 @@ Copilot filesystem path-grant confirmations default to **Allow for This Session*
 2. **Assigned host sandbox profile** (`sandboxProfile`).
 3. **The chat's own rules**: the top-level values of its `sandboxPreferences`.
 4. **User settings layers** (`sandboxPreferences.userSettings`), in order, so the most recently refreshed source wins. They are ignored while a host sandbox profile is assigned.
-5. **The chat's sandbox selection** (`sandboxEnabled`): `on` or `off` overrides enablement; `default` keeps the value from the earlier steps.
-6. **Workspace and session path grants.**
-7. **Runtime managed settings** (`SessionSandboxPolicy`), applied through `SandboxSettingsResolutionHelper` as described above. They always take precedence.
+5. **The chat's VS Code policy part** (`sandboxPreferences.policy`): the values VS Code configuration policies set for sandbox settings, including enablement, which becomes the chat's default. It applies even while a host sandbox profile is assigned. Clients send it at creation, with each settings update, and when a policy changes; each update replaces it, and an empty object removes it. While a host profile is assigned, the host applies only this part of an update.
+6. **The chat's sandbox selection** (`sandboxEnabled`): `on` or `off` overrides enablement, including a policy's default; `default` keeps the value from the earlier steps.
+7. **Workspace and session path grants.**
+8. **Runtime managed settings** (`SessionSandboxPolicy`), applied through `SandboxSettingsResolutionHelper` as described above. They always take precedence.
 
-Within steps 1 to 4, scalar values and lists replace earlier ones, while the filesystem and credential objects merge field by field (`mergeSandboxConfig`). VS Code configuration policies for sandbox settings reach only the legacy root `sandbox` value. Chats with their own `sandboxPreferences` do not receive them.
+Within steps 1 to 5, scalar values and lists replace earlier ones, while the filesystem and credential objects merge field by field (`mergeSandboxConfig`). A chat without its own `sandboxPreferences` receives VS Code policies only through the legacy root `sandbox` value.
 
 Both `IAgentHostPromptCache` and `IAgentHostSessionTitleSignal` are constructed and registered by `createAgentServiceComposition`. Consumers resolve their service identifiers through constructor injection; `AgentService` neither owns nor exposes them.
 

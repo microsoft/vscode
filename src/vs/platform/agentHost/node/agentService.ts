@@ -14647,14 +14647,13 @@ export class AgentService extends Disposable implements IAgentService {
 			throw new Error('The session has no config.');
 		}
 		const values = this._configurationService.getChatConfigValues(target) ?? {};
-		const preferences = applySandboxSettingsUpdate(action.config, values);
+		// While a host sandbox profile is assigned, only the VS Code policy part may change; personal layers stay as they are.
+		const profileAssigned = !!getSandboxProfileAssignment(this._configurationService.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxProfile));
+		const preferences = applySandboxSettingsUpdate(action.config, values, profileAssigned);
 		if (preferences) {
 			const origin = this._stateManager.getChatOrigin(chat);
 			if (action.replace || !schema.properties[SessionConfigKey.SandboxPreferences]?.properties?.update || (origin && origin.kind !== ChatOriginKind.User)) {
 				throw new Error('Cannot refresh personal sandbox settings on this chat.');
-			}
-			if (getSandboxProfileAssignment(this._configurationService.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxProfile))) {
-				throw new Error('Cannot refresh personal sandbox settings while the host has an assigned sandbox profile.');
 			}
 			action = { ...action, config: { ...action.config, [SessionConfigKey.SandboxPreferences]: preferences } };
 		}

@@ -212,6 +212,25 @@ suite('Session sandbox configuration', () => {
 
 	});
 
+	test('a chat\'s VS Code policy part overrides personal layers and the host profile, while the picker choice still wins', () => {
+		const { configuration, create } = setupSession();
+		configuration.updateRootConfig({
+			sandboxDefaults: { enabled: 'off', allowNetwork: true, allowLocalNetwork: true },
+			sandboxProfile: { id: 'open', name: 'Open', sandbox: { allowNetwork: true } },
+		});
+		const policy = { enabled: 'on', allowNetwork: false };
+		const resolve = (name: string, values: Record<string, unknown>) => {
+			const session = create(name, values);
+			const sandbox = getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux');
+			return [sandbox.enabled, sandbox.allowNetwork, sandbox.allowLocalNetwork];
+		};
+		const sandboxPreferences = { allowLocalNetwork: false, userSettings: [{ source: 'a', rules: { allowNetwork: true } }], policy };
+		assert.deepStrictEqual([
+			resolve('policy-default', { sandboxEnabled: 'default', sandboxPreferences }),
+			resolve('picker-off', { sandboxEnabled: 'off', sandboxPreferences }),
+		], [['on', false, false], ['off', false, false]]);
+	});
+
 	test('explicit profile rules take precedence over chat rules within managed restrictions', () => {
 		const { configuration, create } = setupSession();
 		const paths = AgentHostSandboxKey.UserConfiguredPaths;

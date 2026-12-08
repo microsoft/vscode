@@ -12,7 +12,6 @@ import { localize } from '../../../../../../nls.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID, IAgentHostService, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { readHostSandboxProfile } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
@@ -94,7 +93,7 @@ async function applySandboxSettings(connection: IAgentConnection, state: Session
 	if (!state) {
 		throw new Error(localize('agentHost.sandboxChatNotLoaded', "The chat's sandbox settings have not loaded. Reconnect before continuing."));
 	}
-	if (!isIndependentCopilotChat(state, chat) || readHostSandboxProfile(connection)) {
+	if (!isIndependentCopilotChat(state, chat)) {
 		return;
 	}
 	if (subscription.value instanceof Error) {

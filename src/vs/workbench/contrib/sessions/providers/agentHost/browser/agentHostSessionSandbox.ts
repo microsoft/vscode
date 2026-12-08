@@ -12,7 +12,7 @@ import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentH
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { getSessionApprovalProperty, isSessionConfigWritable } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
-import { isHostSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { isChatDefaultSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { getSessionConfigProvider, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../common/agentHostSessionsProvider.js';
 import { ISession } from '../../../../../services/sessions/common/session.js';
@@ -56,7 +56,7 @@ export class AgentHostSessionSandbox {
 				rejectedSelection: !!session && !!chat && agentHost?.hasSessionSandboxRejectedSelection?.(session.sessionId, chat) === true,
 				devContainer: inDevContainer,
 				devContainerSandboxSupported: session && agentHost?.getDevContainerSandboxSupported?.(session.sessionId),
-				globalEnabled: applicable && !inDevContainer && isHostSandboxEnabled(agentHost?.getRootConfig()),
+				globalEnabled: applicable && !inDevContainer && isChatDefaultSandboxEnabled(agentHost?.getRootConfig(), config?.values),
 				managedEnabled: useLocalPolicy ? enablementService.managedSandboxEnforced.read(reader) : policy?.enabled === true && !policy.failClosed,
 				allowsBypass: useLocalPolicy ? enablementService.managedSandboxAllowsBypass.read(reader) : policy?.allowBypass === true,
 			};

@@ -10653,7 +10653,8 @@ suite('AgentService (node dispatcher)', () => {
 			const beforeReset = read(defaultChat);
 			const stored = config.getChatConfigValues({ session: session.toString(), chat: defaultChat })?.sandboxPreferences;
 			config.updateRootConfig({ sandboxProfile: { id: 'named', name: 'Named', sandbox: {} } });
-			assert.match(await edit('a', {}, second) ?? '', /assigned sandbox profile/);
+			// With an assigned host profile only the policy part changes, so the profile layer is kept.
+			assert.deepStrictEqual([await edit('a', {}, second), config.getChatConfigValues({ session: session.toString(), chat: defaultChat })?.sandboxPreferences], [undefined, stored]);
 			config.updateRootConfig({ sandboxProfile: {} });
 			assert.match(await edit('a', { enabled: 'on' }, second) ?? '', /Invalid chat sandbox preferences/);
 			assert.strictEqual(await edit('a', {}, second), undefined);

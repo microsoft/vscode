@@ -219,23 +219,32 @@ export const sandboxConfigSchema = createSchema({
 	}),
 });
 
-const preferenceProperties = { ...sandboxValueSchema.properties };
-delete preferenceProperties[AgentHostSandboxKey.Enabled];
+const policyProperties = { ...sandboxValueSchema.properties };
 const pathLists = Object.fromEntries(['allowRead', 'allowWrite', 'denyRead', 'denyWrite'].map(key => [key, { type: 'array' as const, title: key, items: { type: 'string' as const, title: key } }]));
 for (const key of [AgentHostSandboxKey.LinuxFileSystem, AgentHostSandboxKey.MacFileSystem, AgentHostSandboxKey.WindowsFileSystem]) {
-	preferenceProperties[key] = { ...preferenceProperties[key], properties: pathLists };
+	policyProperties[key] = { ...policyProperties[key], properties: pathLists };
 }
+const preferenceProperties = { ...policyProperties };
+delete preferenceProperties[AgentHostSandboxKey.Enabled];
 
 export type SandboxRules = Omit<ISandboxConfigValue, AgentHostSandboxKey.Enabled>;
+
+/** Values set by VS Code policy. Unlike other rules, they may include enablement, which becomes the chat's default. */
+export type SandboxPolicyRules = ISandboxConfigValue;
 
 export interface ISandboxSettingsLayer {
 	readonly source: string;
 	readonly rules: SandboxRules;
 }
 
-export type SandboxPreferences = SandboxRules & { readonly userSettings?: readonly ISandboxSettingsLayer[] };
+export type SandboxPreferences = SandboxRules & {
+	readonly userSettings?: readonly ISandboxSettingsLayer[];
+	/** Applied above the chat's rules, its User Settings layers and an assigned host sandbox profile. */
+	readonly policy?: SandboxPolicyRules;
+};
 
 const ruleSchema = schemaProperty<SandboxRules>({ type: 'object', title: localize('agentHost.config.sandboxRules', "Sandbox Rules"), properties: preferenceProperties });
+const policySchema = schemaProperty<SandboxPolicyRules>({ type: 'object', title: localize('agentHost.config.sandboxPolicy', "VS Code Policy"), properties: policyProperties });
 const userSettingsLayer: SessionConfigPropertySchema = {
 	type: 'object',
 	title: localize('agentHost.config.sandboxUserSettings', "Explicit User Sandbox Settings"),
@@ -246,9 +255,18 @@ const userSettingsLayer: SessionConfigPropertySchema = {
 	required: ['source', 'rules'],
 };
 
-const userSettingsUpdate = schemaProperty<ISandboxSettingsLayer & { readonly key?: keyof SandboxRules }>({
+/**
+ * Either replaces the submitting profile's layer (`source` with `rules`), or, without them, changes only the policy part.
+ * `policy`, when present, replaces the chat's policy part; `{}` removes it.
+ */
+const userSettingsUpdate = schemaProperty<Partial<ISandboxSettingsLayer> & { readonly key?: keyof SandboxRules; readonly policy?: SandboxPolicyRules }>({
 	...userSettingsLayer,
-	properties: { ...userSettingsLayer.properties, key: { type: 'string', title: localize('agentHost.config.editedSandboxSetting', "Edited Setting") } },
+	properties: {
+		...userSettingsLayer.properties,
+		key: { type: 'string', title: localize('agentHost.config.editedSandboxSetting', "Edited Setting") },
+		policy: policySchema.protocol,
+	},
+	required: [],
 });
 
 export const sandboxPreferencesProperty = schemaProperty<SandboxPreferences>({
@@ -257,16 +275,25 @@ export const sandboxPreferencesProperty = schemaProperty<SandboxPreferences>({
 	properties: {
 		...preferenceProperties,
 		userSettings: { type: 'array', title: userSettingsLayer.title, items: userSettingsLayer },
+		policy: policySchema.protocol,
 		update: userSettingsUpdate.protocol,
 	},
 	chatMutable: true,
 	sessionMutable: true,
 });
 
-function validRules(value: SandboxRules): boolean {
-	return ruleSchema.validate(value) && Object.keys(value).every(key => Object.hasOwn(preferenceProperties, key))
+function validValues(value: ISandboxConfigValue, properties: Readonly<Record<string, unknown>>): boolean {
+	return Object.keys(value).every(key => Object.hasOwn(properties, key))
 		&& (!value.credentials || (Object.keys(value.credentials).every(key => key === 'envVars')
 			&& Object.values(value.credentials.envVars ?? {}).every(entry => Object.keys(entry).every(key => key === 'injectHosts'))));
+}
+
+function validRules(value: SandboxRules): boolean {
+	return ruleSchema.validate(value) && validValues(value, preferenceProperties);
+}
+
+function validPolicy(value: SandboxPolicyRules): boolean {
+	return policySchema.validate(value) && validValues(value, policyProperties);
 }
 
 /** Unrecognized fields must not become SDK inputs, particularly inside credential injection rules. */
@@ -276,12 +303,21 @@ export function readSandboxPreferences(values: Readonly<Record<string, unknown>>
 		return undefined;
 	}
 	if (sandboxPreferencesProperty.validate(value)) {
-		const { userSettings, ...rules } = value;
-		if (validRules(rules) && (!userSettings || userSettings.every(layer => layer.source.length > 0 && validRules(layer.rules)))) {
+		const { userSettings, policy, ...rules } = value;
+		if (validRules(rules) && (!policy || validPolicy(policy)) && (!userSettings || userSettings.every(layer => layer.source.length > 0 && validRules(layer.rules)))) {
 			return value;
 		}
 	}
 	throw new Error(localize('agentHost.config.invalidSandboxPreferences', "Invalid chat sandbox preferences."));
+}
+
+/** Replaces the chat's policy part; an empty policy removes it. */
+export function withSandboxPolicy(preferences: SandboxPreferences, policy: SandboxPolicyRules | undefined): SandboxPreferences {
+	if (policy === undefined) {
+		return preferences;
+	}
+	const { policy: _previous, ...rest } = preferences;
+	return Object.keys(policy).length ? { ...rest, policy } : rest;
 }
 
 /** Replaces this profile's contribution without overwriting a deliberate chat choice or another profile's fallback. */
@@ -304,18 +340,27 @@ export function updateSandboxSettingsLayer(current: SandboxPreferences | undefin
 	return layers.length ? { ...rules, userSettings: layers } : rules;
 }
 
-/** Materializes a client edit against the host's current chat state before the action is published or persisted. */
-export function applySandboxSettingsUpdate(config: Readonly<Record<string, unknown>>, current: Readonly<Record<string, unknown>>): SandboxPreferences | undefined {
+/**
+ * Materializes a client edit against the host's current chat state before the action is published or persisted.
+ * With `policyOnly`, only the policy part changes; User Settings layers are kept as they are.
+ */
+export function applySandboxSettingsUpdate(config: Readonly<Record<string, unknown>>, current: Readonly<Record<string, unknown>>, policyOnly = false): SandboxPreferences | undefined {
 	const value = config[SessionConfigKey.SandboxPreferences];
 	if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'update')) {
 		return undefined;
 	}
 	const update: unknown = Reflect.get(value, 'update');
-	if (Object.keys(value).length !== 1 || !userSettingsUpdate.validate(update) || !update.source || !validRules(update.rules)
-		|| (update.key !== undefined && (!Object.hasOwn(preferenceProperties, update.key) || Object.keys(update.rules).some(key => key !== update.key)))) {
+	if (Object.keys(value).length !== 1 || !userSettingsUpdate.validate(update)
+		|| (update.source === undefined ? update.rules !== undefined || update.key !== undefined || update.policy === undefined : !update.source || !update.rules || !validRules(update.rules))
+		|| (update.policy !== undefined && !validPolicy(update.policy))
+		|| (update.key !== undefined && (!Object.hasOwn(preferenceProperties, update.key) || Object.keys(update.rules ?? {}).some(key => key !== update.key)))) {
 		throw new Error(localize('agentHost.config.invalidSandboxPreferences', "Invalid chat sandbox preferences."));
 	}
-	return updateSandboxSettingsLayer(readSandboxPreferences(current), { source: update.source, rules: update.rules }, update.key);
+	const stored = readSandboxPreferences(current);
+	if (policyOnly || !update.source || !update.rules) {
+		return withSandboxPolicy(stored ?? {}, update.policy);
+	}
+	return withSandboxPolicy(updateSandboxSettingsLayer(stored, { source: update.source, rules: update.rules }, update.key), update.policy);
 }
 
 /** Matches the product defaults on a host that has never been configured by a client. */
@@ -384,6 +429,17 @@ export function isHostSandboxEnabled(config: { readonly schema: SessionConfigSch
 		sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxDefaults, defaults) ? defaults : undefined,
 		sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxProfile, assignment) ? assignment : undefined,
 	)?.enabled === AgentSandboxEnabledValue.On;
+}
+
+/** The enablement a chat following the default gets: its VS Code policy part when that sets enablement, otherwise the host's. */
+export function isChatDefaultSandboxEnabled(rootConfig: { readonly schema: SessionConfigSchema; readonly values: Readonly<Record<string, unknown>> } | undefined, chatValues: Readonly<Record<string, unknown>> | undefined): boolean {
+	let policy: SandboxPolicyRules | undefined;
+	try {
+		policy = readSandboxPreferences(chatValues)?.policy;
+	} catch {
+		// Invalid stored preferences are rejected by the host; show the host's default.
+	}
+	return policy?.enabled !== undefined ? policy.enabled === AgentSandboxEnabledValue.On : isHostSandboxEnabled(rootConfig);
 }
 
 /**

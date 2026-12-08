@@ -49,7 +49,7 @@ import { IManagedSettingsService } from '../../../../../../platform/policy/commo
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
-import { isHostSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { isChatDefaultSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
@@ -1331,7 +1331,7 @@ export class AgentHostChatInputPicker extends Disposable {
 			confirmedEnabled,
 			applyFailed: chatSandbox?.error !== undefined,
 			rejectedSelection: chatSandbox?.rejectedSelection === true,
-			globalEnabled: isHostSandboxEnabled(root instanceof Error ? undefined : root?.config),
+			globalEnabled: isChatDefaultSandboxEnabled(root instanceof Error ? undefined : root?.config, context?.values),
 			managedEnabled: policy ? policy.enabled && !policy.failClosed : useLocalPolicy && this._agentHostEnablementService.managedSandboxEnforced.get(),
 			allowsBypass: policy ? policy.allowBypass === true : useLocalPolicy && this._agentHostEnablementService.managedSandboxAllowsBypass.get(),
 		};

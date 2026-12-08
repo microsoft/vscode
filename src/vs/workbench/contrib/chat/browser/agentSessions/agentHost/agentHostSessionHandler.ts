@@ -136,7 +136,7 @@ import { ChatMode } from '../../../common/chatModes.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatConfiguration, ChatModeKind, getAgentHostSessionResource } from '../../../common/constants.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { normalizeAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
-import { AgentHostSandboxSettingsSource, getSandboxRuleKey, resolveInitialSandboxConfig, withSupportedSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
+import { affectsSandboxSettings, AgentHostSandboxSettingsSource, getSandboxRuleKey, readSandboxPolicy, resolveInitialSandboxConfig, withSupportedSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
 import { isIndependentCopilotChat, refreshAgentHostSandboxSettings } from './applyAgentHostSessionConfig.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
@@ -1651,6 +1651,28 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}
 					return undefined;
 				}, () => { /* save failure is reported by the Settings editor */ });
+			}
+		}));
+		// A changed VS Code policy reaches the chats this window used, as the shared host value did before chats kept their own.
+		let sandboxPolicy = readSandboxPolicy(this._configurationService);
+		this._register(this._configurationService.onDidChangeConfiguration(e => {
+			if (!affectsSandboxSettings(e)) {
+				return;
+			}
+			const policy = readSandboxPolicy(this._configurationService);
+			if (equals(policy, sandboxPolicy)) {
+				return;
+			}
+			sandboxPolicy = policy;
+			for (const [resource, active] of this._activeSessions) {
+				if (this._locallyUsedSandboxChats.has(active)) {
+					// The enablement setting id refreshes only the policy part, leaving the chat's profile layer as last submitted.
+					this._refreshSandboxSettings(resource, active.lifetimeToken, AgentSandboxSettingId.AgentSandboxEnabled).catch(error => {
+						if (!isCancellationError(error)) {
+							this._notificationService.error(getErrorMessage(error));
+						}
+					});
+				}
 			}
 		}));
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);

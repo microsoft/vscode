@@ -41,13 +41,14 @@ export function getRootSandboxConfig(configuration: IAgentConfigurationService, 
 
 export function getChatSandboxPreferences(configuration: IAgentConfigurationService, target: IAgentChatConfigurationTarget): ISandboxConfigValue {
 	const baseline = getRootSandboxConfig(configuration, target);
-	const { userSettings, ...chatRules } = readSandboxPreferences(configuration.getChatConfigValues(target)) ?? {};
-	const withChat = mergeSandboxConfig(baseline, chatRules);
+	const { userSettings, policy, ...chatRules } = readSandboxPreferences(configuration.getChatConfigValues(target)) ?? {};
+	let rules = mergeSandboxConfig(baseline, chatRules);
 	// While a host has an assigned sandbox profile, personal User Settings layers do not override it.
-	if (getSandboxProfileAssignment(configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxProfile))) {
-		return withChat;
+	if (!getSandboxProfileAssignment(configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxProfile))) {
+		rules = (userSettings ?? []).reduce((merged, layer) => mergeSandboxConfig(merged, layer.rules), rules);
 	}
-	return (userSettings ?? []).reduce((rules, layer) => mergeSandboxConfig(rules, layer.rules), withChat);
+	// VS Code policy outranks everything a user or profile set, including an assigned host sandbox profile.
+	return policy ? mergeSandboxConfig(rules, policy) : rules;
 }
 
 /**
