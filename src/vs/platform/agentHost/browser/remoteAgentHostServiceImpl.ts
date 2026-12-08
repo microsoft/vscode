@@ -49,7 +49,7 @@ import {
 } from '../common/remoteAgentHostService.js';
 import { computeReconnectDelay, hasExhaustedReconnectAttempts } from '../common/reconnectPolicy.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError } from '../common/state/sessionTransport.js';
-import { AGENT_HOST_LABEL_FORMATTER, AGENT_HOST_SCHEME, agentHostAuthority, agentHostLabelFormatter, normalizeRemoteAgentHostAddress } from '../common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority, agentHostConnectionLabelFormatter, normalizeRemoteAgentHostAddress } from '../common/agentHostUri.js';
 import { getAgentHostSupportedProtocolVersions } from '../common/agentHostProtocolCompatibility.js';
 import { type IVscodeUpgradeResult } from '../common/state/protocolUpgrade.js';
 import { agentsWindowAgentHostClientInfo, editorWindowAgentHostClientInfo } from '../common/agentHostClientInfo.js';
@@ -1266,18 +1266,9 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			return;
 		}
 		this._clearHostLabelFormatter(address);
-		const authority = agentHostAuthority(address);
-		const pathFormatting = pathStyle === undefined
-			? AGENT_HOST_LABEL_FORMATTER.formatting
-			: agentHostLabelFormatter(authority, pathStyle).formatting;
 		const handle = this._labelService.registerFormatter({
-			scheme: AGENT_HOST_SCHEME,
-			authority,
+			...agentHostConnectionLabelFormatter(agentHostAuthority(address), name, pathStyle),
 			priority: true,
-			formatting: {
-				...pathFormatting,
-				workspaceSuffix: name,
-			},
 		});
 		this._labelFormatters.set(address, { name, pathStyle, disposable: handle });
 	}

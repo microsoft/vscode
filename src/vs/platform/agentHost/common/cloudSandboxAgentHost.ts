@@ -10,12 +10,14 @@
 // Like `tunnelAgentHost.ts` / `sshRemoteAgentHost.ts` / `wslRemoteAgentHost.ts`, this describes how
 // to reach an agent host over one transport; it does not define a new kind of agent host.
 
+import { decodeHex } from '../../../base/common/buffer.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { Event } from '../../../base/common/event.js';
 import { URI } from '../../../base/common/uri.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { AgentSession, type AuthenticateParams } from './agent.js';
+import { agentHostAuthority } from './agentHostUri.js';
 import { RemoteAgentHostsEnabledSettingId } from './remoteAgentHostService.js';
 import { IReplayedTaskHistory } from './taskEventReplay.js';
 import { SessionStatus } from './state/sessionState.js';
@@ -71,6 +73,27 @@ export function cloudSandboxEnvironmentId(address: string): string | undefined {
 	return address.startsWith(CLOUD_SANDBOX_ADDRESS_PREFIX)
 		? address.slice(CLOUD_SANDBOX_ADDRESS_PREFIX.length)
 		: undefined;
+}
+
+/**
+ * The Mission Control environment id whose cloud sandbox connection address encodes to the given
+ * `vscode-agent-host` URI authority (see {@link agentHostAuthority}), if any. Only the canonical
+ * encoding of a cloud sandbox address is accepted.
+ */
+export function cloudSandboxEnvironmentIdFromAuthority(authority: string): string | undefined {
+	authority = authority.toLowerCase();
+	let address: string;
+	if (authority.startsWith('hex-')) {
+		try {
+			address = decodeHex(authority.slice('hex-'.length)).toString();
+		} catch {
+			return undefined;
+		}
+	} else {
+		address = authority.replaceAll('__', ':');
+	}
+	const environmentId = cloudSandboxEnvironmentId(address);
+	return environmentId && agentHostAuthority(address) === authority ? environmentId : undefined;
 }
 
 /**
