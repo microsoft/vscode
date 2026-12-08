@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NextActionPredictionReportInteractionRequest, NextActionPredictionSnapshot, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
+import type { CopilotSession, NextActionPredictionReportInteractionRequest, NextActionPredictionSnapshot as NextActionPredictionChangedData, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import assert from 'assert';
 import { useFakeTimers } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
@@ -78,7 +78,7 @@ suite('CopilotNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createBridge(session: FakeSession, options: { shareClientData?: boolean; chat?: URI } = {}) {
-		const changed = disposables.add(new Emitter<NextActionPredictionSnapshot>());
+		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
 		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, session.rpc, changed.event, options.shareClientData ?? true, new NullLogService()));
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));

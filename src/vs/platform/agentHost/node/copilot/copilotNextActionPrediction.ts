@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionSnapshot, NextActionPredictionUpdateInputRequest, NextActionSuggestion, SessionEventPayload } from '@microsoft/copilot-sdk';
+import type { CopilotSession, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionSnapshot as NextActionPredictionChangedData, NextActionPredictionUpdateInputRequest, NextActionSuggestion, SessionEventPayload } from '@microsoft/copilot-sdk';
 import { raceTimeout } from '../../../../base/common/async.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
@@ -105,7 +105,7 @@ export class NextActionPredictionSnapshot {
 	revision = -1;
 	suggestions: readonly NextActionSuggestion[] = [];
 
-	accept(next: NextActionPredictionSnapshot): boolean {
+	accept(next: NextActionPredictionChangedData): boolean {
 		const newer = next.epoch > this.epoch || (next.epoch === this.epoch && next.revision > this.revision);
 		if (!newer) {
 			return false;
@@ -182,7 +182,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	constructor(
 		readonly chat: URI,
 		private readonly _rpc: Pick<CopilotSession['rpc'], 'nextActionPrediction' | 'options'>,
-		onChanged: Event<NextActionPredictionSnapshot>,
+		onChanged: Event<NextActionPredictionChangedData>,
 		private _shareClientData: boolean,
 		private readonly _logService: ILogService,
 	) {
@@ -217,7 +217,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._publish();
 	}
 
-	start(launched?: NextActionPredictionSnapshot): void {
+	start(launched?: NextActionPredictionChangedData): void {
 		if (launched) {
 			this._snapshot.accept(launched);
 		}

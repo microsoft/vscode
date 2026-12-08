@@ -478,7 +478,6 @@ suite('CopilotSessionLauncher agent catalog readiness', () => {
 						return new class extends mock<CopilotSession['rpc']>() {
 							override readonly agent = agent;
 							override readonly options = options;
-							readonly nextActionPrediction = { reportInteraction: async () => { }, updateInput: async () => { }, reportSessions: async () => { } };
 						};
 					}
 					override readonly on: CopilotSession['on'] = () => () => { };
