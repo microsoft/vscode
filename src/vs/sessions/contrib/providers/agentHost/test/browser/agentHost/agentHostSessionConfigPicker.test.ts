@@ -874,6 +874,7 @@ suite('Agent Host Session Config Picker', () => {
 		const ariaDescriptions = services.actionWidget.items.map(item => item.ariaDescription);
 		await select('other');
 		const otherBranches = rows();
+		const otherHeader = services.actionWidget.listOptions?.headerText;
 		await select('feature');
 		branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
 		await timeout(0);
@@ -882,12 +883,15 @@ suite('Agent Host Session Config Picker', () => {
 		const back = rows();
 		await select('repo');
 		const defaultBranches = rows();
-		assert.deepStrictEqual({ repositories, ariaDescriptions, otherBranches, back, defaultBranches, folders: services.provider.completionFolders, checkouts, writes: services.provider.setSessionConfigValueArguments }, {
+		const defaultHeader = services.actionWidget.listOptions?.headerText;
+		assert.deepStrictEqual({ repositories, ariaDescriptions, otherBranches, otherHeader, back, defaultBranches, defaultHeader, folders: services.provider.completionFolders, checkouts, writes: services.provider.setSessionConfigValueArguments }, {
 			repositories: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch-changes) dev $(chevron-right))'],
 			ariaDescriptions: ['main', 'dev, 2 uncommitted files'],
 			otherBranches: ['All Repositories', '|', 'dev', '|', 'feature'],
+			otherHeader: 'other',
 			back: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch-changes) dev $(chevron-right))'],
 			defaultBranches: ['All Repositories', '|', 'main', '|', 'dev'],
+			defaultHeader: 'repo',
 			folders: ['/folder1', '/folder1'],
 			checkouts: [{ root: '/other', operationId: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, meta: checkoutOperationMeta('feature') }],
 			writes: [],
@@ -904,9 +908,9 @@ suite('Agent Host Session Config Picker', () => {
 			const badge = branchSlot(container)!.querySelector('.sessions-chat-repository-count')?.textContent;
 			branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
 			await timeout(0);
-			assert.deepStrictEqual({ badge, items: services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => item.label) }, listsRepositories
-				? { badge: '+1', items: ['repo', 'other'] }
-				: { badge: undefined, items: ['main', 'dev'] });
+			assert.deepStrictEqual({ badge, header: services.actionWidget.listOptions?.headerText, items: services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => item.label) }, listsRepositories
+				? { badge: '+1', header: undefined, items: ['repo', 'other'] }
+				: { badge: undefined, header: 'repo', items: ['main', 'dev'] });
 		});
 	}
 
