@@ -9,7 +9,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
-import { extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
+import { extUri, extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -49,7 +49,7 @@ import { SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionW
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { ISessionGroup, ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../../../services/sessions/common/sessionWorkspaces.js';
-import { SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
+import { findWorkspaceWithSameFolders, SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditor, SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
@@ -167,14 +167,21 @@ suite('SessionWorkspaceEditor', () => {
 		let failure = updateError;
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
 		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', current ? [current] : []);
+		/** The workspaces listed after the one the editor edits or creates, such as ones created in another window. */
+		let others: readonly IRecentSessionWorkspace[] = [];
+		const setOtherWorkspaces = (list: readonly IRecentSessionWorkspace[]) => {
+			const listed = workspaces.get().filter(workspace => !others.includes(workspace));
+			others = list;
+			workspaces.set([...listed, ...others], undefined);
+		};
 		/** The workspace as the workspaces service lists it, also after a change to its file made elsewhere. */
 		const setWorkspace = (workspace: IRecentSessionWorkspace) => {
 			current = workspace;
-			workspaces.set([workspace], undefined);
+			workspaces.set([workspace, ...others], undefined);
 			return workspace;
 		};
 		/** Removes the workspace, as another window can, which then neither lists it nor finds it. */
-		const removeWorkspace = () => workspaces.set([], undefined);
+		const removeWorkspace = () => workspaces.set([...others], undefined);
 		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
 		// The groups as the groups service has them, as the editor saves them
 		const groups = new Map<string, ISessionGroup>(target.kind === 'group' ? [[target.group.id, target.group]] : []);
@@ -247,7 +254,7 @@ suite('SessionWorkspaceEditor', () => {
 		const allowUpdates = () => failure = undefined;
 		/** Answers the question whether to save the changes before closing, from now on. */
 		const answerSaveConfirm = (answer: ConfirmResult | Promise<ConfirmResult>) => saveConfirmAnswer = Promise.resolve(answer);
-		return { container, widget, calls, errors, notices, state, typeName, button, addFolder, save, setWorkspace, removeWorkspace, removeGroup: (id: string) => groups.delete(id), dialogs, saveConfirms, answerSaveConfirm, instantiationService, hover, hoverGroup, actions, allowUpdates };
+		return { container, widget, calls, errors, notices, state, typeName, button, addFolder, save, setWorkspace, removeWorkspace, setOtherWorkspaces, removeGroup: (id: string) => groups.delete(id), dialogs, saveConfirms, answerSaveConfirm, instantiationService, hover, hoverGroup, actions, allowUpdates };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -941,6 +948,114 @@ suite('SessionWorkspaceEditor', () => {
 				describedBy: ['The workspace file \'Agents.code-workspace\' cannot be read.'],
 			},
 			readAgain: { notice: undefined, actions: [], describedBy: [] },
+		});
+	});
+
+	test('a workspace has the same folders as another when they are the same set, in any order, whatever their trailing separators, and their casing on a case-insensitive file system', () => {
+		const named = (name: string, folders: URI[]) => ({ uri: URI.file(`/user/AgentsWorkspaces/${name}.code-workspace`), name, folders });
+		const subset = named('Subset', [vscode]);
+		const superset = named('Superset', [vscode, docs, URI.file('/work/extra')]);
+		const reordered = named('Reordered', [docs, vscode]);
+		const otherCase = named('Other Case', [URI.file('/WORK/VSCode/'), URI.file('/work/vscode-docs/')]);
+		const find = (folders: URI[], workspaces: { readonly uri: URI; readonly name: string; readonly folders: readonly URI[] }[], comparer = extUriIgnorePathCase, exclude?: URI) =>
+			findWorkspaceWithSameFolders(folders, workspaces, comparer, exclude)?.name;
+
+		assert.deepStrictEqual({
+			reordered: find([vscode, docs], [subset, superset, reordered]),
+			firstOfSeveral: find([vscode, docs], [reordered, otherCase]),
+			caseAndTrailingSeparator: find([vscode, docs], [otherCase]),
+			caseOnCaseSensitive: find([vscode, docs], [otherCase], extUri),
+			trailingSeparatorOnCaseSensitive: find([vscode, docs], [named('Trailing', [URI.file('/work/vscode/'), docs])], extUri),
+			subsetOrSuperset: find([vscode, docs], [subset, superset]),
+			excluded: find([vscode, docs], [reordered], extUriIgnorePathCase, URI.file('/user/AgentsWorkspaces/Reordered.code-workspace')),
+			noFolders: find([], [named('Empty', [])]),
+		}, {
+			reordered: 'Reordered',
+			firstOfSeveral: 'Reordered',
+			caseAndTrailingSeparator: 'Other Case',
+			caseOnCaseSensitive: undefined,
+			trailingSeparatorOnCaseSensitive: 'Trailing',
+			subsetOrSuperset: undefined,
+			excluded: undefined,
+			noFolders: undefined,
+		});
+	});
+
+	/** The notice that another workspace has the folders the editor has, and whether Create or Save is enabled. */
+	function duplicateNotice(container: HTMLElement) {
+		const notice = container.querySelector<HTMLElement>('.session-workspace-editor-duplicate');
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const submit = Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-footer .monaco-button')).find(button => button.textContent === 'Create' || button.textContent === 'Save')!;
+		return {
+			notice: notice && !notice.hidden ? notice.querySelector('.session-workspace-editor-duplicate-message')?.textContent : undefined,
+			describedBy: input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text),
+			submit: `${submit.textContent}${submit.classList.contains('disabled') ? ' (disabled)' : ''}`,
+		};
+	}
+
+	test('a new workspace with the same folders as another says which, as folders are added or removed and as workspaces change elsewhere, and tells screen readers; Create still creates it', async () => {
+		const announced = trackAnnouncements();
+		const picked = [vscode];
+		const { container, widget, calls, button, addFolder, setOtherWorkspaces } = createWidget({ kind: 'new' }, picked);
+		const platform: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Platform.code-workspace'), name: 'Platform', folders: [docs, vscode], owned: true };
+		setOtherWorkspaces([agents, platform]);
+		const view = () => ({ ...duplicateNotice(container), announced: announced() });
+		const pick = async (folder: URI) => {
+			picked.splice(0, picked.length, folder);
+			addFolder();
+			await timeout(0);
+			await widget.flush();
+		};
+
+		await pick(vscode);
+		const subset = view();
+		await pick(docs);
+		const same = view();
+		Array.from(container.querySelectorAll('.monaco-list-row')).find(row => posixLabel(row.querySelector('.session-workspace-editor-path-label')?.textContent)?.endsWith('/work/vscode-docs'))!
+			.querySelector<HTMLElement>('.action-label.codicon-close-small')!.click();
+		await widget.flush();
+		const removed = view();
+		// Another window creates a workspace of the folder
+		setOtherWorkspaces([agents, platform, { uri: URI.file('/user/AgentsWorkspaces/Solo.code-workspace'), name: 'Solo', folders: [vscode], owned: true }]);
+		const createdElsewhere = view();
+		button('Create').click();
+		await widget.flush();
+
+		assert.deepStrictEqual({ subset, same, removed, createdElsewhere, created: duplicateNotice(container).notice, calls }, {
+			subset: { notice: undefined, describedBy: [], submit: 'Create', announced: 'Added vscode' },
+			// The first of the workspaces with the same folders, which the Name field is described by
+			same: {
+				notice: 'A workspace with these folders already exists: Agents',
+				describedBy: ['A workspace with these folders already exists: Agents'],
+				submit: 'Create',
+				announced: 'Added vscode-docs. A workspace with these folders already exists: Agents',
+			},
+			removed: { notice: undefined, describedBy: [], submit: 'Create', announced: 'Removed vscode-docs' },
+			createdElsewhere: {
+				notice: 'A workspace with these folders already exists: Solo',
+				describedBy: ['A workspace with these folders already exists: Solo'],
+				submit: 'Create',
+				announced: 'A workspace with these folders already exists: Solo',
+			},
+			// The workspace it created is not a workspace with the same folders as itself
+			created: 'A workspace with these folders already exists: Solo',
+			calls: ['create {"name":"vscode","folders":["/work/vscode"]}'],
+		});
+	});
+
+	test('an existing workspace is no duplicate of itself, but says which other workspace has its folders', () => {
+		const edited = createWidget({ kind: 'edit', workspace: agents });
+		const itself = duplicateNotice(edited.container);
+		edited.setOtherWorkspaces([{ ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents Copy.code-workspace'), name: 'Agents Copy', folders: [docs, vscode] }]);
+		const copied = duplicateNotice(edited.container);
+
+		assert.deepStrictEqual({ itself, copied }, {
+			itself: { notice: undefined, describedBy: [], submit: 'Save' },
+			copied: {
+				notice: 'A workspace with these folders already exists: Agents Copy',
+				describedBy: ['A workspace with these folders already exists: Agents Copy'],
+				submit: 'Save',
+			},
 		});
 	});
 

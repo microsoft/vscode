@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, IExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionWorkspaceChanges } from '../../common/sessionsTelemetry.js';
@@ -176,4 +176,23 @@ export class SessionWorkspaceDraftModel {
 	private isSameFolders(a: readonly URI[], b: readonly URI[]): boolean {
 		return a.length === b.length && a.every((folder, index) => this.isEqual(folder, b[index]));
 	}
+}
+
+/**
+ * The first of the workspaces, other than the one at `exclude`, whose folders are the given folders, in any order: a folder
+ * matches whatever its trailing separator, and its casing where `extUri` ignores it. No folders match no workspace.
+ */
+export function findWorkspaceWithSameFolders<T extends { readonly uri: URI; readonly folders: readonly URI[] }>(folders: readonly URI[], workspaces: readonly T[], extUri: IExtUri, exclude?: URI): T | undefined {
+	const toKeys = (uris: readonly URI[]) => new Set(uris.map(uri => extUri.getComparisonKey(extUri.removeTrailingPathSeparator(uri))));
+	const keys = toKeys(folders);
+	if (!keys.size) {
+		return undefined;
+	}
+	return workspaces.find(workspace => {
+		if (exclude && extUri.isEqual(workspace.uri, exclude)) {
+			return false;
+		}
+		const candidate = toKeys(workspace.folders);
+		return candidate.size === keys.size && [...candidate].every(key => keys.has(key));
+	});
 }

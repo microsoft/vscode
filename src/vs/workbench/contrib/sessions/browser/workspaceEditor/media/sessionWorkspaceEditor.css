@@ -40,8 +40,9 @@
 	color: var(--vscode-errorForeground);
 }
 
-/* A workspace whose file is missing: what is wrong, and how to repair it */
-.session-workspace-editor-missing {
+/* A workspace whose file is missing: what is wrong, and how to repair it; and another workspace with the same folders */
+.session-workspace-editor-missing,
+.session-workspace-editor-duplicate {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
@@ -62,7 +63,8 @@
 	}
 }
 
-.session-workspace-editor-missing-message {
+.session-workspace-editor-missing-message,
+.session-workspace-editor-duplicate-message {
 	flex: 1;
 	min-width: 0;
 }
