@@ -579,32 +579,53 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 
 		// Iterative depth-first traversal, so that deeply nested trees don't overflow the call stack
 		const stack: ICreateTreeNodeFrame[] = [enter(treeElement, parent, parentVisibility, revealed)];
+		let failedIterator: Iterator<ITreeElement<T>> | undefined;
 
-		while (true) {
-			const frame = stack[stack.length - 1];
-			const next = frame.children.next();
+		try {
+			while (true) {
+				const frame = stack[stack.length - 1];
+				failedIterator = frame.children;
+				const next = frame.children.next();
+				failedIterator = undefined;
 
-			if (!next.done) {
-				stack.push(enter(next.value, frame.node, frame.visibility, frame.childRevealed));
-				continue;
+				if (!next.done) {
+					stack.push(enter(next.value, frame.node, frame.visibility, frame.childRevealed));
+					continue;
+				}
+
+				stack.pop();
+				leave(frame);
+
+				const parentFrame = stack[stack.length - 1];
+
+				if (!parentFrame) {
+					return frame.node;
+				}
+
+				const child = frame.node;
+				parentFrame.node.children.push(child);
+				parentFrame.renderNodeCount += child.renderNodeCount;
+
+				if (child.visible) {
+					child.visibleChildIndex = parentFrame.visibleChildrenCount++;
+				}
+			}
+		} catch (error) {
+			// Like `for...of`, close the child iterators still in progress, deepest first,
+			// except one whose `next()` threw, and keep the original error
+			for (let i = stack.length - 1; i >= 0; i--) {
+				const children = stack[i].children;
+
+				if (children !== failedIterator) {
+					try {
+						children.return?.();
+					} catch {
+						// ignore, the original error wins
+					}
+				}
 			}
 
-			leave(frame);
-			stack.pop();
-
-			const parentFrame = stack[stack.length - 1];
-
-			if (!parentFrame) {
-				return frame.node;
-			}
-
-			const child = frame.node;
-			parentFrame.node.children.push(child);
-			parentFrame.renderNodeCount += child.renderNodeCount;
-
-			if (child.visible) {
-				child.visibleChildIndex = parentFrame.visibleChildrenCount++;
-			}
+			throw error;
 		}
 	}
 
