@@ -805,6 +805,7 @@ export class AgentHostGitService implements IAgentHostGitService {
 	}
 
 	async checkout(workingDirectory: URI, treeish: string): Promise<void> {
+		assertSafeGitArg(treeish, 'treeish');
 		try {
 			await this._runGit(workingDirectory, ['checkout', '-q', treeish], {
 				throwOnError: true,
@@ -906,14 +907,21 @@ export class AgentHostGitService implements IAgentHostGitService {
 	}
 
 	async hasUpstream(workingDirectory: URI, branchName: string): Promise<boolean> {
+		if (!isSafeGitArg(branchName)) {
+			return false;
+		}
 		const output = await this._runGit(workingDirectory, ['rev-parse', '--abbrev-ref', `${branchName}@{upstream}`]);
 		return output !== undefined && output.trim().length > 0;
 	}
 
 	async fetch(workingDirectory: URI, branch: IRemoteBranch, options?: { readonly timeout?: number }): Promise<void> {
+		assertSafeGitArg(branch.remote, 'remote');
+		assertSafeGitArg(branch.name, 'branch name');
+		assertSafeGitArg(branch.ref, 'ref');
 		const branchName = branch.name.substring(branch.remote.length + 1);
 		const refspec = `+refs/heads/${branchName}:${branch.ref}`;
-		await this._runGit(workingDirectory, ['fetch', branch.remote, refspec], { timeout: options?.timeout, throwOnError: true });
+		assertSafeGitArg(refspec, 'refspec');
+		await this._runGit(workingDirectory, ['fetch', '--', branch.remote, refspec], { timeout: options?.timeout, throwOnError: true });
 	}
 
 	async pull(workingDirectory: URI, options?: IPullOptions): Promise<void> {
@@ -927,9 +935,12 @@ export class AgentHostGitService implements IAgentHostGitService {
 		// remote; default to `origin` when a ref
 		// is given without one.
 		if (options?.remote || options?.ref) {
-			args.push(options.remote ?? 'origin');
+			const remote = options.remote ?? 'origin';
+			assertSafeGitArg(remote, 'remote');
+			args.push('--', remote);
 
 			if (options.ref) {
+				assertSafeGitArg(options.ref, 'ref');
 				args.push(options.ref);
 			}
 		}
@@ -948,9 +959,12 @@ export class AgentHostGitService implements IAgentHostGitService {
 		// remote; resolve the branch's default
 		// push remote when a ref is given without one.
 		if (options?.remote || options?.ref) {
-			args.push(options.remote ?? await this._resolveDefaultPushRemote(workingDirectory, options.ref) ?? 'origin');
+			const remote = options.remote ?? await this._resolveDefaultPushRemote(workingDirectory, options.ref) ?? 'origin';
+			assertSafeGitArg(remote, 'remote');
+			args.push('--', remote);
 
 			if (options.ref) {
+				assertSafeGitArg(options.ref, 'ref');
 				args.push(options.ref);
 			}
 		}
@@ -1386,6 +1400,10 @@ export class AgentHostGitService implements IAgentHostGitService {
 	}
 
 	async showBlob(workingDirectory: URI, ref: string, repoRelativePath: string): Promise<VSBuffer | undefined> {
+		if (!isSafeGitArg(ref) || ref.includes(':') || repoRelativePath.includes('\0')) {
+			this._logService.warn(`[agentHostGitService] Refusing showBlob with unsafe ref or path`);
+			return undefined;
+		}
 		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
 		if (!repositoryRoot) {
 			return undefined;
@@ -1682,6 +1700,9 @@ export class AgentHostGitService implements IAgentHostGitService {
 	}
 
 	async diffTreePaths(repositoryRoot: URI, fromTreeish: string, toTreeish: string): Promise<string[] | undefined> {
+		if (!isSafeGitArg(fromTreeish) || !isSafeGitArg(toTreeish)) {
+			return undefined;
+		}
 		const out = await this._runGit(repositoryRoot, ['diff', '--name-only', '--no-renames', '-z', fromTreeish, toTreeish, '--']);
 		if (out === undefined) {
 			return undefined;
@@ -1690,6 +1711,9 @@ export class AgentHostGitService implements IAgentHostGitService {
 	}
 
 	async computeFileDiffsBetweenRefs(workingDirectory: URI, options: { readonly sessionUri: string; readonly fromRef: string; readonly toRef: string }): Promise<readonly ISessionFileDiff[] | undefined> {
+		if (!isSafeGitArg(options.fromRef) || !isSafeGitArg(options.toRef)) {
+			return undefined;
+		}
 		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
 		if (!repositoryRoot) {
 			return undefined;
@@ -1709,6 +1733,9 @@ export class AgentHostGitService implements IAgentHostGitService {
 	}
 
 	async getBranchDiffSafetyInfo(workingDirectory: URI, baselineCommit: string): Promise<IBranchDiffSafetyInfo | undefined> {
+		if (!isSafeGitArg(baselineCommit)) {
+			return undefined;
+		}
 		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
 		if (!repositoryRoot) {
 			return undefined;
@@ -1733,6 +1760,8 @@ export class AgentHostGitService implements IAgentHostGitService {
 	}
 
 	async getDiffPatchBetweenRefs(workingDirectory: URI, options: { readonly fromRef: string; readonly toRef: string; readonly paths: readonly string[]; readonly maxBuffer: number }): Promise<{ readonly patch: string | undefined; readonly tooLarge: boolean } | undefined> {
+		assertSafeGitArg(options.fromRef, 'fromRef');
+		assertSafeGitArg(options.toRef, 'toRef');
 		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
 		if (!repositoryRoot) {
 			return undefined;
@@ -2861,4 +2890,16 @@ function stripUndefined<T extends object>(obj: T): T {
 function isMaxBufferError(error: unknown): boolean {
 	const cause = error instanceof Error ? error.cause : undefined;
 	return cause instanceof Error && (cause as cp.ExecFileException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+}
+
+/** Returns whether a positional git ref/remote/treeish argument is safe against CLI option injection. */
+export function isSafeGitArg(value: string): boolean {
+	return value.length > 0 && !value.startsWith('-') && !/[\0\r\n]/.test(value);
+}
+
+/** Asserts that a positional git ref/remote/treeish argument cannot be parsed as a CLI option or contain line breaks/NULs. */
+function assertSafeGitArg(value: string, label: string): void {
+	if (!isSafeGitArg(value)) {
+		throw new Error(`Invalid git ${label}: '${value}'`);
+	}
 }
