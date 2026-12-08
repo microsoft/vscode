@@ -894,6 +894,33 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	});
 
+	test('PROTOTYPE: the base branch chip tells the branch another repository checks out without re-rendering', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const withBranches = (other: string) => {
+			const workspace = makeMultiFolderWorkspace(['/repo', '/other']);
+			return { ...workspace, repositories: workspace.repositories!.map((repository, index) => ({ ...repository, gitRepository: { ...workspace.folders[index].gitRepository!, branchName: index === 0 ? 'main' : other } })) };
+		};
+		services.workspaceObs.set(withBranches('dev'), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		const { container } = renderPicker(store, services);
+		const trigger = branchSlot(container)!.querySelector<HTMLElement>('.action-label')!;
+		const before = trigger.getAttribute('aria-label');
+		// The other repository checks out another branch, as after a pick in its branch list
+		services.workspaceObs.set(withBranches('feature'), undefined);
+		assert.deepStrictEqual({
+			before,
+			after: trigger.getAttribute('aria-label'),
+			sameTrigger: branchSlot(container)!.querySelector('.action-label') === trigger,
+			badge: trigger.querySelector('.sessions-chat-repository-count')?.textContent,
+		}, {
+			before: 'Base Branch: repo (default): main, other: dev',
+			after: 'Base Branch: repo (default): main, other: feature',
+			sameTrigger: true,
+			badge: '+1',
+		});
+	});
+
 	for (const { worktreeFolders, listsRepositories } of [{ worktreeFolders: 'primary', listsRepositories: false }, { worktreeFolders: 'all', listsRepositories: true }] as const) {
 		test(`PROTOTYPE: with New Worktree for ${worktreeFolders === 'all' ? 'all folders' : 'the default folder'}, the base branch picker ${listsRepositories ? 'lists the repositories' : 'opens the default repository\'s branches'}`, async () => {
 			const services = setupServices(store);
