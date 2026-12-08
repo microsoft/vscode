@@ -2115,7 +2115,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	//#region Layout Methods
 
-	private _previousViewportClass: string | undefined;
+	protected _previousViewportClass: string | undefined;
 
 	layout(): void {
 		const layoutViewportDimension = getClientArea(

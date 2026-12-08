@@ -1083,6 +1083,26 @@ suite('Desktop layout strategies', () => {
 		});
 	}
 
+	for (const splitChats of [false, true]) {
+		test(`Quick Chat keeps the shared profile when the phone layout hides the Details of its maximized pane${splitChats ? ' with two chat groups' : ''}`, () => {
+			const ctx = setup();
+			ctx.chatLayoutSuspended = () => true;
+			harness.paneMaximizedObs.set(true, undefined);
+			harness.additionalShownChatsObs.set(splitChats ? 1 : 0, undefined);
+			const visibilityStore = createVisibilityStore();
+			visibilityStore.set(SessionVisibilityProfile.Existing, { editorVisible: true, auxiliaryBarVisible: false });
+			harness.activeGroupEditors.push(store.add(new TestStubEditorInput(URI.file('/repo/file.ts'))));
+			createDraftStrategy(ctx, visibilityStore);
+			activate(makeSession(URI.parse('session:/quick'), { isQuickChat: true }));
+			harness.partVisibility.set(Parts.EDITOR_PART, false);
+			harness.partVisibility.set(Parts.AUXILIARYBAR_PART, true);
+
+			harness.layoutService.setPartHidden(true, Parts.AUXILIARYBAR_PART);
+
+			assert.deepStrictEqual(visibilityStore.get(SessionVisibilityProfile.Existing), { editorVisible: true, auxiliaryBarVisible: false });
+		});
+	}
+
 	test('Quick Chat closes the side pane when its last editor closes while another mounted session is not shown', () => {
 		const ctx = setup({}, { multipleChatsVisible: false });
 		ctx.chatLayoutActive = () => true;

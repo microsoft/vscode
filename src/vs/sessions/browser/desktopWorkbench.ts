@@ -524,9 +524,9 @@ export class DesktopWorkbench extends Workbench {
 	}
 
 	protected override _onWillHideAuxiliaryBar(hidden: boolean): void {
-		// In `chat`, a maximized pane keeps its side pane window-global, so hiding Details for the phone layout does not reveal its Editor.
+		// In `chat`, a maximized pane keeps its side pane window-global, so the phone layout hiding Details as it starts does not reveal its Editor.
 		if (hidden && !this.partVisibility.editor && !this._isEditorPartAutoVisibilitySuppressed
-			&& !(this.layoutPolicy.viewportClass.get() === 'phone' && this.sessionsPartService.isPaneMaximized.get() && this.chatLayoutPresentation.configured === 'chat')) {
+			&& !(this.layoutPolicy.viewportClass.get() === 'phone' && this._previousViewportClass !== 'phone' && this.sessionsPartService.isPaneMaximized.get() && this.chatLayoutPresentation.configured === 'chat')) {
 			this.setEditorHidden(false, /* explicit */ true);
 		}
 	}

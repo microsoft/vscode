@@ -23,6 +23,7 @@ import { IAgentWorkbenchLayoutService, ISidePaneState } from '../../../../browse
 import { ISessionChangesService } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
 import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
 import { ISessionWorkspace, isSessionCreated } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import {
 	DetailPanelTarget,
 	DesktopDetailPanelCoordinator,
@@ -70,6 +71,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		@ISessionChangesService
 		private readonly _sessionChangesService: ISessionChangesService,
 		@ILogService private readonly _logService: ILogService,
+		@ISessionsPartService private readonly _sessionsPartService: ISessionsPartService,
 	) {
 		super(ctx);
 
@@ -448,6 +450,8 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			|| this._togglingQuickChatSidePane
 			|| this._ctx.multipleSessionsVisibleObs.get()
 			|| this._quickChatBesideOtherPanes()
+			// In `chat`, the phone layout keeps a maximized pane's side pane window-global too.
+			|| (this._ctx.chatLayoutSuspended() && !this._ctx.sharedChatLayout && this._sessionsPartService.isPaneMaximized.get())
 			|| this._layoutService.isEditorMaximized()
 			|| this._layoutService.isVisible(Parts.CUSTOM_VIEW_GRID_PART)
 			|| isMainPartEmpty(this._editorGroupsService)) {

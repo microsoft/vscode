@@ -2773,10 +2773,12 @@ suite('Sessions - Workbench', () => {
 		assert.deepStrictEqual(host.resizes, []);
 	});
 
-	for (const [viewport, maximized, layoutScope] of [['desktop', true, 'chat'], ['phone', false, 'chat'], ['phone', true, 'session-shared'], ['phone', true, 'chat']] as const) {
-		test(`hiding Details of a Details-only side pane in the ${viewport} layout ${maximized ? `while a pane is maximized in ${layoutScope} ` : ''}${viewport === 'phone' && maximized && layoutScope === 'chat' ? 'keeps the Editor hidden' : 'reveals the Editor'}`, () => {
+	for (const [previous, viewport, maximized, layoutScope] of [['desktop', 'desktop', true, 'chat'], ['desktop', 'phone', false, 'chat'], ['desktop', 'phone', true, 'session-shared'], ['desktop', 'phone', true, 'chat'], ['phone', 'phone', true, 'chat']] as const) {
+		const keepsEditorHidden = previous === 'desktop' && viewport === 'phone' && maximized && layoutScope === 'chat';
+		test(`hiding Details of a Details-only side pane ${previous === viewport ? `in the ${viewport} layout` : 'as the phone layout starts'} ${maximized ? `while a pane is maximized in ${layoutScope} ` : ''}${keepsEditorHidden ? 'keeps the Editor hidden' : 'reveals the Editor'}`, () => {
 			const host = createHost({ single: true, partVisibility: { editor: false, auxiliaryBar: true } });
 			Object.assign(host, {
+				_previousViewportClass: previous,
 				layoutPolicy: { viewportClass: { get: () => viewport } },
 				sessionsPartService: { isPaneMaximized: constObservable(maximized) },
 				chatLayoutPresentation: { configured: layoutScope },
@@ -2784,7 +2786,7 @@ suite('Sessions - Workbench', () => {
 
 			setAuxiliaryBarHidden.call(host, true);
 
-			assert.deepStrictEqual({ editor: host.partVisibility.editor, auxiliaryBar: host.partVisibility.auxiliaryBar }, { editor: !(viewport === 'phone' && maximized && layoutScope === 'chat'), auxiliaryBar: false });
+			assert.deepStrictEqual({ editor: host.partVisibility.editor, auxiliaryBar: host.partVisibility.auxiliaryBar }, { editor: !keepsEditorHidden, auxiliaryBar: false });
 		});
 	}
 
