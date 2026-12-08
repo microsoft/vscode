@@ -68,10 +68,9 @@ suite('Copilot account resource authentication', () => {
 							cancel: async () => { },
 						},
 						getActive: async () => ({
-							account: { ...state.accounts.find(choice => choice.accountId === state.selected)!, active: true, supportsInference: true, derivedFrom: 'runtime-base' },
+							...state.accounts.find(choice => choice.accountId === state.selected)!, supportsInference: true, derivedFrom: 'runtime-base',
 						}),
-						list: async () => [],
-						switchActive: async () => { throw new Error('Verification must not change the active account'); },
+						setActive: async () => { throw new Error('Verification must not change the active account'); },
 					}),
 				});
 			}
@@ -150,16 +149,13 @@ suite('Copilot account resource authentication', () => {
 							},
 							cancel: async () => { calls.push('cancel'); },
 						},
-						getActive: async () => ({
-							account: scenario === 'missing-active' ? null : {
-								...(scenario === 'wrong-active-service' ? offered[1] : selected),
-								...(scenario === 'wrong-active-handle' ? { accountId: 'other-flow-selection' } : {}),
-								...(scenario === 'wrong-active-login' ? { login: 'other-flow-login' } : {}),
-								active: true, supportsInference: true, derivedFrom: 'conversation-specific-lineage',
-							},
+						getActive: async () => scenario === 'missing-active' ? null : ({
+							...(scenario === 'wrong-active-service' ? offered[1] : selected),
+							...(scenario === 'wrong-active-handle' ? { accountId: 'other-flow-selection' } : {}),
+							...(scenario === 'wrong-active-login' ? { login: 'other-flow-login' } : {}),
+							supportsInference: true, derivedFrom: 'conversation-specific-lineage',
 						}),
-						list: async () => [],
-						switchActive: async () => { assert.fail('Restoration must never switch account'); },
+						setActive: async () => { assert.fail('Restoration must never switch account'); },
 					}),
 				});
 			}
