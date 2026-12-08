@@ -276,4 +276,9 @@ suite('sshKnownHosts', () => {
 		assert.strictEqual(result, 'unknown');
 		assert.ok(elapsedMs < 500, `Expected linear-time match, took ${elapsedMs}ms`);
 	});
+
+	test('treats wildcard pattern * as a wildcard even when candidate contains *', () => {
+		const contents = [line('*', ED25519_A, '@revoked'), line('*alias', ED25519_A)].join('\n');
+		assert.strictEqual(matchKnownHosts(parseKnownHosts(contents), '*alias', 22, 'ssh-ed25519', ED25519_A), 'revoked');
+	});
 });

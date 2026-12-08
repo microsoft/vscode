@@ -180,7 +180,7 @@ function matchesPattern(pattern: string, candidate: string): boolean {
 	let starPi = -1;
 	let starCi = 0;
 	while (ci < candidate.length) {
-		if (pi < p.length && (p[pi] === '?' || p[pi] === candidate[ci])) {
+		if (pi < p.length && (p[pi] === '?' || (p[pi] !== '*' && p[pi] === candidate[ci]))) {
 			pi++;
 			ci++;
 		} else if (pi < p.length && p[pi] === '*') {
