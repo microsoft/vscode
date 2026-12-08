@@ -245,6 +245,8 @@ suite('Notification center transitions', () => {
 
 		center.hide();
 		const exit = element.getAnimations();
+		// Capture completion before finishing or cancelling a transition can replace its promise.
+		const exitFinished = Promise.allSettled(exit.map(animation => animation.finished));
 		const fadeOut = exit.find(animation => animation instanceof CSSTransition && animation.transitionProperty === 'opacity');
 		const slideOut = exit.find(animation => animation instanceof CSSTransition && animation.transitionProperty === 'transform');
 		const displayOut = exit.find(animation => animation instanceof CSSTransition && animation.transitionProperty === 'display');
@@ -272,7 +274,7 @@ suite('Notification center transitions', () => {
 		for (const animation of exit) {
 			animation.finish();
 		}
-		await Promise.allSettled(exit.map(animation => animation.finished));
+		await exitFinished;
 		await Promise.resolve();
 
 		assert.deepStrictEqual({
@@ -309,9 +311,10 @@ suite('Notification center transitions', () => {
 		center.hide();
 		const exit = element.getAnimations();
 		assert.ok(exit.length > 0);
+		const exitFinished = Promise.allSettled(exit.map(animation => animation.finished));
 		container.classList.remove('monaco-enable-motion');
 		assert.strictEqual(element.getAnimations().length, 0);
-		await Promise.allSettled(exit.map(animation => animation.finished));
+		await exitFinished;
 		await Promise.resolve();
 		assert.deepStrictEqual({
 			animations: element.getAnimations().length,
@@ -328,6 +331,7 @@ suite('Notification center transitions', () => {
 		center.hide();
 		const exit = element.getAnimations();
 		assert.ok(exit.length > 0);
+		const exitFinished = Promise.allSettled(exit.map(animation => animation.finished));
 		const slideOut = exit.find(animation => animation instanceof CSSTransition && animation.transitionProperty === 'transform');
 		assert.ok(slideOut);
 		slideOut.pause();
@@ -336,7 +340,7 @@ suite('Notification center transitions', () => {
 		model.addNotification({ severity: Severity.Info, message: 'Second notification' });
 		center.show();
 		const bottomAfterReopening = element.getBoundingClientRect().bottom;
-		await Promise.allSettled(exit.map(animation => animation.finished));
+		await exitFinished;
 		const reopened = {
 			visible: center.isVisible,
 			inert: element.inert,
