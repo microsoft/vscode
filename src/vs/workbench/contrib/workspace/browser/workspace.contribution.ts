@@ -4,9 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/workspaceTrustEditor.css';
+import './media/workspaceTrustRequest.css';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
-import { Sequencer } from '../../../../base/common/async.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
@@ -19,7 +19,7 @@ import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWo
 import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { RemoteResourcesTrustDialog } from './remoteResourcesTrustDialog.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
@@ -33,7 +33,8 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { isEmptyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, IWorkspaceContextService, IWorkspaceFoldersWillChangeEvent, toWorkspaceIdentifier, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { dirname, resolve } from '../../../../base/common/path.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
+import { escapeMarkdownSyntaxTokens, IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
+import { escapeIcons } from '../../../../base/common/iconLabels.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IBannerItem, IBannerService } from '../../../services/banner/browser/bannerService.js';
@@ -110,10 +111,6 @@ export class WorkspaceTrustRequestHandler extends Disposable implements IWorkben
 
 	static readonly ID = 'workbench.contrib.workspaceTrustRequestHandler';
 
-	private readonly remoteResourcesTrustDialog = this._register(new MutableDisposable<RemoteResourcesTrustDialog>());
-	// One request at a time, as other dialogs queue, so a new request doesn't replace an open one
-	private readonly remoteResourcesTrustRequests = new Sequencer();
-
 	constructor(
 		@IDialogService private readonly dialogService: IDialogService,
 		@ICommandService private readonly commandService: ICommandService,
@@ -122,8 +119,7 @@ export class WorkspaceTrustRequestHandler extends Disposable implements IWorkben
 		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IWorkspaceTrustRequestService private readonly workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
-		@IProductService private readonly productService: IProductService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService) {
+		@IProductService private readonly productService: IProductService) {
 		super();
 
 		this.registerListeners();
@@ -137,42 +133,57 @@ export class WorkspaceTrustRequestHandler extends Disposable implements IWorkben
 	 * Asks to trust resources hosted on a remote agent environment: the decision comes first,
 	 * then the environment and every resource it covers, then how the decision is kept.
 	 */
-	private promptRemoteResourcesTrust(options: ResourceTrustRequestOptions, uris: readonly URI[], isWorkspace: boolean, trustLabel: string, choose: (folder: string, severalFolders: string, workspace: string) => string): Promise<void> {
-		return this.remoteResourcesTrustRequests.queue(async () => {
-			if (this._store.isDisposed) {
-				return;
+	private async promptRemoteResourcesTrust(options: ResourceTrustRequestOptions, uris: readonly URI[], isWorkspace: boolean, trustLabel: string, choose: (folder: string, severalFolders: string, workspace: string) => string): Promise<void> {
+		// Labels and paths are shown as text even when they look like Markdown or icon syntax
+		const withIcon = (icon: ThemeIcon, value: string) => `$(${icon.id}) ${escapeMarkdownSyntaxTokens(escapeIcons(value))}`;
+		const resourceIcon = isWorkspace ? Codicon.file : Codicon.folder;
+		const environment = options.remoteHostLabel?.replace(/\s+/g, ' ').trim() || localize('remoteTrustUnknownEnvironment', "Unknown remote environment");
+
+		await this.dialogService.prompt<void>({
+			type: Severity.Info,
+			message: choose(
+				localize('remoteTrustMessage', "Trust this folder for this agent session?"),
+				localize('remoteTrustFoldersMessage', "Trust these folders for this agent session?"),
+				localize('remoteTrustWorkspaceMessage', "Trust this workspace for this agent session?")
+			),
+			buttons: [{
+				label: trustLabel,
+				run: () => this.workspaceTrustRequestService.completeResourcesTrustRequest(options.uri, WorkspaceTrustUriResponse.Open)
+			}],
+			cancelButton: {
+				run: () => this.workspaceTrustRequestService.completeResourcesTrustRequest(options.uri, WorkspaceTrustUriResponse.Cancel)
+			},
+			custom: {
+				icon: Codicon.shield,
+				classes: ['workspace-trust-request'],
+				markdownDetails: [{
+					markdown: new MarkdownString(choose(
+						localize('remoteTrustInstruction', "Only continue if you trust the authors. The agent can read, modify, and run commands in this folder."),
+						localize('remoteTrustFoldersInstruction', "Only continue if you trust the authors. The agent can read, modify, and run commands in these folders."),
+						localize('remoteTrustWorkspaceInstruction', "Only continue if you trust the authors. The agent can read, modify, and run commands in this workspace.")
+					)),
+					classes: ['workspace-trust-instruction']
+				}, {
+					markdown: new MarkdownString(withIcon(Codicon.remote, environment), { supportThemeIcons: true }),
+					classes: ['workspace-trust-environment']
+				}, {
+					markdown: new MarkdownString(choose(
+						localize('remoteTrustScope', "Trust applies to this folder:"),
+						localize('remoteTrustFoldersScope', "Trust applies to all {0} folders:", uris.length),
+						localize('remoteTrustWorkspaceScope', "Trust applies to this workspace file:")
+					)),
+					classes: ['workspace-trust-scope']
+				}, {
+					markdown: new MarkdownString(uris.map(uri => `- ${withIcon(resourceIcon, this.labelService.getUriLabel(uri))}`).join('\n'), { supportThemeIcons: true }),
+					classes: ['workspace-trust-resources']
+				}, {
+					markdown: new MarkdownString(localize('remoteTrustSaved', "Trust is saved in {0} on this computer. It doesn't change trust settings on the remote environment.", this.productService.nameLong)),
+					classes: ['workspace-trust-saved']
+				}, {
+					markdown: new MarkdownString(`[${localize('remoteTrustLearnMore', "Learn more about Workspace Trust")}](https://aka.ms/vscode-workspace-trust)`),
+					classes: ['workspace-trust-learn-more']
+				}]
 			}
-			const dialog = this.remoteResourcesTrustDialog.value = this.instantiationService.createInstance(RemoteResourcesTrustDialog, {
-				message: choose(
-					localize('remoteTrustMessage', "Trust this folder for this agent session?"),
-					localize('remoteTrustFoldersMessage', "Trust these folders for this agent session?"),
-					localize('remoteTrustWorkspaceMessage', "Trust this workspace for this agent session?")
-				),
-				trustLabel,
-				instruction: choose(
-					localize('remoteTrustInstruction', "Only continue if you trust the authors. The agent can read, modify, and run commands in this folder."),
-					localize('remoteTrustFoldersInstruction', "Only continue if you trust the authors. The agent can read, modify, and run commands in these folders."),
-					localize('remoteTrustWorkspaceInstruction', "Only continue if you trust the authors. The agent can read, modify, and run commands in this workspace.")
-				),
-				environment: options.remoteHostLabel?.replace(/\s+/g, ' ').trim() || localize('remoteTrustUnknownEnvironment', "Unknown remote environment"),
-				scope: choose(
-					localize('remoteTrustScope', "Trust applies to this folder:"),
-					localize('remoteTrustFoldersScope', "Trust applies to all {0} folders:", uris.length),
-					localize('remoteTrustWorkspaceScope', "Trust applies to this workspace file:")
-				),
-				resourceIcon: isWorkspace ? Codicon.file : Codicon.folder,
-				resources: uris.map(uri => this.labelService.getUriLabel(uri)),
-				saved: localize('remoteTrustSaved', "Trust is saved in {0} on this computer. It doesn't change trust settings on the remote environment.", this.productService.nameLong),
-			});
-			let trusted: boolean;
-			try {
-				trusted = await dialog.show();
-			} finally {
-				if (this.remoteResourcesTrustDialog.value === dialog) {
-					this.remoteResourcesTrustDialog.clear();
-				}
-			}
-			await this.workspaceTrustRequestService.completeResourcesTrustRequest(options.uri, trusted ? WorkspaceTrustUriResponse.Open : WorkspaceTrustUriResponse.Cancel);
 		});
 	}
 

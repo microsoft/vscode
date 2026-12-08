@@ -11,17 +11,18 @@
 	margin-top: var(--vscode-spacing-size80);
 }
 
-.dialog-message-body.workspace-trust-request > .workspace-trust-environment,
+.dialog-message-body.workspace-trust-request > .workspace-trust-environment p,
 .dialog-message-body.workspace-trust-request > .workspace-trust-resources li {
 	display: flex;
 	align-items: flex-start;
 	gap: var(--vscode-spacing-size40);
+	overflow-wrap: anywhere;
 }
 
-.dialog-message-body.workspace-trust-request > .workspace-trust-environment > span,
-.dialog-message-body.workspace-trust-request > .workspace-trust-resources li > span {
-	min-width: 0;
-	overflow-wrap: anywhere;
+.dialog-message-body.workspace-trust-request > .workspace-trust-environment .codicon,
+.dialog-message-body.workspace-trust-request > .workspace-trust-resources .codicon {
+	flex-shrink: 0;
+	line-height: inherit;
 }
 
 .dialog-message-body.workspace-trust-request > .workspace-trust-environment .codicon {
@@ -33,7 +34,7 @@
 	margin-top: var(--vscode-spacing-size160);
 }
 
-/* The wrapper owns the rounded boundary; the inset list scrolls with the workbench scrollbar */
+/* The wrapper owns the rounded boundary; the inset list scrolls when it has many folders */
 .dialog-message-body.workspace-trust-request > .workspace-trust-resources {
 	margin-top: var(--vscode-spacing-size40);
 	padding: var(--vscode-spacing-size40);
@@ -47,7 +48,7 @@
 	padding: 0;
 	list-style: none;
 	max-height: 160px;
-	overflow: hidden;
+	overflow-y: auto;
 }
 
 .dialog-message-body.workspace-trust-request > .workspace-trust-resources li {
