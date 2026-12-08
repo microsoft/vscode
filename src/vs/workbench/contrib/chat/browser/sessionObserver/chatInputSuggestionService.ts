@@ -56,10 +56,6 @@ interface ISuggestionItem extends InlineCompletion {
 	readonly answerRequestId?: string;
 }
 
-interface ISuggestionList extends InlineCompletions<ISuggestionItem> {
-	readonly items: readonly ISuggestionItem[];
-}
-
 const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
 
 function suggestionText(s: IChatInputSuggestion): string {
@@ -114,7 +110,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
-		const provider: InlineCompletionsProvider<ISuggestionList> = {
+		const provider: InlineCompletionsProvider<InlineCompletions<ISuggestionItem>> = {
 			groupId: 'chatInputSuggestion',
 			onDidChangeInlineCompletions: Event.map(this._onDidChangeSuggestions.event, () => undefined),
 			provideInlineCompletions: (model, position, context, token) => this.provide(model, position, context, token),
@@ -282,10 +278,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 	}
 
-	private widgetFor(model: ITextModel): IChatWidget | undefined {
-		return this.chatWidgetService.getAllWidgets().find(w => w.inputEditor.getModel() === model);
-	}
-
 	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void {
 		if (suggestion) {
 			this.entries.set(session, { suggestion, shown: false });
@@ -366,7 +358,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				const entry = entryForSurface();
 				if (entry) {
 					target.shown = entry;
-					this.reportAnswerInteraction(session, entry, state);
+					this.reportInteraction(session, entry, state);
 				}
 			},
 			submit: (selected, words, questions) => {
@@ -389,23 +381,19 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		};
 	}
 
-	private reportAnswerInteraction(session: URI, e: IEntry, state: 'shown' | 'accepted'): void {
-		if (state === 'shown') {
-			if (!e.shown) {
-				e.shown = true;
-				this.fire(session, e, 'shown');
-			}
-			return;
+	/** A suggestion is reported shown once, and accepted each time the user takes it. */
+	private reportInteraction(session: URI, e: IEntry, state: 'shown' | 'accepted'): void {
+		if (state === 'accepted' || !e.shown) {
+			e[state] = true;
+			this.fire(session, e, state);
 		}
-		e.accepted = true;
-		this.fire(session, e, 'accepted');
 	}
 
 	private fire(session: URI, e: IEntry, state: ChatInputSuggestionState): void {
 		this._onDidChangeSuggestionState.fire({ id: e.suggestion.id, session, state });
 	}
 
-	private provide(model: ITextModel, position: Position, _context: InlineCompletionContext, _token: CancellationToken): ISuggestionList | undefined {
+	private provide(model: ITextModel, position: Position, _context: InlineCompletionContext, _token: CancellationToken): InlineCompletions<ISuggestionItem> | undefined {
 		const answerSession = getChatQuestionAnswerSessionResource(model.uri);
 		const question = getChatQuestionAnswerQuestion(model.uri);
 		let session: URI | undefined;
@@ -419,7 +407,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			entry = this.answerBoxEntry(session, question.requestId);
 			text = suggestedAnswerForQuestion(entry?.suggestion.answer, question.index, question.count)?.freeform;
 		} else {
-			const widget = this.widgetFor(model);
+			const widget = this.chatWidgetService.getAllWidgets().find(w => w.inputEditor.getModel() === model);
 			session = widget?.viewModel?.sessionResource;
 			// A session with no turn yet (a new-session composer) has nothing to reply to.
 			if (!session || !widget?.viewModel?.model.hasRequests) {
@@ -475,20 +463,16 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		} else if (!item.answerRequestId) {
 			this.markShown(item.session, true);
 		}
-		if (!e.shown) {
-			e.shown = true;
-			this.fire(item.session, e, 'shown');
-		}
+		this.reportInteraction(item.session, e, 'shown');
 	}
 
 	private onAccepted(item: ISuggestionItem): void {
 		const e = this.currentEntry(item);
 		if (e) {
-			e.accepted = true;
 			if (!item.answerRequestId) {
 				this.taken.set(item.session, { id: e.suggestion.id, text: suggestionText(e.suggestion) });
 			}
-			this.fire(item.session, e, 'accepted');
+			this.reportInteraction(item.session, e, 'accepted');
 		}
 	}
 
