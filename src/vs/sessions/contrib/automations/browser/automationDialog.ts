@@ -59,6 +59,7 @@ import { BranchPicker, IBranchPickerBranch, NEW_WORKTREE_LABEL } from '../../../
 import { MobileSessionTypePicker } from '../../../../workbench/contrib/sessions/browser/chat/mobile/mobileSessionTypePicker.js';
 import { isMobilePickerSheetTarget } from '../../../../workbench/contrib/sessions/browser/mobile/mobilePickerSheet.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_LOCAL } from '../../../../workbench/services/sessions/common/session.js';
+import { DEFAULT_SESSION_WORKSPACE_ICON } from '../../../../workbench/services/sessions/common/sessionWorkspaceAppearance.js';
 import { IGitRepository, IGitService } from '../../../../workbench/contrib/git/common/gitService.js';
 import { AutomationInterval, AutomationTarget, IAutomationDescriptor } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationToolCatalog, IAutomationCustomizationChoice, IAutomationProviderConfiguration, IAutomationService, IAutomationTool } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
@@ -3072,7 +3073,7 @@ export class AutomationsWorkspacePicker extends WorkspacePicker {
 			: workspace?.label ?? (this.cloudMode?.get()
 				? localize('automation.form.selectRepository', "Select a repository")
 				: localize('automation.form.selectWorkspace', "Select workspace"));
-		const icon = noWorkspace ? Codicon.commentDiscussion : workspace?.icon ?? Codicon.project;
+		const icon = noWorkspace ? Codicon.commentDiscussion : workspace?.icon ?? DEFAULT_SESSION_WORKSPACE_ICON;
 
 		trigger.setAttribute('aria-label', workspace || noWorkspace
 			? localize('automation.form.workspacePicker.selectedAriaLabel', "Automation target, {0}", label)

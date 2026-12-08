@@ -13,6 +13,7 @@ import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { agentDecisionErrorData } from '../../../../platform/agentHost/common/agentDecisions.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
+import { decisionsGateCooldownMs } from '../../../../platform/agentHost/common/decisionsGate.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -22,6 +23,7 @@ import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/te
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { ICopilotHomeService } from '../../../services/environment/common/copilotHomeService.js';
+import { IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
 import { IChat, ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { IChatService } from '../../chat/common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../chat/common/constants.js';
@@ -35,7 +37,7 @@ import { ISessionsListModelService } from './sessionsListModelService.js';
 
 const ANSWERS_STORAGE_KEY = 'sessions.inboxDecisions.answers';
 const MAX_STORED_ANSWERS = 200;
-/** The most recently updated sessions each question asks about, so a long list doesn't spend many requests. */
+/** The focused session and most recently updated sessions each question asks about. */
 const MAX_ASKED_PER_QUESTION = 30;
 const DEFAULT_RETRY_MS = 5 * 60_000;
 /** How long a session whose chat history could not load waits before it is asked about again; others are asked meanwhile. */
@@ -107,6 +109,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	constructor(
 		@IAgentHostService private readonly agentHostService: IAgentHostService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
+		@IFocusedSessionHostService focusedSessionHostService: IFocusedSessionHostService,
 		@ISessionAttentionService private readonly sessionAttentionService: ISessionAttentionService,
 		@ISessionsListModelService private readonly sessionsListModelService: ISessionsListModelService,
 		@IChatService private readonly chatService: IChatService,
@@ -155,10 +158,16 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				.filter((candidate): candidate is ICandidate => candidate !== undefined && (inbox || candidate.canNeedYou))
 				.sort((a, b) => b.session.updatedAt.read(reader).getTime() - a.session.updatedAt.read(reader).getTime());
 		});
-		// Each question is asked only about its own most recent sessions, so sessions that only priorities apply to don't
-		// crowd out ones that may need the user. Answers already given still show for every candidate.
-		const asked = derived(this, reader => {
+		const orderedCandidates = derived(this, reader => {
 			const current = candidates.read(reader);
+			const activeId = focusedSessionHostService.focusedHost.read(reader).session.read(reader)?.sessionId;
+			const activeIndex = current.findIndex(candidate => candidate.session.sessionId === activeId);
+			return activeIndex > 0 ? [current[activeIndex], ...current.slice(0, activeIndex), ...current.slice(activeIndex + 1)] : current;
+		});
+		// Each question has its own capped pool, so sessions that only priorities apply to don't crowd out ones that may
+		// need the user. Answers already given still show for every candidate.
+		const asked = derived(this, reader => {
+			const current = orderedCandidates.read(reader);
 			return {
 				needsYou: new Set(current.filter(candidate => candidate.canNeedYou).slice(0, MAX_ASKED_PER_QUESTION).map(candidate => candidate.session.sessionId)),
 				priorities: new Set(inboxAvailable.read(reader) ? current.slice(0, MAX_ASKED_PER_QUESTION).map(candidate => candidate.session.sessionId) : []),
@@ -245,7 +254,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			const historyRetries = this._historyRetries.read(reader);
 			const now = Date.now();
 			const pools = asked.read(reader);
-			for (const { session, canNeedYou } of candidates.read(reader)) {
+			for (const { session, canNeedYou } of orderedCandidates.read(reader)) {
 				const askNeedsYouHere = askNeedsYou && canNeedYou && pools.needsYou.has(session.sessionId);
 				const askPrioritiesHere = pools.priorities.has(session.sessionId);
 				if ((!askNeedsYouHere && !askPrioritiesHere) || (historyRetries.get(session.sessionId) ?? 0) > now) {
@@ -330,7 +339,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				record(false, undefined);
 				return;
 			}
-			const retryMs = Math.max(MIN_RETRY_MS, data?.retryAfterMs ?? DEFAULT_RETRY_MS);
+			const retryMs = Math.max(MIN_RETRY_MS, data?.retryAfterMs ?? (data && decisionsGateCooldownMs[data.kind]) ?? DEFAULT_RETRY_MS);
 			this.logService.trace(`[SessionInboxDecisions] Pausing for ${retryMs}ms: ${data?.kind ?? (error instanceof Error ? error.message : String(error))}`);
 			this._paused.set(true, undefined);
 			this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), retryMs);

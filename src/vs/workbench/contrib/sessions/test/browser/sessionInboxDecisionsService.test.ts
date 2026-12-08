@@ -15,7 +15,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { AgentDecisionsUnavailableError, IAgentDecisionsRequest, IAgentDecisionsResult } from '../../../../../platform/agentHost/common/agentDecisions.js';
+import { AgentDecisionsUnavailableError, IAgentDecisionErrorData, IAgentDecisionsRequest, IAgentDecisionsResult } from '../../../../../platform/agentHost/common/agentDecisions.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileChangesEvent, IFileContent, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
@@ -24,6 +24,7 @@ import { InMemoryStorageService } from '../../../../../platform/storage/common/s
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
+import { IFocusedSessionHostService, ISessionHost } from '../../../../services/sessions/browser/sessionHost.js';
 import { IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { IChatModelReference, IChatService } from '../../../chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel, IChatResponseModel, IResponse } from '../../../chat/common/model/chatModel.js';
@@ -84,7 +85,7 @@ suite('SessionInboxDecisionsService', () => {
 		(session.session.chats as ISettableObservable<readonly IChat[]>).set([session.session.mainChat.get(), peer], undefined);
 	}
 
-	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean } = { needsYou: true, priorities: true }) {
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean; active?: ISession } = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
 			[SESSIONS_LIST_NEEDS_YOU_SETTING]: settings.needsYou,
@@ -109,6 +110,7 @@ suite('SessionInboxDecisionsService', () => {
 		const fileChanged = store.add(new Emitter<FileChangesEvent>());
 		const requests = observableValue<readonly IAgentDecisionsRequest[]>('requests', []);
 		const ready = observableValue('ready', settings.ready ?? true);
+		const active = observableValue<ISession | undefined>('activeSession', settings.active);
 		const attentionLeases = observableValue('attentionLeases', 0);
 		const service = store.add(new SessionInboxDecisionsService(
 			upcastPartial<IAgentHostService>({
@@ -117,6 +119,7 @@ suite('SessionInboxDecisionsService', () => {
 				authenticationPending: constObservable(false),
 			}),
 			upcastPartial<ISessionsManagementService>({ onDidChangeSessions: sessionsChanged.event, getSessions: () => sessions.map(({ session }) => session) }),
+			upcastPartial<IFocusedSessionHostService>({ focusedHost: constObservable(upcastPartial<ISessionHost>({ session: active })) }),
 			upcastPartial<ISessionAttentionService>({
 				sessionAttention: observableValue<ReadonlyMap<string, IInboxSessionAttention>>('attention', new Map((settings.historical ?? []).map(id => [id, upcastPartial<IInboxSessionAttention>({ isHistoricalCompletion: true })]))),
 				acquireSessionAttention: () => {
@@ -159,7 +162,7 @@ suite('SessionInboxDecisionsService', () => {
 			configuration,
 		));
 		return {
-			service, requests, sessionsChanged, telemetry, ready, attentionLeases, configuration,
+			service, requests, sessionsChanged, telemetry, ready, active, attentionLeases, configuration,
 			setInboxFile(text: string | undefined) {
 				file.text = text;
 				fileChanged.fire(upcastPartial<FileChangesEvent>({ affects: () => true }));
@@ -222,6 +225,77 @@ suite('SessionInboxDecisionsService', () => {
 			afterPause: 3,
 			raised: ['a', 'b'],
 		});
+	}));
+
+	test('uses error-specific retry delays and keeps the conservative fallback', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const check = async (data: IAgentDecisionErrorData, delay: number) => {
+			let failures = 1;
+			const fixture = createFixture([createSession(data.kind, 'Which option?')], undefined, async () => {
+				if (failures-- > 0) {
+					throw new AgentDecisionsUnavailableError(data);
+				}
+				return { model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
+			}, { needsYou: true, priorities: false });
+			await waitForState(fixture.requests, requests => requests.length === 1);
+			await timeout(delay - 100);
+			const beforeRetry = fixture.requests.get().length;
+			await waitForState(fixture.service.decisions, decisions => decisions.size === 1);
+			return { beforeRetry, afterRetry: fixture.requests.get().length };
+		};
+		assert.deepStrictEqual({
+			overloaded: await check({ kind: 'overloaded' }, 2_000),
+			rateLimited: await check({ kind: 'rateLimited' }, 30_000),
+			timeout: await check({ kind: 'timeout' }, 5 * 60_000),
+		}, {
+			overloaded: { beforeRetry: 1, afterRetry: 2 },
+			rateLimited: { beforeRetry: 1, afterRetry: 2 },
+			timeout: { beforeRetry: 1, afterRetry: 2 },
+		});
+	}));
+
+	test('asks the focused session first within the capped priority pool', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const sessions = Array.from({ length: 31 }, (_, index) => {
+			const session = createSession(`${index}`, 'Done.');
+			session.updatedAt.set(new Date(100 + index), undefined);
+			return session;
+		});
+		const fixture = createFixture(sessions, '## Terminal', async () => ({ model: 'm', answers: [] }),
+			{ needsYou: false, priorities: true, active: sessions[0].session });
+		await waitForState(fixture.service.decisions, decisions => decisions.size === 30);
+		await timeout(10);
+		const titles = fixture.requests.get().map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.title : undefined);
+		assert.deepStrictEqual({ first: titles.slice(0, 3), last: titles.at(-1), count: titles.length }, {
+			first: ['Session 0', 'Session 30', 'Session 29'], last: 'Session 2', count: 30,
+		});
+	}));
+
+	test('checks the newly focused session after the current request finishes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const sessions = [createSession('older', 'Done.'), createSession('middle', 'Done.'), createSession('newest', 'Done.')];
+		sessions[1].updatedAt.set(new Date(200), undefined);
+		sessions[2].updatedAt.set(new Date(300), undefined);
+		const first = new DeferredPromise<IAgentDecisionsResult>();
+		let calls = 0;
+		const fixture = createFixture(sessions, '## Terminal', async () => ++calls === 1 ? first.p : { model: 'm', answers: [] },
+			{ needsYou: false, priorities: true });
+		await waitForState(fixture.requests, requests => requests.length === 1);
+		fixture.active.set(sessions[0].session, undefined);
+		first.complete({ model: 'm', answers: [] });
+		await waitForState(fixture.service.decisions, decisions => decisions.size === 3);
+		assert.deepStrictEqual(fixture.requests.get().map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.title : undefined),
+			['Session newest', 'Session older', 'Session middle']);
+	}));
+
+	test('rechecks the focused session first when priorities change', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const older = createSession('older', 'Done.');
+		const newer = createSession('newer', 'Done.');
+		newer.updatedAt.set(new Date(200), undefined);
+		const fixture = createFixture([older, newer], '## Terminal', async () => ({ model: 'm', answers: [] }),
+			{ needsYou: false, priorities: true, active: older.session });
+		await waitForState(fixture.service.decisions, decisions => decisions.size === 2);
+		fixture.setInboxFile('## Editor');
+		await waitForState(fixture.requests, requests => requests.length === 4);
+		assert.deepStrictEqual(fixture.requests.get().map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.title : undefined),
+			['Session older', 'Session newer', 'Session older', 'Session newer']);
 	}));
 
 	test('each setting asks only its own question, and every arm logs the triggers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

@@ -1040,7 +1040,7 @@ suite('SessionWorkspaceEditor', () => {
 		}, {
 			workspace: {
 				field: ['icon', 'color', 'name'],
-				icon: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Workspace Icon: folder', hover: 'Change Icon' },
+				icon: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Workspace Icon: project', hover: 'Change Icon' },
 				color: { role: 'button', tabindex: '0', hasPopup: 'dialog', label: 'Workspace Color: Green', hover: 'Change Color' },
 				hoversShareGroup: true,
 				rows: ['Name*', 'Folders*'],
