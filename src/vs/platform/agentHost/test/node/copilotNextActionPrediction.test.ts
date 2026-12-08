@@ -542,6 +542,38 @@ suite('CopilotNextActionPrediction', () => {
 		}
 	});
 
+	test('a kept reply the user dismisses is no longer offered, whether its session is released or resumed', () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const release = (reply: string) => {
+			const { bridge, changed } = createBridge(new FakeSession());
+			bridge.start();
+			const registration = hub.register(bridge);
+			changed.fire({ epoch: 2, revision: 3, suggestions: [suggestion(reply)] });
+			registration.dispose();
+		};
+		const offered = () => hub.snapshots().map(c => c.suggestions.map(s => s.id));
+		release('r1');
+		hub.report(CHAT, { suggestionId: 'r1', action: 'dismissed', reason: 'escape' });
+		const whileReleased = offered();
+		const session = new FakeSession();
+		const resumed = createBridge(session);
+		store.add(hub.register(resumed.bridge));
+		resumed.bridge.start();
+		assert.deepStrictEqual([whileReleased, offered(), session.reports], [[[]], [[]], [{ suggestionId: 'r1', action: 'dismissed', reason: 'escape' }]]);
+
+		const second = createBridge(new FakeSession(), { chat: URI.parse('agent-host-chat:/chat-2') });
+		second.bridge.start();
+		const registration = hub.register(second.bridge);
+		second.changed.fire({ epoch: 2, revision: 3, suggestions: [suggestion('r2')] });
+		registration.dispose();
+		const third = createBridge(new FakeSession(), { chat: URI.parse('agent-host-chat:/chat-2') });
+		store.add(hub.register(third.bridge));
+		third.bridge.start();
+		third.bridge.report({ suggestionId: 'r2', action: 'dismissed' });
+		assert.deepStrictEqual([third.published.map(c => c.suggestions.map(s => s.id))], [[['r2'], []]]);
+	});
+
 	test('a send the runtime never records is forgotten in time, the latest kept', () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);

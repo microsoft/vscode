@@ -344,6 +344,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	report(r: IAgentHostNextActionPredictionReport): void {
+		// A kept reply the user dismisses is gone, as one the runtime offers is.
+		if (r.action === 'dismissed' && this._kept.some(s => s.id === r.suggestionId)) {
+			this._kept = [];
+			this._publish();
+		}
 		if (r.action === 'applied') {
 			const requestId = r.requestId !== undefined ? this._ahpToRuntime.get(r.requestId) ?? r.requestId : undefined;
 			if (requestId) {
@@ -615,6 +620,12 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 			bridge.report(report);
 		} else {
 			this._carried.get(chat)?.reports.push(report);
+			const released = this._released.get(chat);
+			if (released && report.action === 'dismissed' && released.suggestions.some(s => s.id === report.suggestionId)) {
+				const change = { ...released, suggestions: [], seq: ++publishSeq };
+				this._released.set(chat, change);
+				this._onDidChange.fire(change);
+			}
 		}
 	}
 
