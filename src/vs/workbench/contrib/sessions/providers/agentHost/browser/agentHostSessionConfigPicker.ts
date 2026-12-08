@@ -1419,10 +1419,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		const config = this._getSessionConfig(provider, sessionId);
 		const defaultBranch = this._getLabel(sessionId, property, schema, config?.values[property] ?? schema.default);
 		const items = repositories.map((repository): IActionListItem<IConfigPickerItem> => {
-			const branch = repository.isDefault ? defaultBranch : repository.branchName ?? '';
-			const detail = repository.isDefault
-				? localize({ key: 'agentHostSessionConfig.prototype.defaultRepositoryDetail', comment: ['{0} is the base branch of the default repository'] }, "{0} · Default", branch)
-				: branch;
+			const detail = repository.isDefault ? defaultBranch : repository.branchName ?? '';
 			return {
 				kind: ActionListItemKind.Action,
 				label: repository.name,

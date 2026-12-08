@@ -881,9 +881,9 @@ suite('Agent Host Session Config Picker', () => {
 		await select('repo');
 		const defaultBranches = rows();
 		assert.deepStrictEqual({ repositories, otherBranches, back, defaultBranches, folders: services.provider.completionFolders, checkouts, writes: services.provider.setSessionConfigValueArguments }, {
-			repositories: ['repo (main · Default)', 'other (dev)'],
+			repositories: ['repo (main)', 'other (dev)'],
 			otherBranches: ['All Repositories', '|', 'dev', '|', 'feature'],
-			back: ['repo (main · Default)', 'other (dev)'],
+			back: ['repo (main)', 'other (dev)'],
 			defaultBranches: ['All Repositories', '|', 'main', '|', 'dev'],
 			folders: ['/folder1', '/folder1'],
 			checkouts: [{ root: '/other', operationId: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, meta: checkoutOperationMeta('feature') }],
