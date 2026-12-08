@@ -6,8 +6,10 @@
 import { describe, expect, it } from 'vitest';
 import { DefaultsOnlyConfigurationService } from '../../../platform/configuration/common/defaultsOnlyConfigurationService';
 import { packageJson } from '../../../platform/env/common/packagejson';
+import { ILogService } from '../../../platform/log/common/logService';
 import { NullTelemetryService } from '../../../platform/telemetry/common/nullTelemetryService';
 import { ITelemetryService, TelemetryEventProperties } from '../../../platform/telemetry/common/telemetry';
+import { TestLogService } from '../../../platform/testing/common/testLogService';
 import { SimpleExperimentationService } from '../../node/chatLibMain';
 
 class RecordingTelemetryService extends NullTelemetryService {
@@ -18,8 +20,21 @@ class RecordingTelemetryService extends NullTelemetryService {
 	}
 }
 
-function createService(waitForTreatmentVariables = false, telemetryService: ITelemetryService = new NullTelemetryService()) {
-	return new SimpleExperimentationService(waitForTreatmentVariables, new DefaultsOnlyConfigurationService(), telemetryService);
+class RecordingLogService extends TestLogService {
+	readonly debugMessages: string[] = [];
+	readonly errors: { error: string | Error; message: string | undefined }[] = [];
+
+	override debug(message: string): void {
+		this.debugMessages.push(message);
+	}
+
+	override error(error: string | Error, message?: string): void {
+		this.errors.push({ error, message });
+	}
+}
+
+function createService(waitForTreatmentVariables = false, telemetryService: ITelemetryService = new NullTelemetryService(), logService: ILogService = new TestLogService()) {
+	return new SimpleExperimentationService(waitForTreatmentVariables, new DefaultsOnlyConfigurationService(), telemetryService, logService);
 }
 
 describe('SimpleExperimentationService', () => {
@@ -331,10 +346,14 @@ describe('SimpleExperimentationService', () => {
 			service.dispose();
 		});
 
-		it('should skip values that cannot be stringified', () => {
+		it('should skip values that cannot be stringified and log why', () => {
+			const logService = new RecordingLogService();
+			const telemetry = new RecordingTelemetryService();
+			const service = createService(false, telemetry, logService);
 			const circular: Record<string, unknown> = {};
 			circular.self = circular;
-			const { telemetry, service } = setup({
+			service.updateTreatmentVariables({
+				...enabled,
 				'circular': circular as unknown as string,
 				'bigint': BigInt(1) as unknown as number,
 				'nan': NaN,
@@ -349,19 +368,45 @@ describe('SimpleExperimentationService', () => {
 			service.getTreatmentVariable('ok');
 
 			expect(telemetry.events.map(e => e.properties?.flag)).toEqual(['ok']);
+			expect(logService.errors.map(e => ({ isError: e.error instanceof Error, message: e.message }))).toEqual([
+				{ isError: true, message: 'Failed to report exp_exposure for "circular"' },
+			]);
+			expect(logService.debugMessages).toEqual([
+				'Skipped exp_exposure for "bigint": its value cannot be stringified',
+				'Skipped exp_exposure for "nan": its value cannot be stringified',
+				'Skipped exp_exposure for "infinity": its value cannot be stringified',
+			]);
 			service.dispose();
 		});
 
-		it('should return the value when the telemetry sender throws', () => {
+		it('should return the value and log when the telemetry sender throws', () => {
+			const logService = new RecordingLogService();
+			const failure = new Error('sender failed');
 			const telemetry = new class extends NullTelemetryService {
 				override sendGHTelemetryEvent(): void {
-					throw new Error('sender failed');
+					throw failure;
 				}
 			};
-			const service = createService(false, telemetry);
+			const service = createService(false, telemetry, logService);
 			service.updateTreatmentVariables({ ...enabled, 'feature-a': 42 });
 
 			expect(service.getTreatmentVariable<number>('feature-a')).toBe(42);
+			expect(logService.errors).toEqual([{ error: failure, message: 'Failed to report exp_exposure for "feature-a"' }]);
+			service.dispose();
+		});
+
+		it('should not emit when peeking, and report the given value when asked to', () => {
+			const { telemetry, service } = setup({ 'feature-a': 1 });
+
+			expect(service.peekTreatmentVariable<number>('feature-a')).toBe(1);
+			expect(service.peekTreatmentVariable('missing')).toBeUndefined();
+			expect(telemetry.events).toEqual([]);
+
+			service.updateTreatmentVariables({ ...enabled, 'feature-a': 2 });
+			service.reportTreatmentExposure('feature-a', 1);
+			service.reportTreatmentExposure('feature-a', 1);
+
+			expect(telemetry.events.map(e => [e.properties?.flag, e.properties?.value])).toEqual([['feature-a', '1']]);
 			service.dispose();
 		});
 	});

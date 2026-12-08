@@ -115,7 +115,7 @@ import { IRequestLogger } from '../../platform/requestLogger/common/requestLogge
 import { NullRequestLogger } from '../../platform/requestLogger/node/nullRequestLogger';
 import { ISimulationTestContext, NulSimulationTestContext } from '../../platform/simulationTestContext/common/simulationTestContext';
 import { ISnippyService, NullSnippyService } from '../../platform/snippy/common/snippyService';
-import { IExperimentationService, TreatmentsChangeEvent } from '../../platform/telemetry/common/nullExperimentationService';
+import { IExperimentationService, IExposureReportingExperimentationService, TreatmentsChangeEvent } from '../../platform/telemetry/common/nullExperimentationService';
 import { ITelemetryService, TelemetryDestination, TelemetryEventMeasurements, TelemetryEventProperties } from '../../platform/telemetry/common/telemetry';
 import { eventPropertiesToSimpleObject } from '../../platform/telemetry/common/telemetryData';
 import { unwrapEventNameFromPrefix } from '../../platform/telemetry/node/azureInsightsReporter';
@@ -756,7 +756,7 @@ function toExposureValue(value: unknown): IExposureValue | undefined {
 	}
 }
 
-export class SimpleExperimentationService extends Disposable implements IExperimentationService {
+export class SimpleExperimentationService extends Disposable implements IExposureReportingExperimentationService {
 
 	declare readonly _serviceBrand: undefined;
 
@@ -773,6 +773,7 @@ export class SimpleExperimentationService extends Disposable implements IExperim
 		waitForTreatmentVariables: boolean | undefined,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		if (waitForTreatmentVariables) {
@@ -792,33 +793,39 @@ export class SimpleExperimentationService extends Disposable implements IExperim
 	}
 
 	getTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
-		const value = this.variables[name] as T | undefined;
-		this._reportExposure(name, value);
+		const value = this.peekTreatmentVariable<T>(name);
+		this.reportTreatmentExposure(name, value);
 		return value;
 	}
 
-	private _reportExposure(name: string, value: unknown): void {
+	peekTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
+		return this.variables[name] as T | undefined;
+	}
+
+	reportTreatmentExposure(name: string, value: boolean | number | string | undefined): void {
 		const exposures = this._exposures;
 		if (!exposures || name === ExposureGate || name === NullExposureGate || exposures.reported.has(name)) {
 			return;
 		}
 		exposures.reported.add(name);
 		try {
-			const exposure = value === undefined || value === null
-				? (exposures.includeUnset ? UnsetExposure : undefined)
-				: toExposureValue(value);
-			if (exposure) {
-				this._telemetryService.sendGHTelemetryEvent(ExposureEventName, {
-					flag: name,
-					value: exposure.value,
-					value_type: exposure.valueType,
-					trigger: 'automatic',
-					sdk: 'chat-lib',
-					sdk_version: packageJson.version,
-				});
+			const exposure = value === undefined || value === null ? (exposures.includeUnset ? UnsetExposure : undefined) : toExposureValue(value);
+			if (!exposure) {
+				if (value !== undefined && value !== null) {
+					this._logService.debug(`Skipped ${ExposureEventName} for "${name}": its value cannot be stringified`);
+				}
+				return;
 			}
-		} catch {
-			// A telemetry failure must never affect the value a read returns.
+			this._telemetryService.sendGHTelemetryEvent(ExposureEventName, {
+				flag: name,
+				value: exposure.value,
+				value_type: exposure.valueType,
+				trigger: 'automatic',
+				sdk: 'chat-lib',
+				sdk_version: packageJson.version,
+			});
+		} catch (error) {
+			this._logService.error(error, `Failed to report ${ExposureEventName} for "${name}"`);
 		}
 	}
 
