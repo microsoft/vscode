@@ -977,10 +977,9 @@ export function protectedResourcesRequireGitHubCopilotSignIn(resources: readonly
 		resource.resource === GITHUB_COPILOT_PROTECTED_RESOURCE.resource && resource.required !== false);
 }
 
-export interface IAgentSessionSyncWorkspace {
-	readonly kind: 'folder' | 'workspace';
-	readonly uri: URI;
-}
+export type IAgentSessionSyncWorkspace =
+	| { readonly kind: 'folder' | 'workspace'; readonly uri: URI }
+	| { readonly kind: 'workspaceless' };
 
 export interface IAgentCreateSessionConfig {
 	readonly credentials?: IAgentHostCredentialSource;
@@ -1008,7 +1007,7 @@ export interface IAgentCreateSessionConfig {
 	 */
 	readonly workingDirectories?: readonly URI[];
 	readonly config?: Record<string, unknown>;
-	/** Owning workspace for local session sync; sent over the desktop management channel only. */
+	/** Settings scope for local session sync; sent over the desktop management channel only. */
 	readonly sessionSyncWorkspace?: IAgentSessionSyncWorkspace;
 	/**
 	 * Eagerly claim the active client role for the new session. When provided,

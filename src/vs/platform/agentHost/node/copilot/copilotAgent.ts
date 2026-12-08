@@ -7742,7 +7742,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 		const sdkSessionId = reserved?.sdkSessionId ?? (
 			sessionStorage && isEqual(sessionStorage, session)
-				&& options.workingDirectories?.length === 1 && workingDirectory.scheme === Schemas.file
+				&& (isWorkspaceless ? options.sessionSyncWorkspace?.kind === 'workspaceless' : options.workingDirectories?.length === 1)
+				&& workingDirectory.scheme === Schemas.file
 				&& !options.isEphemeral && !options.isInlineChatSurface && !options.hasScopedEditSurface
 				&& !context.credentials && !this._credentialSources.has(chat.toString()) && !this._gitHubEndpointService.getEnterpriseHost()
 				&& await this._sessionSync.reserve(session, options.sessionSyncWorkspace)
@@ -11941,6 +11942,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					() => isEqual(identity.resource, owner.get()) && owner.isDefaultChat?.() !== false,
 					owner.onDidChange,
 					!launchPlan.isEphemeral && !launchPlan.accountContext && !credentials && workspace?.kind === 'local' && !this._gitHubEndpointService.getEnterpriseHost(),
+					launchPlan.workspaceless ? this._workspacelessScratchDir(launchPlan.sessionId) : undefined,
 				),
 				stopSessionSync: sdk => this._sessionSync.stop(sdk),
 				sessionLauncher: this._sessionLauncher,
