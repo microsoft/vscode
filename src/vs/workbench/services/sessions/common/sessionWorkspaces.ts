@@ -86,6 +86,16 @@ export interface IRecentSessionWorkspace {
 	readonly color?: string;
 }
 
+/** The workspace's file and the files it had before a rename, which existing sessions may still reference. */
+export function getSessionWorkspaceUris(workspace: IRecentSessionWorkspace): readonly URI[] {
+	return [workspace.uri, ...workspace.previousUris ?? []];
+}
+
+/** Whether `uri` is the workspace's file, now or before a rename. */
+export function isSessionWorkspaceUri(workspace: IRecentSessionWorkspace, uri: URI, extUri: IExtUri): boolean {
+	return getSessionWorkspaceUris(workspace).some(candidate => extUri.isEqual(candidate, uri));
+}
+
 /** A workspace file as it is read now. */
 export interface IResolvedSessionWorkspaceFile extends IRecentSessionWorkspace {
 	/** Whether folder entries of the file were not read, such as invalid ones or paths on a remote, so {@link folders} are not all of its folders. */

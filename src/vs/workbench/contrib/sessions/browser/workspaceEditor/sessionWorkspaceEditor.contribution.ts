@@ -40,7 +40,7 @@ import { IContextViewService } from '../../../../../platform/contextview/browser
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { SessionWorkspaceEditorColorsVisibleContext } from '../../common/contextkeys.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceUris, IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { SessionWorkspaceEditor } from './sessionWorkspaceEditor.js';
 import { SessionGroupEditorAccessibilityHelp, SessionWorkspaceEditorAccessibilityHelp } from './sessionWorkspaceEditorAccessibilityHelp.js';
@@ -336,7 +336,7 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 		log(action, 'done', current.folders.length);
 		try {
 			// Its sessions are listed by their folders from now on
-			await sessionsManagementService.detachSessionsFromWorkspace([current.uri, ...current.previousUris ?? []]);
+			await sessionsManagementService.detachSessionsFromWorkspace(getSessionWorkspaceUris(current));
 		} catch (error) {
 			logService.error(error);
 			notificationService.error(localize('removeWorkspace.detachFailed', "Removed the workspace '{0}', but some of its sessions could not be moved to their folders. See the log for details.", workspace.name));

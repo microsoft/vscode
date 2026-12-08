@@ -7,13 +7,12 @@ import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IExtUri } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ConfirmResult } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { EditorInputCapabilities, GroupIdentifier, IRevertOptions, IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput, IEditorCloseHandler } from '../../../../common/editor/editorInput.js';
-import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceUris, IRecentSessionWorkspace, isSessionWorkspaceUri } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionGroup } from '../sessionGroupsService.js';
 import { SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
 
@@ -183,9 +182,8 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	 * record taken before a rename and one taken after match either way.
 	 */
 	isFor(workspace: IRecentSessionWorkspace): boolean {
-		const uris = (record: IRecentSessionWorkspace): readonly URI[] => [record.uri, ...record.previousUris ?? []];
 		const current = this.workspace;
-		return !!current && uris(current).some(uri => uris(workspace).some(other => this.extUri.isEqual(uri, other)));
+		return !!current && getSessionWorkspaceUris(current).some(uri => isSessionWorkspaceUri(workspace, uri, this.extUri));
 	}
 
 	/**

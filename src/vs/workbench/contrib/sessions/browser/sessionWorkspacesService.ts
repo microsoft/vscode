@@ -26,7 +26,7 @@ import { hasWorkspaceFileExtension } from '../../../../platform/workspace/common
 import { isRecentWorkspace, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { observableSessionWorkspacesEnabled } from '../common/sessionConfig.js';
 import { ISessionWorkspaceFileContent, ISessionWorkspaceFileEdit, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
-import { getOwnedSessionWorkspacesHome, IRecentSessionWorkspace, isOwnedSessionWorkspaceFile, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getOwnedSessionWorkspacesHome, getSessionWorkspaceUris, IRecentSessionWorkspace, isOwnedSessionWorkspaceFile, isSessionWorkspaceUri, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsRecentWorkspacesService } from './sessionsRecentWorkspacesService.js';
 
 const STORAGE_KEY_WORKSPACES = 'sessions.workspaces';
@@ -84,7 +84,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 				// VS Code's untitled workspaces are its own scratch files
 				&& !extUri.isEqualOrParent(file.uri, this.untitledWorkspacesHome)
 				&& !forgotten.has(extUri.getComparisonKey(file.uri))
-				&& !managed.some(workspace => extUri.isEqual(workspace.uri, file.uri) || workspace.previousUris?.some(previous => extUri.isEqual(previous, file.uri)))
+				&& !managed.some(workspace => isSessionWorkspaceUri(workspace, file.uri, extUri))
 				// The folders of a remote VS Code window, which no session can work in here
 				&& file.folders.every(folder => this.fileService.hasProvider(folder)))
 			.slice(0, MAX_RECENT_WORKSPACE_FILES)
@@ -348,8 +348,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		// By URI, since a refresh while the file was deleted may have replaced the workspace object
 		const remaining = workspace ? this._managedWorkspaces.get().filter(candidate => !extUri.isEqual(candidate.uri, workspace.uri)) : this._managedWorkspaces.get();
 		// A former file of the workspace that another workspace has now stays with that one
-		const removed = (workspace ? [workspace.uri, ...workspace.previousUris ?? []] : [uri]).filter(removedUri =>
-			!remaining.some(other => extUri.isEqual(other.uri, removedUri) || other.previousUris?.some(previous => extUri.isEqual(previous, removedUri))));
+		const removed = (workspace ? getSessionWorkspaceUris(workspace) : [uri]).filter(removedUri => !remaining.some(other => isSessionWorkspaceUri(other, removedUri, extUri)));
 		this._recordRemoval(removed);
 		if (workspace) {
 			this._persist(remaining);
@@ -441,8 +440,8 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	private _getManagedWorkspace(uri: URI): IRecentSessionWorkspace | undefined {
 		const extUri = this.uriIdentityService.extUri;
 		const workspaces = this._managedWorkspaces.get();
-		return workspaces.find(workspace => extUri.isEqual(workspace.uri, uri))
-			?? workspaces.find(workspace => workspace.previousUris?.some(previous => extUri.isEqual(previous, uri)));
+		// A workspace's current file wins over one that another workspace had before
+		return workspaces.find(workspace => extUri.isEqual(workspace.uri, uri)) ?? workspaces.find(workspace => isSessionWorkspaceUri(workspace, uri, extUri));
 	}
 
 	private _isOwnedWorkspaceFile(uri: URI): boolean {
