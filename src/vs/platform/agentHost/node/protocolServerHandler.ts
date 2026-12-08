@@ -129,7 +129,7 @@ import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsServ
 import { AgentHostStateManager } from './agentHostStateManager.js';
 import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
-import { getCustomChannelScheme, type IAgentHostCustomChannel, type IAgentHostCustomChannelAction, type IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
+import { type IAgentHostCustomChannel, type IAgentHostCustomChannelAction, type IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
 import { AgentHostCustomChannelsMetaKey } from '../common/meta/agentHostCustomChannelsMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {
@@ -5543,8 +5543,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _customChannelProvider(channel: string): IAgentHostCustomChannelProvider | undefined {
-		const scheme = getCustomChannelScheme(channel);
-		return scheme !== undefined ? this._agentService.customChannels?.get(scheme) : undefined;
+		return this._agentService.customChannels?.get(channel.slice(0, channel.indexOf(':')));
 	}
 
 	/**

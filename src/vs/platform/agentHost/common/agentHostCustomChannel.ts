@@ -49,8 +49,3 @@ export interface IAgentHostCustomChannelSubscription extends IDisposable {
 	/** Sends an action on the channel. Dropped until the channel is subscribed, and while the connection is down. */
 	dispatch(action: IAgentHostCustomChannelAction): void;
 }
-
-export function getCustomChannelScheme(channel: string): string | undefined {
-	const colon = channel.indexOf(':');
-	return colon > 0 ? channel.slice(0, colon) : undefined;
-}
