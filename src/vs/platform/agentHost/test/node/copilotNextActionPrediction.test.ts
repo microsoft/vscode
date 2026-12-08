@@ -31,7 +31,7 @@ import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, next
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
-const noSessions: IAgentServiceNextActionPredictionSessions = { onDidChange: Event.None, list: async () => [], readTurns: async () => [] };
+const noSessions: IAgentServiceNextActionPredictionSessions = { onDidChange: Event.None, list: async () => [], turns: () => undefined };
 
 /** A contribution context whose mementos live in a map the test can count. */
 function createMementoContext(): { context: IAgentHostChatContributionContext; entries: Map<string, ISettableObservable<unknown>> } {
@@ -390,7 +390,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(published.map(c => ({ chat: c.chat, session: c.session, served: c.served })), [{ chat: CHAT.toString(), session: 'ahp-session:/s1', served: false }]);
 	});
 
-	test('the host reports its sessions the runtime doesn\'t run: active this week, the first and latest turns, read again once active', async () => {
+	test('the host reports its sessions the runtime doesn\'t run, by URI, with the first and latest turns it held, never another host\'s', async () => {
 		const store = disposables.add(new DisposableStore());
 		let read: (() => Promise<readonly IAgentHostNextActionReportedSession[]>) | undefined;
 		const copilot = new class extends mock<IAgent>() {
@@ -403,30 +403,33 @@ suite('CopilotNextActionPrediction', () => {
 		const providers = new class extends mock<IAgentHostProviderService>() {
 			override readonly onDidRegisterProvider = Event.None;
 			override getProviders() { return [copilot, claude]; }
-			override getProviderForSession(session: URI | string) { return session.toString().startsWith('copilot:') ? copilot : claude; }
+			override getProviderForSession(session: URI | string) { return ({ copilot, claude } as Record<string, IAgent | undefined>)[URI.parse(session.toString()).scheme]; }
 		}();
 		const now = Date.now();
-		const session = (id: string, modifiedTime: number, _meta?: IAgentSessionMetadata['_meta']): IAgentSessionMetadata => ({ session: URI.parse(id), startTime: 0, modifiedTime, summary: id, _meta });
-		let sessions = [session('claude:/a', now, withSessionGitState(undefined, { branchName: 'main', githubOwner: 'o', githubRepo: 'r' })), session('claude:/old', now - 8 * 86_400_000), session('copilot:/own', now)];
-		const turn = (text: string, kind = MessageKind.User, reply?: string): Turn => ({
-			id: text, startedAt: new Date(5).toISOString(), message: { text, origin: { kind } }, usage: undefined, state: TurnState.Complete,
+		const session = (id: string, modifiedTime = now, _meta?: IAgentSessionMetadata['_meta']): IAgentSessionMetadata => ({ session: URI.parse(id), startTime: 0, modifiedTime, summary: id, _meta });
+		const turn = (id: string, kind = MessageKind.User, reply?: string): Turn => ({
+			id, startedAt: new Date(5).toISOString(), message: { text: id, origin: { kind } }, usage: undefined, state: TurnState.Complete,
 			responseParts: reply ? [{ kind: ResponsePartKind.Markdown, id: 'm', content: reply }] : [],
 		});
-		const reads: string[] = [];
+		const held = new Map([
+			['claude:/a', [turn('a1', MessageKind.User, 'done a1'), turn('a2'), turn('a3', MessageKind.Automation, 'done a3'), turn('a4'), turn('a5'), turn('a6', MessageKind.User, 'done a6')]],
+			['claude:/b', [turn('b1')]],
+		]);
+		const changed = store.add(new Emitter<{ session: string }>());
 		store.add(new AgentServiceNextActionPrediction(providers, new class extends mock<IAgentHostChatOwnershipService>() { }(), {
-			onDidChange: Event.None,
-			list: async () => sessions,
-			readTurns: async s => {
-				reads.push(s.toString());
-				return [turn('first', MessageKind.User, 'done first'), turn('second'), turn('continue', MessageKind.Automation, 'done second'), turn('third'), turn('fourth'), turn('fifth', MessageKind.User, 'done fifth')];
-			},
+			onDidChange: changed.event,
+			// A session with no agent in this host, such as another host's, is never reported.
+			list: async () => [session('claude:/a', now, withSessionGitState(undefined, { branchName: 'main', githubOwner: 'o', githubRepo: 'r' })), session('claude:/b'), session('claude:/c'), session('claude:/old', now - 8 * 86_400_000), session('copilot:/own'), session('remote:/x')],
+			turns: s => held.get(s),
 		}));
-		const turns = [{ at: 5, userMessage: 'first', assistantResponse: 'done first' }, { at: 5, userMessage: 'third' }, { at: 5, userMessage: 'fourth' }, { at: 5, userMessage: 'fifth', assistantResponse: 'done fifth' }];
-		assert.deepStrictEqual(await read!(), [{ id: 'claude:/a', title: 'claude:/a', updatedAt: now, repository: 'o/r', branch: 'main', turns }]);
-		await read!();
-		sessions = [session('claude:/a', now + 1)];
-		assert.deepStrictEqual((await read!()).map(s => [s.updatedAt, s.turns.length]), [[now + 1, 4]]);
-		assert.deepStrictEqual(reads, ['claude:/a', 'claude:/a']);
+		// The host lets a session go after it changed: it reports what the session last held, and never loads it.
+		changed.fire({ session: 'claude:/a' });
+		held.delete('claude:/a');
+		assert.deepStrictEqual(await read!(), [
+			{ id: 'claude:/a', title: 'claude:/a', updatedAt: now, repository: 'o/r', branch: 'main', turns: [{ at: 5, userMessage: 'a1', assistantResponse: 'done a1' }, { at: 5, userMessage: 'a4' }, { at: 5, userMessage: 'a5' }, { at: 5, userMessage: 'a6', assistantResponse: 'done a6' }] },
+			{ id: 'claude:/b', title: 'claude:/b', updatedAt: now, turns: [{ at: 5, userMessage: 'b1' }] },
+			{ id: 'claude:/c', title: 'claude:/c', updatedAt: now, turns: [] },
+		]);
 	});
 
 	test('the notifier falls back to the most recently focused window', async () => {

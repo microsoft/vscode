@@ -22,7 +22,8 @@ const REPORT_SESSIONS_DEBOUNCE_MS = 2_000;
 export interface IAgentServiceNextActionPredictionSessions {
 	readonly onDidChange: Event<{ readonly session: string }>;
 	list(): Promise<readonly IAgentSessionMetadata[]>;
-	readTurns(session: URI): Promise<readonly Turn[]>;
+	/** The turns of the session's chat while the host holds it in memory. */
+	turns(session: string): readonly Turn[] | undefined;
 }
 
 function reportedTurns(turns: readonly Turn[]): IAgentHostNextActionReportedTurn[] {
@@ -44,7 +45,8 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 	readonly onDidChange = this._onDidChange.event;
 
 	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._all.forEach(nap => nap.reportSessions(this._readSessions)), REPORT_SESSIONS_DEBOUNCE_MS));
-	private _turns = new Map<string, { readonly updatedAt: number; readonly turns: IAgentHostNextActionReportedTurn[] }>();
+	/** What each session held when the host last had it in memory: a session is never loaded to report it. */
+	private _turns = new Map<string, IAgentHostNextActionReportedTurn[]>();
 
 	constructor(
 		private readonly _providerService: IAgentHostProviderService,
@@ -58,6 +60,7 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		this._register(this._providerService.onDidRegisterProvider(provider => this._listen(provider)));
 		this._register(this._sessions.onDidChange(({ session }) => {
 			if (this._isReported(session)) {
+				this._remember(session);
 				this._sessionsScheduler.schedule();
 			}
 		}));
@@ -68,20 +71,25 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		return !!provider && !provider.nextActionPrediction;
 	}
 
+	private _remember(session: string): IAgentHostNextActionReportedTurn[] | undefined {
+		const held = this._sessions.turns(session);
+		if (held) {
+			this._turns.set(session, reportedTurns(held));
+		}
+		return this._turns.get(session);
+	}
+
 	private readonly _readSessions = async (): Promise<IAgentHostNextActionReportedSession[]> => {
 		const since = Date.now() - REPORTED_SESSIONS_MS;
 		const sessions: IAgentHostNextActionReportedSession[] = [];
-		const read = new Map<string, { readonly updatedAt: number; readonly turns: IAgentHostNextActionReportedTurn[] }>();
+		const seen = new Map<string, IAgentHostNextActionReportedTurn[]>();
 		for (const s of await this._sessions.list()) {
 			if (s.modifiedTime < since || !this._isReported(s.session)) {
 				continue;
 			}
 			const id = s.session.toString();
-			const cached = this._turns.get(id);
-			const known = cached?.updatedAt === s.modifiedTime ? cached : await this._sessions.readTurns(s.session).then(turns => ({ updatedAt: s.modifiedTime, turns: reportedTurns(turns) }), () => undefined);
-			if (known) {
-				read.set(id, known);
-			}
+			const turns = this._remember(id) ?? [];
+			seen.set(id, turns);
 			const git = readSessionGitState(s._meta);
 			sessions.push({
 				id,
@@ -89,10 +97,10 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 				updatedAt: s.modifiedTime,
 				...(git?.githubOwner && git.githubRepo ? { repository: `${git.githubOwner}/${git.githubRepo}` } : {}),
 				...(git?.branchName ? { branch: git.branchName } : {}),
-				turns: known?.turns ?? [],
+				turns,
 			});
 		}
-		this._turns = read;
+		this._turns = seen;
 		return sessions;
 	};
 

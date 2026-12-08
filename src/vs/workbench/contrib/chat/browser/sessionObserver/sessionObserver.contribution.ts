@@ -19,7 +19,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: AgentHostNextActionPredictionEnabledDefault,
 			disallowConfigurationDefault: true,
-			description: localize('chat.nextActionPrediction.enabled', "Suggest the next message or a correction in Copilot agent sessions. When enabled, also shares unsent drafts from participating Copilot chats and transcripts of other chats with the Copilot runtime."),
+			description: localize('chat.nextActionPrediction.enabled', "Suggest the next message or a correction in Copilot agent sessions. When enabled, also shares unsent drafts from participating Copilot chats, and the first and latest messages of your other chats in the same agent host, with the Copilot runtime."),
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
 			agentHost: { key: AgentHostNextActionPredictionEnabledConfigKey },
