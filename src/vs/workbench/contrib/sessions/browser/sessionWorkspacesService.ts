@@ -630,7 +630,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		let exists = true;
 		try {
 			if ((await this.fileService.stat(uri)).isDirectory) {
-				throw this._folderNotWorkspaceFileError(uri);
+				throw new SessionWorkspaceError(localize('workspaceFileIsFolder', "'{0}' is a folder, not a workspace file.", this.uriIdentityService.extUri.basename(uri)), 'folderNotWorkspaceFile');
 			}
 		} catch (error) {
 			// A workspace file that is gone already counts as deleted
@@ -655,10 +655,6 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		} catch (error) {
 			this.logService.trace('[SessionWorkspaces] Did not delete the folder of the workspace file', error);
 		}
-	}
-
-	private _folderNotWorkspaceFileError(uri: URI): SessionWorkspaceError {
-		return new SessionWorkspaceError(localize('workspaceFileIsFolder', "'{0}' is a folder, not a workspace file.", this.uriIdentityService.extUri.basename(uri)), 'folderNotWorkspaceFile');
 	}
 
 	/** Watches each managed workspace file, rereading the files when one changes. */
