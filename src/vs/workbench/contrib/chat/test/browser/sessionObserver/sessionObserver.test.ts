@@ -57,6 +57,14 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual({ before, after: service.activeSessions }, { before: [[true, true]], after: [] });
 	});
 
+	test('presence: a session shown in two chats is focused when the second one is', () => {
+		const session = URI.parse('copilotcli:/s1');
+		const first = observerWidget(session).widget;
+		const second = observerWidget(session, true).widget;
+		const service = observer([first, second], second);
+		assert.deepStrictEqual(service.activeSessions, [{ resource: session, windowFocused: true, inputFocused: true }]);
+	});
+
 	test('drafts: one per session, edit then send resolves with the edit', () => {
 		const drafts = store.add(new ChatDraftRequestService());
 		const resolved: IChatDraftResolution[] = [];

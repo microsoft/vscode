@@ -39,8 +39,7 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 		this.widgetListeners.clear();
 		const focused = this.hostService.hasFocus;
 		const last = this.chatWidgetService.lastFocusedWidget;
-		const out: IActiveChatSession[] = [];
-		const seen = new ResourceMap<boolean>();
+		const bySession = new ResourceMap<IActiveChatSession>();
 		const widgets = [...this.chatWidgetService.getAllWidgets()].filter(w => w.location === ChatAgentLocation.Chat);
 		for (const w of widgets) {
 			this.widgetListeners.add(w.onDidChangeViewModel(() => this.updateActive()));
@@ -50,12 +49,18 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 			this.widgetListeners.add(w.inputEditor.onDidBlurEditorText(() => this.updateActive()));
 			const resource = w.viewModel?.sessionResource;
 			// A hidden chat can stay in the DOM.
-			if (!resource || seen.has(resource) || !w.domNode.isConnected || !w.visible) {
+			if (!resource || !w.domNode.isConnected || !w.visible) {
 				continue;
 			}
-			seen.set(resource, true);
-			out.push({ resource, windowFocused: focused && w === last, inputFocused: focused && w.inputEditor.hasTextFocus() });
+			// Two widgets can show one session: it is focused if either is.
+			const other = bySession.get(resource);
+			bySession.set(resource, {
+				resource,
+				windowFocused: (focused && w === last) || !!other?.windowFocused,
+				inputFocused: (focused && w.inputEditor.hasTextFocus()) || !!other?.inputFocused,
+			});
 		}
+		const out = [...bySession.values()];
 		out.sort((a, b) => Number(b.windowFocused) - Number(a.windowFocused));
 		if (JSON.stringify(out) !== JSON.stringify(this._active)) {
 			this._active = out;
