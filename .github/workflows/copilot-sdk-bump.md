@@ -284,6 +284,8 @@ tools:
         read-only: true
         min-integrity: approved
         allowed-repos: ["microsoft/vscode", "microsoft/copilot-sdk"]
+        # The job's own read-only token, never a shared GH_AW_GITHUB_* secret that gh-aw would otherwise prefer.
+        github-token: ${{ secrets.GITHUB_TOKEN }}
 safe-outputs:
     needs: [prepare]
     # Use each job's scoped token rather than a separately configured token.
