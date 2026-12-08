@@ -56,7 +56,7 @@ import { WindowCanvasInput } from '../../../../workbench/contrib/sessions/browse
 import { ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getSessionPresentationWorkspace, getSessionWorkspaceKind, getUntitledSessionTitle, IChat, isSideChatOf, ISession, SessionStatus, SessionWorkspaceKind } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionsPartService } from '../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ISessionsListModelService } from '../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
-import { $, addDisposableListener, append, EventHelper, EventLike, EventType, getActiveWindow, getWindow, isHTMLElement, isMouseEvent, ModifierKeyEmitter, reset } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, EventHelper, EventLike, EventType, getActiveWindow, getWindow, isMouseEvent, ModifierKeyEmitter, reset } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { BaseActionViewItem, IActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -2548,24 +2548,36 @@ const SessionGridKeyRepeatContext = new RawContextKey<'focus' | 'move' | 'dock' 
 const sessionGridKeyArgs = Object.freeze({});
 const sessionGridKeyRepeat = new MutableDisposable();
 
-/** Opens, or restarts, the second in which `operation` repeats; any key but a repeat key or a modifier, a click, or focus leaving the window, such as into a webview, ends it. */
-function repeatSessionGridKey(contextKeyService: IContextKeyService, operation: 'focus' | 'move' | 'dock', modifiers: number): void {
+/** Opens, or restarts, the second in which `operation` repeats; any key but a repeat key or a modifier, a key a widget handles, a click, or focus leaving the window, such as into a webview, ends it. */
+function repeatSessionGridKey(contextKeyService: IContextKeyService, operation: 'focus' | 'move' | 'dock', modifiers: number, fromWebview: boolean): void {
 	const targetWindow = getActiveWindow();
-	// Not while a webview has focus: its iframe takes its keys before it forwards them to the window.
-	if (isHTMLElement(targetWindow.document.activeElement) && targetWindow.document.activeElement.tagName === 'IFRAME') {
+	// Not from or into a webview with focus: its iframe takes its keys before it forwards them to the window.
+	if (fromWebview || targetWindow.document.activeElement?.tagName === 'IFRAME') {
+		sessionGridKeyRepeat.clear();
 		return;
 	}
 	const repeat = SessionGridKeyRepeatContext.bindTo(contextKeyService);
 	const end = () => sessionGridKeyRepeat.clear();
+	// Whether the last key has yet to reach the document, which it never does once a widget handled and stopped it.
+	let unseen = false;
 	sessionGridKeyRepeat.value = combinedDisposable(
 		toDisposable(() => repeat.reset()),
 		disposableTimeout(end, 1000),
 		addDisposableListener(targetWindow, EventType.KEY_DOWN, e => {
 			const event = new StandardKeyboardEvent(e);
-			if (!isModifierKey(event.keyCode) && !sessionGridActions.some(item => event.equals(modifiers | item.key))) {
+			if (unseen || (!isModifierKey(event.keyCode) && !sessionGridActions.some(item => event.equals(modifiers | item.key)))) {
 				end();
 			}
+			unseen = true;
 		}, true),
+		// Before the keybinding service, which listens to the window: a widget that handled the key, such as a resize handle or
+		// a question carousel's list taking an arrow, prevented its default.
+		addDisposableListener(targetWindow.document, EventType.KEY_DOWN, e => {
+			unseen = false;
+			if (e.defaultPrevented) {
+				end();
+			}
+		}),
 		addDisposableListener(targetWindow, EventType.POINTER_DOWN, end, true),
 		addDisposableListener(targetWindow, EventType.BLUR, end),
 	);
@@ -2579,7 +2591,7 @@ for (const item of sessionGridActions) {
 		const when = operation === 'focus' ? SessionsFocusContext : ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen);
 		if (operation !== 'resize') {
 			// The repeat key: under a command of its own, so that menus and labels only show the chord; above the keys of the
-			// chat input and of a tree's sticky rows; and not in a question carousel, whose lists take the arrows too.
+			// chat input and of a tree's sticky rows; and not in a question carousel, whose answer editor takes the arrows too.
 			KeybindingsRegistry.registerCommandAndKeybindingRule({
 				id: `${item[operation]}.repeat`,
 				primary: modifiers | item.key,
@@ -2615,16 +2627,17 @@ for (const item of sessionGridActions) {
 				if (isChatWindowFocused(accessor)) {
 					return;
 				}
-				if (operation !== 'resize' && args.includes(sessionGridKeyArgs)) {
-					repeatSessionGridKey(accessor.get(IContextKeyService), operation, modifiers);
-				}
 				const target = resolvePaneCommandTarget(accessor, args);
 				if (target?.view && target.pane) {
+					const fromWebview = getActiveWindow().document.activeElement?.tagName === 'IFRAME';
 					const service = accessor.get(ISessionsService);
 					if (operation === 'dock') {
 						service.movePaneInDirection(target.pane, item.direction, true);
 					} else {
 						service[`${operation}PaneInDirection`](target.pane, item.direction);
+					}
+					if (operation !== 'resize' && args.includes(sessionGridKeyArgs)) {
+						repeatSessionGridKey(accessor.get(IContextKeyService), operation, modifiers, fromWebview);
 					}
 				}
 			}

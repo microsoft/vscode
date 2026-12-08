@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { Direction } from '../../../../../base/browser/ui/grid/grid.js';
-import { addDisposableListener, EventType } from '../../../../../base/browser/dom.js';
+import { addDisposableListener, EventHelper, EventType } from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
@@ -1684,11 +1684,10 @@ suite('Sessions - Actions', () => {
 			const mac = os === OperatingSystem.Macintosh;
 			const ctrlCmd = mac ? 'cmd' : 'ctrl';
 			const end = mac ? 'cursorEnd' : 'cursorWordEndRight';
-			const collapse = 'list.stickyScroll.collapse';
 			assert.deepStrictEqual({
 				input: [undefined, 'focus', 'move', 'dock'].map(repeating => [KeyMod.CtrlCmd | KeyCode.RightArrow, KeyCode.RightArrow, KeyMod.Shift | KeyCode.RightArrow].map(key => resolve('input', repeating, key))),
-				stickyRow: [undefined, 'move', 'focus'].map(repeating => [KeyCode.LeftArrow, KeyMod.CtrlCmd | KeyCode.UpArrow].map(key => resolve('stickyRow', repeating, key))),
-				carousel: resolve('carousel', 'move', KeyCode.DownArrow),
+				stickyRow: [undefined, 'move'].map(repeating => resolve('stickyRow', repeating, KeyCode.LeftArrow)),
+				carousel: resolve('carousel', 'move', KeyCode.LeftArrow),
 				labels: gridCommands.map(command => label(resolver, command)),
 				unbound: label(createKeybindingResolver(os, gridKeyCommands, [removal]), SESSION_GRID_MOVE_COMMANDS.left),
 			}, {
@@ -1698,11 +1697,7 @@ suite('Sessions - Actions', () => {
 					[end, repeatOf(SESSION_GRID_MOVE_COMMANDS.right), 'cursorRightSelect'],
 					[end, 'cursorRight', repeatOf(SESSION_GRID_DOCK_COMMANDS.right)],
 				],
-				stickyRow: [
-					[collapse, mac ? collapse : undefined],
-					[repeatOf(SESSION_GRID_MOVE_COMMANDS.left), mac ? collapse : undefined],
-					[collapse, repeatOf(SESSION_GRID_FOCUS_COMMANDS.up)],
-				],
+				stickyRow: ['list.stickyScroll.collapse', repeatOf(SESSION_GRID_MOVE_COMMANDS.left)],
 				carousel: undefined,
 				labels: [`${ctrlCmd}+`, '', 'shift+'].flatMap(modifier => ['left', 'right', 'up', 'down'].map(key => `${ctrlCmd}+k ${modifier}${key}`)),
 				unbound: undefined,
@@ -1710,20 +1705,29 @@ suite('Sessions - Actions', () => {
 		});
 	}
 
-	test('for a second after its chord runs Focus, Move or Dock Session, which each repeat restarts, the last key of the chord alone repeats it, until another key, a click or focus leaving the window', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('for a second after its chord runs Focus, Move or Dock Session, which each repeat restarts, the last key of the chord alone repeats it, until another key, a key a widget handles, a click or focus leaving the window', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const resolver = createKeybindingResolver(OS, gridKeyCommands);
 		const context = createSessionPaneContext();
 		const ran: string[] = [];
 		const directions = ['up', 'down', 'left', 'right']; // By `Direction`.
 		const host = upcastPartial<ISessionHost>({ kind: SessionHostKind.MainWindow, session: constObservable(undefined), chat: constObservable(undefined) });
+		let pane: ISessionGridPane | undefined = upcastPartial<ISessionGridPane>({});
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IContextKeyService, context);
 		instantiationService.stub(IFocusedSessionHostService, upcastPartial<IFocusedSessionHostService>({ getFocusedHost: () => host }));
 		instantiationService.stub(ISessionHostService, upcastPartial<ISessionHostService>({}));
 		instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({ getActiveSessionView: () => upcastPartial<ISessionView>({ host }) }));
 		instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({
-			getPaneOfHost: () => upcastPartial<ISessionGridPane>({}),
-			focusPaneInDirection: (_pane, direction) => { ran.push(`focus ${directions[direction]}`); },
+			getPaneOfHost: () => pane,
+			focusPaneInDirection: (_pane, direction) => {
+				ran.push(`focus ${directions[direction]}`);
+				// The session to the left keeps focus in its webview, and the one below in its chat input.
+				if (direction === Direction.Left) {
+					webview.focus();
+				} else if (direction === Direction.Down) {
+					webview.blur();
+				}
+			},
 			movePaneInDirection: (_pane, direction, dock) => { ran.push(`${dock ? 'dock' : 'move'} ${directions[direction]}`); },
 		}));
 		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
@@ -1751,16 +1755,21 @@ suite('Sessions - Actions', () => {
 		// Presses `keybinding` where `target` has focus, with the modifiers of the platform the test runs on.
 		const press = (keybinding: number, target: EventTarget = mainWindow.document.body) => {
 			for (const { keyCode, ctrlKey, shiftKey, altKey, metaKey } of decodeKeybinding(keybinding, OS)!.chords as KeyCodeChord[]) {
-				target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, keyCode: Number(Object.keys(EVENT_KEY_CODE_MAP).find(code => EVENT_KEY_CODE_MAP[Number(code)] === keyCode)), ctrlKey, shiftKey, altKey, metaKey }));
+				target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, keyCode: Number(Object.keys(EVENT_KEY_CODE_MAP).find(code => EVENT_KEY_CODE_MAP[Number(code)] === keyCode)), ctrlKey, shiftKey, altKey, metaKey }));
 			}
 		};
 		const chord = (key: number) => KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, key);
-		// A widget that takes the keys and clicks it gets, as a question carousel takes Enter, and a webview in it.
+		// A widget that handles and stops the keys and clicks it gets, as a question carousel does Enter or its details the
+		// arrows, and a webview in it.
 		const widget = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		disposables.add(toDisposable(() => widget.remove()));
-		disposables.add(addDisposableListener(widget, EventType.KEY_DOWN, e => e.stopPropagation()));
+		disposables.add(addDisposableListener(widget, EventType.KEY_DOWN, e => EventHelper.stop(e, true)));
 		disposables.add(addDisposableListener(widget, EventType.POINTER_DOWN, e => e.stopPropagation()));
 		const webview = widget.appendChild(mainWindow.document.createElement('iframe'));
+		// A widget that handles the arrows it gets, as a resize handle or a question carousel's list does.
+		const handle = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add(toDisposable(() => handle.remove()));
+		disposables.add(addDisposableListener(handle, EventType.KEY_DOWN, e => e.preventDefault()));
 
 		press(chord(KeyCode.RightArrow));
 		await timeout(999);
@@ -1781,6 +1790,13 @@ suite('Sessions - Actions', () => {
 		press(KeyMod.CtrlCmd | KeyCode.UpArrow);
 		press(KeyCode.Enter, widget);
 		press(KeyMod.CtrlCmd | KeyCode.RightArrow);
+		// A key a widget handles does, even one it stops.
+		press(chord(KeyCode.RightArrow));
+		press(KeyCode.DownArrow, handle);
+		press(KeyCode.RightArrow);
+		press(chord(KeyCode.RightArrow));
+		press(KeyCode.DownArrow, widget);
+		press(KeyCode.RightArrow);
 		// Focus leaving the window does, as into a webview.
 		press(chord(KeyCode.RightArrow));
 		mainWindow.dispatchEvent(new FocusEvent('blur'));
@@ -1789,23 +1805,34 @@ suite('Sessions - Actions', () => {
 		press(chord(KeyCode.RightArrow));
 		await timeout(1000);
 		press(KeyCode.RightArrow);
-		// Neither the Command Palette, nor a user's keybinding of a repeat, nor the chord in a webview with focus starts it.
+		// Neither the Command Palette, nor a user's keybinding of a repeat, nor a chord that finds no pane, or that leaves focus
+		// in a webview or starts there, starts it.
 		run(SESSION_GRID_MOVE_COMMANDS.right);
 		run(repeatOf(SESSION_GRID_MOVE_COMMANDS.right), {});
 		press(KeyCode.RightArrow);
-		webview.focus();
+		pane = undefined;
 		press(chord(KeyCode.RightArrow));
+		pane = upcastPartial<ISessionGridPane>({});
 		press(KeyCode.RightArrow);
+		press(chord(KeyMod.CtrlCmd | KeyCode.LeftArrow));
+		press(KeyMod.CtrlCmd | KeyCode.RightArrow);
+		press(chord(KeyMod.CtrlCmd | KeyCode.DownArrow));
+		press(KeyMod.CtrlCmd | KeyCode.RightArrow);
 
+		const wordEnd = OS === OperatingSystem.Macintosh ? 'cursorEnd' : 'cursorWordEndRight';
 		assert.deepStrictEqual(ran, [
 			'move right', 'move up', 'move down',
 			'cursorRightSelect', 'cursorRight',
 			'dock right', 'dock left', 'cursorRightSelect',
-			'focus right', 'focus up', OS === OperatingSystem.Macintosh ? 'cursorEnd' : 'cursorWordEndRight',
+			'focus right', 'focus up', wordEnd,
+			'move right', 'cursorRight',
+			'move right', 'cursorRight',
 			'move right', 'cursorRight',
 			'move right', 'cursorRight',
 			'move right', 'move right', 'cursorRight',
-			'move right', 'cursorRight',
+			'cursorRight',
+			'focus left', wordEnd,
+			'focus down', wordEnd,
 		]);
 	}));
 
