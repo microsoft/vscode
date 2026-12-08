@@ -79,8 +79,8 @@ export interface IPolicyData {
 
 	/**
 	 * Whether at least one managed-settings delivery channel currently contributes governance.
-	 * The harness permissions `vscode.temporaryAllowLocalHarness` and `vscode.allowedHarnesses` do
-	 * not contribute to this flag; other settings retain presence-based governance.
+	 * Model defaults (`model`, `permissions.model`, `fusionTier`), harness permissions, and organization
+	 * communication do not contribute to this flag; other settings retain presence-based governance.
 	 *
 	 * Unlike {@link managedSettings}, this also reflects structured runtime-owned keys that the
 	 * policy projection does not retain.
