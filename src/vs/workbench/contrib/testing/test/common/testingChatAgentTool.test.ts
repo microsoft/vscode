@@ -923,24 +923,47 @@ suite('Workbench - RunTestTool', () => {
 			}));
 		}
 
-		test('rejects absolute paths outside the open workspace with shell-fallback guidance', async () => {
+		test('rejects absolute and escaping relative paths outside the open workspace with shell-fallback guidance', async () => {
 			useFile();
 			let statCalls = 0;
 			fileService.stat = async uri => {
 				statCalls++;
 				return upcastPartial<IFileStatWithPartialMetadata>({ resource: uri });
 			};
-			const result = await invoke({ files: ['/worktrees/feature-1/a.ts'] });
+			const absResult = await invoke({ files: ['/worktrees/feature-1/a.ts'] });
+			const relResult = await invoke({ files: ['../other/a.ts'] });
 			assert.deepStrictEqual({
-				error: !!result.toolResultError,
-				mentionsWorkspace: resultText(result).includes('outside the open VS Code workspace'),
-				mentionsShell: resultText(result).includes('shell instead'),
+				absError: !!absResult.toolResultError,
+				absMentionsWorkspace: resultText(absResult).includes('outside the open VS Code workspace'),
+				absMentionsShell: resultText(absResult).includes('shell instead'),
+				relError: !!relResult.toolResultError,
+				relMentionsWorkspace: resultText(relResult).includes('outside the open VS Code workspace'),
 				statCalls,
 			}, {
-				error: true,
-				mentionsWorkspace: true,
-				mentionsShell: true,
+				absError: true,
+				absMentionsWorkspace: true,
+				absMentionsShell: true,
+				relError: true,
+				relMentionsWorkspace: true,
 				statCalls: 0,
+			});
+		});
+
+		test('does not read task output when failure messages are present in getFailureDetails', async () => {
+			const live = createResultWithTests([{
+				extId: new TestId(['ctrlId', 'failing']).toString(),
+				label: 'failing',
+				state: TestResultState.Failed,
+				messages: [{ type: TestMessageType.Error, message: 'boom' }],
+			}]);
+			const getRangeSpy = sinon.spy(live.tasks[0].output, 'getRange');
+			const details = await getFailureDetails(live);
+			assert.deepStrictEqual({
+				containsBoom: details.includes('boom'),
+				getRangeCalls: getRangeSpy.callCount,
+			}, {
+				containsBoom: true,
+				getRangeCalls: 0,
 			});
 		});
 

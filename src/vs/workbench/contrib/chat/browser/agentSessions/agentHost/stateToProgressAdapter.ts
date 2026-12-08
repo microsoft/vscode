@@ -1721,7 +1721,17 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 	const positions = messageText !== undefined ? new PositionOffsetTransformer(messageText) : undefined;
 	const debugConsoleOutputs = new Map<string, string>();
 	const testResultOutputs = new Map<string, string>();
-	const getTestResultOutputKey = (resultId: string, testExtId: string | undefined) => `${resultId}\0${testExtId ?? ''}`;
+	const consumedAttachments = new Set<MessageAttachment>();
+	const getTestResultOutputKey = (id: string | undefined, resultId: string, testExtId: string | undefined) => id ?? `${resultId}\0${testExtId ?? ''}`;
+	const testResultKeys = new Set<string>();
+	for (const attachment of attachments) {
+		if (isTestResultAttachment(attachment) && attachment.modelRepresentation !== undefined) {
+			const metadata = getTestResultAttachmentMetadata(attachment);
+			if (metadata?.resultId) {
+				testResultKeys.add(getTestResultOutputKey(metadata.id, metadata.resultId, metadata.testExtId));
+			}
+		}
+	}
 	for (const attachment of attachments) {
 		if (attachment.type !== MessageAttachmentKind.EmbeddedResource || attachment.data.length > 800_000) {
 			continue;
@@ -1741,8 +1751,13 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 			if (!metadata?.resultId) {
 				continue;
 			}
+			const key = getTestResultOutputKey(metadata.id, metadata.resultId, metadata.testExtId);
+			if (!testResultKeys.has(key)) {
+				continue;
+			}
 			try {
-				testResultOutputs.set(getTestResultOutputKey(metadata.resultId, metadata.testExtId), decodeBase64(attachment.data).toString());
+				testResultOutputs.set(key, decodeBase64(attachment.data).toString());
+				consumedAttachments.add(attachment);
 			} catch {
 				// Ignore malformed optional test output snapshots.
 			}
@@ -1752,7 +1767,6 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 	if (aggregatedFeedback) {
 		variables.push(aggregatedFeedback);
 	}
-	const consumedAttachments = new Set<MessageAttachment>();
 	for (const a of attachments) {
 		if ((aggregatedFeedback && isAgentFeedbackMessageAttachment(a)) || consumedAttachments.has(a)) {
 			continue;
@@ -1775,10 +1789,12 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 		const v = messageAttachmentToVariableEntry(a, resourceUris, messageText);
 		if (v) {
 			const range = a.range && positions?.getOffsetRange(Range.lift(textRangeToIRange(a.range)));
+			const testResultMeta = v.kind === 'testResult' ? getTestResultAttachmentMetadata(a) : undefined;
+			const testOutputKey = testResultMeta ? getTestResultOutputKey(testResultMeta.id, testResultMeta.resultId, testResultMeta.testExtId) : undefined;
 			const restored = v.kind === 'debugSession' && debugConsoleOutputs.has(v.debugSessionId)
 				? { ...v, consoleOutput: debugConsoleOutputs.get(v.debugSessionId) }
-				: v.kind === 'testResult' && testResultOutputs.has(getTestResultOutputKey(v.resultId, v.testExtId))
-					? { ...v, rawOutput: testResultOutputs.get(getTestResultOutputKey(v.resultId, v.testExtId)) }
+				: v.kind === 'testResult' && testOutputKey !== undefined && testResultOutputs.has(testOutputKey)
+					? { ...v, rawOutput: testResultOutputs.get(testOutputKey) }
 					: v;
 			variables.push(range ? { ...restored, range: { start: range.start, endExclusive: range.endExclusive } } : restored);
 		}
@@ -1916,7 +1932,7 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 	}
 
 	if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
-		if (isDebugSessionConsoleAttachment(attachment) || isTestResultOutputAttachment(attachment)) {
+		if (isDebugSessionConsoleAttachment(attachment)) {
 			return undefined;
 		}
 		let bytes: Uint8Array | undefined;
@@ -2001,9 +2017,9 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 		const isFailed = metadata?.state === 'failed' || metadata?.state === 'errored';
 		return {
 			kind: 'testResult',
-			id: metadata
+			id: metadata?.id ?? (metadata
 				? `test-result:${metadata.resultId}${metadata.testExtId ? `:${metadata.testExtId}` : ''}`
-				: `test-result:${attachment.label}`,
+				: `test-result:${attachment.label}`),
 			name: attachment.label,
 			fullName: attachment.label,
 			icon: isFailed ? Codicon.error : Codicon.beaker,

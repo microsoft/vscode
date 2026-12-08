@@ -9007,6 +9007,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const metadata = {
 			...v._meta,
 			...toTestResultAttachmentMeta({
+				id: v.id,
 				resultId: v.resultId,
 				...(v.testExtId !== undefined ? { testExtId: v.testExtId } : {}),
 				testLabel: v.testLabel,

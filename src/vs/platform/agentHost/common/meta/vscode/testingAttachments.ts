@@ -12,6 +12,7 @@ export const TestResultOutputAttachmentDisplayKind = 'test-result-output';
 export const TestResultAttachmentMetadataKey = 'vscode.agentHost.testResult';
 
 export interface ITestResultAttachmentMetadata {
+	readonly id?: string;
 	readonly resultId: string;
 	readonly testExtId?: string;
 	readonly testLabel: string;
@@ -25,6 +26,7 @@ export interface ITestResultAttachmentMetadata {
 export function toTestResultAttachmentMeta(metadata: ITestResultAttachmentMetadata): Record<string, ITestResultAttachmentMetadata> {
 	return {
 		[TestResultAttachmentMetadataKey]: {
+			...(metadata.id !== undefined ? { id: metadata.id } : {}),
 			resultId: metadata.resultId,
 			...(metadata.testExtId !== undefined ? { testExtId: metadata.testExtId } : {}),
 			testLabel: metadata.testLabel,
@@ -54,6 +56,9 @@ export function getTestResultAttachmentMetadata(attachment: { readonly _meta?: R
 	if (!isString(metadata.resultId) || !isString(metadata.testLabel)) {
 		return undefined;
 	}
+	if (metadata.id !== undefined && !isString(metadata.id)) {
+		return undefined;
+	}
 	if (metadata.testExtId !== undefined && !isString(metadata.testExtId)) {
 		return undefined;
 	}
@@ -73,6 +78,7 @@ export function getTestResultAttachmentMetadata(attachment: { readonly _meta?: R
 		return undefined;
 	}
 	return {
+		...(metadata.id !== undefined ? { id: metadata.id } : {}),
 		resultId: metadata.resultId,
 		...(metadata.testExtId !== undefined ? { testExtId: metadata.testExtId } : {}),
 		testLabel: metadata.testLabel,

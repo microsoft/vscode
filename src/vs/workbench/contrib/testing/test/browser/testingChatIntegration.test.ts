@@ -5,18 +5,29 @@
 
 import assert from 'assert';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
+import { extUri } from '../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Position } from '../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../editor/common/core/range.js';
+import { CodeActionTriggerType } from '../../../../../editor/common/languages.js';
+import { ITextModel } from '../../../../../editor/common/model.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { INotificationService, NoOpNotification } from '../../../../../platform/notification/common/notification.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { formatTestResultSnapshot, IChatRequestVariableEntry, isTestResultVariableEntry, MAX_INLINE_TEST_RESULT_OUTPUT_CHARS } from '../../../chat/common/attachments/chatVariableEntries.js';
 import {
 	ADD_TEST_RESULT_TO_CHAT_COMMAND_ID,
@@ -24,8 +35,11 @@ import {
 	createTestResultEntryForRun,
 	FIX_TEST_FAILURE_IN_CHAT_COMMAND_ID,
 	resolveTestTargetFromArgs,
+	resolveTestTargetsFromArgs,
+	TestFailureCodeActionProvider,
 	TestingContextPick,
 } from '../../browser/testingChatIntegration.js';
+import { TestItemTreeElement } from '../../browser/explorerProjections/index.js';
 import { TestId } from '../../common/testId.js';
 import { ITestResult, LiveTestResult } from '../../common/testResult.js';
 import { ITestResultService } from '../../common/testResultService.js';
@@ -173,9 +187,19 @@ suite('Workbench - Testing Chat Integration', () => {
 		assert.strictEqual(entry.value.includes('AssertionError: process crashed'), true);
 	});
 
-	test('TestingContextPick enables when results exist and lists failing tests and runs', async () => {
+	test('TestingContextPick enables only for eligible local sessions when results exist and lists failing tests and runs', async () => {
+		const localWidget = upcastPartial<IChatWidget>({
+			viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({
+				sessionResource: URI.parse('agent-host-copilot:/local-session'),
+			}),
+		});
+		const remoteWidget = upcastPartial<IChatWidget>({
+			viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({
+				sessionResource: URI.parse('remote-devbox-copilot:/remote-session'),
+			}),
+		});
 		const emptyPick = new TestingContextPick(createResultService([]));
-		assert.strictEqual(emptyPick.isEnabled(), false);
+		assert.strictEqual(emptyPick.isEnabled(localWidget), false);
 
 		const result = createLiveResult('CI Run');
 		const fileUri = URI.file('/workspace/math.test.ts');
@@ -189,9 +213,15 @@ suite('Workbench - Testing Chat Integration', () => {
 		result.markComplete();
 
 		const pick = new TestingContextPick(createResultService([result]));
-		assert.strictEqual(pick.isEnabled(), true);
+		assert.deepStrictEqual({
+			localEnabled: pick.isEnabled(localWidget),
+			remoteEnabled: pick.isEnabled(remoteWidget),
+		}, {
+			localEnabled: true,
+			remoteEnabled: false,
+		});
 
-		const picker = pick.asPicker(upcastPartial<IChatWidget>({}));
+		const picker = pick.asPicker(localWidget);
 		assert.ok(picker.picks instanceof Promise);
 		const items = await picker.picks;
 
@@ -222,6 +252,9 @@ suite('Workbench - Testing Chat Integration', () => {
 		let focusCount = 0;
 
 		const widget = upcastPartial<IChatWidget>({
+			viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({
+				sessionResource: URI.parse('agent-host-copilot:/local-session'),
+			}),
 			attachmentModel: upcastPartial<IChatWidget['attachmentModel']>({
 				addContext: (...entries: IChatRequestVariableEntry[]) => {
 					attached.push(entries);
@@ -240,6 +273,9 @@ suite('Workbench - Testing Chat Integration', () => {
 
 		const instantiationService = ds.add(new TestInstantiationService());
 		instantiationService.stub(ITestResultService, createResultService([result]));
+		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
+			override info() { return new NoOpNotification(); }
+		});
 		instantiationService.stub(IChatWidgetService, new class extends mock<IChatWidgetService>() {
 			override async revealWidget() {
 				return widget;
@@ -265,6 +301,154 @@ suite('Workbench - Testing Chat Integration', () => {
 			submittedCount: 1,
 			promptMentionsTest: true,
 			promptMentionsRunTests: true,
+		});
+	});
+
+	test('refuses to attach or submit to an ineligible remote agent host session', async () => {
+		const result = createLiveResult('Run');
+		const fileUri = URI.file('/workspace/remote.test.ts');
+		const extId = new TestId(['ctrl', 'remoteFail']).toString();
+		addTestToResult(result, extId, 'remoteFail', TestResultState.Failed, fileUri, createErrorMessage({
+			message: 'failed',
+		}));
+		result.markComplete();
+
+		let attachCalls = 0;
+		let submitCalls = 0;
+		const notifications: string[] = [];
+
+		const remoteWidget = upcastPartial<IChatWidget>({
+			viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({
+				sessionResource: URI.parse('remote-devbox-copilot:/session-1'),
+			}),
+			attachmentModel: upcastPartial<IChatWidget['attachmentModel']>({
+				addContext: () => { attachCalls++; },
+			}),
+			focusInput: () => { },
+			acceptInput: async () => { submitCalls++; return undefined; },
+		});
+
+		const instantiationService = ds.add(new TestInstantiationService());
+		instantiationService.stub(ITestResultService, createResultService([result]));
+		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
+			override info(message: string) {
+				notifications.push(message);
+				return new NoOpNotification();
+			}
+		});
+		instantiationService.stub(IChatWidgetService, new class extends mock<IChatWidgetService>() {
+			override async revealWidget() {
+				return remoteWidget;
+			}
+		});
+
+		const addCmd = CommandsRegistry.getCommand(ADD_TEST_RESULT_TO_CHAT_COMMAND_ID)!;
+		const fixCmd = CommandsRegistry.getCommand(FIX_TEST_FAILURE_IN_CHAT_COMMAND_ID)!;
+		await instantiationService.invokeFunction(addCmd.handler, { resultId: result.id, testExtId: extId });
+		await instantiationService.invokeFunction(fixCmd.handler, { resultId: result.id, testExtId: extId });
+
+		assert.deepStrictEqual({
+			attachCalls,
+			submitCalls,
+			notificationCount: notifications.length,
+		}, {
+			attachCalls: 0,
+			submitCalls: 0,
+			notificationCount: 2,
+		});
+	});
+
+	test('resolves and attaches all selected tests from multi-selection arguments', async () => {
+		const result = createLiveResult('Multi Run');
+		const fileA = URI.file('/workspace/a.test.ts');
+		const fileB = URI.file('/workspace/b.test.ts');
+		const extA = new TestId(['ctrl', 'a']).toString();
+		const extB = new TestId(['ctrl', 'b']).toString();
+		const itemA = addTestToResult(result, extA, 'testA', TestResultState.Failed, fileA, createErrorMessage({ message: 'err A' }));
+		const itemB = addTestToResult(result, extB, 'testB', TestResultState.Failed, fileB, createErrorMessage({ message: 'err B' }));
+		result.markComplete();
+
+		class FakeTreeElement extends TestItemTreeElement {
+			override get description() { return null; }
+		}
+		const elemA = new FakeTreeElement({ controllerId: 'ctrl', expand: 0, item: itemA.item });
+		const elemB = new FakeTreeElement({ controllerId: 'ctrl', expand: 0, item: itemB.item });
+
+		const resolved = resolveTestTargetsFromArgs(createResultService([result]), [elemA, elemB]);
+		assert.deepStrictEqual(resolved.map(t => t.test?.item.extId), [extA, extB]);
+	});
+
+	test('reads full per-test output from task buffer instead of 100-byte preview and bounds run tail reads before decoding', () => {
+		const result = createLiveResult('Output Run');
+		const fileUri = URI.file('/workspace/log.test.ts');
+		const extId = new TestId(['ctrl', 'verbosePass']).toString();
+		const passed = addTestToResult(result, extId, 'verbosePass', TestResultState.Passed, fileUri);
+		const longOutput = `${'prefix-'.repeat(25)}FINAL_MARKER_BEYOND_100_BYTES`;
+		result.appendOutput(VSBuffer.fromString(longOutput), 'task-1', undefined, extId);
+		result.markComplete();
+
+		const perTestEntries = createTestResultEntriesForItem(result, passed);
+		const perTestEntry = perTestEntries.find(isTestResultVariableEntry);
+		assert.ok(perTestEntry);
+		assert.strictEqual(perTestEntry.rawOutput?.includes('FINAL_MARKER_BEYOND_100_BYTES'), true);
+
+		// Verify run-level bounded tail read never requests more than 200,000 bytes from TaskRawOutput.
+		const bigResult = createLiveResult('Big Output');
+		addTestToResult(bigResult, new TestId(['ctrl', 'bigFail']).toString(), 'bigFail', TestResultState.Failed, fileUri);
+		bigResult.appendOutput(VSBuffer.fromString('A'.repeat(250_000) + 'TAIL_END'), 'task-1');
+		bigResult.markComplete();
+
+		const output = bigResult.tasks[0].output;
+		const requestedLengths: number[] = [];
+		const origGetRange = output.getRange;
+		output.getRange = (start, length) => {
+			requestedLengths.push(length);
+			return origGetRange.call(output, start, length);
+		};
+		const runEntry = createTestResultEntryForRun(bigResult, true);
+		assert.deepStrictEqual({
+			maxRequestedLengthBounded: requestedLengths.length > 0 && requestedLengths.every(l => l <= 200_000),
+			hasTailMarker: runEntry.rawOutput?.endsWith('TAIL_END'),
+		}, {
+			maxRequestedLengthBounded: true,
+			hasTailMarker: true,
+		});
+	});
+
+	test('TestFailureCodeActionProvider honors github.copilot.editor.enableCodeActions opt-out', () => {
+		const result = createLiveResult('QuickFix Run');
+		const fileUri = URI.file('/workspace/qf.test.ts');
+		const extId = new TestId(['ctrl', 'qf']).toString();
+		addTestToResult(result, extId, 'qf', TestResultState.Failed, fileUri, createErrorMessage({ message: 'failed' }));
+		result.markComplete();
+
+		const configService = new TestConfigurationService({ 'github.copilot.editor.enableCodeActions': false });
+		const provider = new TestFailureCodeActionProvider(
+			createResultService([result]),
+			upcastPartial<IUriIdentityService>({ extUri }),
+			upcastPartial<IContextKeyService>({
+				getContext: () => ({
+					getValue: <T>(key: string) => (key === ChatContextKeys.enabled.key ? true : undefined) as T | undefined,
+				}),
+			}),
+			upcastPartial<IChatEntitlementService>({ sentiment: { hidden: false } }),
+			configService as IConfigurationService,
+		);
+
+		const model = upcastPartial<ITextModel>({ uri: fileUri });
+		const range = new Range(10, 1, 10, 1);
+		const ctx = { trigger: CodeActionTriggerType.Invoke };
+
+		const whenDisabled = provider.provideCodeActions(model, range, ctx, CancellationToken.None);
+		void configService.setUserConfiguration('github.copilot.editor.enableCodeActions', true);
+		const whenEnabled = provider.provideCodeActions(model, range, ctx, CancellationToken.None);
+
+		assert.deepStrictEqual({
+			disabledActions: whenDisabled,
+			enabledActionIds: whenEnabled?.actions.map(a => a.command?.id),
+		}, {
+			disabledActions: undefined,
+			enabledActionIds: [FIX_TEST_FAILURE_IN_CHAT_COMMAND_ID],
 		});
 	});
 

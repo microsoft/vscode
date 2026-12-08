@@ -914,6 +914,7 @@ suite('Agent host _meta readers', () => {
 	suite('testing attachment metadata', () => {
 		test('round-trips test result metadata and rejects malformed or absent values', () => {
 			const meta = {
+				id: 'test-result:run-1:ctrl\0suite\0test',
 				resultId: 'run-1',
 				testExtId: 'ctrl\0suite\0test',
 				testLabel: 'validateUsername',
@@ -941,6 +942,7 @@ suite('Agent host _meta readers', () => {
 					'bad',
 					{ resultId: 'run-1' },
 					{ testLabel: 'only-label' },
+					{ resultId: 'run-1', testLabel: 't', id: 123 },
 					{ resultId: 'run-1', testLabel: 't', testExtId: 123 },
 					{ resultId: 'run-1', testLabel: 't', passedCount: '1' },
 					{ resultId: 'run-1', testLabel: 't', failedCount: Number.NaN },
@@ -953,7 +955,7 @@ suite('Agent host _meta readers', () => {
 				isOutput: true,
 				readValid: meta,
 				readMinimal: { resultId: 'run-2', testLabel: 'Test Run' },
-				readInvalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
+				readInvalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
 			});
 		});
 	});

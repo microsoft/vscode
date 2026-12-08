@@ -8,6 +8,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { MarshalledId } from '../../../../base/common/marshallingIds.js';
 import { basename } from '../../../../base/common/resources.js';
+import { removeAnsiEscapeCodes } from '../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { isObject } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -19,8 +20,11 @@ import { ILanguageFeaturesService } from '../../../../editor/common/services/lan
 import { CodeActionKind } from '../../../../editor/contrib/codeAction/common/types.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { CLOUD_SANDBOX_TASK_SCHEME, isRemoteAgentHostSessionType } from '../../../../platform/agentHost/common/agentHostSessionType.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
@@ -28,11 +32,12 @@ import { IChatWidget, IChatWidgetService } from '../../chat/browser/chat.js';
 import { ChatContextPick, IChatContextPicker, IChatContextPickerItem, IChatContextPickService } from '../../chat/browser/attachments/chatContextPickService.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { formatTestResultSnapshot, IChatRequestFileEntry, IChatRequestVariableEntry, ITestResultVariableEntry } from '../../chat/common/attachments/chatVariableEntries.js';
+import { getChatSessionType } from '../../chat/common/model/chatUri.js';
 import { TestId } from '../common/testId.js';
 import { extractTestFailureEntries, getOverallCoverageSummary } from '../common/testingChatAgentTool.js';
 import { TestingContextKeys } from '../common/testingContextKeys.js';
 import { isFailedState } from '../common/testingStates.js';
-import { ITestResult } from '../common/testResult.js';
+import { ITaskRawOutput, ITestResult } from '../common/testResult.js';
 import { ITestResultService } from '../common/testResultService.js';
 import { ITestItemContext, ITestMessageMenuArgs, TestMessageType, TestResultItem, TestResultState, testResultStateToContextValues } from '../common/testTypes.js';
 import { TestItemTreeElement } from './explorerProjections/index.js';
@@ -41,7 +46,8 @@ export const ADD_TEST_RESULT_TO_CHAT_COMMAND_ID = 'workbench.testing.action.addT
 export const FIX_TEST_FAILURE_IN_CHAT_COMMAND_ID = 'workbench.testing.action.fixTestFailureInChat';
 
 const MAX_RECENT_TEST_RUNS = 5;
-const MAX_TEST_RESULT_RAW_OUTPUT_CHARS = 200_000;
+const MAX_TEST_RESULT_RAW_OUTPUT_BYTES = 200_000;
+const COPILOT_ENABLE_CODE_ACTIONS_SETTING = 'github.copilot.editor.enableCodeActions';
 
 export interface ITestChatCommandArg {
 	readonly resultId?: string;
@@ -55,61 +61,95 @@ interface IResolvedTestTarget {
 	readonly test?: TestResultItem;
 }
 
+/**
+ * Whether {@link widget} is eligible for local Editor-window test result attachments.
+ * Excludes standalone remote agent host sessions and cloud sandbox sessions whose
+ * filesystems are separate from the open workspace.
+ */
+export function isEligibleTestingChatWidget(widget: IChatWidget | undefined): widget is IChatWidget {
+	if (!widget) {
+		return false;
+	}
+	const sessionResource = widget.viewModel?.sessionResource;
+	if (!sessionResource) {
+		return true;
+	}
+	const sessionType = getChatSessionType(sessionResource);
+	return !isRemoteAgentHostSessionType(sessionType) && sessionType !== CLOUD_SANDBOX_TASK_SCHEME;
+}
+
+function readRangeText(output: ITaskRawOutput, start: number, length: number, skipLeadingContinuation: boolean): string {
+	if (length <= 0 || start >= output.length) {
+		return '';
+	}
+	const clampedLength = Math.min(length, output.length - start);
+	const slice = output.getRange(start, clampedLength);
+	let skip = 0;
+	if (skipLeadingContinuation) {
+		while (skip < slice.byteLength && (slice.buffer[skip] & 0b1100_0000) === 0b1000_0000) {
+			skip++;
+		}
+	}
+	return removeAnsiEscapeCodes((skip > 0 ? slice.slice(skip) : slice).toString());
+}
+
 function collectBoundedRawOutput(result: ITestResult): string | undefined {
 	const chunks: string[] = [];
-	let totalChars = 0;
-	for (const task of result.tasks) {
-		if (task.output.length === 0) {
+	let remainingBytes = MAX_TEST_RESULT_RAW_OUTPUT_BYTES;
+	for (let i = result.tasks.length - 1; i >= 0 && remainingBytes > 0; i--) {
+		const taskOutput = result.tasks[i].output;
+		if (taskOutput.length === 0) {
 			continue;
 		}
-		const text = task.output.getRange(0, task.output.length).toString().trim();
-		if (!text) {
-			continue;
+		const readBytes = Math.min(taskOutput.length, remainingBytes);
+		const readStart = taskOutput.length - readBytes;
+		const text = readRangeText(taskOutput, readStart, readBytes, readStart > 0).trim();
+		if (text) {
+			chunks.push(text);
 		}
-		chunks.push(text);
-		totalChars += text.length;
-		if (totalChars >= MAX_TEST_RESULT_RAW_OUTPUT_CHARS) {
-			break;
-		}
+		remainingBytes -= readBytes;
 	}
 	if (chunks.length === 0) {
 		return undefined;
 	}
-	const combined = chunks.join('\n');
-	return combined.length > MAX_TEST_RESULT_RAW_OUTPUT_CHARS
-		? combined.slice(combined.length - MAX_TEST_RESULT_RAW_OUTPUT_CHARS)
-		: combined;
+	chunks.reverse();
+	return chunks.join('\n');
 }
 
-function collectPerTestOutput(test: TestResultItem): string | undefined {
+function collectPerTestOutput(result: ITestResult, test: TestResultItem): string | undefined {
 	const chunks: string[] = [];
-	let totalChars = 0;
-	for (const task of test.tasks) {
-		for (const message of task.messages) {
+	let remainingBytes = MAX_TEST_RESULT_RAW_OUTPUT_BYTES;
+	for (let taskIndex = test.tasks.length - 1; taskIndex >= 0 && remainingBytes > 0; taskIndex--) {
+		const messages = test.tasks[taskIndex].messages;
+		const taskOutput = result.tasks[taskIndex]?.output;
+		for (let msgIndex = messages.length - 1; msgIndex >= 0 && remainingBytes > 0; msgIndex--) {
+			const message = messages[msgIndex];
 			if (message.type !== TestMessageType.Output) {
 				continue;
 			}
-			const text = message.message.trim();
-			if (!text) {
-				continue;
+			if (taskOutput && message.length > 0 && message.offset >= 0 && message.offset + message.length <= taskOutput.length) {
+				const readBytes = Math.min(message.length, remainingBytes);
+				const readStart = message.offset + message.length - readBytes;
+				const text = readRangeText(taskOutput, readStart, readBytes, readStart > message.offset).trim();
+				if (text) {
+					chunks.push(text);
+				}
+				remainingBytes -= readBytes;
+			} else {
+				const preview = message.message.trim();
+				if (preview) {
+					const slice = preview.length > remainingBytes ? preview.slice(preview.length - remainingBytes) : preview;
+					chunks.push(slice);
+					remainingBytes -= slice.length;
+				}
 			}
-			chunks.push(text);
-			totalChars += text.length;
-			if (totalChars >= MAX_TEST_RESULT_RAW_OUTPUT_CHARS) {
-				break;
-			}
-		}
-		if (totalChars >= MAX_TEST_RESULT_RAW_OUTPUT_CHARS) {
-			break;
 		}
 	}
 	if (chunks.length === 0) {
 		return undefined;
 	}
-	const combined = chunks.join('\n');
-	return combined.length > MAX_TEST_RESULT_RAW_OUTPUT_CHARS
-		? combined.slice(combined.length - MAX_TEST_RESULT_RAW_OUTPUT_CHARS)
-		: combined;
+	chunks.reverse();
+	return chunks.join('\n');
 }
 
 function collectCoverageSummary(result: ITestResult): string | undefined {
@@ -230,7 +270,7 @@ export function createTestResultEntriesForItem(result: ITestResult, test: TestRe
 	const failedCount = failedItems.filter(i => isFailedState(i.ownComputedState)).length;
 	const rawOutput = isFailed
 		? (failures.some(f => f.messages.length > 0) ? undefined : collectBoundedRawOutput(result))
-		: collectPerTestOutput(test);
+		: collectPerTestOutput(result, test);
 	const displayName = isFailed
 		? localize('testing.chat.failedTestChipLabel', "{0} ({1})", test.item.label, state)
 		: test.item.label;
@@ -315,27 +355,81 @@ function isTestMessageMenuArgs(value: unknown): value is ITestMessageMenuArgs {
 	return isObject(value) && (value as Partial<ITestMessageMenuArgs>).$mid === MarshalledId.TestMessageMenuArgs && isObject((value as Partial<ITestMessageMenuArgs>).test);
 }
 
+interface IExplicitTestReference {
+	readonly testExtId: string;
+	readonly uri?: URI;
+	readonly line?: number;
+}
+
+function resolveSingleTestReference(
+	testResultService: ITestResultService,
+	explicitResultId: string | undefined,
+	ref: IExplicitTestReference,
+): IResolvedTestTarget | undefined {
+	if (explicitResultId) {
+		const result = testResultService.getResult(explicitResultId);
+		if (!result) {
+			return undefined;
+		}
+		const test = result.getStateById(ref.testExtId);
+		return test ? { result, test } : undefined;
+	}
+
+	const state = testResultService.getStateById(ref.testExtId);
+	if (state) {
+		return { result: state[0], test: state[1] };
+	}
+
+	// Legacy extension-API callers pass local TestItem.id rather than full extId;
+	// only match failed items and disambiguate with URI/line when provided.
+	let fallbackMatch: IResolvedTestTarget | undefined;
+	for (const result of testResultService.results) {
+		for (const test of result.tests) {
+			if (!isFailedState(test.ownComputedState)) {
+				continue;
+			}
+			if (TestId.split(test.item.extId).at(-1) !== ref.testExtId) {
+				continue;
+			}
+			const uriMatches = !ref.uri || (test.item.uri?.toString() === ref.uri.toString());
+			const lineMatches = ref.line === undefined || test.item.range?.startLineNumber === ref.line;
+			if (uriMatches && lineMatches) {
+				return { result, test };
+			}
+			if (uriMatches && !fallbackMatch) {
+				fallbackMatch = { result, test };
+			}
+		}
+	}
+	return fallbackMatch;
+}
+
 /**
- * Resolves a test result (and optional specific test item) from command arguments across
- * Test Explorer, Test Results / Peek tree, Test Message peek, editor gutter, and Quick Fixes.
+ * Resolves all test targets (preserving multi-selection from Test Explorer) from command arguments
+ * across Test Explorer, Test Results / Peek tree, Test Message peek, editor gutter, and Quick Fixes.
  */
-export function resolveTestTargetFromArgs(testResultService: ITestResultService, args: readonly unknown[]): IResolvedTestTarget | undefined {
+export function resolveTestTargetsFromArgs(testResultService: ITestResultService, args: readonly unknown[]): IResolvedTestTarget[] {
 	let explicitResultId: string | undefined;
-	let explicitTestExtId: string | undefined;
-	let explicitUri: URI | undefined;
-	let explicitLine: number | undefined;
+	const explicitTests: IExplicitTestReference[] = [];
+	const seenTestIds = new Set<string>();
+	const addTestRef = (ref: IExplicitTestReference) => {
+		if (!seenTestIds.has(ref.testExtId)) {
+			seenTestIds.add(ref.testExtId);
+			explicitTests.push(ref);
+		}
+	};
 
 	for (const arg of args) {
 		if (typeof arg === 'string') {
 			explicitResultId ??= arg;
 		} else if (arg instanceof TestItemTreeElement) {
-			explicitTestExtId ??= arg.test.item.extId;
+			addTestRef({ testExtId: arg.test.item.extId });
 		} else if (isTestMessageMenuArgs(arg)) {
-			explicitTestExtId ??= arg.test.item.extId;
+			addTestRef({ testExtId: arg.test.item.extId });
 		} else if (isTestItemContext(arg)) {
 			const leaf = arg.tests.at(-1);
 			if (leaf?.item?.extId) {
-				explicitTestExtId ??= leaf.item.extId;
+				addTestRef({ testExtId: leaf.item.extId });
 			}
 		} else if (isObject(arg)) {
 			const record = arg as Record<string, unknown>;
@@ -343,60 +437,40 @@ export function resolveTestTargetFromArgs(testResultService: ITestResultService,
 				explicitResultId ??= record.resultId;
 			}
 			if (typeof record.testExtId === 'string') {
-				explicitTestExtId ??= record.testExtId;
-			}
-			if (URI.isUri(record.uri)) {
-				explicitUri ??= record.uri;
-			}
-			if (typeof record.line === 'number') {
-				explicitLine ??= record.line;
+				addTestRef({
+					testExtId: record.testExtId,
+					...(URI.isUri(record.uri) ? { uri: record.uri } : {}),
+					...(typeof record.line === 'number' ? { line: record.line } : {}),
+				});
 			}
 		}
+	}
+
+	if (explicitTests.length > 0) {
+		const resolved: IResolvedTestTarget[] = [];
+		for (const ref of explicitTests) {
+			const target = resolveSingleTestReference(testResultService, explicitResultId, ref);
+			if (target) {
+				resolved.push(target);
+			}
+		}
+		return resolved;
 	}
 
 	if (explicitResultId) {
 		const result = testResultService.getResult(explicitResultId);
-		if (!result) {
-			return undefined;
-		}
-		if (explicitTestExtId) {
-			const test = result.getStateById(explicitTestExtId);
-			return test ? { result, test } : undefined;
-		}
-		return { result };
-	}
-
-	if (explicitTestExtId) {
-		const state = testResultService.getStateById(explicitTestExtId);
-		if (state) {
-			return { result: state[0], test: state[1] };
-		}
-		// Legacy extension-API callers pass local TestItem.id rather than full extId;
-		// only match failed items and disambiguate with URI/line when provided.
-		let fallbackMatch: IResolvedTestTarget | undefined;
-		for (const result of testResultService.results) {
-			for (const test of result.tests) {
-				if (!isFailedState(test.ownComputedState)) {
-					continue;
-				}
-				if (TestId.split(test.item.extId).at(-1) !== explicitTestExtId) {
-					continue;
-				}
-				const uriMatches = !explicitUri || (test.item.uri?.toString() === explicitUri.toString());
-				const lineMatches = explicitLine === undefined || test.item.range?.startLineNumber === explicitLine;
-				if (uriMatches && lineMatches) {
-					return { result, test };
-				}
-				if (uriMatches && !fallbackMatch) {
-					fallbackMatch = { result, test };
-				}
-			}
-		}
-		return fallbackMatch;
+		return result ? [{ result }] : [];
 	}
 
 	const latest = testResultService.results.find(r => r.tasks.length > 0);
-	return latest ? { result: latest } : undefined;
+	return latest ? [{ result: latest }] : [];
+}
+
+/**
+ * Resolves a single test result target from command arguments.
+ */
+export function resolveTestTargetFromArgs(testResultService: ITestResultService, args: readonly unknown[]): IResolvedTestTarget | undefined {
+	return resolveTestTargetsFromArgs(testResultService, args)[0];
 }
 
 export class TestingContextPick implements IChatContextPickerItem {
@@ -409,8 +483,8 @@ export class TestingContextPick implements IChatContextPickerItem {
 		@ITestResultService private readonly _testResultService: ITestResultService,
 	) { }
 
-	isEnabled(): boolean {
-		return this._testResultService.results.some(r => r.tasks.length > 0);
+	isEnabled(widget: IChatWidget): boolean {
+		return isEligibleTestingChatWidget(widget) && this._testResultService.results.some(r => r.tasks.length > 0);
 	}
 
 	asPicker(_widget: IChatWidget): IChatContextPicker {
@@ -474,7 +548,7 @@ export class TestingContextPick implements IChatContextPickerItem {
 	}
 }
 
-class TestFailureCodeActionProvider implements CodeActionProvider {
+export class TestFailureCodeActionProvider implements CodeActionProvider {
 	readonly providedCodeActionKinds = [CodeActionKind.QuickFix.value];
 
 	constructor(
@@ -482,10 +556,15 @@ class TestFailureCodeActionProvider implements CodeActionProvider {
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
 	) { }
 
 	provideCodeActions(model: ITextModel, range: Range | Selection, _context: CodeActionContext, _token: CancellationToken): CodeActionList | undefined {
-		if (this._chatEntitlementService.sentiment.hidden || !ChatContextKeys.enabled.evaluate(this._contextKeyService.getContext(null))) {
+		if (
+			this._chatEntitlementService.sentiment.hidden
+			|| !ChatContextKeys.enabled.evaluate(this._contextKeyService.getContext(null))
+			|| this._configurationService.getValue<boolean>(COPILOT_ENABLE_CODE_ACTIONS_SETTING) === false
+		) {
 			return undefined;
 		}
 
@@ -601,6 +680,40 @@ const isAttachablePeekItemExpr = ContextKeyExpr.or(
 	TestingContextKeys.peekItemType.isEqualTo('result'),
 );
 
+function buildEntriesForTargets(targets: readonly IResolvedTestTarget[], onlyFailedRuns: boolean): IChatRequestVariableEntry[] {
+	const seenIds = new Set<string>();
+	const entries: IChatRequestVariableEntry[] = [];
+	for (const target of targets) {
+		const targetEntries = target.test
+			? createTestResultEntriesForItem(target.result, target.test)
+			: [createTestResultEntryForRun(target.result, onlyFailedRuns)];
+		for (const entry of targetEntries) {
+			if (!seenIds.has(entry.id)) {
+				seenIds.add(entry.id);
+				entries.push(entry);
+			}
+		}
+	}
+	return entries;
+}
+
+async function revealEligibleTestingChatWidget(accessor: ServicesAccessor): Promise<IChatWidget | undefined> {
+	const chatWidgetService = accessor.get(IChatWidgetService);
+	const notificationService = accessor.get(INotificationService);
+	const widget = await chatWidgetService.revealWidget();
+	if (!widget) {
+		return undefined;
+	}
+	if (!isEligibleTestingChatWidget(widget)) {
+		notificationService.info(localize(
+			'testing.chat.ineligibleSession',
+			"Test results can only be attached to local chat sessions. Switch to a local session and try again."
+		));
+		return undefined;
+	}
+	return widget;
+}
+
 registerAction2(class AddTestResultToChatAction extends Action2 {
 	constructor() {
 		super({
@@ -641,20 +754,16 @@ registerAction2(class AddTestResultToChatAction extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
-		const chatWidgetService = accessor.get(IChatWidgetService);
 		const testResultService = accessor.get(ITestResultService);
-		const target = resolveTestTargetFromArgs(testResultService, args);
-		if (!target) {
+		const targets = resolveTestTargetsFromArgs(testResultService, args);
+		if (targets.length === 0) {
 			return;
 		}
-		const widget = await chatWidgetService.revealWidget();
+		const widget = await revealEligibleTestingChatWidget(accessor);
 		if (!widget) {
 			return;
 		}
-		const entries = target.test
-			? createTestResultEntriesForItem(target.result, target.test)
-			: [createTestResultEntryForRun(target.result, false)];
-		widget.attachmentModel.addContext(...entries);
+		widget.attachmentModel.addContext(...buildEntriesForTargets(targets, false));
 		widget.focusInput();
 	}
 });
@@ -702,23 +811,24 @@ registerAction2(class FixTestFailureInChatAction extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
-		const chatWidgetService = accessor.get(IChatWidgetService);
 		const testResultService = accessor.get(ITestResultService);
-		const target = resolveTestTargetFromArgs(testResultService, args);
-		if (!target) {
+		const targets = resolveTestTargetsFromArgs(testResultService, args);
+		if (targets.length === 0) {
 			return;
 		}
-		const widget = await chatWidgetService.revealWidget();
+		const widget = await revealEligibleTestingChatWidget(accessor);
 		if (!widget) {
 			return;
 		}
-		const entries = target.test
-			? createTestResultEntriesForItem(target.result, target.test)
-			: [createTestResultEntryForRun(target.result, true)];
-		widget.attachmentModel.addContext(...entries);
-		await widget.acceptInput(localize(
-			'testing.chat.fixFailurePrompt',
-			"Investigate this failing test, determine whether the root cause is an implementation bug, test setup issue, or incorrect expectation, fix it, and re-run the test to verify. Try the runTests tool first instead of running a shell command."
-		));
+		widget.attachmentModel.addContext(...buildEntriesForTargets(targets, true));
+		await widget.acceptInput(targets.length > 1
+			? localize(
+				'testing.chat.fixFailuresPrompt',
+				"Investigate these failing tests, determine whether the root cause is an implementation bug, test setup issue, or incorrect expectation, fix them, and re-run the tests to verify. Try the runTests tool first instead of running a shell command."
+			)
+			: localize(
+				'testing.chat.fixFailurePrompt',
+				"Investigate this failing test, determine whether the root cause is an implementation bug, test setup issue, or incorrect expectation, fix it, and re-run the test to verify. Try the runTests tool first instead of running a shell command."
+			));
 	}
 });

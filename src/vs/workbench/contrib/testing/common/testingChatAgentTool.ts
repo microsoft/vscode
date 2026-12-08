@@ -277,6 +277,15 @@ export class RunTestTool implements IToolImpl {
 		return { content: [{ kind: 'text', value: message }], toolResultMessage: message };
 	}
 
+	private _resolveFileUri(filePath: string, firstWorkspaceFolder: URI | undefined): URI | undefined {
+		const uri = isAbsolute(filePath)
+			? firstWorkspaceFolder?.scheme === Schemas.vscodeRemote
+				? URI.from({ scheme: firstWorkspaceFolder.scheme, authority: firstWorkspaceFolder.authority, path: URI.file(filePath).path })
+				: URI.file(filePath)
+			: firstWorkspaceFolder ? URI.joinPath(firstWorkspaceFolder, filePath) : undefined;
+		return uri ? this._uriIdentityService.asCanonicalUri(uri) : undefined;
+	}
+
 	private _findOutsideWorkspaceFiles(filePaths: readonly string[] | undefined): string[] {
 		if (!filePaths?.length) {
 			return [];
@@ -285,13 +294,10 @@ export class RunTestTool implements IToolImpl {
 		const firstWorkspaceFolder = folders.at(0)?.uri;
 		const outside: string[] = [];
 		for (const filePath of filePaths) {
-			if (!isAbsolute(filePath)) {
+			const canonical = this._resolveFileUri(filePath, firstWorkspaceFolder);
+			if (!canonical) {
 				continue;
 			}
-			const resolved = firstWorkspaceFolder?.scheme === Schemas.vscodeRemote
-				? URI.from({ scheme: firstWorkspaceFolder.scheme, authority: firstWorkspaceFolder.authority, path: URI.file(filePath).path })
-				: URI.file(filePath);
-			const canonical = this._uriIdentityService.asCanonicalUri(resolved);
 			const inWorkspace = folders.some(folder => this._uriIdentityService.extUri.isEqualOrParent(canonical, this._uriIdentityService.asCanonicalUri(folder.uri)));
 			if (!inWorkspace) {
 				outside.push(filePath);
@@ -473,17 +479,10 @@ export class RunTestTool implements IToolImpl {
 		store.add(disposableTimeout(() => discoveryToken.cancel(), 5_000));
 		progress.report({ message: localize('runTestTool.invoke.filesProgress', 'Discovering tests...') });
 		const firstWorkspaceFolder = this._workspaceContextService.getWorkspace().folders.at(0)?.uri;
-		const files: IDiscoveredTestFile[] = (params.files ?? []).map(path => {
-			const uri = isAbsolute(path)
-				? firstWorkspaceFolder?.scheme === Schemas.vscodeRemote
-					? URI.from({ scheme: firstWorkspaceFolder.scheme, authority: firstWorkspaceFolder.authority, path: URI.file(path).path })
-					: URI.file(path)
-				: firstWorkspaceFolder ? URI.joinPath(firstWorkspaceFolder, path) : undefined;
-			return {
-				path, uri: uri ? this._uriIdentityService.asCanonicalUri(uri) : undefined,
-				existence: TestFileExistence.CheckError, tests: [], filtered: [], discovery: TestDiscoveryState.Unknown, errors: [], discoveryRoots: new Set(),
-			};
-		});
+		const files: IDiscoveredTestFile[] = (params.files ?? []).map(path => ({
+			path, uri: this._resolveFileUri(path, firstWorkspaceFolder),
+			existence: TestFileExistence.CheckError, tests: [], filtered: [], discovery: TestDiscoveryState.Unknown, errors: [], discoveryRoots: new Set(),
+		}));
 		const errors: string[] = [];
 		const rootExpansions = new Map<string, Promise<void>>();
 		const rootErrors = new Map<string, string>();
@@ -924,13 +923,14 @@ export function extractTestFailureEntries(tests: Iterable<TestResultItem>): ITes
 }
 
 /** Formats failure details from test result items into an XML-like string. */
-export function formatTestFailureDetails(tests: Iterable<TestResultItem>, fallbackOutput?: string, formatUri?: (uri: URI) => string): string {
+export function formatTestFailureDetails(tests: Iterable<TestResultItem>, fallbackOutput?: string | (() => string), formatUri?: (uri: URI) => string): string {
 	const failures = extractTestFailureEntries(tests);
 	const hadMessages = failures.some(f => f.messages.length > 0);
 	let str = formatTestResultFailureEntries(failures, formatUri);
 
 	if (!hadMessages && fallbackOutput) {
-		const trimmed = fallbackOutput.trim();
+		const raw = typeof fallbackOutput === 'function' ? fallbackOutput() : fallbackOutput;
+		const trimmed = raw.trim();
 		if (trimmed) {
 			str += `<output>\n${trimmed}\n</output>\n`;
 		}
@@ -941,6 +941,9 @@ export function formatTestFailureDetails(tests: Iterable<TestResultItem>, fallba
 
 /** Formats failure details from a test result into an XML-like string. */
 export async function getFailureDetails(result: ITestResult): Promise<string> {
-	const fallbackOutput = result.tasks.map(t => t.output.getRange(0, t.output.length).toString().trim()).join('\n');
-	return formatTestFailureDetails(result.tests, fallbackOutput, uri => uri.fsPath);
+	return formatTestFailureDetails(
+		result.tests,
+		() => result.tasks.map(t => t.output.getRange(0, t.output.length).toString().trim()).join('\n'),
+		uri => uri.fsPath,
+	);
 }

@@ -774,6 +774,7 @@ suite('stateToProgressAdapter', () => {
 
 	test('restores test result attachments with optional embedded output and falls back when metadata is absent', () => {
 		const meta = toTestResultAttachmentMeta({
+			id: 'test-result:run-1:ctrl\0suite\0test',
 			resultId: 'run-1',
 			testExtId: 'ctrl\0suite\0test',
 			testLabel: 'validateUsername',
@@ -781,6 +782,21 @@ suite('stateToProgressAdapter', () => {
 			failedCount: 1,
 			state: 'failed',
 			hasOutput: true,
+		});
+		const fullRunMeta = toTestResultAttachmentMeta({
+			id: 'test-result:run-1',
+			resultId: 'run-1',
+			testLabel: 'Run 1',
+			passedCount: 3,
+			failedCount: 1,
+			state: 'mixed',
+		});
+		const failuresOnlyMeta = toTestResultAttachmentMeta({
+			id: 'test-result:run-1:failures',
+			resultId: 'run-1',
+			testLabel: '1 failing test',
+			failedCount: 1,
+			state: 'failed',
 		});
 		const restored = messageAttachmentsToVariableData([
 			{
@@ -800,15 +816,36 @@ suite('stateToProgressAdapter', () => {
 			},
 			{
 				type: MessageAttachmentKind.Simple,
+				label: 'Run 1',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "Run 1"',
+				_meta: fullRunMeta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: '1 failing test',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "1 failing test"',
+				_meta: failuresOnlyMeta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
 				label: 'Opaque Host Run',
 				displayKind: TestResultAttachmentDisplayKind,
 				modelRepresentation: 'Test result "Opaque Host Run" (passed: 5)',
+			},
+			{
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: 'unassociated test-output.log',
+				displayKind: TestResultOutputAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString('orphan output')),
+				contentType: 'text/plain',
 			},
 		], 'local')?.variables;
 
 		assert.deepStrictEqual(restored?.map(v => ({
 			kind: v.kind,
-			id: v.id,
+			id: v.kind === 'generic' ? 'generic' : v.id,
 			name: v.name,
 			resultId: v.kind === 'testResult' ? v.resultId : undefined,
 			testExtId: v.kind === 'testResult' ? v.testExtId : undefined,
@@ -817,7 +854,7 @@ suite('stateToProgressAdapter', () => {
 			failedCount: v.kind === 'testResult' ? v.failedCount : undefined,
 			rawOutput: v.kind === 'testResult' ? v.rawOutput : undefined,
 			isRestoredAgentHostSnapshot: v.kind === 'testResult' ? v.isRestoredAgentHostSnapshot : undefined,
-			value: v.value,
+			value: v.value instanceof Uint8Array ? VSBuffer.wrap(v.value).toString() : v.value,
 		})), [
 			{
 				kind: 'testResult',
@@ -834,6 +871,32 @@ suite('stateToProgressAdapter', () => {
 			},
 			{
 				kind: 'testResult',
+				id: 'test-result:run-1',
+				name: 'Run 1',
+				resultId: 'run-1',
+				testExtId: undefined,
+				testLabel: 'Run 1',
+				state: 'mixed',
+				failedCount: 1,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "Run 1"',
+			},
+			{
+				kind: 'testResult',
+				id: 'test-result:run-1:failures',
+				name: '1 failing test',
+				resultId: 'run-1',
+				testExtId: undefined,
+				testLabel: '1 failing test',
+				state: 'failed',
+				failedCount: 1,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "1 failing test"',
+			},
+			{
+				kind: 'testResult',
 				id: 'test-result:Opaque Host Run',
 				name: 'Opaque Host Run',
 				resultId: '',
@@ -844,6 +907,19 @@ suite('stateToProgressAdapter', () => {
 				rawOutput: undefined,
 				isRestoredAgentHostSnapshot: true,
 				value: 'Test result "Opaque Host Run" (passed: 5)',
+			},
+			{
+				kind: 'generic',
+				id: 'generic',
+				name: 'unassociated test-output.log',
+				resultId: undefined,
+				testExtId: undefined,
+				testLabel: undefined,
+				state: undefined,
+				failedCount: undefined,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: undefined,
+				value: 'orphan output',
 			},
 		]);
 	});
