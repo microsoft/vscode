@@ -6,8 +6,7 @@
 import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
-import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
-import { nextActionPredictionChangedData, nextActionPredictionRpc, type NextActionPredictionChangedData, type NextActionPredictionOptions } from './copilotNextActionPredictionContract.js';
+import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, NextActionPredictionOptions, NextActionPredictionSnapshot, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
 import { attributePermissionResult, isPermissionDeniedKind, permissionResultToConfirmKind } from './copilotPermissionAttribution.js';
 import { attributePromptResult } from './copilotPromptAttribution.js';
 import { McpSkillCacheWriter } from '../shared/mcpSkillCache.js';
@@ -2244,7 +2243,7 @@ export class CopilotAgentSession extends Disposable {
 	private _nextActionPredictionApplied: NextActionPredictionOptions | undefined;
 	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
 	/** What the runtime published while the SDK session launched, before its bridge listened: a resume's restored offers. */
-	private _launchedNextActionPredictionChange: NextActionPredictionChangedData | undefined;
+	private _launchedNextActionPredictionChange: NextActionPredictionSnapshot | undefined;
 	/** Session error reports deferred while this session is an unclaimed pre-warmed session. */
 	private _heldSessionErrorReports: (() => void)[] | undefined;
 	/** BYOK providers and models registered on {@link _wrapper}; seeded at launch and grown by {@link syncByokModels}. */
@@ -6890,7 +6889,7 @@ export class CopilotAgentSession extends Disposable {
 					if (this._launchMcpRestartObserver === launch && event.type === 'session.mcp_server_status_changed') {
 						this._observeMcpRestart(event.data.serverName, event.data.status);
 					}
-					const nextActionPredictionChange = nextActionPredictionChangedData(event);
+					const nextActionPredictionChange = event.type === 'next_action_prediction.changed' ? event.data : undefined;
 					if (this._launchMcpRestartObserver === launch && nextActionPredictionChange) {
 						this._launchedNextActionPredictionChange = nextActionPredictionChange;
 					}
@@ -8746,14 +8745,12 @@ export class CopilotAgentSession extends Disposable {
 		this._nextActionPrediction = undefined;
 		// What this launch asked for; a setting changed while it launched, or options the runtime didn't take, are applied below.
 		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction;
-		// A published SDK without the contract has no Next Action Prediction: it stays dormant.
-		const rpc = nextActionPredictionRpc(wrapper.session);
-		if (!this._nextActionPredictionHub || !rpc) {
+		if (!this._nextActionPredictionHub) {
 			return;
 		}
 		const bridge = this._wrapperDisposables.add(new CopilotNextActionPredictionBridge(
 			this._chatChannelUri,
-			rpc,
+			wrapper.session.rpc,
 			wrapper.onNextActionPredictionChanged,
 			this._nextActionPredictionOptionsNow().enabled === true,
 			this._logService,

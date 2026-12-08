@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type Anthropic from '@anthropic-ai/sdk';
-import type { CopilotClient, CopilotSession, CurrentToolMetadata, MessageOptions, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, Tool, ToolResultObject, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
+import type { CopilotClient, CopilotSession, CurrentToolMetadata, MessageOptions, NextActionPredictionSnapshot, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, Tool, ToolResultObject, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
 import type { CCAModel } from '@vscode/copilot-api';
 import assert from 'assert';
 import { spy, stub } from 'sinon';
@@ -107,7 +107,6 @@ import { GENERATED_IMAGE_PRESENTATION_CONTEXT } from '../../node/copilot/copilot
 import { AhpErrorCodes, AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { CopilotGitHubTelemetryForwarder } from '../../node/copilot/copilotGitHubTelemetryForwarder.js';
 import { CopilotNextActionPredictionHub } from '../../node/copilot/copilotNextActionPrediction.js';
-import { NextActionPredictionChangedEventType, type NextActionPredictionChangedData } from '../../node/copilot/copilotNextActionPredictionContract.js';
 import { ShellManager } from '../../node/copilot/copilotShellTools.js';
 import { buildMcpChannel } from '../../node/shared/mcpCustomizationController.js';
 import type { FileEditTracker } from '../../node/shared/fileEditTracker.js';
@@ -568,7 +567,6 @@ class MockCopilotSession {
 		managedSettings: {
 			get: async () => (await createUnmanagedCopilotSettings().resolve({})).resolved,
 		},
-		// The Next Action Prediction RPCs of an SDK with the contract (see copilotNextActionPredictionContract.ts).
 		nextActionPrediction: {
 			reportInteraction: async () => { },
 			updateInput: async () => { },
@@ -20004,8 +20002,8 @@ Use the attached image as context.
 			await createAgentSession(disposables, {
 				nextActionPrediction: hub,
 				duringLaunch: runtime => runtime.onSessionEvent?.({
-					type: NextActionPredictionChangedEventType, id: 'nap-1', timestamp: new Date(0).toISOString(), parentId: null, ephemeral: true,
-					data: { epoch: 2, revision: 1, suggestions: [reply] } satisfies NextActionPredictionChangedData,
+					type: 'next_action_prediction.changed', id: 'nap-1', timestamp: new Date(0).toISOString(), parentId: null, ephemeral: true,
+					data: { epoch: 2, revision: 1, suggestions: [reply] } satisfies NextActionPredictionSnapshot,
 				} as unknown as SessionEvent),
 			});
 			assert.deepStrictEqual(published.map(change => change.suggestions.map(s => s.id)), [['restored']]);

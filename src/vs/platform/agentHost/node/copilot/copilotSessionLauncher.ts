@@ -3,8 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { AttributedPermissionResult, ContextTier, CopilotClient, CopilotExpAssignmentResponse, CopilotSession, ElicitationContext, ElicitationHandlerResult, ExitPlanModeRequest, ExitPlanModeResult, ManagedSettingsPermissions, MCPServerConfig, MCPStdioServerConfig, ModelCapabilitiesOverride, NamedProviderConfig, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, ProviderModelConfig, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionHooks, Tool, Verbosity } from '@microsoft/copilot-sdk';
-import { nextActionPredictionRpc, type NextActionPredictionOptions } from './copilotNextActionPredictionContract.js';
+import type { AttributedPermissionResult, ContextTier, CopilotClient, CopilotExpAssignmentResponse, CopilotSession, ElicitationContext, ElicitationHandlerResult, ExitPlanModeRequest, ExitPlanModeResult, ManagedSettingsPermissions, MCPServerConfig, MCPStdioServerConfig, ModelCapabilitiesOverride, NamedProviderConfig, NextActionPredictionOptions, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, ProviderModelConfig, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionHooks, Tool, Verbosity } from '@microsoft/copilot-sdk';
 import { mkdir } from 'fs/promises';
 import { homedir } from 'os';
 import { getEagerMcpDiagnosticLevel } from './copilotMcpServerLogs.js';
@@ -1573,13 +1572,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	}
 
 	private async _askForNextActionPrediction(session: CopilotSessionWrapper['session'], sessionId: string): Promise<NextActionPredictionOptions | undefined> {
-		const rpc = nextActionPredictionRpc(session);
-		if (!rpc) {
-			return undefined;
-		}
 		const nextActionPrediction = nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
 		try {
-			if ((await rpc.options.update({ execution: { nextActionPrediction } })).success) {
+			if ((await session.rpc.options.update({ execution: { nextActionPrediction } })).success) {
 				return nextActionPrediction;
 			}
 			this._logService.warn(`[Copilot:${sessionId}] The runtime did not take Next Action Prediction's options`);

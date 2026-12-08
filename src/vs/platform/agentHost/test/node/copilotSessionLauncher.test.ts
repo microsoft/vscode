@@ -731,7 +731,6 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			disconnect: async () => { disconnected = true; },
 			rpc: {
 				agent: emptyAgentCatalog,
-				// The Next Action Prediction RPCs of an SDK with the contract (see copilotNextActionPredictionContract.ts).
 				nextActionPrediction: { reportInteraction: async () => { }, updateInput: async () => { }, reportSessions: async () => { } },
 				commands: {
 					invoke: async ({ input }: { input: string }) => {

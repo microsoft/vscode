@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { INextActionPredictionSessionRpc, NextActionPredictionChangedData, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '../../node/copilot/copilotNextActionPredictionContract.js';
+import type { CopilotSession, NextActionPredictionReportInteractionRequest, NextActionPredictionSnapshot, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import assert from 'assert';
 import { useFakeTimers } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
@@ -64,7 +64,7 @@ class FakeSession {
 	reportResult: Promise<void> = Promise.resolve();
 	updateResult = Promise.resolve({ success: true });
 
-	readonly rpc: INextActionPredictionSessionRpc = {
+	readonly rpc: Pick<CopilotSession['rpc'], 'nextActionPrediction' | 'options'> = {
 		nextActionPrediction: {
 			reportInteraction: async r => { this.reports.push(r); return this.reportResult; },
 			updateInput: async r => { this.inputs.push(r); },
@@ -78,7 +78,7 @@ suite('CopilotNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createBridge(session: FakeSession, options: { shareClientData?: boolean; chat?: URI } = {}) {
-		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
+		const changed = disposables.add(new Emitter<NextActionPredictionSnapshot>());
 		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, session.rpc, changed.event, options.shareClientData ?? true, new NullLogService()));
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));

@@ -3,8 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { SessionEventPayload } from '@microsoft/copilot-sdk';
-import type { INextActionPredictionSessionRpc, NextActionPredictionChangedData, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from './copilotNextActionPredictionContract.js';
+import type { CopilotSession, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionSnapshot, NextActionPredictionUpdateInputRequest, NextActionSuggestion, SessionEventPayload } from '@microsoft/copilot-sdk';
 import { raceTimeout } from '../../../../base/common/async.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
@@ -106,7 +105,7 @@ export class NextActionPredictionSnapshot {
 	revision = -1;
 	suggestions: readonly NextActionSuggestion[] = [];
 
-	accept(next: Pick<NextActionPredictionChangedData, 'epoch' | 'revision' | 'suggestions'>): boolean {
+	accept(next: NextActionPredictionSnapshot): boolean {
 		const newer = next.epoch > this.epoch || (next.epoch === this.epoch && next.revision > this.revision);
 		if (!newer) {
 			return false;
@@ -182,8 +181,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	constructor(
 		readonly chat: URI,
-		private readonly _rpc: INextActionPredictionSessionRpc,
-		onChanged: Event<NextActionPredictionChangedData>,
+		private readonly _rpc: Pick<CopilotSession['rpc'], 'nextActionPrediction' | 'options'>,
+		onChanged: Event<NextActionPredictionSnapshot>,
 		private _shareClientData: boolean,
 		private readonly _logService: ILogService,
 	) {
@@ -218,7 +217,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._publish();
 	}
 
-	start(launched?: NextActionPredictionChangedData): void {
+	start(launched?: NextActionPredictionSnapshot): void {
 		if (launched) {
 			this._snapshot.accept(launched);
 		}

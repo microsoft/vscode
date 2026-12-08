@@ -3,8 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NamedProviderConfig, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType } from '@microsoft/copilot-sdk';
-import { NextActionPredictionChangedEventType, nextActionPredictionChangedData, type NextActionPredictionChangedData, type NextActionPredictionOptions } from './copilotNextActionPredictionContract.js';
+import type { CopilotSession, NamedProviderConfig, NextActionPredictionOptions, NextActionPredictionSnapshot, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType } from '@microsoft/copilot-sdk';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -548,10 +547,9 @@ export class CopilotSessionWrapper extends Disposable {
 		return this._onCommandsChanged ??= this._sdkEvent('commands.changed');
 	}
 
-	private _onNextActionPredictionChanged: Event<NextActionPredictionChangedData> | undefined;
-	get onNextActionPredictionChanged(): Event<NextActionPredictionChangedData> {
-		// Published SDKs don't type the event (see copilotNextActionPredictionContract.ts); their sessions never fire it.
-		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent(NextActionPredictionChangedEventType as SessionEventType), e => nextActionPredictionChangedData(e)!);
+	private _onNextActionPredictionChanged: Event<NextActionPredictionSnapshot> | undefined;
+	get onNextActionPredictionChanged(): Event<NextActionPredictionSnapshot> {
+		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent('next_action_prediction.changed'), e => e.data);
 	}
 
 	private _onHumanResponseRecorded: Event<SessionEventPayload<'human_response.recorded'>> | undefined;
