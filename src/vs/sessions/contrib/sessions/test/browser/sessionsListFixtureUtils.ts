@@ -12,6 +12,7 @@ import { timeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable } from '../../../../../base/common/observable.js';
@@ -79,7 +80,7 @@ import { ISideChatPlacementService } from '../../../../../workbench/contrib/sess
 import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { getSessionGroupSectionId, ISessionGroupsService, SessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionAgentMergeService, SessionAgentMergeService } from '../../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { IWorkspaceFolderRepositories } from '../../../../../workbench/contrib/sessions/browser/workspaceFolderRepositories.js';
@@ -98,6 +99,7 @@ import { buildTestSession, ITestChat, ITestChatSpec, ITestSession, ITestSessionS
 import { BlockedSessionReason, BlockedSessions } from '../../../../../workbench/contrib/sessions/browser/blockedSessions.js';
 import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { ISessionAttentionService, IInboxSessionAttention } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
+import { ISessionInboxDecisionsService } from '../../../../../workbench/contrib/sessions/common/sessionInboxDecisions.js';
 import { ISessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { IScheduledChatsService } from '../../../../../workbench/contrib/sessions/browser/scheduledChatsService.js';
 import { SessionInboxAction } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
@@ -126,7 +128,7 @@ import { ISessionWorktreeCleanupService } from '../../../../../workbench/contrib
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { localize2 } from '../../../../../nls.js';
 import { ILifecycleService, LifecyclePhase, StartupKind } from '../../../../../workbench/services/lifecycle/common/lifecycle.js';
-import { NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 
 //#region State
 
@@ -156,6 +158,8 @@ export interface ISessionsListFixtureGroup {
 	/** Fixture-local id used by row references. */
 	readonly id: string;
 	readonly name: string;
+	/** Registered icon id or emoji, stored as the production groups service stores it. */
+	readonly icon?: string;
 	readonly color?: string;
 	/** Ids of the member sessions. */
 	readonly sessions?: readonly string[];
@@ -220,6 +224,8 @@ export interface ISessionsListFixtureInteraction {
 	readonly dragging?: { readonly source: SessionsListFixtureRow; readonly target: SessionsListFixtureRow; readonly at: 'top' | 'middle' | 'bottom' };
 	/** The row whose production context menu is open, as after a right-click. Applied last, since the menu takes focus. */
 	readonly contextMenu?: SessionsListFixtureRow;
+	/** Opens the context menu of the list's empty space, as after a right-click below its rows. */
+	readonly emptySpaceContextMenu?: boolean;
 }
 
 /** The Sessions header above the list. */
@@ -427,18 +433,30 @@ class SessionsListFixtureMenuService extends MenuService {
 		super(commandService, keybindingService, storageService);
 	}
 
+	/** The New menu's groups, as its contributions fill it: the ways to start a session, then New Workspace... and New Group... while workspaces are on. */
+	private getNewMenuGroups(contextKeyService: IContextKeyService): [string, MenuItemAction[]][] {
+		const item = (command: { id: string; title: string; icon?: ThemeIcon }) => new MenuItemAction(command, undefined, undefined, undefined, undefined, contextKeyService, this.commandService);
+		const workspacesOn = SessionWorkspacesEnabledContext.getValue(contextKeyService) && SessionWorkspaceEditorAvailableContext.getValue(contextKeyService);
+		const groups: [string, MenuItemAction[]][] = [['1_new', [
+			item({ id: NEW_SESSION_ACTION_ID, title: 'New Session', icon: Codicon.add }),
+			item({ id: 'sessionsView.newQuickChat', title: 'New Quick Chat' }),
+			item({ id: 'workbench.action.sessions.newSession.pickFolderQuickPick', title: 'New Session in Folder...' }),
+		]]];
+		if (workspacesOn) {
+			groups.push(['2_workspace', [item({ id: NEW_SESSION_WORKSPACE_COMMAND_ID, title: 'New Workspace...' })]]);
+			if (SessionsViewGroupingContext.getValue(contextKeyService) !== SessionsGrouping.Inbox) {
+				groups.push(['3_group', [item({ id: NEW_SESSION_GROUP_COMMAND_ID, title: 'New Group...' })]]);
+			}
+		}
+		return groups;
+	}
+
 	override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
+		if (id === Menus.SidebarSessionsNew) {
+			return { onDidChange: Event.None, getActions: () => this.getNewMenuGroups(contextKeyService), dispose: () => { } };
+		}
 		if (id === Menus.SidebarSessionsHeader) {
-			const newMenuActions = [
-				{ id: NEW_SESSION_ACTION_ID, title: 'New Session', icon: Codicon.add },
-				{ id: 'sessionsView.newQuickChat', title: 'New Quick Chat' },
-				{ id: 'workbench.action.sessions.newSession.pickFolderQuickPick', title: 'New Session in Folder...' },
-			].map(command => new MenuItemAction(command, undefined, undefined, undefined, undefined, contextKeyService, this.commandService));
-			// As the Workspace editor contributes it, apart from the ways to start a session, while workspaces are on
-			const newWorkspaceActions = SessionWorkspacesEnabledContext.getValue(contextKeyService) && SessionWorkspaceEditorAvailableContext.getValue(contextKeyService)
-				? [new Separator(), new MenuItemAction({ id: NEW_SESSION_WORKSPACE_COMMAND_ID, title: 'New Workspace...' }, undefined, undefined, undefined, undefined, contextKeyService, this.commandService)]
-				: [];
-			const newMenu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: 'New', icon: Codicon.add }, undefined, [...newMenuActions, ...newWorkspaceActions]);
+			const newMenu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: 'New', icon: Codicon.add }, undefined, Separator.join(...this.getNewMenuGroups(contextKeyService).map(([, actions]) => actions)));
 			const menu = super.createMenu(id, contextKeyService, options);
 			return {
 				onDidChange: menu.onDidChange,
@@ -465,6 +483,9 @@ class SessionsListFixtureMenuService extends MenuService {
 	}
 
 	override getMenuActions(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuActionOptions): MenuActionGroups {
+		if (id === Menus.SidebarSessionsNew) {
+			return this.getNewMenuGroups(contextKeyService);
+		}
 		return this.applyArchiveWording(super.getMenuActions(id, contextKeyService, options), contextKeyService, options);
 	}
 
@@ -842,6 +863,11 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 				override readonly sessionAttention = constObservable(new Map(state.sessions.flatMap(spec => spec.inboxAttention ? [[spec.id, { ...spec.inboxAttention, notificationIds: [], isHistoricalCompletion: false }] as const] : [])));
 				override acquireSessionAttention() { return Disposable.None; }
 			}());
+			reg.defineInstance(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
+				override readonly decisions = constObservable(new Map());
+				override readonly hasPriorities = constObservable(undefined);
+				override readonly prioritiesHintDismissed = constObservable(false);
+			}());
 		},
 	});
 
@@ -1052,8 +1078,11 @@ function seedListState(instantiationService: TestInstantiationService, state: IS
 			throw new Error(`Fixture group '${group.id}' must be listed after its parent '${group.parent}'.`);
 		}
 		const created = groupsService.createGroup(group.name, (group.sessions ?? []).map(id => getSession(id).session.sessionId), parentId);
-		if (group.color !== undefined) {
-			groupsService.setGroupColor(created.id, group.color);
+		if (group.icon !== undefined || group.color !== undefined) {
+			groupsService.setGroupAppearance(created.id, {
+				...(group.icon !== undefined ? { icon: group.icon } : {}),
+				...(group.color !== undefined ? { color: group.color } : {}),
+			});
 		}
 		groupIds.set(group.id, created.id);
 		if (parentId === undefined) {
@@ -1180,6 +1209,17 @@ function applyInteraction(context: ComponentFixtureContext, list: TestSessionsLi
 	}
 	if (interaction.contextMenu) {
 		openContextMenu(context.container, list, resolve(interaction.contextMenu));
+	}
+	if (interaction.emptySpaceContextMenu) {
+		const rows = context.container.querySelector<HTMLElement>('.sessions-list-control .monaco-list-rows');
+		if (!rows) {
+			throw new Error('Expected the rows of the list.');
+		}
+		const { left, bottom, width } = rows.getBoundingClientRect();
+		rows.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: left + width / 2, clientY: bottom - 4 }));
+		if (!context.container.querySelector('.context-view .monaco-menu')) {
+			throw new Error('Expected the context menu of the empty space to open.');
+		}
 	}
 }
 

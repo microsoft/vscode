@@ -25,7 +25,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { ChatContextKeyExprs, ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IRemoteTunnelStartOptions, RemoteTunnelCommandIds, RemoteTunnelStartResult } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { RemoteConnectionsActionViewItem } from './toggleRemoteConnectionsActionViewItem.js';
-import { getRemoteConnectionsToggleFailure, getRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsFailureReason, RemoteConnectionsToggleResult } from './remoteConnectionsSharing.js';
+import { getRemoteConnectionsToggleFailure, getRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsFailureReason, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsToggleResult } from './remoteConnectionsSharing.js';
 
 export const TUNNEL_HOST_SHARING_KEY = 'tunnelHostSharing';
 export const TUNNEL_HOST_SHARING_CONTEXT = new RawContextKey<boolean>(TUNNEL_HOST_SHARING_KEY, false);
@@ -202,10 +202,19 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[RemoteConnectionsCompactMenuSettingId]: {
 			type: 'boolean',
 			default: false,
+			agentsWindow: { default: true },
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
 			description: localize('chat.remoteConnections.compactMenu', "Controls whether the Remote Connections menu shows each connection method on a single line, with its explanation on hover."),
+		},
+		[RemoteConnectionsShowConnectedDevicesSettingId]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
+			description: localize('chat.remoteConnections.showConnectedDevices', "Controls whether the Remote Connections button shows how many other devices are connected while this computer is shared."),
 		},
 	},
 });

@@ -192,6 +192,12 @@
 	margin-left: 0;
 }
 
+/* As the branch label: the trigger's gap spaces the repository from its icon, and adds to the space before the branch icon. */
+.new-chat-session-options .sessions-chat-repository {
+	margin-left: 0;
+	margin-right: var(--vscode-spacing-size20);
+}
+
 /* Collapsed icon rail: keep the repository and harness pickers as icons only, so they
 	stay reachable without their labels taking up space. The workspace picker keeps its
 	label as the composer's anchor. */

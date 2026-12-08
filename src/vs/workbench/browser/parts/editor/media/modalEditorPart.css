@@ -22,7 +22,7 @@
 
 	.modal-editor-shadow {
 		box-shadow: var(--vscode-shadow-xl);
-		border-radius: 8px;
+		border-radius: var(--vscode-cornerRadius-large);
 		/* Only the part clips: Chromium needs render surfaces for nested rounded clips (one rounded clip per quad). */
 		width: 100%;
 		height: 100%;
@@ -38,7 +38,7 @@
 	height: 100%;
 	background-color: var(--vscode-editor-background);
 	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder));
-	border-radius: 8px;
+	border-radius: var(--vscode-cornerRadius-large);
 	overflow: hidden;
 	position: relative;
 
@@ -191,6 +191,24 @@
 
 		.monaco-icon-label {
 			color: inherit;
+		}
+
+		/* As in the tabs of an editor group, the close action shows on the active tab, on hover and on focus */
+		.modal-editor-tab-actions {
+			/* Above the fill that Modern UI paints behind the selected tab, like the label */
+			position: relative;
+			z-index: 1;
+			flex: none;
+			margin-inline-start: var(--vscode-spacing-size40);
+
+			.action-label {
+				opacity: 0;
+			}
+		}
+
+		&:is(.active, :hover) .modal-editor-tab-actions .action-label,
+		.modal-editor-tab-actions .action-label:focus {
+			opacity: 1;
 		}
 	}
 

@@ -1100,6 +1100,20 @@ export class CommandCenter {
 		return result.stdout.trim();
 	}
 
+	/** The email that git records as the author of new commits in the repository, if an identity is configured. */
+	@command('_git.getAuthorEmail')
+	async getAuthorEmail(repositoryPath: string): Promise<string | undefined> {
+		// Background callers must not see the modal error that a thrown error shows.
+		try {
+			const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
+			const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+			const result = await repo.exec(['var', 'GIT_AUTHOR_IDENT']);
+			return /<(?<email>[^>]*)>/.exec(result.stdout)?.groups?.email || undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
 	@command('_git.revListCount')
 	async revListCount(repositoryPath: string, fromRef: string, toRef: string): Promise<number> {
 		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
@@ -2443,8 +2457,11 @@ export class CommandCenter {
 			const canContinueWithoutStaging = (repository.mergeInProgress || repository.rebaseCommit !== undefined)
 				&& repository.workingTreeChanges.every(r => r.type === Status.UNTRACKED);
 
+			// a merge with all conflicts resolved can be committed even if the index matches HEAD
+			const mergeReadyToCommit = repository.mergeInProgress && repository.mergeChanges.length === 0;
+
 			// no changes, and the user has not configured to commit all in this case
-			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend && !canContinueWithoutStaging) {
+			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend && !canContinueWithoutStaging && !mergeReadyToCommit) {
 				const suggestSmartCommit = config.get<boolean>('suggestSmartCommit') === true;
 
 				if (!suggestSmartCommit) {
@@ -2474,7 +2491,7 @@ export class CommandCenter {
 
 			// smart commit
 			if (enableSmartCommit && !opts.all) {
-				opts = { ...opts, all: noStagedChanges };
+				opts = { ...opts, all: noStagedChanges && !mergeReadyToCommit };
 			}
 		}
 

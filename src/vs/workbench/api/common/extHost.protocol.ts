@@ -1995,8 +1995,13 @@ export interface MainThreadUriOpenersShape extends IDisposable {
 	$unregisterUriOpener(id: string): Promise<void>;
 }
 
+export interface IExternalUriOpenerCanOpenResultDto {
+	readonly priority: languages.ExternalUriOpenerPriority;
+	readonly targetUri?: UriComponents;
+}
+
 export interface ExtHostUriOpenersShape {
-	$canOpenUri(id: string, uri: UriComponents, token: CancellationToken): Promise<languages.ExternalUriOpenerPriority>;
+	$canOpenUri(id: string, uri: UriComponents, token: CancellationToken): Promise<languages.ExternalUriOpenerPriority | IExternalUriOpenerCanOpenResultDto>;
 	$openUri(id: string, context: { resolvedUri: UriComponents; sourceUri: UriComponents; viewColumn?: ViewColumn }, token: CancellationToken): Promise<void>;
 }
 
@@ -2363,6 +2368,7 @@ export interface MainThreadDebugServiceShape extends IDisposable {
 export interface IOpenUriOptions {
 	readonly allowTunneling?: boolean;
 	readonly allowContributedOpeners?: boolean | string;
+	readonly openToSide?: boolean;
 }
 
 export interface MainThreadWindowShape extends IDisposable {
@@ -2649,6 +2655,20 @@ export interface CheckboxUpdate {
 	newState: boolean;
 }
 
+/**
+ * The error that occurred while getting the children of the tree item at `index` in a `$getChildren` request.
+ */
+export interface ITreeChildrenErrorDto {
+	readonly index: number;
+	readonly message: string;
+}
+
+/**
+ * The children of one tree item of a `$getChildren` request as `[original index, ...children]`, or the error that
+ * occurred while getting them.
+ */
+export type TreeChildrenGroupDto = readonly (number | ITreeItem)[] | ITreeChildrenErrorDto;
+
 export interface ExtHostTreeViewsShape {
 	/**
 	 * To reduce what is sent on the wire:
@@ -2659,8 +2679,11 @@ export interface ExtHostTreeViewsShape {
 	 *
 	 * for [x,y] returns
 	 * [[1,z]], where the inner array is [original index, ...children]
+	 *
+	 * If getting the children of one of the tree items fails, its entry is an {@link ITreeChildrenErrorDto} so that the
+	 * failure does not affect the other tree items of the request.
 	 */
-	$getChildren(treeViewId: string, treeItemHandles?: string[]): Promise<(readonly (number | ITreeItem)[])[] | undefined>;
+	$getChildren(treeViewId: string, treeItemHandles?: string[]): Promise<TreeChildrenGroupDto[] | undefined>;
 	$handleDrop(destinationViewId: string, requestId: number, treeDataTransfer: DataTransferDTO, targetHandle: string | undefined, token: CancellationToken, operationUuid?: string, sourceViewId?: string, sourceTreeItemHandles?: string[]): Promise<void>;
 	$handleDrag(sourceViewId: string, sourceTreeItemHandles: string[], operationUuid: string, token: CancellationToken): Promise<DataTransferDTO | undefined>;
 	$releaseDragOperation(operationUuid: string): void;
@@ -3921,7 +3944,6 @@ export interface ExtHostMcpShape {
 	$sendMessage(id: number, message: string): void;
 	$waitForInitialCollectionProviders(): Promise<void>;
 	$onDidChangeMcpServerDefinitions(servers: McpServerDefinition.Serialized[]): void;
-	$onDidChangeGatewayServers(gatewayId: string, servers: { label: string; address: UriComponents }[]): void;
 }
 
 export interface IMcpAuthenticationDetails {
@@ -3973,8 +3995,6 @@ export interface MainThreadMcpShape {
 	$getTokenFromServerMetadata(id: number, authDetails: IMcpAuthenticationDetails, options?: IMcpAuthenticationOptions): Promise<string | undefined>;
 	$getTokenForProviderId(id: number, providerId: string, scopes: string[], options?: IMcpAuthenticationOptions): Promise<string | undefined>;
 	$logMcpAuthSetup(data: IAuthMetadataSource): void;
-	$startMcpGateway(chatSessionResource?: UriComponents): Promise<{ servers: { label: string; address: UriComponents }[]; gatewayId: string } | undefined>;
-	$disposeMcpGateway(gatewayId: string): void;
 }
 
 export interface MainThreadDataChannelsShape extends IDisposable {

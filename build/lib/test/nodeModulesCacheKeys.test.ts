@@ -5,14 +5,14 @@
 
 import assert from 'node:assert/strict';
 import { suite, test } from 'node:test';
-import { computeNodeModulesBaseCacheKey, computePnpmStoreBaseCacheKey, computePnpmStoreCacheKey, type ReadRepositoryFile } from '../../azure-pipelines/common/cacheKeys.ts';
+import { computeBuiltInDepsCacheKey, computeNodeModulesBaseCacheKey, computePnpmStoreBaseCacheKey, computePnpmStoreCacheKey, type ReadRepositoryFile } from '../../azure-pipelines/common/cacheKeys.ts';
 
 /** Reads the given repository files, every other `package.json` as one that only pins pnpm, and other files as empty. */
 function reader(files: Record<string, string> = {}): ReadRepositoryFile {
 	return file => Buffer.from(files[file] ?? (file.endsWith('package.json') ? '{"packageManager":"pnpm@12.0.0"}' : ''));
 }
 
-suite('node_modules cache keys', () => {
+suite('build cache keys', () => {
 	test('the base key covers what a node_modules folder needs for pnpm install to update its dependencies', () => {
 		const args = ['linux', 'x64', 'x64'];
 		const base = computeNodeModulesBaseCacheKey(args, reader());
@@ -60,6 +60,39 @@ suite('node_modules cache keys', () => {
 			salt: { base: true, key: false },
 			pnpmVersion: { base: true, key: false },
 			platform: { base: true, key: false },
+		});
+	});
+
+	suite('built-in extension cache keys', () => {
+		test('changes when a pinned extension or its source changes, including web extensions', () => {
+			const extension = { name: 'publisher.extension', version: '1.0.0', sha256: 'first', repo: 'https://github.com/publisher/extension' };
+			const product = { builtInExtensions: [extension], webBuiltInExtensions: [], extensionsGallery: { serviceUrl: 'https://gallery.example.com' } };
+			const key = (value: object, target = 'linux-x64') => computeBuiltInDepsCacheKey(() => target, reader({ 'product.json': JSON.stringify(value) }));
+			const base = key(product);
+			assert.deepStrictEqual({
+				checksum: key({ ...product, builtInExtensions: [{ ...extension, sha256: 'second' }] }) !== base,
+				repository: key({ ...product, builtInExtensions: [{ ...extension, repo: 'https://github.com/publisher/other' }] }) !== base,
+				gallery: key({ ...product, extensionsGallery: { serviceUrl: 'https://another.example.com' } }) !== base,
+				webExtension: key({ ...product, webBuiltInExtensions: [extension] }) !== base,
+				unrelatedTarget: key(product, 'win32-x64') !== base,
+			}, {
+				checksum: true,
+				repository: true,
+				gallery: true,
+				webExtension: true,
+				unrelatedTarget: false,
+			});
+		});
+
+		test('changes for platform-specific extensions when the target or its checksum changes', () => {
+			const extension = { name: 'publisher.extension', version: '1.0.0', platformSpecific: { 'linux-x64': 'first', 'win32-x64': 'second' } };
+			const product = { builtInExtensions: [], webBuiltInExtensions: [extension] };
+			const key = (value: object, target: string) => computeBuiltInDepsCacheKey(() => target, reader({ 'product.json': JSON.stringify(value) }));
+			const base = key(product, 'linux-x64');
+			assert.deepStrictEqual({
+				target: key(product, 'win32-x64') !== base,
+				checksum: key({ ...product, webBuiltInExtensions: [{ ...extension, platformSpecific: { ...extension.platformSpecific, 'linux-x64': 'third' } }] }, 'linux-x64') !== base,
+			}, { target: true, checksum: true });
 		});
 	});
 });

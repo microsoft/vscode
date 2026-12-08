@@ -9,8 +9,9 @@ import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../instantiation/common/instantiation.js';
 import { ILogService } from '../../../log/common/log.js';
 import { IAgentHostChatContributions } from '../../common/agentHostChatContributionsService.js';
+import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { ActionType, StateAction } from '../../common/state/sessionActions.js';
-import { isAhpChatChannel, ResponsePartKind, ToolCallStatus, ToolResultContentType, type ISessionWithDefaultChat, type Message, type Turn, type URI as ProtocolURI } from '../../common/state/sessionState.js';
+import { isAhpChatChannel, MessageKind, ResponsePartKind, ToolCallStatus, ToolResultContentType, type ISessionWithDefaultChat, type Message, type Turn, type URI as ProtocolURI } from '../../common/state/sessionState.js';
 import { IAgentHostLocalTurns } from '../agentHostLocalTurns.js';
 import { IAgentHostPeerChatPersistenceService } from '../agentHostPeerChatStore.js';
 import { IAgentHostSessionTitleController } from '../agentHostSessionTitleController.js';
@@ -57,6 +58,11 @@ export interface ILocalChatCommandContext {
 	persistSessionFlag(session: ProtocolURI, key: string, value: string): void;
 	/** Suppress automatic naming after a local user rename. */
 	markTitleRenamed(session: ProtocolURI, chat?: ProtocolURI, title?: string): void;
+	/**
+	 * Selects the agent of a chat's next turn by replacing only the agent of its
+	 * draft, which every client follows, and persists the draft.
+	 */
+	setChatDraftAgent(chat: ProtocolURI, agent: { readonly uri: string } | undefined): Promise<void>;
 }
 
 /**
@@ -160,6 +166,7 @@ export class AgentHostLocalCommands extends Disposable {
 		@IAgentHostTerminalManager private readonly _terminalManager: IAgentHostTerminalManager,
 		@IAgentHostPeerChatPersistenceService private readonly _chatPersistence: IAgentHostPeerChatPersistenceService,
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
+		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
 	) {
 		super();
 		const context: ILocalChatCommandContext = {
@@ -175,8 +182,20 @@ export class AgentHostLocalCommands extends Disposable {
 					this._logService.warn(`[AgentHostLocalCommands] Failed to persist ${key}`, error));
 			},
 			markTitleRenamed: (session, chat, title) => this._titleController.markTitleRenamed(session, chat, title),
+			setChatDraftAgent: (chat, agent) => this._setChatDraftAgent(chat, agent),
 		};
 		this._commands = LocalChatCommandRegistry.createAll(context).map(command => this._register(command));
+	}
+
+	private async _setChatDraftAgent(chat: ProtocolURI, agent: { readonly uri: string } | undefined): Promise<void> {
+		const { agent: _previous, ...draft } = this._stateManager.getChatState(chat)?.draft ?? { text: '', origin: { kind: MessageKind.User } };
+		const updated: Message = agent ? { ...draft, agent: { uri: agent.uri } } : draft;
+		this._stateManager.dispatchServerAction(chat, { type: ActionType.ChatDraftChanged, draft: updated });
+		const session = this._ownerOf(chat);
+		// A session before its first message has no database, so its draft stays in memory.
+		if (!this._stateManager.isIdleProvisionalSession(session)) {
+			await this._sessionStateStore.chatRows.setDraft(URI.parse(session), URI.parse(chat), updated);
+		}
 	}
 
 	/**

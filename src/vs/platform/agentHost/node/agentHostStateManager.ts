@@ -206,6 +206,8 @@ interface IChatEntry {
 	ownConfigSchema?: SessionConfigSchema;
 	resolver?: RestoredChatResolver;
 	inFlight?: Promise<ChatState | undefined>;
+	/** The host only shows the chat: no agent runs in it and it is never saved. Recorded once at registration. */
+	readonly shownOnly?: boolean;
 	valid: boolean;
 }
 
@@ -607,6 +609,17 @@ export class AgentHostStateManager extends Disposable {
 		return count;
 	}
 
+	/** The chats that currently have an active turn, with their owning sessions. */
+	getChatsWithActiveTurn(): { readonly session: string; readonly chat: string }[] {
+		const result: { readonly session: string; readonly chat: string }[] = [];
+		for (const [session, chats] of this._sessionsWithActiveTurn) {
+			for (const chat of chats) {
+				result.push({ session, chat });
+			}
+		}
+		return result;
+	}
+
 	/** The tool calls running in active turns. */
 	getRunningToolCalls(): ToolCallState[] {
 		const toolCalls: ToolCallState[] = [];
@@ -824,6 +837,11 @@ export class AgentHostStateManager extends Disposable {
 	/** Returns already-hydrated state without triggering resolution or I/O. */
 	getChatState(chat: URI): ChatState | undefined {
 		return this._chatEntries.get(chat)?.state;
+	}
+
+	/** Whether the host only shows a registered chat, such as a model router's decisions: no agent runs in it and it is never saved. */
+	isShownOnlyChat(chat: URI): boolean {
+		return this._chatEntries.get(chat)?.shownOnly === true;
 	}
 
 	/** Returns the session that owns a registered chat, or `undefined` when the chat is not registered. */
@@ -1279,6 +1297,14 @@ export class AgentHostStateManager extends Disposable {
 	/** Whether the cached changeset has produced a complete file list, including an empty one. */
 	hasCompletedChangesetResult(changeset: URI): boolean {
 		return this._changesets.hasCompletedResult(changeset);
+	}
+
+	/**
+	 * Forgets that the cached changeset has produced a complete file list, so it reports `Computing` rather than
+	 * `Recomputing` until its next `Ready`. Its files stay for clients to show meanwhile.
+	 */
+	forgetCompletedChangesetResult(changeset: URI): void {
+		this._changesets.forgetCompletedResult(changeset);
 	}
 
 	/** Reconsiders changeset state retention after subscribers or computes release their pins. */
@@ -1795,8 +1821,13 @@ export class AgentHostStateManager extends Disposable {
 	 * `storageResource` is recorded once as the resource the chat's persisted
 	 * data is keyed by; a caller creating a new chat applies the creation-time
 	 * rule ({@link creationTimeChatStorageResource}).
+	 *
+	 * `options.shownOnly` marks a chat the host adds to show something, such as
+	 * a model router's decisions: no agent runs in it and it is never saved, so
+	 * a pass that saves something for each of a session's chats leaves it out
+	 * ({@link isShownOnlyChat}).
 	 */
-	addChat(session: URI, chatUri: URI, storageResource: string, options?: { readonly title?: string; readonly turns?: Turn[]; readonly origin?: ChatOrigin; readonly providerData?: string; readonly inheritedTurnId?: string; readonly interactivity?: ChatInteractivity; readonly workingDirectories?: readonly string[]; readonly config?: ChatConfigState; readonly configSchema?: SessionConfigSchema; readonly provider?: string }): ChatSummary | undefined {
+	addChat(session: URI, chatUri: URI, storageResource: string, options?: { readonly title?: string; readonly turns?: Turn[]; readonly origin?: ChatOrigin; readonly providerData?: string; readonly inheritedTurnId?: string; readonly interactivity?: ChatInteractivity; readonly workingDirectories?: readonly string[]; readonly config?: ChatConfigState; readonly configSchema?: SessionConfigSchema; readonly provider?: string; readonly shownOnly?: boolean }): ChatSummary | undefined {
 		const entry = this._sessionStates.get(session);
 		if (!entry) {
 			this._logService.warn(`[AgentHostStateManager] addChat for unknown session: ${session}`);
@@ -1838,6 +1869,7 @@ export class AgentHostStateManager extends Disposable {
 			ownConfigSchema: options?.configSchema,
 			providerData: options?.providerData,
 			inheritedTurnId: options?.inheritedTurnId,
+			...(options?.shownOnly ? { shownOnly: true } : {}),
 			valid: true,
 		});
 		this.dispatchServerAction(session, { type: ActionType.SessionChatAdded, summary: chatSummary });

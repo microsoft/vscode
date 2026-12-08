@@ -14,13 +14,13 @@ import type { IAgentHostResourceUriMapper } from '../../../../../../platform/age
 import { ActionType, type IIsArchivedChangedAction, type IIsReadChangedAction, type INotification, type SessionAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { readSessionMatchesByProjectRoot, readSessionMultiRootMetadata, readSessionWorkspaceless, SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IWorkspaceContextService, type IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
-import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { IObservable, runOnChange } from '../../../../../../base/common/observable.js';
 import { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { ChatIsArchivedChangedAction, ChatIsReadChangedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
+import { matchesWindowWorkspaceFile } from '../../../common/sessionWorkspaceFile.js';
 
 /**
  * Minimal agent-host connection surface needed by the session list store.
@@ -131,7 +131,6 @@ export class AgentHostSessionListStore extends Disposable {
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
-		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 
@@ -574,7 +573,7 @@ export class AgentHostSessionListStore extends Disposable {
 	/**
 	 * Whether the session's project is a folder of the window, while matching by project (`matchProjectRoot`). Not a session
 	 * of a multi-root workspace, which only the windows of its workspace file list, nor one without a workspace, which only
-	 * the Sessions list shows.
+	 * the Sessions list shows, nor any in a workspace window, which lists only the sessions of its own workspace file.
 	 */
 	private _matchesProjectRoot(summary: SessionSummary): boolean {
 		if (!summary.project?.uri || !this._options.matchProjectRoot?.get() || readSessionMultiRootMetadata(summary._meta) || readSessionWorkspaceless(summary._meta)) {
@@ -582,6 +581,10 @@ export class AgentHostSessionListStore extends Disposable {
 		}
 		const project = URI.parse(summary.project.uri);
 		const workspace = this._workspaceContextService.getWorkspace();
+		// A workspace window has only the sessions of its own workspace file, which this session does not record
+		if (matchesWindowWorkspaceFile(URI.isUri(workspace.configuration) ? workspace.configuration : undefined, undefined) === false) {
+			return false;
+		}
 		// Also the folder's own location while it is at another, such as a worktree of it: the window's workspace
 		return workspace.folders.some(folder => extUriBiasedIgnorePathCase.isEqual(project, folder.uri))
 			|| (!workspace.configuration && !!workspace.uri && extUriBiasedIgnorePathCase.isEqual(project, workspace.uri));
@@ -604,22 +607,18 @@ export class AgentHostSessionListStore extends Disposable {
 		const workingDirectories = this._containmentCandidates(entry.summary);
 		const workspace = this._workspaceContextService.getWorkspace();
 		const folders = workspace.folders;
-		// In Agents mode without folders the window lists sessions like an empty window, though its workspace carries the Agents window's workspace file
-		const configuration = this._agentsModeService.isActive && folders.length === 0 ? undefined : workspace.configuration;
-		const multiRoot = readSessionMultiRootMetadata(entry.summary._meta);
-		if (multiRoot) {
-			// A multi-root window matches strictly by workspace-file identity so two
-			// different `.code-workspace` files that share a folder don't cross over.
-			if (URI.isUri(configuration)) {
-				return extUriBiasedIgnorePathCase.isEqual(URI.parse(multiRoot.workspaceFile), configuration);
-			}
-			// An empty window shows every session; a single-folder (or other
-			// non-multi-root) window falls back to working-directory containment,
-			// or its primary location, as for any other session.
-			return folders.length === 0 || this._matchesAnyFolder(workingDirectories, folders) || this._matchesPrimaryLocation(entry.summary, workingDirectories);
-		}
-		if (folders.length === 0) {
+		const configuration = workspace.configuration;
+		const windowWorkspaceFile = URI.isUri(configuration) ? configuration : undefined;
+		// An empty window shows every session
+		if (!windowWorkspaceFile && folders.length === 0) {
 			return true;
+		}
+		// By the workspace file the session records, not by the folders it shares with the window: a workspace window has only
+		// the sessions of its own file, a single-folder window none of a workspace file
+		const multiRoot = readSessionMultiRootMetadata(entry.summary._meta);
+		const byWorkspaceFile = matchesWindowWorkspaceFile(windowWorkspaceFile, multiRoot ? URI.parse(multiRoot.workspaceFile) : undefined);
+		if (byWorkspaceFile !== undefined) {
+			return byWorkspaceFile;
 		}
 		return this._matchesAnyFolder(workingDirectories, folders) || this._matchesPrimaryLocation(entry.summary, workingDirectories);
 	}

@@ -42,7 +42,6 @@ import { IRemoteUserDataProfilesService } from '../../../../services/userDataPro
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { IWorkbenchLocalMcpServer, IWorkbenchMcpManagementService, IWorkbencMcpServerInstallOptions, LocalMcpServerScope, WorkspaceMcpConfigKind } from '../../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { IMcpWorkspaceInstallTargetService, McpWorkspaceInstallTargetService } from '../../../../services/mcp/common/mcpWorkspaceInstallTargetService.js';
-import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IAgentHostCustomizationService } from '../../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
 import { ICustomizationHarnessService, type IHarnessDescriptor } from '../../../chat/common/customizationHarnessService.js';
@@ -106,12 +105,12 @@ suite('MCP configuration entry points', () => {
 		return upcastDeepPartial<IChatWidget>({ viewModel: sessionResource ? { sessionResource } : undefined });
 	}
 
-	function setup(enabled: boolean, existing: string[] = [], multiRoot = false, withAgentHostSession = false, agentsMode = false) {
+	function setup(enabled: boolean, existing: string[] = [], multiRoot = false, withAgentHostSession = false) {
 		const instantiation = store.add(new TestInstantiationService());
 		const quickInput = new TestQuickInputService();
 		const folder = toWorkspaceFolder(URI.file('/project'));
 		const secondFolder = toWorkspaceFolder(URI.file('/second'));
-		const workspace = new Workspace('mcp-test', multiRoot ? [folder, secondFolder] : [folder], agentsMode ? URI.file('/agent-sessions.code-workspace') : multiRoot ? URI.file('/project.code-workspace') : null);
+		const workspace = new Workspace('mcp-test', multiRoot ? [folder, secondFolder] : [folder], multiRoot ? URI.file('/project.code-workspace') : null);
 		const opened: URI[] = [];
 		const selections: (IRange | undefined)[] = [];
 		const started: string[] = [];
@@ -128,10 +127,9 @@ suite('MCP configuration entry points', () => {
 		instantiation.stub(IWorkspaceContextService, {
 			getWorkspace: () => workspace,
 			getWorkspaceFolder: resource => workspace.getFolder(resource),
-			getWorkbenchState: () => multiRoot || agentsMode ? WorkbenchState.WORKSPACE : WorkbenchState.FOLDER,
-			getWorkbenchMode: () => agentsMode ? WorkbenchMode.Agents : WorkbenchMode.Editor,
+			getWorkbenchState: () => multiRoot ? WorkbenchState.WORKSPACE : WorkbenchState.FOLDER,
+			getWorkbenchMode: () => WorkbenchMode.Editor,
 		});
-		instantiation.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: agentsMode }));
 		instantiation.stub(IMcpWorkspaceInstallTargetService, instantiation.createInstance(McpWorkspaceInstallTargetService));
 		instantiation.stub(IUriIdentityService, { extUri });
 		instantiation.stub(IFileService, {
@@ -455,19 +453,6 @@ suite('MCP configuration entry points', () => {
 		});
 	}
 
-	for (const enabled of [false, true]) {
-		test(`Agents mode with one folder offers the folder as Workspace, as in a folder window: root=${enabled}`, async () => {
-			const addToWorkspace = async (agentsMode: boolean) => {
-				const fixture = setup(enabled, [], false, false, agentsMode);
-				fixture.quickInput.selections.push('Command (stdio)', 'Workspace');
-				fixture.quickInput.inputs.push('node server.js', installable.name);
-				await new AddConfigurationAction().run(fixture.instantiation);
-				return { scopes: fixture.quickInput.pickLabels[1], options: fixture.installs.map(install => install.options), opened: fixture.opened.map(uri => uri.path) };
-			};
-			assert.deepStrictEqual(await addToWorkspace(true), await addToWorkspace(false));
-		});
-	}
-
 	for (const folderCount of [0, 1, 2]) {
 		for (const enabled of [false, true]) {
 			test(`manual add excludes unsupported aggregate workspace: folders=${folderCount}, root=${enabled}`, async () => {
@@ -741,6 +726,44 @@ suite('MCP configuration entry points', () => {
 					});
 				});
 			}
+		}
+
+		for (const outcome of ['success', 'provider failure', 'policy failure', 'target changed'] as const) {
+			test(`provider-owned remote global configuration: ${outcome}`, async () => {
+				const fixture = setupGlobal();
+				const calls: unknown[] = [];
+				const provider = {
+					label: 'Copilot [Remote Host]',
+					addGlobal: async (name: string, config: IMcpServerConfiguration) => {
+						calls.push({ name, config });
+						if (outcome === 'provider failure') {
+							throw new Error('Remote runtime refused');
+						}
+					},
+				};
+				let reads = 0;
+				fixture.instantiation.stub(ICustomizationHarnessService, {
+					getActiveDescriptor: () => upcastDeepPartial<IHarnessDescriptor>({
+						id: outcome === 'target changed' && reads++ > 0 ? 'another-host' : 'remote-host',
+						mcpConfigurationProvider: provider,
+					}),
+				});
+				if (outcome === 'policy failure') {
+					fixture.instantiation.stub(IAllowedMcpServersService, { isAllowed: () => new MarkdownString('Blocked by policy') });
+				}
+				fixture.quickInput.selections.push('HTTP (HTTP or Server-Sent Events)', 'Global (Copilot [Remote Host])');
+				fixture.quickInput.inputs.push('https://example.com/mcp', 'docs');
+				await new AddConfigurationAction().run(fixture.instantiation);
+				assert.deepStrictEqual({
+					calls, errors: fixture.errors.map(String), writes: fixture.writes, opened: fixture.opened,
+					installs: fixture.installs, localResourceLookups: fixture.lookups, notifications: fixture.notifications.map(String),
+				}, {
+					calls: outcome === 'success' || outcome === 'provider failure' ? [{ name: 'docs', config: { type: McpServerType.REMOTE, url: 'https://example.com/mcp' } }] : [],
+					errors: outcome === 'success' ? [] : [outcome === 'provider failure' ? 'Error: Remote runtime refused' : outcome === 'policy failure' ? 'Error: Blocked by policy' : 'Error: The selected agent host changed. Start adding the server again.'],
+					writes: [], opened: [], installs: [], localResourceLookups: 0,
+					notifications: outcome === 'success' ? ['Added MCP server \'docs\' to Copilot [Remote Host].'] : [],
+				});
+			});
 		}
 
 		for (const choice of ['User Configuration (deprecated)', undefined]) {

@@ -911,7 +911,7 @@ suite('workspace at FSP root', () => {
 });
 
 /**
- * The Agents workspace's context service, in the Agents window and in an editor window in Agents mode.
+ * A context service in Agents mode: the Agents window's, or an editor window's in Agents mode.
  */
 class AgentsModeContextService extends TestContextService {
 	override getWorkbenchMode(): WorkbenchMode {
@@ -990,8 +990,8 @@ suite('workspace label decorator', () => {
 		assert.deepStrictEqual(withDecorator, withoutDecorator);
 	});
 
-	test('the Agents workspace is labeled by its name, or like a folder window with exactly one folder', () => {
-		const workspaceFile = URI.file('/user/agent-sessions.code-workspace');
+	test('the Agents window\'s workspace is labeled by its name, or like a folder window with exactly one folder; an editor window in Agents mode is labeled as any window', () => {
+		const workspaceFile = TestEnvironmentService.agentSessionsWorkspace;
 		const named = new BaseWorkspace('id', [], false, workspaceFile, () => false, 'Agents Window');
 		const namedWithFolder = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' })], false, workspaceFile, () => false, 'Agents Window');
 		const namedWithFolders = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' }), new WorkspaceFolder({ uri: alternate, index: 1, name: 'alt' })], false, workspaceFile, () => false, 'Agents Window');
@@ -1012,17 +1012,22 @@ suite('workspace label decorator', () => {
 			namedWithFolders: agentsModeLabelService.getWorkspaceLabel(namedWithFolders),
 			unnamed: agentsModeLabelService.getWorkspaceLabel(new BaseWorkspace('id', [], false, workspaceFile, () => false)),
 			editorModeWithFolder: labelService.getWorkspaceLabel(namedWithFolder),
+			agentsModeFolderAtWorktree: agentsModeLabelService.getWorkspaceLabel(new BaseWorkspace('id', [new WorkspaceFolder({ uri: alternate, index: 0, name: 'repo' })], false, null, () => false, undefined, folder)),
+			agentsModeWorkspaceFile: agentsModeLabelService.getWorkspaceLabel(new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' }), new WorkspaceFolder({ uri: alternate, index: 1, name: 'alt' })], false, URI.file('/work/my.code-workspace'), () => false)),
 		}, {
 			named: ['Agents Window', 'Agents Window', 'Agents Window', 'Agents Window'],
 			namedWithFolder: 'repo',
 			namedWithFolders: 'Agents Window',
-			unnamed: 'agent-sessions (Workspace)',
+			unnamed: '',
 			editorModeWithFolder: 'agent-sessions (Workspace)',
+			// An editor window in Agents mode shows a real workspace: a folder at a worktree is labeled by its own folder
+			agentsModeFolderAtWorktree: 'repo',
+			agentsModeWorkspaceFile: 'my (Workspace)',
 		});
 	});
 
 	test('the Agents workspace labels its single folder by the folder\'s mounted name, keeping the suffix, verbosity and location', () => {
-		const workspaceFile = URI.file('/user/agent-sessions.code-workspace');
+		const workspaceFile = TestEnvironmentService.agentSessionsWorkspace;
 		const agentsModeLabelService = disposables.add(new LabelService(
 			TestEnvironmentService,
 			new AgentsModeContextService(),

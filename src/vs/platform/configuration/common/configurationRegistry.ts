@@ -12,7 +12,7 @@ import * as nls from '../../../nls.js';
 import { getLanguageTagSettingPlainKey } from './configuration.js';
 import { Extensions as JSONExtensions, IJSONContributionRegistry } from '../../jsonschemas/common/jsonContributionRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
-import { IPolicy, IPolicyReference, ManagedSettingValue, PolicyName } from '../../../base/common/policy.js';
+import { IPolicy, IPolicyReference, ManagedSettingsData, ManagedSettingValue, PolicyName } from '../../../base/common/policy.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import product from '../../product/common/product.js';
 
@@ -65,10 +65,9 @@ export interface IAgentHostConfigurationSync {
 
 	/**
 	 * Additional root configuration keys written alongside {@link key}, each
-	 * computed from the mirrored value. Use to keep legacy keys that older agent
-	 * hosts still read in step with a setting that replaced them.
+	 * computed from the mirrored value and optional policy value.
 	 */
-	readonly derivedKeys?: Readonly<Record<string, (value: unknown) => unknown>>;
+	readonly derivedKeys?: Readonly<Record<string, (value: unknown, policyValue?: unknown) => unknown>>;
 
 	/** Which Agent Host targets receive this setting. Defaults to {@link AgentHostConfigurationSyncScope.All}. */
 	readonly scope?: AgentHostConfigurationSyncScope;
@@ -310,6 +309,13 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 	managedSettingsPresentation?: (read: (key: string) => ManagedSettingValue | undefined, localValue?: unknown) => ManagedSettingsPresentationValue | undefined;
 
 	/**
+	 * Explains a default that the organization supplies through managed settings without locking the
+	 * setting, shown as an informational indicator in the Settings UI. Return undefined when there is
+	 * none. Ignored while the setting has a policy value, which has its own indicator.
+	 */
+	managedDefaultDescription?: (managedSettings: ManagedSettingsData) => string | undefined;
+
+	/**
 	 * When specified, this setting's globally-scoped value is mirrored into the
 	 * agent host's root configuration automatically, without any per-setting
 	 * plumbing. See {@link IAgentHostConfigurationSync}.
@@ -355,22 +361,6 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 		/**
 		 * When `true`, this setting is read-only in the Agents window
 		 * and cannot be changed by the user.
-		 */
-		readOnly?: boolean;
-	};
-
-	/**
-	 * Default overrides for Agents mode in an editor window, independent of Agents window overrides.
-	 */
-	agentsMode?: {
-		/**
-		 * Default value in Agents mode. This is metadata only: Agents mode's configuration service resolves it.
-		 */
-		default?: unknown;
-
-		/**
-		 * When `true`, this setting is read-only in Agents mode and cannot be changed by the user.
-		 * This is metadata only: Agents mode's configuration service enforces it.
 		 */
 		readOnly?: boolean;
 	};

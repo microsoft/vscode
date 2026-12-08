@@ -4,10 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Barrier } from '../../../../../base/common/async.js';
+import { Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
@@ -19,9 +22,11 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
-import { ChatAttachmentResolveService } from '../../browser/attachments/chatAttachmentResolveService.js';
+import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
+import { ChatAttachmentModel } from '../../browser/attachments/chatAttachmentModel.js';
+import { ChatAttachmentResolveService, IChatAttachmentResolveService } from '../../browser/attachments/chatAttachmentResolveService.js';
 import { createFileStat } from '../../../../test/common/workbenchTestServices.js';
-import { IChatRequestVariableEntry } from '../../common/attachments/chatVariableEntries.js';
+import { getImageAttachmentLimit, IChatRequestVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { IAgentNetworkFilterService } from '../../../../../platform/networkFilter/common/networkFilterService.js';
 import { BrowserViewStorageScope } from '../../../../../platform/browserView/common/browserView.js';
 
@@ -35,7 +40,7 @@ suite('ChatAttachmentResolveService', () => {
 	 * Map from directory URI string to children, simulating a file tree.
 	 * Populated per-test to control the mock directory structure.
 	 */
-	let directoryTree: Map<string, { resource: URI; isFile: boolean; isDirectory: boolean }[]>;
+	let directoryTree: Map<string, { resource: URI; isFile: boolean; isDirectory: boolean; isSymbolicLink?: boolean }[]>;
 
 	/**
 	 * Set of file URI strings that should be treated as valid images
@@ -76,6 +81,7 @@ suite('ChatAttachmentResolveService', () => {
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		instantiationService.stub(IThemeService, new TestThemeService());
 		instantiationService.stub(IAgentNetworkFilterService, { isEnabled: () => false });
+		instantiationService.stub(ILogService, new NullLogService());
 
 		service = instantiationService.createInstance(ChatAttachmentResolveService);
 
@@ -136,6 +142,172 @@ suite('ChatAttachmentResolveService', () => {
 		}, {
 			result: undefined,
 			fileStatCalls: 0
+		});
+	});
+
+	test('counts image filenames recursively without reading images or following symbolic links', async () => {
+		const root = URI.file('/test/count');
+		const sub = URI.file('/test/count/sub');
+		directoryTree.set(root.toString(), [
+			{ resource: URI.file('/test/count/a.PNG'), isFile: true, isDirectory: false },
+			{ resource: URI.file('/test/count/readme.txt'), isFile: true, isDirectory: false },
+			{ resource: URI.file('/test/count/link.jpg'), isFile: true, isDirectory: false, isSymbolicLink: true },
+			{ resource: URI.file('/test/count/link'), isFile: false, isDirectory: true, isSymbolicLink: true },
+			{ resource: sub, isFile: false, isDirectory: true },
+		]);
+		directoryTree.set(sub.toString(), [
+			{ resource: URI.file('/test/count/sub/b.webp'), isFile: true, isDirectory: false },
+		]);
+		service.resolveImageEditorAttachContext = () => { throw new Error('Image should not be loaded'); };
+
+		assert.deepStrictEqual({ count: await service.countDirectoryImages(root), fileStatCalls }, { count: 2, fileStatCalls: 0 });
+	});
+
+	test('stops counting once the largest model image limit is exceeded', async () => {
+		const root = URI.file('/test/many');
+		const unvisited = URI.file('/test/many/unvisited');
+		directoryTree.set(root.toString(), [
+			{ resource: unvisited, isFile: false, isDirectory: true },
+			...Array.from({ length: 4641 }, (_, index) => ({ resource: URI.file(`/test/many/${index}.png`), isFile: true, isDirectory: false })),
+		]);
+		let resolveCalls = 0;
+		instantiationService.stub(IFileService, {
+			resolve: async (resource: URI) => {
+				resolveCalls++;
+				if (resource.toString() !== root.toString()) {
+					throw new Error('Unexpected directory traversal');
+				}
+				return createFileStat(resource, false, false, true, false, directoryTree.get(resource.toString()));
+			}
+		});
+		service = instantiationService.createInstance(ChatAttachmentResolveService);
+		service.resolveImageEditorAttachContext = () => { throw new Error('Image should not be loaded'); };
+
+		assert.deepStrictEqual({ count: await service.countDirectoryImages(root), resolveCalls }, { count: 21, resolveCalls: 1 });
+	});
+
+	test('preserves warning thresholds for Gemini and Claude', async () => {
+		const results = [];
+		for (const imageCount of [10, 11, 20, 21, 100]) {
+			const root = URI.file(`/test/threshold-${imageCount}`);
+			directoryTree.set(root.toString(), Array.from({ length: imageCount }, (_, index) => ({
+				resource: URI.file(`${root.path}/${index}.png`), isFile: true, isDirectory: false,
+			})));
+			const count = await service.countDirectoryImages(root);
+			results.push({
+				count,
+				geminiWarning: count > getImageAttachmentLimit({ family: 'gemini' })!,
+				claudeWarning: count > getImageAttachmentLimit({ family: 'claude' })!,
+			});
+		}
+		assert.deepStrictEqual(results, [
+			{ count: 10, geminiWarning: false, claudeWarning: false },
+			{ count: 11, geminiWarning: true, claudeWarning: false },
+			{ count: 20, geminiWarning: true, claudeWarning: false },
+			{ count: 21, geminiWarning: true, claudeWarning: true },
+			{ count: 21, geminiWarning: true, claudeWarning: true },
+		]);
+	});
+
+	test('reuses an in-flight count when a draft restores the same directory repeatedly', async () => {
+		const root = URI.parse('test:/draft');
+		const barrier = new Barrier();
+		let resolveCalls = 0;
+		instantiationService.stub(IFileService, {
+			resolve: async (resource: URI) => {
+				resolveCalls++;
+				await barrier.wait();
+				return createFileStat(resource, false, false, true, false, [
+					{ resource: URI.parse('test:/draft/a.png'), isFile: true },
+				]);
+			}
+		});
+		service = instantiationService.createInstance(ChatAttachmentResolveService);
+		instantiationService.stub(IChatAttachmentResolveService, service);
+		instantiationService.stub(ISharedWebContentExtractorService, {});
+		const model = testDisposables.add(instantiationService.createInstance(ChatAttachmentModel));
+		const attachment: IChatRequestVariableEntry = { kind: 'directory', id: 'session-folder:test:/draft', name: 'draft', value: root };
+		model.addContext(attachment);
+		model.clearAndSetContext(attachment);
+		model.clearAndSetContext(attachment);
+		const changed = Event.toPromise(model.onDidChange);
+
+		barrier.open();
+		await changed;
+		assert.deepStrictEqual({ resolveCalls, attachments: model.attachments }, {
+			resolveCalls: 1,
+			attachments: [{ ...attachment, imageCount: 1 }],
+		});
+	});
+
+	test('does not overwrite a newer count when a scan completes', async () => {
+		const root = URI.parse('test:/draft');
+		const barrier = new Barrier();
+		instantiationService.stub(IFileService, {
+			resolve: async (resource: URI) => {
+				await barrier.wait();
+				return createFileStat(resource, false, false, true, false, []);
+			}
+		});
+		service = instantiationService.createInstance(ChatAttachmentResolveService);
+		instantiationService.stub(IChatAttachmentResolveService, service);
+		instantiationService.stub(ISharedWebContentExtractorService, {});
+		const model = testDisposables.add(instantiationService.createInstance(ChatAttachmentModel));
+		const attachment: IChatRequestVariableEntry = { kind: 'directory', id: 'draft', name: 'draft', value: root };
+		model.addContext(attachment);
+		const pending = service.countDirectoryImages(root);
+		model.updateContext([], [{ ...attachment, imageCount: 3 }]);
+
+		barrier.open();
+		await pending;
+		assert.deepStrictEqual(model.attachments, [{ ...attachment, imageCount: 3 }]);
+	});
+
+	test('retries a directory count after a failed scan', async () => {
+		const root = URI.file('/test/retry');
+		let resolveCalls = 0;
+		instantiationService.stub(IFileService, {
+			resolve: async (resource: URI) => {
+				if (++resolveCalls === 1) {
+					throw new Error('Permission denied');
+				}
+				return createFileStat(resource, false, false, true, false, []);
+			}
+		});
+		service = instantiationService.createInstance(ChatAttachmentResolveService);
+
+		await assert.rejects(service.countDirectoryImages(root), /Permission denied/);
+		assert.deepStrictEqual({ count: await service.countDirectoryImages(root), resolveCalls }, { count: 0, resolveCalls: 2 });
+	});
+
+	test('continues counting after a descendant directory cannot be resolved', async () => {
+		const root = URI.file('/test/root');
+		const missing = URI.file('/test/root/missing');
+		const sibling = URI.file('/test/root/sibling');
+		const warnings: string[] = [];
+		instantiationService.stub(ILogService, new class extends NullLogService {
+			override warn(message: string): void { warnings.push(message); }
+		}());
+		instantiationService.stub(IFileService, {
+			resolve: async (resource: URI) => {
+				if (resource.path === missing.path) {
+					throw new Error('Directory not found');
+				}
+				const children = resource.path === root.path
+					? [
+						{ resource: sibling, isDirectory: true },
+						{ resource: missing, isDirectory: true },
+						...Array.from({ length: 11 }, (_, index) => ({ resource: URI.file(`/test/root/${index}.png`), isFile: true })),
+					]
+					: [{ resource: URI.file('/test/root/sibling/other.jpg'), isFile: true }];
+				return createFileStat(resource, false, false, true, false, children);
+			}
+		});
+		service = instantiationService.createInstance(ChatAttachmentResolveService);
+
+		assert.deepStrictEqual({ count: await service.countDirectoryImages(root), warnings }, {
+			count: 12,
+			warnings: ['[ChatAttachmentResolveService] Failed to count images in directory'],
 		});
 	});
 
@@ -289,6 +461,7 @@ suite('ChatAttachmentResolveService - resolveBrowserViewAttachContext', () => {
 			getKnownBrowserViews: () => browserViews as Map<string, BrowserEditorInput>,
 		});
 		instantiationService.stub(IAgentNetworkFilterService, { isEnabled: () => true });
+		instantiationService.stub(ILogService, new NullLogService());
 
 		service = instantiationService.createInstance(ChatAttachmentResolveService);
 	});

@@ -71,9 +71,7 @@ function createSessionFileDiff(beforeSessionUri: string, afterSessionUri: string
 				content: { uri: buildSessionDbUri(afterSessionUri, identity.lastToolCallId, identity.lastFilePath, 'after') },
 			},
 		} : {}),
-		// A created file has no lines before and a deleted one none after, as the file-edit tracker and Git count them;
-		// a line diff against empty content would count its single empty line.
-		diff: { added: hasAfter ? added : 0, removed: hasBefore ? removed : 0 },
+		diff: { added, removed },
 	};
 }
 
@@ -461,7 +459,7 @@ export async function computeWorkingSetFiles(
 							content: { uri: buildSessionDbUri(lastSessionUri, last.record.toolCallId, last.record.filePath, 'after') },
 						},
 					} : {}),
-					diff: { added: hasAfter ? counts.added : 0, removed: hasBefore ? counts.removed : 0 },
+					diff: { added: counts.added, removed: counts.removed },
 				},
 			});
 		})());

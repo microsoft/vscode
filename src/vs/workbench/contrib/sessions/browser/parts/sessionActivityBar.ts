@@ -12,6 +12,7 @@ import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.
 import { IManagedHoverContent } from '../../../../../base/browser/ui/hover/hover.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Color } from '../../../../../base/common/color.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { autorun, constObservable, derived, IObservable, IReader, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -38,12 +39,14 @@ import { IWorkbenchLayoutService } from '../../../../services/layout/browser/lay
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { SESSION_ACTIVITY_BAR_SETTING } from '../../common/sessionConfig.js';
 import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../common/sessionCommands.js';
-import { sessionActivityBarChatActionContext } from '../../common/contextkeys.js';
+import { sessionActivityBarChatActionContext, SessionActivityBarFloatingContext } from '../../common/contextkeys.js';
 import { LayoutModeContext } from '../../../../common/contextkeys.js';
 import { IWindowCommandContext } from '../../../../common/windowCommandContext.js';
 import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.js';
 import { findSessionActivityBarExternalHost, ISessionActivityBarExternalHost, observeSessionActivityBarSize, SESSION_ACTIVITY_BAR_COLUMN_WIDTH } from '../../../../browser/parts/sessions/sessionActivityBarHost.js';
 import { SubmenuFlyout } from '../../../../browser/parts/sessions/submenuFlyout.js';
+import { MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND } from '../../../../common/theme.js';
+import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 
 /**
  * A vertical activity bar of icon-only actions that open session tabs and toggle the panel and side panel, docked by {@link ChatViewSessionActivityBar}:
@@ -66,6 +69,7 @@ export class SessionActivityBar extends Disposable {
 
 	/** Whether the strip floats beside a chat, where it is always compact, rather than filling a column of its own. */
 	private readonly floating = observableValue(this, true);
+	private readonly floatingContext: IContextKey<boolean>;
 
 	constructor(
 		container: HTMLElement,
@@ -73,6 +77,7 @@ export class SessionActivityBar extends Disposable {
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ISessionActivityBarActivityService activityService: ISessionActivityBarActivityService,
 		@IStorageService storageService: IStorageService,
+		@IThemeService themeService: IThemeService,
 	) {
 		super();
 
@@ -96,6 +101,9 @@ export class SessionActivityBar extends Disposable {
 			// Read as an entry runs: the strip is created before it is in its window.
 			getActionsContext: () => ({ windowId: getWindow(this.element).vscodeWindowId } satisfies IWindowCommandContext),
 			activities: activityService,
+			getSeparatorClassName: nextAction => nextAction instanceof MenuItemAction && getSessionActivityBarGroup(nextAction) === SessionActivityBarGroup.Notifications
+				? 'notifications-activity-separator'
+				: undefined,
 			actionViewItemProvider: (action, options, scopedInstantiationService) => {
 				const chatAction = renderedChatActions.get(action.id);
 				if (chatAction) {
@@ -111,10 +119,27 @@ export class SessionActivityBar extends Disposable {
 			},
 		}));
 		const scopedContextKeyService = activityBar.contextKeyService;
+		this.floatingContext = SessionActivityBarFloatingContext.bindTo(scopedContextKeyService);
 		this.element = activityBar.element;
 		this.element.classList.add('session-activity-bar');
 		this.visible = activityBar.visible;
 		this.onDidChangeEntries = activityBar.onDidChangeEntries;
+
+		const updateHoverColors = () => {
+			const theme = themeService.getColorTheme();
+			if (!(theme instanceof ColorThemeData)) {
+				this.element.classList.remove('custom-hover-colors');
+				return;
+			}
+			const baseTheme = theme.getBaseTheme();
+			const colorIds = [MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, 'modernActivityBar.hoverForeground', 'modernActivityBar.hoverBackground'];
+			// User and transient overrides keep the activity bar's paired palette; otherwise use the toolbar palette.
+			this.element.classList.toggle('custom-hover-colors', colorIds.some(id =>
+				!!theme.getColorCustomization(id) || !Color.equals(theme.getColor(id) ?? null, baseTheme.getColor(id) ?? null)
+			));
+		};
+		updateHoverColors();
+		this._register(themeService.onDidColorThemeChange(updateHoverColors));
 
 		const keys = new Map<string, IContextKey<boolean>>();
 		this._register(autorun(reader => {
@@ -169,6 +194,7 @@ export class SessionActivityBar extends Disposable {
 	setFloating(floating: boolean): void {
 		this.element.classList.toggle('floating', floating);
 		this.floating.set(floating, undefined);
+		this.floatingContext.set(floating);
 	}
 }
 
@@ -439,6 +465,10 @@ export class ChatViewSessionActivityBar extends Disposable {
 	}
 }
 
+function getSessionActivityBarGroup(action: MenuItemAction): string | undefined {
+	return MenuRegistry.getMenuItems(Menus.SessionActivityBar).find(item => isIMenuItem(item) && item.command.id === action.id)?.group;
+}
+
 /**
  * An entry of the strip, which shows the activity reported for its command through
  * {@link ISessionActivityBarActivityService} like any {@link MenuActivityBarActionViewItem}, and whose checked entries
@@ -465,7 +495,12 @@ export class SessionActivityBarActionViewItem extends MenuActivityBarActionViewI
 	) {
 		super(action, options, activityService, keybindingService, notificationService, contextKeyService, themeService, contextMenuService, accessibilityService);
 
-		this.group = MenuRegistry.getMenuItems(Menus.SessionActivityBar).find(item => isIMenuItem(item) && item.command.id === action.id)?.group;
+		this.group = getSessionActivityBarGroup(action);
+	}
+
+	override render(container: HTMLElement): void {
+		super.render(container);
+		container.classList.toggle('notifications-activity', this.group === SessionActivityBarGroup.Notifications);
 	}
 
 	/**

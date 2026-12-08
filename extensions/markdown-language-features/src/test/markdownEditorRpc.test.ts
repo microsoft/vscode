@@ -245,13 +245,21 @@ suite('Markdown editor RPC', () => {
 
 	test('rejects malformed parameters, unknown members, and failed handlers', async () => {
 		let comments = 0;
+		const openedLinks: { href: string; openToSide?: boolean }[] = [];
 		const { renderer } = pair({
 			addComment: () => { comments++; },
-			openLink: () => { throw new Error('Link resolution failed'); },
+			openLink: (message) => {
+				if (message.href === 'fail') {
+					throw new Error('Link resolution failed');
+				}
+				openedLinks.push(message);
+			},
 		});
 		await assert.rejects(renderer.channel.sendRequest('markdown.editor.host::addComment', { start: -1, endExclusive: 2, text: '', version }), { code: ErrorCode.invalidParams });
 		await assert.rejects(renderer.channel.sendRequest('markdown.editor.host::missing', {}), { code: ErrorCode.methodNotFound });
-		await assert.rejects(renderer.get(markdownEditorHost).openLink({ href: 'target' }), /Link resolution failed/);
+		await assert.rejects(renderer.get(markdownEditorHost).openLink({ href: 'fail' }), /Link resolution failed/);
+		await renderer.get(markdownEditorHost).openLink({ href: 'target', openToSide: true });
+		assert.deepStrictEqual(openedLinks, [{ href: 'target', openToSide: true }]);
 		assert.strictEqual(comments, 0);
 	});
 
