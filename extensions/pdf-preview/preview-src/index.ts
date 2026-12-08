@@ -55,6 +55,7 @@ const zoomSelect = document.getElementById('zoomSelect') as HTMLSelectElement;
 let toolbarTimer: ReturnType<typeof setTimeout> | undefined;
 let pageEdited = false;
 let pendingFocusPage = false;
+let refocusPage = false;
 
 function showToolbar(): void {
 	toolbar.classList.add('visible');
@@ -108,6 +109,7 @@ eventBus.on('scalechanging', showZoom);
 pageInput.addEventListener('input', () => setPageState(''));
 pageInput.addEventListener('blur', () => showPage());
 toolbar.addEventListener('keydown', event => {
+	refocusPage = false;
 	const composing = event.isComposing || event.keyCode === 229;
 	const plain = !composing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
 	// The webview sends keys to the workbench's shortcuts and prevents undo: keep the toolbar's, IME, AltGr (Ctrl+Alt on Windows) and field undo keys
@@ -130,14 +132,15 @@ toolbar.addEventListener('keydown', event => {
 	}
 });
 // A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard, unless it is in a field.
-// Like Tab, a click on the page field keeps the page selected, so that typing replaces it, unless the user typed or moved in it.
+// Like Tab, a click that focuses the page field, also back from another window, keeps the page selected, so that typing replaces it.
 toolbar.addEventListener('mousedown', event => {
-	if (event.target === pageInput && !pageEdited && pageInput.selectionStart === 0 && pageInput.selectionEnd === pageInput.value.length) {
+	if (event.target === pageInput && (document.activeElement !== pageInput || refocusPage)) {
 		event.preventDefault();
 		pageInput.focus();
 	} else if (!(event.target as Element).matches('input, select')) {
 		event.preventDefault();
 	}
+	refocusPage = false;
 });
 for (const [id, steps] of [['zoomOut', -1], ['zoomIn', 1]] as const) {
 	document.getElementById(id)!.addEventListener('click', () => { viewer.updateScale({ steps }); showZoom(); });
@@ -146,6 +149,8 @@ zoomSelect.addEventListener('change', () => viewer.currentScaleValue = zoomSelec
 // After a pick with the pointer's primary button, return to the document, unlike when the keyboard browses the zoom levels
 const focusDocument = () => container.focus();
 zoomSelect.addEventListener('pointerdown', event => event.button === 0 && zoomSelect.addEventListener('change', focusDocument, { once: true }));
+zoomSelect.addEventListener('blur', () => zoomSelect.removeEventListener('change', focusDocument));
+zoomSelect.addEventListener('keydown', () => zoomSelect.removeEventListener('change', focusDocument));
 document.addEventListener('pointermove', showToolbar);
 document.addEventListener('click', showToolbar); // A tap doesn't move the pointer
 container.addEventListener('scroll', showToolbar);
@@ -343,6 +348,10 @@ window.addEventListener('focus', () => {
 		container.focus();
 	}
 });
-window.addEventListener('blur', () => pendingFocusPage = false);
+window.addEventListener('blur', () => {
+	pendingFocusPage = false;
+	// The page field stays the active element of the unfocused webview, so a click back into it doesn't focus it again
+	refocusPage = document.activeElement === pageInput;
+});
 
 vscode.postMessage({ type: 'ready' });
