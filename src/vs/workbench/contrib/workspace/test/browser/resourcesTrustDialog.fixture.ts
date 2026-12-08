@@ -11,9 +11,11 @@ import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agen
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IDialogService, IPrompt } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../platform/workspace/common/workspaceTrust.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { defaultButtonStyles, defaultCheckboxStyles, defaultDialogStyles, defaultInputBoxStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { TestContextService, TestWorkspaceTrustManagementService } from '../../../../test/common/workbenchTestServices.js';
@@ -33,7 +35,7 @@ export default defineThemedFixtureGroup({ path: 'workspace/resourcesTrustDialog/
 	// A long environment name and more folders than fit, so the list scrolls
 	RemoteManyFolders: defineComponentFixture({
 		render: ctx => {
-			const uris = Array.from({ length: 12 }, (_, index) => remoteFolder(`/home/dev/workspaces/contoso-platform/services/service-${index + 1}`));
+			const uris = Array.from({ length: 12 }, (_, index) => remoteFolder(`/home/dev/workspaces/contoso-platform/services/${index === 1 ? 'a-very-long-folder-name-that-demonstrates-how-a-full-path-wraps-inside-the-trust-dialog' : `service-${index + 1}`}`));
 			return renderResourcesTrustDialog(ctx, { uri: uris[0], uris, message: 'Message.', remoteHostLabel: 'contoso-engineering-westus3-gpu-devbox-0042 (Ubuntu 24.04)' });
 		},
 	}),
@@ -56,7 +58,12 @@ async function renderResourcesTrustDialog(ctx: ComponentFixtureContext, options:
 
 	const instantiationService = createEditorServices(ctx.disposableStore, {
 		colorTheme: ctx.theme,
-		additionalServices: reg => reg.define(IMarkdownRendererService, MarkdownRendererService),
+		additionalServices: reg => {
+			reg.define(IMarkdownRendererService, MarkdownRendererService);
+			// The remote trust dialog opens in the fixture rather than the page
+			reg.defineInstance(ILayoutService, new class extends mock<ILayoutService>() { override readonly activeContainer = ctx.container; });
+			reg.defineInstance(IHostService, new class extends mock<IHostService>() { override async setWindowDimmed() { } });
+		},
 	});
 	const markdownRenderer = instantiationService.get(IMarkdownRendererService);
 	// The dialog of the prompt the trust request handler asks, with its details rendered as the workbench renders them
@@ -66,13 +73,7 @@ async function renderResourcesTrustDialog(ctx: ComponentFixtureContext, options:
 			const dialog = ctx.disposableStore.add(new Dialog(ctx.container, prompt.message, [...(prompt.buttons ?? []).map(button => button.label), 'Cancel'], {
 				type: 'info',
 				icon: custom?.icon,
-				renderBody: parent => {
-					parent.classList.add(...(custom?.classes ?? []));
-					custom?.markdownDetails?.forEach(detail => {
-						const element = parent.appendChild(ctx.disposableStore.add(markdownRenderer.render(detail.markdown)).element);
-						element.classList.add(...(detail.classes ?? []));
-					});
-				},
+				renderBody: parent => custom?.markdownDetails?.forEach(detail => parent.appendChild(ctx.disposableStore.add(markdownRenderer.render(detail.markdown)).element)),
 				buttonStyles: defaultButtonStyles,
 				checkboxStyles: defaultCheckboxStyles,
 				inputBoxStyles: defaultInputBoxStyles,
@@ -98,6 +99,7 @@ async function renderResourcesTrustDialog(ctx: ComponentFixtureContext, options:
 		trustRequestService,
 		new class extends mock<IWorkbenchEnvironmentService>() { override readonly isSessionsWindow = true; },
 		new class extends mock<IProductService>() { override readonly nameLong = 'Code - OSS'; },
+		instantiationService,
 	));
 
 	resourcesTrustRequest.fire(options);
