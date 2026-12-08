@@ -130,7 +130,7 @@ export class AccessibilitySignalService extends Disposable implements IAccessibi
 		const shouldPlaySound = options.modality === 'sound' || options.modality === undefined;
 		if (shouldPlaySound && this.isSoundEnabled(signal, options.userGesture)) {
 			this.sendSignalTelemetry(signal, options.source);
-			await this.playSound(signal.sound.getSound(), options.allowManyInParallel);
+			await this.playSound(signal.sound, options.allowManyInParallel);
 		}
 	}
 
@@ -145,7 +145,7 @@ export class AccessibilitySignalService extends Disposable implements IAccessibi
 		}
 
 		// Some sounds are reused. Don't play the same sound twice.
-		const sounds = new Set(signalArray.filter(signal => this.isSoundEnabled(signal)).map(signal => signal.sound.getSound()));
+		const sounds = new Set(signalArray.filter(signal => this.isSoundEnabled(signal)).map(signal => signal.sound));
 		await Promise.all(Array.from(sounds).map(sound => this.playSound(sound, true)));
 
 	}
@@ -199,13 +199,15 @@ export class AccessibilitySignalService extends Disposable implements IAccessibi
 
 		try {
 			const sound = this.sounds.get(url);
-			if (sound) {
+			if (sound && (!allowManyInParallel || sound.paused || sound.ended)) {
 				sound.volume = this.getVolumeInPercent() / 100;
 				sound.currentTime = 0;
 				await sound.play();
 			} else {
-				const playedSound = await playAudio(url, this.getVolumeInPercent() / 100);
-				this.sounds.set(url, playedSound);
+				const playedSound = await this.playAudio(url, this.getVolumeInPercent() / 100);
+				if (!sound) {
+					this.sounds.set(url, playedSound);
+				}
 			}
 		} catch (e) {
 			if (!e.message.includes('play() can only be initiated by a user gesture')) {
@@ -215,6 +217,10 @@ export class AccessibilitySignalService extends Disposable implements IAccessibi
 		} finally {
 			this.playingSounds.delete(sound);
 		}
+	}
+
+	protected playAudio(url: string, volume: number): Promise<HTMLAudioElement> {
+		return playAudio(url, volume);
 	}
 
 	public playSignalLoop(signal: AccessibilitySignal, milliseconds: number): IDisposable {
@@ -330,10 +336,7 @@ export class Sound {
 	public static readonly diffLineDeleted = Sound.register({ fileName: 'diffLineDeleted.mp3' });
 	public static readonly diffLineModified = Sound.register({ fileName: 'diffLineModified.mp3' });
 	public static readonly requestSent = Sound.register({ fileName: 'requestSent.mp3' });
-	public static readonly responseReceived1 = Sound.register({ fileName: 'responseReceived1.mp3' });
-	public static readonly responseReceived2 = Sound.register({ fileName: 'responseReceived2.mp3' });
-	public static readonly responseReceived3 = Sound.register({ fileName: 'responseReceived3.mp3' });
-	public static readonly responseReceived4 = Sound.register({ fileName: 'responseReceived4.mp3' });
+	public static readonly responseReceived = Sound.register({ fileName: 'responseReceived.mp3' });
 	public static readonly clear = Sound.register({ fileName: 'clear.mp3' });
 	public static readonly save = Sound.register({ fileName: 'save.mp3' });
 	public static readonly format = Sound.register({ fileName: 'format.mp3' });
@@ -353,24 +356,9 @@ export class Sound {
 	private constructor(public readonly fileName: string) { }
 }
 
-export class SoundSource {
-	constructor(
-		public readonly randomOneOf: Sound[]
-	) { }
-
-	public getSound(deterministic = false): Sound {
-		if (deterministic || this.randomOneOf.length === 1) {
-			return this.randomOneOf[0];
-		} else {
-			const index = Math.floor(Math.random() * this.randomOneOf.length);
-			return this.randomOneOf[index];
-		}
-	}
-}
-
 export class AccessibilitySignal {
 	private constructor(
-		public readonly sound: SoundSource,
+		public readonly sound: Sound,
 		public readonly name: string,
 		public readonly legacySoundSettingsKey: string | undefined,
 		public readonly settingsKey: string,
@@ -382,13 +370,7 @@ export class AccessibilitySignal {
 	private static _signals = new Set<AccessibilitySignal>();
 	private static register(options: {
 		name: string;
-		sound: Sound | {
-			/**
-			 * Gaming and other apps often play a sound variant when the same event happens again
-			 * for an improved experience. This option enables playing a random sound.
-			 */
-			randomOneOf: Sound[];
-		};
+		sound: Sound;
 		legacySoundSettingsKey?: string;
 		settingsKey: string;
 		legacyAnnouncementSettingsKey?: string;
@@ -396,9 +378,8 @@ export class AccessibilitySignal {
 		delaySettingsKey?: string;
 		managesOwnEnablement?: boolean;
 	}): AccessibilitySignal {
-		const soundSource = new SoundSource('randomOneOf' in options.sound ? options.sound.randomOneOf : [options.sound]);
 		const signal = new AccessibilitySignal(
-			soundSource,
+			options.sound,
 			options.name,
 			options.legacySoundSettingsKey,
 			options.settingsKey,
@@ -603,14 +584,7 @@ export class AccessibilitySignal {
 	public static readonly chatResponseReceived = AccessibilitySignal.register({
 		name: localize('accessibilitySignals.chatResponseReceived', 'Chat Response Received'),
 		legacySoundSettingsKey: 'audioCues.chatResponseReceived',
-		sound: {
-			randomOneOf: [
-				Sound.responseReceived1,
-				Sound.responseReceived2,
-				Sound.responseReceived3,
-				Sound.responseReceived4
-			]
-		},
+		sound: Sound.responseReceived,
 		settingsKey: 'accessibility.signals.chatResponseReceived'
 	});
 
