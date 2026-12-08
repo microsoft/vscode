@@ -10,6 +10,7 @@ import assert from 'assert';
 import { DeferredPromise, disposableTimeout, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { hash } from '../../../../../base/common/hash.js';
 import { autorun, constObservable, derived, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -607,7 +608,7 @@ suite('SessionInboxDecisionsService', () => {
 		const fixture = createFixture([session], undefined, async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
 			{ needsYou: true, priorities: false, storage, ready: false });
 		await timeout(10);
-		storage.authoritativeAnswers = JSON.stringify([['a', { activity: getSessionInboxActivity(session.session), askedNeedsYou: true, needsYou: true, areas: '' }]]);
+		storage.authoritativeAnswers = JSON.stringify([['a', { activity: getSessionInboxActivity(session.session), askedNeedsYou: true, needsYouQuestionVersion: 1, needsYou: true, areas: '' }]]);
 		fixture.ready.set(true, undefined);
 		await timeout(10);
 
@@ -618,7 +619,7 @@ suite('SessionInboxDecisionsService', () => {
 		const storage = store.add(new InMemoryStorageService());
 		const session = createSession('a', 'Which option?');
 		// Profile storage switches asynchronously, so it still holds the previous profile's answers.
-		storage.store('sessions.inboxDecisions.answers', JSON.stringify([['a', { activity: getSessionInboxActivity(session.session), askedNeedsYou: true, needsYou: false, areas: '' }]]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		storage.store('sessions.inboxDecisions.answers', JSON.stringify([['a', { activity: getSessionInboxActivity(session.session), askedNeedsYou: true, needsYouQuestionVersion: 1, needsYou: false, areas: '' }]]), StorageScope.PROFILE, StorageTarget.MACHINE);
 		const profiles = createSwitchableProfiles();
 		const askedProfiles: string[] = [];
 		createFixture([session], undefined, async () => {
@@ -761,7 +762,7 @@ suite('SessionInboxDecisionsService', () => {
 		assert.deepStrictEqual({ first, askedAfterActivity: fixture.requests.get().slice(3).map(request => request.questions.map(q => q.name)) }, {
 			first: {
 				// A session waiting for input already has a notification, so it is only asked about priorities.
-				asked: [['needsYou', 'focusArea'], ['needsYou', 'focusArea'], ['focusArea']],
+				asked: [['needsYou', 'focusArea'], ['focusArea'], ['focusArea']],
 				decisions: [
 					['question', { needsYou: true }],
 					['summary', { needsYou: false, focusArea: 'Keyboard navigation' }],
@@ -1076,6 +1077,44 @@ suite('SessionInboxDecisionsService', () => {
 		});
 	}));
 
+	for (const endsInQuestion of [false, true]) {
+		test(`reassesses old needs-you answers without discarding priority matches (ends in question: ${endsInQuestion})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const storage = store.add(new InMemoryStorageService());
+			const session = createSession('a', endsInQuestion ? 'Should I also update the tests?' : 'Implemented the fix. Tests passed.');
+			const areas = [{ name: 'Keyboard navigation', description: '' }];
+			storage.store('sessions.inboxDecisions.answers.default', JSON.stringify([['a', {
+				activity: getSessionInboxActivity(session.session), askedNeedsYou: true, needsYou: true,
+				areas: hash(JSON.stringify(areas)).toString(16), focusTitle: session.title.get(), focusArea: areas[0].name,
+			}]]), StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+			const fixture = createFixture([session], '## Keyboard navigation',
+				async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.95 }] }),
+				{ needsYou: true, priorities: true, storage, ready: false });
+			await timeout(10);
+			const before = fixture.service.decisions.get().get('a');
+			fixture.ready.set(true, undefined);
+			await timeout(10);
+			const after = fixture.service.decisions.get().get('a');
+			fixture.service.dispose();
+
+			const reloaded = createFixture([session], '## Keyboard navigation',
+				async () => ({ model: 'm', answers: [] }), { needsYou: true, priorities: true, storage });
+			await timeout(10);
+
+			assert.deepStrictEqual({
+				before, after,
+				questions: fixture.requests.get().map(request => request.questions.map(question => question.name)),
+				reloaded: reloaded.service.decisions.get().get('a'),
+				repeated: reloaded.requests.get().length,
+			}, {
+				before: { needsYou: false, focusArea: 'Keyboard navigation' },
+				after: { needsYou: endsInQuestion, focusArea: 'Keyboard navigation' },
+				questions: endsInQuestion ? [['needsYou']] : [],
+				reloaded: { needsYou: endsInQuestion, focusArea: 'Keyboard navigation' },
+				repeated: 0,
+			});
+		}));
+	}
+
 	test('drops the priorities question when priorities are turned off while history loads', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const session = createSession('a', undefined);
 		session.load = new DeferredPromise<void>();
@@ -1161,8 +1200,8 @@ suite('SessionInboxDecisionsService', () => {
 	}));
 
 	test('asks only whether unread sessions need the user, and stops raising one once it is read', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const unread = createSession('unread', 'Keep one draft and delete the rest.');
-		const read = createSession('read', 'Keep one draft and delete the rest.');
+		const unread = createSession('unread', 'Should I also delete the older drafts?');
+		const read = createSession('read', 'Should I also delete the older drafts?');
 		read.isRead.set(true, undefined);
 		const fixture = createFixture([unread, read], undefined, async () => ({
 			model: 'm',

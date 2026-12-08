@@ -70,9 +70,10 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 
 	// Workbench filtering covers MCP collections and MCP-policy-disabled extension tools, not independent runtime discovery. #328241
 	ChatMCP: { status: 'partial' },
-	// Workbench server starts apply these restrictions, but VS Code-only values are not reverse-
-	// forwarded to runtime discovery. Runtime-native managed-setting enforcement, including
-	// host-supplied servers and built-in exemptions, still needs execution verification. #328241
+	// Workbench server starts and client-forwarded servers (including extension-contributed ones)
+	// are filtered by the workbench, while runtime-discovered servers are not (VS Code-only values
+	// are not reverse-forwarded to runtime discovery). Runtime-native managed-setting enforcement,
+	// including host-supplied servers and built-in exemptions, still needs execution verification. #328241
 	ChatAllowedMcpServers: { status: 'partial' },
 	ChatDeniedMcpServers: { status: 'partial' },
 	ChatAllowManagedMcpServersOnly: { status: 'partial' },
