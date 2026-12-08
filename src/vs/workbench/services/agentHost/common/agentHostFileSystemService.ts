@@ -30,6 +30,15 @@ export interface IAgentHostFileSystemService {
 	registerAuthority(authority: string, connection: IRemoteFilesystemConnection): IDisposable;
 
 	/**
+	 * Make operations on `vscode-agent-host://[authority]/…` wait for a
+	 * connection that is still being established, instead of failing with
+	 * `Unavailable`. Waiting ends when {@link registerAuthority} is called
+	 * for `authority`, when the returned disposable is disposed, or after
+	 * `timeoutMs`.
+	 */
+	reserveAuthority(authority: string, timeoutMs: number): IDisposable;
+
+	/**
 	 * Ensures the in-memory filesystem provider for synced customizations
 	 * (`vscode-synced-customization:` scheme) is registered. Called lazily
 	 * by {@link SyncedCustomizationBundler} — safe to call multiple times.
@@ -63,6 +72,10 @@ class AgentHostFileSystemService extends Disposable implements IAgentHostFileSys
 
 	registerAuthority(authority: string, connection: IRemoteFilesystemConnection): IDisposable {
 		return this._fsProvider.registerAuthority(authority, connection);
+	}
+
+	reserveAuthority(authority: string, timeoutMs: number): IDisposable {
+		return this._fsProvider.reserveAuthority(authority, timeoutMs);
 	}
 
 	ensureSyncedCustomizationProvider(): void {

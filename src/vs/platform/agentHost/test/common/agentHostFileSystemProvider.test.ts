@@ -676,6 +676,63 @@ suite('AgentHostFileSystemProvider - authority registrations', () => {
 		]);
 	});
 
+	test('operations on a reserved authority wait for the first registration', async () => {
+		const provider = disposables.add(new AgentHostFileSystemProvider(20));
+		const connection = new NamedConnection('connection');
+		disposables.add(provider.reserveAuthority('client', 10_000));
+		// Ending one of two reservations does not stop the wait.
+		provider.reserveAuthority('client', 10_000).dispose();
+
+		const pendingList = provider.readdir(agentHostUri('client', '/workspace'));
+		const pendingRead = provider.readFile(agentHostUri('client', '/workspace/file.txt'));
+		const pendingWrite = provider.writeFile(agentHostUri('client', '/workspace/out.txt'), VSBuffer.fromString('x').buffer, { create: true, overwrite: true, unlock: false, atomic: false });
+		// Longer than the grace window: a reservation is not a grace window.
+		await timeout(40);
+		disposables.add(provider.registerAuthority('client', connection));
+
+		const [entries, content] = await Promise.all([pendingList, pendingRead, pendingWrite]);
+		assert.deepStrictEqual({ entries, content: VSBuffer.wrap(content).toString() }, {
+			entries: [['connection.txt', FileType.File]],
+			content: 'connection',
+		});
+	});
+
+	test('a reservation that times out or is disposed without a registration fails waiting operations with Unavailable', async () => {
+		const provider = disposables.add(new AgentHostFileSystemProvider());
+		disposables.add(provider.reserveAuthority('timed-out', 10));
+		const disposed = provider.reserveAuthority('disposed', 10_000);
+
+		const results = await Promise.allSettled([
+			provider.readdir(agentHostUri('timed-out', '/workspace')),
+			(async () => {
+				const pending = provider.stat(agentHostUri('disposed', '/workspace/file.txt'));
+				disposed.dispose();
+				return pending;
+			})(),
+		]);
+
+		assert.deepStrictEqual(results.map(result => result.status === 'rejected' ? toFileSystemProviderErrorCode(result.reason) : result.status), [
+			FileSystemProviderErrorCode.Unavailable,
+			FileSystemProviderErrorCode.Unavailable,
+		]);
+	});
+
+	test('a fulfilled reservation does not shorten the grace window of a later disconnect', async () => {
+		const provider = disposables.add(new AgentHostFileSystemProvider(10_000));
+		const first = new NamedConnection('first');
+		const second = new NamedConnection('second');
+		const reservation = provider.reserveAuthority('client', 10_000);
+		const firstRegistration = provider.registerAuthority('client', first);
+
+		firstRegistration.dispose();
+		const pending = provider.readdir(agentHostUri('client', '/workspace'));
+		reservation.dispose();
+		await timeout(0);
+		disposables.add(provider.registerAuthority('client', second));
+
+		assert.deepStrictEqual(await pending, [['second.txt', FileType.File]]);
+	});
+
 	test('disposing the provider rejects an in-flight resource read', async () => {
 		const provider = new AgentHostFileSystemProvider();
 		const connection = new NamedConnection('connection');

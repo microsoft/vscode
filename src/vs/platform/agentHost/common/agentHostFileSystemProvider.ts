@@ -171,6 +171,12 @@ interface IAuthorityEntry {
 	 */
 	connections: IRemoteFilesystemConnection[];
 	/**
+	 * Timers of the pending {@link AHPFileSystemProvider.reserveAuthority}
+	 * reservations. Non-empty only while no connection has registered yet;
+	 * the first registration fulfils (and clears) all of them.
+	 */
+	readonly reservations: Set<IDisposable>;
+	/**
 	 * Incremented whenever the active connection changes, including when
 	 * the entry enters the grace window or is evicted. In-flight operations
 	 * wait on it, so a burst of concurrent reads adds one observer each.
@@ -264,6 +270,7 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 		if (!entry) {
 			entry = {
 				connections: [connection],
+				reservations: new Set(),
 				activeConnectionVersion: observableValue(this, 0),
 				expiry: new MutableDisposable<IDisposable>(),
 			};
@@ -271,6 +278,7 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 			this._onDidChangeConnection.fire(authority);
 		} else {
 			entry.expiry.clear();
+			this._clearReservations(entry);
 			entry.connections.push(connection);
 			this._notifyActiveConnectionChanged(authority, entry);
 		}
@@ -297,15 +305,64 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 		});
 	}
 
+	/**
+	 * Announce that a connection for `authority` is being established, so
+	 * operations on it wait instead of failing with `Unavailable` (for
+	 * example a window that opens a `vscode-agent-host` workspace and only
+	 * then connects). The wait ends when a connection is registered, when
+	 * the returned disposable is disposed, or after `timeoutMs`; in the
+	 * last two cases, without a connection, waiting operations fail with
+	 * `Unavailable`. Does nothing while a connection is registered.
+	 */
+	reserveAuthority(authority: string, timeoutMs: number): IDisposable {
+		let entry = this._authorities.get(authority);
+		if (entry && entry.connections.length > 0) {
+			return Disposable.None;
+		}
+		if (!entry) {
+			entry = {
+				connections: [],
+				reservations: new Set(),
+				activeConnectionVersion: observableValue(this, 0),
+				expiry: new MutableDisposable<IDisposable>(),
+			};
+			this._authorities.set(authority, entry);
+		}
+		const adopted = entry;
+		// The reservation replaces any grace-window expiry; it decides when
+		// waiting stops.
+		adopted.expiry.clear();
+
+		const release = () => {
+			if (!adopted.reservations.delete(timer)) {
+				return;
+			}
+			timer.dispose();
+			if (adopted.reservations.size === 0) {
+				this._expireAuthority(authority, adopted);
+			}
+		};
+		const timer = disposableTimeout(release, timeoutMs, this._store);
+		adopted.reservations.add(timer);
+		return toDisposable(release);
+	}
+
+	private _clearReservations(entry: IAuthorityEntry): void {
+		for (const timer of entry.reservations) {
+			timer.dispose();
+		}
+		entry.reservations.clear();
+	}
+
 	private _notifyActiveConnectionChanged(authority: string, entry: IAuthorityEntry): void {
 		entry.activeConnectionVersion.set(entry.activeConnectionVersion.get() + 1, undefined);
 		this._onDidChangeConnection.fire(authority);
 	}
 
 	private _expireAuthority(authority: string, entry: IAuthorityEntry): void {
-		// A re-registration may have landed between scheduling and
-		// firing — bail in that case.
-		if (this._authorities.get(authority) !== entry || entry.connections.length > 0) {
+		// A re-registration or a new reservation may have landed between
+		// scheduling and firing — bail in that case.
+		if (this._authorities.get(authority) !== entry || entry.connections.length > 0 || entry.reservations.size > 0) {
 			return;
 		}
 		this._authorities.delete(authority);
@@ -318,6 +375,7 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 		this._authorities.clear();
 		for (const [authority, entry] of authorities) {
 			entry.expiry.dispose();
+			this._clearReservations(entry);
 			entry.connections.length = 0;
 			this._notifyActiveConnectionChanged(authority, entry);
 		}
