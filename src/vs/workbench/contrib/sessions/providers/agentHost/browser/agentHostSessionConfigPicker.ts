@@ -425,11 +425,6 @@ function triggerAriaLabel(title: string, label: string, isReadOnly: boolean, has
 		: localize('agentHostSessionConfig.triggerAria', "{0}: {1}", title, label);
 }
 
-/** The header of a branch list of one repository of a session of several: [repo] name, as on the chip. */
-function repositoryHeader(repositoryName: string | undefined): Pick<IActionListOptions, 'headerText' | 'headerIcon'> {
-	return repositoryName ? { headerText: repositoryName, headerIcon: Codicon.repo } : {};
-}
-
 /** `text`, a picker's title or description, naming the repository the picker is scoped to, if any. */
 function withRepositoryName(text: string, repositoryName: string | undefined): string {
 	return repositoryName && text
@@ -1387,7 +1382,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			},
 			isBranchPicker
 				// Count the branches rather than the items, which add the default branch's remote only for worktrees.
-				? { ...getBranchPickerListOptions((branchCompletions ?? items).length, filterPlaceholder), ...repositoryHeader(this._getScopedRepositoryName(sessionId, presentation)) }
+				? getBranchPickerListOptions((branchCompletions ?? items).length, filterPlaceholder)
 				: {
 					...(items.length > 10 ? { showFilter: true, filterPlaceholder } : {}),
 					className: isolationRecommendation?.className,
@@ -1506,7 +1501,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				}
 			},
 			onFilter: async query => toItems(query),
-		}, withRepositoryName(schema.title, repository.name), { ...getBranchPickerListOptions(completions.length, filterPlaceholder), ...repositoryHeader(repository.name) });
+		}, withRepositoryName(schema.title, repository.name), getBranchPickerListOptions(completions.length, filterPlaceholder));
 		if (repository.branchName) {
 			this._actionWidgetService.focusItemById(repository.branchName);
 		}
