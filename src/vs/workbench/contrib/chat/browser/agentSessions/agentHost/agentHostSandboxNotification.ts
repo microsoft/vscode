@@ -19,6 +19,7 @@ import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { isAgentHostSandboxDisablingBlocked } from '../../../../../../platform/agentHost/browser/agentHostSandboxToggle.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { isCustomizationEnabled } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID, type IAgentSandboxRequirementsReport } from '../../../../../../platform/agentHost/common/agent.js';
 import { IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -41,6 +42,7 @@ import { IStorageService } from '../../../../../../platform/storage/common/stora
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IChatWidgetService } from '../../chat.js';
+import { getMcpSandboxDenial, getPresentableMcpServerCustomizations, IAgentHostCustomizationService, scopedMcpServerId } from './agentHostCustomizationService.js';
 import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationAction, IChatInputNotificationService } from '../../widget/input/chatInputNotificationService.js';
 import { IAgentHostSandboxRepairCommandRunner, IAgentHostSandboxRepairService } from './agentHostSandboxRepairService.js';
 
@@ -99,6 +101,8 @@ export class AgentHostSandboxNotification extends Disposable {
 
 	private readonly _id: string;
 	private readonly _certificateId: string;
+	private readonly _mcpDenials = new Map<string, string>();
+	private readonly _showMcpOutputCommandId = `_chat.showBlockedMcpOutput.${generateUuid()}`;
 	private readonly _dismissedSessions: ResourceSet;
 	private readonly _dismissedCertificateScopes: Set<string>;
 	private _certificateScope: string | undefined;
@@ -150,9 +154,11 @@ export class AgentHostSandboxNotification extends Disposable {
 		@IProductService private readonly _productService: IProductService,
 		@IStorageService private readonly _storageService: IStorageService,
 		@IAgentHostSandboxRepairService repairService: IAgentHostSandboxRepairService,
+		@IAgentHostCustomizationService mcpCustomizations: IAgentHostCustomizationService,
 	) {
 		super();
 		this._repairCommands = repairService.createCommandRunner();
+		this._register(CommandsRegistry.registerCommand(this._showMcpOutputCommandId, (_accessor, serverId: string) => mcpCustomizations.showMcpServerLog(this._sessionResource, serverId)));
 		this._id = `agentHost.sandboxUnsupported.${_sessionResource.toString()}`;
 		this._certificateId = `agentHost.sandboxCertificate.${_sessionResource.toString()}`;
 		let dismissedSessions = AgentHostSandboxNotification._dismissedSessions.get(this._notificationService);
@@ -198,7 +204,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		this._register(_subscription.onDidChange(state => this._update(state)));
 		this._register(this._chatWidgetService.onDidChangeFocusedSession(() => this._updateCertificate(this._subscription.value)));
 		this._register(this._chatWidgetService.onDidChangeWidgetVisibility(() => this._updateCertificate(this._subscription.value)));
-		this._register(this._chatEntitlementService.onDidChangeSentiment(() => this._updateCertificate(this._subscription.value)));
+		this._register(this._chatEntitlementService.onDidChangeSentiment(() => this._update(this._subscription.value)));
 		if (_subscription.onDidError) {
 			this._register(_subscription.onDidError(error => this._update(error)));
 		}
@@ -618,7 +624,42 @@ export class AgentHostSandboxNotification extends Disposable {
 		}
 	}
 
+	private _updateMcpDenials(state: SessionState | Error | undefined): void {
+		const active = new Set<string>();
+		if (state && !(state instanceof Error) && !this._chatEntitlementService.sentiment.hidden) {
+			for (const { server, plugin } of getPresentableMcpServerCustomizations(state.customizations ?? [])) {
+				const denial = getMcpSandboxDenial(server.state);
+				if (!denial || !isCustomizationEnabled(server) || (plugin && !isCustomizationEnabled(plugin))) {
+					continue;
+				}
+				const id = `agentHost.mcpSandboxDenied.${JSON.stringify([this._sessionResource.toString(), server.id])}`;
+				active.add(id);
+				if (this._mcpDenials.get(id) === denial) {
+					continue;
+				}
+				this._mcpDenials.set(id, denial);
+				this._notificationService.setNotification({
+					id,
+					severity: ChatInputNotificationSeverity.Warning,
+					message: localize('agentHost.mcpSandboxDenied', "Sandbox network rules blocked MCP server '{0}'", server.name),
+					description: denial,
+					actions: [{ kind: ChatInputNotificationActionKind.Command, label: localize('agentHost.showMcpOutput', "Show Output"), commandId: this._showMcpOutputCommandId, commandArgs: [scopedMcpServerId(this._sessionResource, server.id)], keepOpen: true }],
+					dismissible: true,
+					autoDismissOnMessage: false,
+					sessionResources: [this._sessionResource],
+				});
+			}
+		}
+		for (const id of this._mcpDenials.keys()) {
+			if (!active.has(id)) {
+				this._notificationService.deleteNotification(id);
+				this._mcpDenials.delete(id);
+			}
+		}
+	}
+
 	private _update(state: SessionState | Error | undefined, force = false): void {
+		this._updateMcpDenials(state);
 		this._updateCertificate(state);
 		if (this._dismissedSessions.has(this._sessionResource) || this._repairPhase) {
 			return;
@@ -1105,6 +1146,7 @@ export class AgentHostSandboxNotification extends Disposable {
 	}
 
 	override dispose(): void {
+		this._updateMcpDenials(undefined);
 		this._notificationService.deleteNotification(this._certificateId);
 		this._notificationService.deleteNotification(this._id);
 		super.dispose();
