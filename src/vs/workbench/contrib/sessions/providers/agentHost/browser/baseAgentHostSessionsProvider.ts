@@ -4869,6 +4869,17 @@ interface IPendingSessionArchive {
 	hostArchived: boolean;
 }
 
+/** The chat whose folders change, with its session and the connection whose host holds both. */
+interface IChatFolderTarget {
+	readonly cached: AgentHostSessionAdapter;
+	readonly connection: IAgentConnection;
+	readonly backendChat: URI;
+	readonly chat: IChat;
+}
+
+/** The working-directory actions a chat folder change dispatches to its session or its chat. */
+type ChatFolderActionType = ActionType.SessionWorkingDirectorySet | ActionType.SessionWorkingDirectoryRemoved | ActionType.ChatWorkingDirectorySet | ActionType.ChatWorkingDirectoryRemoved;
+
 export abstract class BaseAgentHostSessionsProvider extends Disposable implements IAgentHostSessionsProvider {
 
 	abstract readonly id: string;
@@ -9253,48 +9264,59 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	}
 
 	async addChatFolder(sessionId: string, chatUri: URI, folder: URI): Promise<void> {
-		const { cached, connection, backendChat, chat } = this._resolveChatFolderTarget(sessionId, chatUri);
+		const target = this._resolveChatFolderTarget(sessionId, chatUri);
+		const { cached, connection, chat } = target;
 		if (this._chatFolders(chat, cached).some(candidate => this._isChatFolder(candidate, folder))) {
 			return;
 		}
 		const inSession = !!cached.workspace.get()?.folders.some(candidate => this._isChatFolder(candidate, folder));
 		const directory = connection.resourceUris.toAgentHost(folder).toString();
 		// The session holds every folder its chats work in; the host gives this one to the chat only
-		await this._dispatchChatFolderAction(connection, cached.backendUri, StateComponents.Session, { type: ActionType.SessionWorkingDirectorySet, directory });
+		await this._dispatchChatFolderAction(target, ActionType.SessionWorkingDirectorySet, directory);
 		try {
-			await this._dispatchChatFolderAction(connection, backendChat, StateComponents.Chat, { type: ActionType.ChatWorkingDirectorySet, directory });
+			await this._dispatchChatFolderAction(target, ActionType.ChatWorkingDirectorySet, directory);
 		} catch (error) {
-			// Undo the session's half, unless the session had the folder before or another chat works in it now
-			if (!inSession && !this._isFolderUsedByOtherChat(cached, chat, folder)) {
-				await this._dispatchChatFolderAction(connection, cached.backendUri, StateComponents.Session, { type: ActionType.SessionWorkingDirectoryRemoved, directory })
-					.catch(rollbackError => this._logService.warn(`[${this.id}] Rolling back the session folder ${directory} failed: ${rollbackError}`));
+			// Undo the session's half, unless the session had the folder before
+			if (!inSession) {
+				await this._removeUnusedSessionFolder(target, folder, directory, 'Rolling back the session folder');
 			}
 			throw error;
 		}
 	}
 
 	async removeChatFolder(sessionId: string, chatUri: URI, folder: URI): Promise<void> {
-		const { cached, connection, backendChat, chat } = this._resolveChatFolderTarget(sessionId, chatUri);
+		const target = this._resolveChatFolderTarget(sessionId, chatUri);
+		const { cached, connection, chat } = target;
 		const folders = this._chatFolders(chat, cached);
 		const index = folders.findIndex(candidate => this._isChatFolder(candidate, folder));
 		if (index === 0) {
 			throw new Error(localize('chatFolder.default', "The chat's default folder can't be removed."));
 		}
 		if (index !== -1) {
-			await this._dispatchChatFolderAction(connection, backendChat, StateComponents.Chat, { type: ActionType.ChatWorkingDirectoryRemoved, directory: connection.resourceUris.toAgentHost(folders[index].workingDirectory).toString() });
+			await this._dispatchChatFolderAction(target, ActionType.ChatWorkingDirectoryRemoved, connection.resourceUris.toAgentHost(folders[index].workingDirectory).toString());
 		}
 		// Also when the chat no longer has the folder: a previous removal may have left the session's half. The session's
 		// default folder (its first) stays.
 		const sessionFolders = cached.workspace.get()?.folders ?? [];
 		const sessionIndex = sessionFolders.findIndex(candidate => this._isChatFolder(candidate, folder));
-		if (sessionIndex > 0 && !this._isFolderUsedByOtherChat(cached, chat, folder)) {
-			const directory = connection.resourceUris.toAgentHost(sessionFolders[sessionIndex].workingDirectory).toString();
-			try {
-				await this._dispatchChatFolderAction(connection, cached.backendUri, StateComponents.Session, { type: ActionType.SessionWorkingDirectoryRemoved, directory });
-			} catch (error) {
-				// The chat no longer works in the folder, as asked; the host may still have a use for it in the session
-				this._logService.warn(`[${this.id}] Removing the unused session folder ${directory} failed: ${error}`);
-			}
+		if (sessionIndex > 0) {
+			await this._removeUnusedSessionFolder(target, folder, connection.resourceUris.toAgentHost(sessionFolders[sessionIndex].workingDirectory).toString(), 'Removing the unused session folder');
+		}
+	}
+
+	/**
+	 * Removes the session's `directory` (the host's for `folder`) unless another chat works in the folder. A failure is
+	 * logged rather than thrown: the chat's own change, or its refusal, is what the caller reports, and the host may still
+	 * have a use for the folder in the session.
+	 */
+	private async _removeUnusedSessionFolder(target: IChatFolderTarget, folder: URI, directory: string, operation: string): Promise<void> {
+		if (this._isFolderUsedByOtherChat(target.cached, target.chat, folder)) {
+			return;
+		}
+		try {
+			await this._dispatchChatFolderAction(target, ActionType.SessionWorkingDirectoryRemoved, directory);
+		} catch (error) {
+			this._logService.warn(`[${this.id}] ${operation} ${directory} failed: ${error}`);
 		}
 	}
 
@@ -9303,7 +9325,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return session.chats.get().some(other => !isEqual(other.resource, chat.resource) && this._chatFolders(other, session).some(candidate => this._isChatFolder(candidate, folder)));
 	}
 
-	private _resolveChatFolderTarget(sessionId: string, chatUri: URI): { cached: AgentHostSessionAdapter; connection: IAgentConnection; backendChat: URI; chat: IChat } {
+	private _resolveChatFolderTarget(sessionId: string, chatUri: URI): IChatFolderTarget {
 		this._assertSessionAvailable(sessionId);
 		const rawId = this._sessionKeyFromChatId(sessionId);
 		const cached = rawId ? this._sessionCache.get(rawId) : undefined;
@@ -9323,13 +9345,18 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return { cached, connection, backendChat, chat };
 	}
 
-	/** Dispatches a working-directory action and settles with the host's answer, throwing its rejection. */
-	private async _dispatchChatFolderAction(connection: IAgentConnection, channel: URI, component: StateComponents.Session | StateComponents.Chat, action: Parameters<IAgentConnection['dispatchConfirmed']>[2]): Promise<void> {
-		const subscription: IReference<IAgentSubscription<unknown>> = component === StateComponents.Session
+	/**
+	 * Dispatches a working-directory action for the host's `directory` to the target's session or chat, as the action
+	 * type says, and settles with the host's answer, throwing its rejection.
+	 */
+	private async _dispatchChatFolderAction({ connection, cached, backendChat }: IChatFolderTarget, type: ChatFolderActionType, directory: string): Promise<void> {
+		const toSession = type === ActionType.SessionWorkingDirectorySet || type === ActionType.SessionWorkingDirectoryRemoved;
+		const channel = toSession ? cached.backendUri : backendChat;
+		const subscription: IReference<IAgentSubscription<unknown>> = toSession
 			? connection.getSubscription(StateComponents.Session, channel, 'chatFolder')
 			: connection.getSubscription(StateComponents.Chat, channel, 'chatFolder');
 		try {
-			const result = await connection.dispatchConfirmed(channel.toString(), subscription.object, action, CancellationToken.None);
+			const result = await connection.dispatchConfirmed(channel.toString(), subscription.object, { type, directory }, CancellationToken.None);
 			if (result.rejectionReason) {
 				throw new Error(localize('chatFolder.rejected', "The folder could not be changed: {0}", result.rejectionReason));
 			}
