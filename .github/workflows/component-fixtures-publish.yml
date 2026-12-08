@@ -9,25 +9,52 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: component-fixtures-publish-${{ github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1].number == null && github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+  cancel-in-progress: false
+
 # This workflow runs from the default branch. Downloaded pull request artifacts are
 # untrusted data and must never be executed or used to select the target pull request.
 jobs:
   publish:
     name: Publish Screenshots
-    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.pull_requests[0].number != null
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1].number == null
     permissions:
       actions: read
       pull-requests: write
       id-token: write
-    runs-on: ${{ startsWith(github.event.workflow_run.pull_requests[0].base.ref, 'release/') && 'vscode-large-runners-ubuntu-8-core-merge-queue' || 'vscode-large-runners-ubuntu-8-core' }}
+    runs-on: vscode-large-runners-ubuntu-8-core
     steps:
-      - name: Check for a newer fixture run
-        id: latest
+      - name: Validate pull request association
+        id: association
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const source = context.payload.workflow_run;
-            const prNumber = source.pull_requests[0].number;
+            const association = source.pull_requests[0];
+            const { data: pullRequest } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: association.number,
+            });
+            const valid = pullRequest.base.repo.full_name === context.payload.repository.full_name
+              && pullRequest.head.repo.full_name === context.payload.repository.full_name
+              && pullRequest.head.sha === source.head_sha;
+            core.setOutput('valid', valid);
+            if (valid) {
+              core.setOutput('pr_number', pullRequest.number);
+            } else {
+              core.warning(`Skipping source run ${source.id}: its pull request association does not match the source repository and head SHA.`);
+            }
+
+      - name: Check for a newer fixture run
+        id: latest
+        if: steps.association.outputs.valid == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const source = context.payload.workflow_run;
+            const prNumber = Number('${{ steps.association.outputs.pr_number }}');
             const { data } = await github.rest.actions.listWorkflowRuns({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -69,12 +96,39 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ github.event.workflow_run.id }}
 
+      - name: Resolve tested merge commit
+        id: tested_commit
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.publication.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.association.outputs.pr_number }}
+        run: |
+          TESTED_SHA=$(tr -d '[:space:]' < publication/tested-sha.txt)
+          if [[ ! "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid tested commit metadata."
+            exit 1
+          fi
+          MERGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/pull/$PR_NUMBER/merge" --jq '.object.sha')
+          if [ "$TESTED_SHA" != "$MERGE_SHA" ]; then
+            echo "::warning::Skipping stale source run: tested merge commit $TESTED_SHA is no longer $MERGE_SHA."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$MERGE_SHA" > "$RUNNER_TEMP/tested-commit.json"
+          HEAD_SHA=$(jq -r '.parents[1].sha // empty' "$RUNNER_TEMP/tested-commit.json")
+          BASE_SHA=$(jq -r '.parents[0].sha // empty' "$RUNNER_TEMP/tested-commit.json")
+          if [ "$HEAD_SHA" != "${{ github.event.workflow_run.head_sha }}" ] || [ -z "$BASE_SHA" ]; then
+            echo "::error::Tested merge commit does not match the source run head."
+            exit 1
+          fi
+          echo "tested_sha=$MERGE_SHA" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+
       - name: Bind manifest to source run
         id: manifest
-        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.screenshots.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.screenshots.outcome == 'success' && steps.tested_commit.outcome == 'success' }}
         env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+          TESTED_SHA: ${{ steps.tested_commit.outputs.tested_sha }}
+          BASE_SHA: ${{ steps.tested_commit.outputs.base_sha }}
         run: |
           node -e "
             const fs = require('node:fs');
@@ -84,11 +138,8 @@ jobs:
             if (!manifest || typeof manifest !== 'object' || !manifest.commit || typeof manifest.commit !== 'object') {
               throw new Error('Invalid screenshot manifest');
             }
-            if (!/^[0-9a-f]{40}$/.test(process.env.HEAD_SHA) || !/^[0-9a-f]{40}$/.test(process.env.BASE_SHA)) {
-              throw new Error('Invalid trusted commit metadata');
-            }
             manifest.repository = { owner, name };
-            manifest.commit.hash = process.env.HEAD_SHA;
+            manifest.commit.hash = process.env.TESTED_SHA;
             manifest.commit.parentHashes = [process.env.BASE_SHA];
             fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
           "
@@ -129,12 +180,12 @@ jobs:
 
       - name: Recheck for a newer fixture run
         id: latest_comment
-        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.publication.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.publication.outcome == 'success' && steps.tested_commit.outcome == 'success' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const source = context.payload.workflow_run;
-            const prNumber = source.pull_requests[0].number;
+            const prNumber = Number('${{ steps.association.outputs.pr_number }}');
             const { data } = await github.rest.actions.listWorkflowRuns({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -157,9 +208,9 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           COMMENT_BODY_PATH: publication/comment-body.md
-          BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
-          CURRENT_SHA: ${{ github.event.workflow_run.head_sha }}
-          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          BASE_SHA: ${{ steps.tested_commit.outputs.base_sha }}
+          CURRENT_SHA: ${{ steps.tested_commit.outputs.tested_sha }}
+          PR_NUMBER: ${{ steps.association.outputs.pr_number }}
           WORKFLOW_RUN_URL: ${{ github.event.workflow_run.html_url }}
         with:
           script: |
