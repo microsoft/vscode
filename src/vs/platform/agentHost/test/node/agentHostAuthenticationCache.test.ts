@@ -92,6 +92,39 @@ suite('AgentHostAuthenticationCache', () => {
 		});
 	});
 
+	for (const cache of ['absent', 'disabled', 'enabled'] as const) {
+		test(`ordinary overlapping authentication preserves different scopes with cache ${cache}`, async () => {
+			const fixture = create(cache === 'enabled');
+			const service = cache === 'absent'
+				? store.add(new AgentHostAuthenticationService(new NullLogService()))
+				: fixture.service;
+			const entered = new DeferredPromise<void>();
+			const accepted = new DeferredPromise<void>();
+			fixture.provider.authenticate = async (_resource, token) => {
+				if (token === credential.token) {
+					await entered.complete();
+					await accepted.p;
+				}
+				return true;
+			};
+			const replacement = { ...credential, token: 'new-client-token', scopes: [...credential.scopes, 'repo'] };
+			const pending = service.authenticate(credential, [fixture.provider]);
+			await entered.p;
+			const newer = await service.authenticate(replacement, [fixture.provider]);
+			await accepted.complete();
+			assert.deepStrictEqual({
+				earlier: await pending, newer,
+				originalScope: service.getAuthCredential(credential)?.token,
+				newerScope: service.getAuthCredential(replacement)?.token,
+				reads: fixture.storage.reads, writes: fixture.storage.writes,
+			}, {
+				earlier: { authenticated: true }, newer: { authenticated: true },
+				originalScope: credential.token, newerScope: replacement.token,
+				reads: 0, writes: cache === 'enabled' ? 2 : 0,
+			});
+		});
+	}
+
 	test('opt-in caches the current token and a fresh clientless host recovers it', async () => {
 		const first = create();
 		await first.service.authenticate(credential, [first.provider]);
@@ -361,6 +394,65 @@ suite('AgentHostAuthenticationCache', () => {
 			current: second.service.getAuthToken(credential),
 		}, { recovered: false, cached: 'new-client-token', current: 'new-client-token' });
 	});
+
+	for (const action of ['sign-out', 'replacement'] as const) {
+		for (const phase of ['provider', 'handler', 'completion'] as const) {
+			test(`different scopes ${action} supersedes cached recovery during ${phase}`, async () => {
+				const first = create(true);
+				await first.service.authenticate(credential, [first.provider]);
+				const second = create(true, first.storage);
+				const entered = new DeferredPromise<void>();
+				const accepted = new DeferredPromise<void>();
+				const pause = async (stage: typeof phase, token: string) => {
+					if (stage === phase && token === credential.token) {
+						await entered.complete();
+						await accepted.p;
+					}
+				};
+				let providerGeneration = 0;
+				let providerToken: string | undefined;
+				second.provider.authenticate = async (_resource, token) => {
+					second.calls.push(token);
+					const generation = ++providerGeneration;
+					await pause('provider', token);
+					if (generation === providerGeneration) {
+						providerToken = token || undefined;
+					}
+					return true;
+				};
+				second.provider.handleAuthenticationToken = async params => {
+					await pause('handler', params.token);
+					return false;
+				};
+				second.provider.completeAuthentication = async params => {
+					await pause('completion', params.token);
+				};
+				const recovery = second.service.recoverCachedAuthentication([second.provider]);
+				await entered.p;
+				const token = action === 'replacement' ? 'new-client-token' : '';
+				await second.service.authenticate({ ...credential, token, scopes: [...credential.scopes, 'repo'] }, [second.provider]);
+				const beforeOldCompletion = second.service.getAuthCredential(credential)?.token;
+				await accepted.complete();
+				const recovered = await recovery;
+				const current = second.service.getAuthCredential(credential)?.token;
+				const cached = first.storage.value ? JSON.parse(first.storage.value).token : undefined;
+				const writes = first.storage.writes;
+				const restarted = create(true, first.storage);
+				const recoveredAfterRestart = await restarted.service.recoverCachedAuthentication([restarted.provider]);
+				assert.deepStrictEqual({
+					recovered, beforeOldCompletion, current, cached, writes, providerToken,
+					calls: second.calls, recoveredAfterRestart,
+					restarted: restarted.service.getAuthCredential(credential)?.token,
+				}, {
+					recovered: false, beforeOldCompletion: token || undefined,
+					current: token || undefined, cached: token || undefined,
+					writes: token ? 2 : 1, providerToken: token || undefined,
+					calls: [credential.token, token], recoveredAfterRestart: !!token,
+					restarted: token || undefined,
+				});
+			});
+		}
+	}
 
 	test('disabled restart retries failed cache deletion and sign-out retries after unlock', async () => {
 		const first = create(true);
