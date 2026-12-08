@@ -4217,7 +4217,7 @@ suite('Mission Control WPS', () => {
 		}
 	});
 
-	test('sends API requests with the live credential, reading next pages and empty bodies', async () => {
+	test('sends API requests with the live credential, reading next pages and empty bodies, and honors Retry-After', async () => {
 		const path = await mkdtemp(join(process.cwd(), '.build', 'mission-control-api-'));
 		try {
 			const { key } = signingFixture();
@@ -4229,6 +4229,9 @@ suite('Mission Control WPS', () => {
 					const url = new URL(input.toString());
 					if (url.pathname.startsWith('/cmc_internal/api/agents/sessions') || url.pathname.startsWith('/cmc_internal/api/agents/tasks')) {
 						requests.push(`${init?.method} ${url.pathname}${url.search} ${new Headers(init?.headers).get('Authorization')}`);
+						if (url.pathname.endsWith('/t2/archive')) {
+							return Response.json({ error_code: 'rate_limit_exceeded' }, { status: 429, headers: { 'Retry-After': '300' } });
+						}
 						return url.pathname.endsWith('/archive')
 							? new Response(null, { status: 204 })
 							: Response.json({ sessions: [] }, { headers: { Link: '<?page_number=2&page_size=1>; rel="next"' } });
@@ -4248,14 +4251,31 @@ suite('Mission Control WPS', () => {
 				getRemoteControlPolicy: async () => undefined
 			}));
 			await service.configure({ baseUrl: 'https://api.github.com', live: true, accountId: '123', credential: 'fake-token', roots: [] });
-			const responses = [
-				await service.requestApi('GET', 'cmc_internal/api/agents/sessions?page_size=1'),
-				await service.requestApi('POST', 'cmc_internal/api/agents/tasks/t1/archive'),
-			];
-			assert.deepStrictEqual({ requests, responses }, {
-				requests: ['GET /cmc_internal/api/agents/sessions?page_size=1 Bearer fake-token', 'POST /cmc_internal/api/agents/tasks/t1/archive Bearer fake-token'],
-				responses: [{ data: { sessions: [] }, nextPath: 'cmc_internal/api/agents/sessions?page_number=2&page_size=1' }, { data: undefined, nextPath: undefined }],
-			});
+			const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+			try {
+				const retryAfter = (taskId: string) => service.requestApi('POST', `cmc_internal/api/agents/tasks/${taskId}/archive`).then(() => 'sent', (error: { readonly retryAfterSeconds?: number }) => error.retryAfterSeconds);
+				const responses = [
+					await service.requestApi('GET', 'cmc_internal/api/agents/sessions?page_size=1'),
+					await service.requestApi('POST', 'cmc_internal/api/agents/tasks/t1/archive'),
+				];
+				const limited = await retryAfter('t2');
+				clock.tick(299_500);
+				const waiting = await retryAfter('t3');
+				clock.tick(500);
+				const resumed = await retryAfter('t3');
+				assert.deepStrictEqual({ requests, responses, retries: [limited, waiting, resumed] }, {
+					requests: [
+						'GET /cmc_internal/api/agents/sessions?page_size=1 Bearer fake-token',
+						'POST /cmc_internal/api/agents/tasks/t1/archive Bearer fake-token',
+						'POST /cmc_internal/api/agents/tasks/t2/archive Bearer fake-token',
+						'POST /cmc_internal/api/agents/tasks/t3/archive Bearer fake-token',
+					],
+					responses: [{ data: { sessions: [] }, nextPath: 'cmc_internal/api/agents/sessions?page_number=2&page_size=1' }, { data: undefined, nextPath: undefined }],
+					retries: [300, 1, 'sent'],
+				});
+			} finally {
+				clock.restore();
+			}
 		} finally {
 			await rm(path, { recursive: true });
 		}

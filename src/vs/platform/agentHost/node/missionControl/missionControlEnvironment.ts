@@ -214,6 +214,8 @@ export class MissionControlEnvironment extends Disposable {
 	private readonly _configurationWait = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _heartbeat = this._register(new MutableDisposable<IDisposable>());
 	private _heartbeatNotBefore = 0;
+	/** When {@link requestApi} may send again, after an API response asked to wait with `Retry-After`. */
+	private _apiNotBefore = 0;
 	private _nextHeartbeatAt = 0;
 	private _ownerAccount: string | undefined;
 	private _canonicalOwner: string | undefined;
@@ -637,12 +639,17 @@ export class MissionControlEnvironment extends Disposable {
 	/**
 	 * Sends a GET or body-less POST to a Mission Control API route with the live registration's credential, without the
 	 * registration side effects of heartbeats. An empty success body reads as `undefined`. Rejects with a
-	 * {@link CloudSandboxRequestError} for an error response.
+	 * {@link CloudSandboxRequestError} for an error response, and without sending while an earlier response's
+	 * `Retry-After` has not passed.
 	 */
 	async requestApi(method: 'GET' | 'POST', path: string): Promise<IMissionControlApiResponse> {
 		const options = this._options;
 		if (!options?.live) {
 			throw new CategorizedConnectionError('AgentHostUnavailable', 'Mission Control is disabled');
+		}
+		const wait = Math.ceil((this._apiNotBefore - Date.now()) / 1000);
+		if (wait > 0) {
+			throw new CloudSandboxRequestError(undefined, `Mission Control asked to wait ${wait}s before the next request`, wait);
 		}
 		const baseUrl = `${options.baseUrl.replace(/\/$/, '')}/`;
 		const url = new URL(path, baseUrl);
@@ -652,7 +659,15 @@ export class MissionControlEnvironment extends Disposable {
 			redirect: 'error',
 			signal: AbortSignal.timeout(15_000),
 		});
-		const data = await readResponse(response, true);
+		let data: unknown;
+		try {
+			data = await readResponse(response, true);
+		} catch (error) {
+			if (error instanceof CloudSandboxRequestError && error.retryAfterSeconds) {
+				this._apiNotBefore = Math.max(this._apiNotBefore, Date.now() + error.retryAfterSeconds * 1000);
+			}
+			throw error;
+		}
 		const nextPath = getNextPagePath(baseUrl, url.toString(), response.headers.get('Link') ?? undefined);
 		if (nextPath === null) {
 			throw new CategorizedConnectionError('AgentHostInvalidResponse', 'Mission Control returned an invalid pagination link');
