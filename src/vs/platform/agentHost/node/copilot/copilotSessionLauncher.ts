@@ -1264,7 +1264,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			state: { enableCrossSessionStore: false, infiniteSessions: { enabled: false }, memory: { enabled: false } },
 			git: { enableHostGitOperations: false },
 			tools: { availableTools: [], excludedTools: ['builtin:*', 'mcp:*', 'custom:*'] },
-			policy: { managedSettings: { permissions: this._managedSettingsService.permissions } },
+			policy: { managedSettings: { permissions: this._managedSettingsService.policy.get().permissions } },
 			experiments: {
 				flags: {
 					...catalogInstallationFeatureFlags,
@@ -1847,7 +1847,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools)).enabled === true;
 		const serverTools = runtime.createServerSdkTools(toolSearchActive);
 		const extensionTools = [...createCopilotExtensionTools(canvasRuntimeEnabled, () => runtime.reloadExtensions(), this._logService), ...runtime.createModelRouterTools?.() ?? []];
-		const bridgedPermissions = this._managedSettingsService.permissions;
+		const bridgedPermissions = this._managedSettingsService.policy.get().permissions;
 		const resolved = await resolveCopilotSessionManagedSettings(plan, runtime.cancellationToken, runtime.reportManagedSettingsActivity);
 		runtime.setApprovalPolicy?.(resolved.resolved, bridgedPermissions);
 		const permissionMode = runtime.resolveInitialPermissionMode?.();

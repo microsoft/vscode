@@ -198,15 +198,19 @@ suite('LocalAgentHostServiceClient events', () => {
 		service.startAgentHost();
 
 		const created = await service.createSession({ provider: 'copilotcli', workingDirectories: [URI.file('/workspace/source/subdirectory')] });
+		const quickChat = await service.createSession({ provider: 'copilotcli' });
 
 		assert.deepStrictEqual({
-			scheme: created.scheme,
+			schemes: [created.scheme, quickChat.scheme],
 			requests: requests.map(request => ({ session: request.session, workspace: request.sessionSyncWorkspace })),
 			tracked,
 		}, {
-			scheme: 'ahp-session',
-			requests: [{ session: created, workspace: { kind: 'workspace', uri: configPath } }],
-			tracked: [created],
+			schemes: ['ahp-session', 'ahp-session'],
+			requests: [
+				{ session: created, workspace: { kind: 'workspace', uri: configPath } },
+				{ session: quickChat, workspace: { kind: 'workspaceless' } },
+			],
+			tracked: [created, quickChat],
 		});
 	});
 

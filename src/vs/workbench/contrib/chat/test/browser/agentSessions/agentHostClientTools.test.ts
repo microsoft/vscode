@@ -78,7 +78,7 @@ import { IStorageService, InMemoryStorageService, StorageScope } from '../../../
 import { IAccessibilitySignalService } from '../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
-import { mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
+import { IAllowedMcpServersService, mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
 import { ChatStateSubscription, IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
@@ -237,6 +237,15 @@ suite('AgentHostClientTools', () => {
 			setToolEnabled: () => { },
 		});
 
+		instantiationService.stub(IAllowedMcpServersService, {
+			_serviceBrand: undefined,
+			onDidChangeAllowedMcpServers: Event.None,
+			hasManagedAllowlist: false,
+			isAllowed: () => true,
+			isServerAllowedBeforeResolution: () => true,
+			isServerAllowed: () => true,
+			getServerPolicyVariableValues: () => [],
+		});
 		instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
 		const service = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
 		return { service, promptListings, getFullReferenceNameSnapshots: () => fullReferenceNameSnapshots };
@@ -1445,6 +1454,15 @@ suite('AgentHostClientTools', () => {
 				results: [],
 				onResultsChanged: Event.None,
 			} as Partial<ITestResultService> as ITestResultService);
+			instantiationService.stub(IAllowedMcpServersService, {
+				_serviceBrand: undefined,
+				onDidChangeAllowedMcpServers: Event.None,
+				hasManagedAllowlist: false,
+				isAllowed: () => true,
+				isServerAllowedBeforeResolution: () => true,
+				isServerAllowed: () => true,
+				getServerPolicyVariableValues: () => [],
+			});
 			instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
 			const activeClientService = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
 			instantiationService.stub(IAgentHostActiveClientService, activeClientService);

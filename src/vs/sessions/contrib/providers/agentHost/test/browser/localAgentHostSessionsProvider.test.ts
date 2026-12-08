@@ -20491,6 +20491,24 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
+		test('a draft of several folders gives each repository its own Uncommitted changeset once its backend session exists, whose Checkout checks out that repository', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const single = provider.createNewSession(api, provider.sessionTypes[0].id);
+			const session = provider.createNewSession(api, provider.sessionTypes[0].id, { folders: [api, web] });
+			await timeout(0);
+			const backend = agentHost.createdSessionUris.at(-1)!;
+			const owner = (folder: URI) => URI.parse(buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(backend.toString(), getWorkingDirectoryScopeId([folder.toString()])))).toString();
+			const uncommitted = session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID);
+			assert.deepStrictEqual({
+				web: uncommitted?.resource?.toString(),
+				api: session.getRepositoryChangeset?.(api, UNCOMMITTED_CHANGES_CHANGESET_ID)?.resource?.toString(),
+				cached: session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID) === uncommitted,
+				notAFolder: session.getRepositoryChangeset?.(URI.file('/elsewhere'), UNCOMMITTED_CHANGES_CHANGESET_ID),
+				// A draft of one folder has no repository changesets: its changes are its chat's
+				singleFolder: single.getRepositoryChangeset?.(api, UNCOMMITTED_CHANGES_CHANGESET_ID),
+			}, { web: owner(web), api: owner(api), cached: true, notAFolder: undefined, singleFolder: undefined });
+		});
+
 		test('an agent of one working directory gets no other folders, and its draft of a workspace keeps the workspace for its first request', async () => {
 			setAgentWorkingDirectories(false);
 			const provider = createProvider(disposables, agentHost);

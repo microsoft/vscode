@@ -176,10 +176,7 @@ suite('Copilot account context native SDK', () => {
 				activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
 				githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication(undefined), accountContext: context,
 			};
-			const activeAccount = async (session: CopilotSession) => {
-				const active = await session.rpc.accounts.getActive();
-				return active.account?.kind;
-			};
+			const activeAccount = async (session: CopilotSession) => (await session.rpc.accounts.getActive())?.kind;
 			const conversation = store.add(await launcher.launch({ ...plan, kind: 'create', model: { id: modelId } }, testRuntime));
 			assert.deepStrictEqual({ requests: policyRequests, completions: policyCompletions }, {
 				requests: [{ clientName: 'vscode-agent-host', workingDirectory: plan.workingDirectory.fsPath }], completions: 1,

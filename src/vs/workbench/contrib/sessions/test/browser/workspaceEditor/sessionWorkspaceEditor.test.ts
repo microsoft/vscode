@@ -9,7 +9,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
-import { extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
+import { extUri, extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -30,6 +30,7 @@ import { IEditorService } from '../../../../../services/editor/common/editorServ
 import { createEditorPart, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { EditorInputCapabilities } from '../../../../../common/editor.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
+import { ISessionsNavigationService } from '../../../browser/sessionsNavigationService.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -37,11 +38,8 @@ import { IConfigurationChangeEvent, IConfigurationService } from '../../../../..
 import { AppearanceCustomizationSettings } from '../../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { SessionWorkspaceEditorColorsVisibleContext, SessionWorkspacesEnabledContext } from '../../../common/contextkeys.js';
-import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../common/contextkeys.js';
+import { WorkbenchModeContext } from '../../../../../common/contextkeys.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
-import { ISession } from '../../../../../services/sessions/common/session.js';
-import { ISessionsPartService, ISessionView } from '../../../../../services/sessions/browser/sessionsPartService.js';
-import { ISelectWorkspaceOptions } from '../../../../../services/sessions/common/workspaceSelection.js';
 import { Menus } from '../../../browser/menus.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IOpenEmptyWindowOptions, IOpenWindowOptions, isFolderToOpen, isWorkspaceToOpen, IWindowOpenable } from '../../../../../../platform/window/common/window.js';
@@ -49,7 +47,7 @@ import { SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionW
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { ISessionGroup, ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../../../services/sessions/common/sessionWorkspaces.js';
-import { SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
+import { findWorkspaceWithSameFolders, SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditor, SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
@@ -167,14 +165,21 @@ suite('SessionWorkspaceEditor', () => {
 		let failure = updateError;
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
 		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', current ? [current] : []);
+		/** The workspaces listed after the one the editor edits or creates, such as ones created in another window. */
+		let others: readonly IRecentSessionWorkspace[] = [];
+		const setOtherWorkspaces = (list: readonly IRecentSessionWorkspace[]) => {
+			const listed = workspaces.get().filter(workspace => !others.includes(workspace));
+			others = list;
+			workspaces.set([...listed, ...others], undefined);
+		};
 		/** The workspace as the workspaces service lists it, also after a change to its file made elsewhere. */
 		const setWorkspace = (workspace: IRecentSessionWorkspace) => {
 			current = workspace;
-			workspaces.set([workspace], undefined);
+			workspaces.set([workspace, ...others], undefined);
 			return workspace;
 		};
 		/** Removes the workspace, as another window can, which then neither lists it nor finds it. */
-		const removeWorkspace = () => workspaces.set([], undefined);
+		const removeWorkspace = () => workspaces.set([...others], undefined);
 		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
 		// The groups as the groups service has them, as the editor saves them
 		const groups = new Map<string, ISessionGroup>(target.kind === 'group' ? [[target.group.id, target.group]] : []);
@@ -247,7 +252,7 @@ suite('SessionWorkspaceEditor', () => {
 		const allowUpdates = () => failure = undefined;
 		/** Answers the question whether to save the changes before closing, from now on. */
 		const answerSaveConfirm = (answer: ConfirmResult | Promise<ConfirmResult>) => saveConfirmAnswer = Promise.resolve(answer);
-		return { container, widget, calls, errors, notices, state, typeName, button, addFolder, save, setWorkspace, removeWorkspace, removeGroup: (id: string) => groups.delete(id), dialogs, saveConfirms, answerSaveConfirm, instantiationService, hover, hoverGroup, actions, allowUpdates };
+		return { container, widget, calls, errors, notices, state, typeName, button, addFolder, save, setWorkspace, removeWorkspace, setOtherWorkspaces, removeGroup: (id: string) => groups.delete(id), dialogs, saveConfirms, answerSaveConfirm, instantiationService, hover, hoverGroup, actions, allowUpdates };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -941,6 +946,143 @@ suite('SessionWorkspaceEditor', () => {
 				describedBy: ['The workspace file \'Agents.code-workspace\' cannot be read.'],
 			},
 			readAgain: { notice: undefined, actions: [], describedBy: [] },
+		});
+	});
+
+	test('a workspace has the same folders as another when they are the same set, in any order, whatever their trailing separators, and their casing on a case-insensitive file system', () => {
+		const named = (name: string, folders: URI[]) => ({ uri: URI.file(`/user/AgentsWorkspaces/${name}.code-workspace`), name, folders });
+		const subset = named('Subset', [vscode]);
+		const superset = named('Superset', [vscode, docs, URI.file('/work/extra')]);
+		const reordered = named('Reordered', [docs, vscode]);
+		const otherCase = named('Other Case', [URI.file('/WORK/VSCode/'), URI.file('/work/vscode-docs/')]);
+		const find = (folders: URI[], workspaces: { readonly uri: URI; readonly name: string; readonly folders: readonly URI[]; readonly missing?: boolean }[], comparer = extUriIgnorePathCase, exclude?: URI) =>
+			findWorkspaceWithSameFolders(folders, workspaces, comparer, exclude)?.name;
+
+		assert.deepStrictEqual({
+			reordered: find([vscode, docs], [subset, superset, reordered]),
+			firstOfSeveral: find([vscode, docs], [reordered, otherCase]),
+			caseAndTrailingSeparator: find([vscode, docs], [otherCase]),
+			caseOnCaseSensitive: find([vscode, docs], [otherCase], extUri),
+			trailingSeparatorOnCaseSensitive: find([vscode, docs], [named('Trailing', [URI.file('/work/vscode/'), docs])], extUri),
+			subsetOrSuperset: find([vscode, docs], [subset, superset]),
+			excluded: find([vscode, docs], [reordered], extUriIgnorePathCase, URI.file('/user/AgentsWorkspaces/Reordered.code-workspace')),
+			noFolders: find([], [named('Empty', [])]),
+			// The workspace picker cannot open a workspace whose file is missing, so a later one is named
+			missingSkipped: find([vscode, docs], [{ ...named('Missing', [vscode, docs]), missing: true }, reordered]),
+			repeatedSeparators: find([vscode, docs], [named('Repeated', [URI.file('/work/vscode//'), docs])], extUri),
+			shareRoot: find([URI.parse('file://server/share'), vscode], [named('Share', [URI.parse('file://server/share/'), vscode])], extUri),
+		}, {
+			reordered: 'Reordered',
+			firstOfSeveral: 'Reordered',
+			caseAndTrailingSeparator: 'Other Case',
+			caseOnCaseSensitive: undefined,
+			trailingSeparatorOnCaseSensitive: 'Trailing',
+			subsetOrSuperset: undefined,
+			excluded: undefined,
+			noFolders: undefined,
+			missingSkipped: 'Reordered',
+			repeatedSeparators: 'Repeated',
+			shareRoot: 'Share',
+		});
+	});
+
+	/** The notice that another workspace has the folders the editor has, and whether Create or Save is enabled. */
+	function duplicateNotice(container: HTMLElement) {
+		const notice = container.querySelector<HTMLElement>('.session-workspace-editor-duplicate');
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const submit = Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-footer .monaco-button')).find(button => button.textContent === 'Create' || button.textContent === 'Save')!;
+		return {
+			notice: notice && !notice.hidden ? notice.querySelector('.session-workspace-editor-duplicate-message')?.textContent : undefined,
+			describedBy: input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text),
+			submit: `${submit.textContent}${submit.classList.contains('disabled') ? ' (disabled)' : ''}`,
+		};
+	}
+
+	test('a new workspace with the same folders as another says which, as folders are added or removed and as workspaces change elsewhere, and tells screen readers; Create still creates it', async () => {
+		const announced = trackAnnouncements();
+		const picked = [vscode];
+		const { container, widget, calls, button, addFolder, setOtherWorkspaces } = createWidget({ kind: 'new' }, picked);
+		const platform: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Platform.code-workspace'), name: 'Platform', folders: [docs, vscode], owned: true };
+		setOtherWorkspaces([agents, platform]);
+		const view = () => ({ ...duplicateNotice(container), announced: announced() });
+		const pick = async (folder: URI) => {
+			picked.splice(0, picked.length, folder);
+			addFolder();
+			await timeout(0);
+			await widget.flush();
+		};
+
+		await pick(vscode);
+		const subset = view();
+		await pick(docs);
+		const same = view();
+		Array.from(container.querySelectorAll('.monaco-list-row')).find(row => posixLabel(row.querySelector('.session-workspace-editor-path-label')?.textContent)?.endsWith('/work/vscode-docs'))!
+			.querySelector<HTMLElement>('.action-label.codicon-close-small')!.click();
+		await widget.flush();
+		const removed = view();
+		// Another window creates a workspace of the folder
+		setOtherWorkspaces([agents, platform, { uri: URI.file('/user/AgentsWorkspaces/Solo.code-workspace'), name: 'Solo', folders: [vscode], owned: true }]);
+		const createdElsewhere = view();
+		button('Create').click();
+		await widget.flush();
+
+		assert.deepStrictEqual({ subset, same, removed, createdElsewhere, created: duplicateNotice(container).notice, calls }, {
+			subset: { notice: undefined, describedBy: [], submit: 'Create', announced: 'Added vscode' },
+			// The first of the workspaces with the same folders, which the Name field is described by
+			same: {
+				notice: 'A workspace with these folders already exists: Agents',
+				describedBy: ['A workspace with these folders already exists: Agents'],
+				submit: 'Create',
+				announced: 'Added vscode-docs. A workspace with these folders already exists: Agents',
+			},
+			removed: { notice: undefined, describedBy: [], submit: 'Create', announced: 'Removed vscode-docs' },
+			createdElsewhere: {
+				notice: 'A workspace with these folders already exists: Solo',
+				describedBy: ['A workspace with these folders already exists: Solo'],
+				submit: 'Create',
+				announced: 'A workspace with these folders already exists: Solo',
+			},
+			// The workspace it created is not a workspace with the same folders as itself
+			created: 'A workspace with these folders already exists: Solo',
+			calls: ['create {"name":"vscode","folders":["/work/vscode"]}'],
+		});
+	});
+
+	test('an existing workspace is no duplicate of itself, but says which other workspace has its folders, between the folders and the buttons', () => {
+		const edited = createWidget({ kind: 'edit', workspace: agents });
+		const itself = duplicateNotice(edited.container);
+		edited.setOtherWorkspaces([{ ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents Copy.code-workspace'), name: 'Agents Copy', folders: [docs, vscode] }]);
+		const copied = duplicateNotice(edited.container);
+		// Between the folders and the buttons
+		const [before, after] = Array.from(edited.container.querySelectorAll('.session-workspace-editor-folders-table, .session-workspace-editor-duplicate, .session-workspace-editor-footer'), element => element.className.split(' ')[0]).filter((_, index, all) => all[index - 1] === 'session-workspace-editor-duplicate' || all[index + 1] === 'session-workspace-editor-duplicate');
+
+		assert.deepStrictEqual({ itself, copied, placement: { before, after } }, {
+			placement: { before: 'session-workspace-editor-folders-table', after: 'session-workspace-editor-footer' },
+			itself: { notice: undefined, describedBy: [], submit: 'Save' },
+			copied: {
+				notice: 'A workspace with these folders already exists: Agents Copy',
+				describedBy: ['A workspace with these folders already exists: Agents Copy'],
+				submit: 'Save',
+			},
+		});
+	});
+
+	test('a workspace that gets the same folders elsewhere while Save writes is told to screen readers once Save fails', async () => {
+		const announced = trackAnnouncements();
+		const written = new DeferredPromise<void>();
+		const { container, widget, typeName, button, setOtherWorkspaces } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, new Error('refused'), written.p);
+		typeName('Agents Mine');
+		button('Save').click();
+		// Another window copies the workspace while Save writes
+		setOtherWorkspaces([{ ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents Copy.code-workspace'), name: 'Agents Copy' }]);
+		const notice = container.querySelector<HTMLElement>('.session-workspace-editor-duplicate')!;
+		const whileSaving = notice.hidden ? undefined : notice.textContent;
+		written.complete();
+		await widget.flush();
+
+		assert.deepStrictEqual({ whileSaving, failed: { notice: duplicateNotice(container).notice, announced: announced() } }, {
+			whileSaving: undefined,
+			failed: { notice: 'A workspace with these folders already exists: Agents Copy', announced: 'A workspace with these folders already exists: Agents Copy' },
 		});
 	});
 
@@ -1976,67 +2118,19 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('New Workspace... selects the workspace it created in the new chat it was run from in the Agents window, as picking it there does, also once that new chat made a draft of its own meanwhile, and nothing when cancelled, after going elsewhere, or in an editor window', async () => {
-		const run = async (created: IRecentSessionWorkspace | undefined, { agentsWindow = true, newChat = true, draftAtOpen = true, meanwhile }: { agentsWindow?: boolean; newChat?: boolean; draftAtOpen?: boolean; meanwhile?: 'otherView' | 'otherSession' | 'otherNewChat' | 'ownDraft' } = {}) => {
+	test('New Workspace... opens a new session in the workspace it created, as a workspace\'s New Session does, whatever the window showed, and nothing when cancelled', async () => {
+		const run = async (created: IRecentSessionWorkspace | undefined, arg?: unknown) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
-			const selected: string[] = [];
-			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
-			contextKeyService.createKey(IsSessionsWindowContext.key, agentsWindow);
-			instantiationService.stub(IContextKeyService, contextKeyService);
-			const createView = (name: string) => {
-				// A new chat, with its draft once it made one, and its workspace selection; or a session, without either
-				let shown: { sessionId: string | undefined; selectionId: number | undefined } = newChat
-					? { sessionId: draftAtOpen ? `${name} draft` : undefined, selectionId: 7 }
-					: { sessionId: `${name} session`, selectionId: undefined };
-				return {
-					view: upcastPartial<ISessionView>({
-						getSession: () => shown.sessionId === undefined ? undefined : upcastPartial<ISession>({ sessionId: shown.sessionId }),
-						getWorkspaceSelectionId: () => shown.selectionId,
-						// As the new chat does: only while its selection is the one expected
-						selectWorkspace: (folderUri: URI, options?: ISelectWorkspaceOptions) => {
-							if (options?.expectedSelectionId !== shown.selectionId) {
-								return 'notReady';
-							}
-							selected.push(`${name}: ${folderUri.path} ${options?.providerId} ${options?.selectionOrigin} ${options?.workspaceConfig?.uri.path} ${options?.workspaceConfig?.name} ${options?.workspaceConfig?.folders.map(folder => folder.path).join(',')} expecting ${options?.expectedSelectionId}`);
-							return 'applied';
-						},
-					}),
-					show: (other: typeof shown) => { shown = other; },
-				};
-			};
-			const origin = createView('origin');
-			let active = origin.view;
-			// Editor windows have no session views
-			instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({
-				getActiveSessionView: () => {
-					if (!agentsWindow) {
-						throw new Error('No session views in an editor window');
-					}
-					return active;
+			const opened: string[] = [];
+			// Where the window opens it: the Agents window in its new-session view, an editor window in its composer
+			instantiationService.stub(ISessionsNavigationService, upcastPartial<ISessionsNavigationService>({
+				openNewSessionInWorkspace: async (workspace, like) => {
+					opened.push(`${workspace.uri.path} ${workspace.name} ${workspace.folders.map(folder => folder.path).join(',')} like ${like?.sessionId}`);
 				},
 			}));
-			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ resolveWorkspace: () => ({ providerId: 'local' }) as ReturnType<ISessionsManagementService['resolveWorkspace']> }));
-			// The editor creates the workspace, or is closed without, and closes, while the user may go elsewhere
+			// The editor creates the workspace, or is closed without, and closes
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
 				openEditor: async input => {
-					switch (meanwhile) {
-						case 'otherView':
-							active = createView('other').view;
-							break;
-						// A session shown in the view, which has no new chat
-						case 'otherSession':
-							origin.show({ sessionId: 'origin other', selectionId: undefined });
-							break;
-						// Another new chat in the view, as after it showed a session, whose selection is another
-						case 'otherNewChat':
-							origin.show({ sessionId: 'origin other draft', selectionId: 8 });
-							break;
-						// The new chat makes a draft of its own, its first or a replacement, as its agent host gets ready; its
-						// selection stays
-						case 'ownDraft':
-							origin.show({ sessionId: 'origin own draft', selectionId: 7 });
-							break;
-					}
 					if (created) {
 						(input as SessionWorkspaceEditorInput).didApply(created);
 					}
@@ -2044,37 +2138,23 @@ suite('SessionWorkspaceEditor', () => {
 					return undefined;
 				},
 			}));
-			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(NEW_SESSION_WORKSPACE_COMMAND_ID)!.handler(accessor));
-			return selected;
+			const workspace = await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(NEW_SESSION_WORKSPACE_COMMAND_ID)!.handler(accessor, arg));
+			return { opened, returned: (workspace as IRecentSessionWorkspace | undefined)?.name };
 		};
 		// A workspace of one folder has no workspace file: it is the folder
 		const notes = URI.file('/work/notes');
-		const selectedAgents = `origin: ${agents.folders[0].path} local user ${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} expecting 7`;
 
 		assert.deepStrictEqual({
 			severalFolders: await run(agents),
 			oneFolder: await run({ uri: notes, name: 'Notes', folders: [notes], owned: true }),
-			// Such as right after the window opened, before the new chat's agent host was ready
-			firstDraft: await run(agents, { draftAtOpen: false, meanwhile: 'ownDraft' }),
-			replacedDraft: await run(agents, { meanwhile: 'ownDraft' }),
+			// The Workspaces header's +, which passes its section
+			workspacesHeader: await run(agents, { id: WORKSPACES_SECTION_ID, sessions: [] }),
 			cancelled: await run(undefined),
-			otherView: await run(agents, { meanwhile: 'otherView' }),
-			otherSession: await run(agents, { meanwhile: 'otherSession' }),
-			otherNewChat: await run(agents, { meanwhile: 'otherNewChat' }),
-			// A selection made meanwhile in the same new chat is the new chat's to keep: see its expectedSelectionId
-			noNewChat: await run(agents, { newChat: false }),
-			editorWindow: await run(agents, { agentsWindow: false }),
 		}, {
-			severalFolders: [selectedAgents],
-			oneFolder: ['origin: /work/notes local user /work/notes Notes /work/notes expecting 7'],
-			firstDraft: [selectedAgents],
-			replacedDraft: [selectedAgents],
-			cancelled: [],
-			otherView: [],
-			otherSession: [],
-			otherNewChat: [],
-			noNewChat: [],
-			editorWindow: [],
+			severalFolders: { opened: [`${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`], returned: 'Agents' },
+			oneFolder: { opened: ['/work/notes Notes /work/notes like undefined'], returned: 'Notes' },
+			workspacesHeader: { opened: [`${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`], returned: 'Agents' },
+			cancelled: { opened: [], returned: undefined },
 		});
 	});
 
