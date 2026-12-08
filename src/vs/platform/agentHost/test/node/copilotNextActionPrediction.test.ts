@@ -22,12 +22,11 @@ import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredi
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import type { IAgentHostChatContributionContext } from '../../common/agentHostChatContributionsService.js';
 import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
-import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { AgentServiceNextActionPrediction, NextActionPredictionChannelProvider, type IAgentServiceNextActionPredictionSessions } from '../../node/agentServiceNextActionPrediction.js';
 import { answerText, NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
-import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, ATTRIBUTION_REPORT_TIMEOUT_MS } from '../../node/copilot/copilotNextActionPrediction.js';
+import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, ATTRIBUTION_REPORT_TIMEOUT_MS } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
@@ -99,16 +98,6 @@ suite('CopilotNextActionPrediction', () => {
 			assert.strictEqual(snap.accept({ epoch: 1, revision: 99, suggestions: [suggestion('stale')] }), false);
 			assert.deepStrictEqual(snap.suggestions, []);
 		});
-	});
-
-	test('create and resume default to disabled and honor explicit options', () => {
-		const ask = (values: Partial<Record<NextActionPredictionOptionConfigKey, unknown>>) => nextActionPredictionOptions(key => values[key]);
-		const off = { enabled: false, workIq: false, answerQuestions: false, applySteers: false };
-
-		assert.deepStrictEqual(ask({}), off);
-		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionEnabledConfigKey]: true }), { ...off, enabled: true });
-		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionWorkIqConfigKey]: true, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true }), { ...off, workIq: true, applySteers: true });
-		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: 'yes' }), off);
 	});
 
 	test('a settings change writes each changed option with its value, false included, false for a reset, and nothing else', () => {

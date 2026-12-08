@@ -36,7 +36,7 @@ import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import type { TerminalSandboxEngine } from '../../../sandbox/common/terminalSandboxEngine.js';
 import { type ITelemetryService, TelemetryConfiguration, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import type { IByokLmBridgeConnection, IByokLmChatRequest, IByokLmChatResult, IByokLmModelInfo } from '../../common/agentHostByokLm.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
 import type { IAgentHostManagedSettingsPermissions } from '../../common/agentHostManagedSettings.js';
 import { toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { withAgentToolFullReferenceName, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
@@ -1181,11 +1181,9 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 
 		test(`${kind} sends default-off and explicitly configured Next Action Prediction options`, async () => {
 			const sent = [];
-			for (const enabled of [undefined, false, true]) {
+			for (const configured of [{}, { [AgentHostNextActionPredictionEnabledConfigKey]: false }, { [AgentHostNextActionPredictionEnabledConfigKey]: true }, { [AgentHostNextActionPredictionWorkIqConfigKey]: true, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true }]) {
 				const fixture = setup(kind);
-				if (enabled !== undefined) {
-					fixture.configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: enabled });
-				}
+				fixture.configuration.updateRootConfig(configured);
 				const wrapper = store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 				sent.push({ opened: fixture.captured?.execution, updated: fixture.nextActionPrediction, launched: wrapper.launchNextActionPrediction });
 			}
@@ -1194,6 +1192,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 				{ opened: undefined, updated: [off], launched: off },
 				{ opened: undefined, updated: [off], launched: off },
 				{ opened: undefined, updated: [{ ...off, enabled: true }], launched: { ...off, enabled: true } },
+				{ opened: undefined, updated: [{ ...off, workIq: true, applySteers: true }], launched: { ...off, workIq: true, applySteers: true } },
 			]);
 		});
 
