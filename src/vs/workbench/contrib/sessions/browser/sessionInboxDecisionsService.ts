@@ -55,12 +55,15 @@ const CLAIM_TIMEOUT_MS = HISTORY_LOAD_TIMEOUT_MS + DECISIONS_TIMEOUT_MS + CLAIM_
 const MIN_RETRY_MS = 1_000;
 const PRIORITIES_HINT_DISMISSED_STORAGE_KEY = 'sessions.inboxDecisions.prioritiesHintDismissed';
 const INBOX_FILE_MAX_BYTES = 32 * 1024;
+const NEEDS_YOU_QUESTION_VERSION = 1;
 
 interface IStoredAnswer extends ISessionInboxDecision {
 	/** The session's Inbox activity when it was last asked whether it needs the user; a different activity needs a new answer. */
 	readonly activity: string;
 	/** Whether it was asked if the session needs the user at {@link activity}. */
 	readonly askedNeedsYou: boolean;
+	/** Invalidates answers from before the question was restricted to the response's ending. */
+	readonly needsYouQuestionVersion?: number;
 	/** Identifies the `inbox.md` priorities it was asked about; empty when it wasn't. */
 	readonly areas: string;
 	/**
@@ -372,6 +375,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			try {
 				await this.setAnswer(session.sessionId, answerStorageKey, {
 					...(questions.needsYou ? { activity, askedNeedsYou: true, needsYou } : { activity: previous?.activity ?? '', askedNeedsYou: previous?.askedNeedsYou ?? false, needsYou: previous?.needsYou ?? false }),
+					needsYouQuestionVersion: questions.needsYou ? NEEDS_YOU_QUESTION_VERSION : previous?.needsYouQuestionVersion,
 					...(questions.areas.length ? { areas: areasKey, focusTitle: title, ...(focusArea !== undefined ? { focusArea } : {}) }
 						: { areas: previous?.areas ?? '', ...(previous?.focusTitle !== undefined ? { focusTitle: previous.focusTitle } : {}), ...(previous?.focusArea !== undefined ? { focusArea: previous.focusArea } : {}) }),
 				});
@@ -840,7 +844,10 @@ function isStoredAnswerEntry(entry: unknown): entry is [string, IStoredAnswer] {
 function parseStoredAnswers(value: string | undefined): ReadonlyMap<string, IStoredAnswer> {
 	try {
 		const stored: unknown = JSON.parse(value ?? '[]');
-		return new Map(Array.isArray(stored) ? stored.filter(isStoredAnswerEntry) : []);
+		return new Map(Array.isArray(stored) ? stored.filter(isStoredAnswerEntry).map(([id, answer]): [string, IStoredAnswer] => [
+			id,
+			answer.needsYouQuestionVersion === NEEDS_YOU_QUESTION_VERSION ? answer : { ...answer, askedNeedsYou: false, needsYou: false },
+		]) : []);
 	} catch {
 		return new Map();
 	}

@@ -2108,11 +2108,12 @@
 .session-group,
 .session-section,
 .session-show-more,
-.session-placeholder {
+.session-placeholder,
+.session-notification {
 	margin-left: calc(var(--session-group-depth, 0) * var(--session-group-indent, 0px));
 }
 
-.sessions-list-control.indent-items :is(.session-item, .session-chat-item, .session-show-more:not(.session-show-more-folders), .session-placeholder) {
+.sessions-list-control.indent-items :is(.session-item, .session-chat-item, .session-show-more:not(.session-show-more-folders), .session-placeholder, .session-notification) {
 	margin-left: calc((var(--session-group-depth, 0) + 1) * var(--session-group-indent, 0px));
 }
 

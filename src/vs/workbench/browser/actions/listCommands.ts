@@ -7,6 +7,7 @@ import { KeyMod, KeyCode, KeyChord } from '../../../base/common/keyCodes.js';
 import { ServicesAccessor } from '../../../platform/instantiation/common/instantiation.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../platform/keybinding/common/keybindingsRegistry.js';
 import { List } from '../../../base/browser/ui/list/listWidget.js';
+import { NotSelectableGroupId } from '../../../base/browser/ui/list/list.js';
 import { WorkbenchListFocusContextKey, IListService, WorkbenchListSupportsMultiSelectContextKey, ListWidget, WorkbenchListHasSelectionOrFocus, getSelectionKeyboardEvent, WorkbenchListWidget, WorkbenchListSelectionNavigation, WorkbenchTreeElementCanCollapse, WorkbenchTreeElementHasParent, WorkbenchTreeElementHasChild, WorkbenchTreeElementCanExpand, RawWorkbenchListFocusContextKey, WorkbenchTreeFindOpen, WorkbenchListSupportsFind, WorkbenchListScrollAtBottomContextKey, WorkbenchListScrollAtTopContextKey, WorkbenchTreeStickyScrollFocused } from '../../../platform/list/browser/listService.js';
 import { PagedList } from '../../../base/browser/ui/list/listPaging.js';
 import { equals, range } from '../../../base/common/arrays.js';
@@ -218,6 +219,13 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	}
 });
 
+/**
+ * Adjusts the selection after Shift+Arrow moved the focus away from `previousFocus`. When the
+ * previously focused item can be selected but is not, for example because a plain arrow key moved
+ * the focus away from the selection, a new selection starts from it. Otherwise the selection grows
+ * to the newly focused item, or shrinks when the focus moves back into the selection. Items that
+ * can't be selected, such as section headers, don't start a new selection.
+ */
 function expandMultiSelection(focused: WorkbenchListWidget, previousFocus: unknown): void {
 
 	// List
@@ -226,7 +234,11 @@ function expandMultiSelection(focused: WorkbenchListWidget, previousFocus: unkno
 
 		const focus = list.getFocus() ? list.getFocus()[0] : undefined;
 		const selection = list.getSelection();
-		if (selection && typeof focus === 'number' && selection.indexOf(focus) >= 0) {
+		// Only List exposes the groups of its items
+		const isPreviousFocusSelectable = typeof previousFocus === 'number' && (!(list instanceof List) || list.getElementGroupId(previousFocus) !== NotSelectableGroupId);
+		if (typeof previousFocus === 'number' && typeof focus === 'number' && selection.indexOf(previousFocus) < 0 && isPreviousFocusSelectable) {
+			list.setSelection(previousFocus === focus ? [focus] : [previousFocus, focus]);
+		} else if (selection && typeof focus === 'number' && selection.indexOf(focus) >= 0) {
 			list.setSelection(selection.filter(s => s !== previousFocus));
 		} else {
 			if (typeof focus === 'number') {
@@ -248,7 +260,9 @@ function expandMultiSelection(focused: WorkbenchListWidget, previousFocus: unkno
 		const selection = list.getSelection();
 		const fakeKeyboardEvent = new KeyboardEvent('keydown', { shiftKey: true });
 
-		if (selection && selection.indexOf(focus) >= 0) {
+		if (previousFocus !== undefined && focus !== undefined && selection.indexOf(previousFocus) < 0 && list.isSelectable(previousFocus)) {
+			list.setSelection([previousFocus, focus], fakeKeyboardEvent);
+		} else if (selection && selection.indexOf(focus) >= 0) {
 			list.setSelection(selection.filter(s => s !== previousFocus), fakeKeyboardEvent);
 		} else {
 			list.setSelection(selection.concat(focus), fakeKeyboardEvent);

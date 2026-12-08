@@ -2460,8 +2460,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					...request.agentHostSessionConfig,
 				};
 				// A draft is offered the worktree folders before the host knows its folders; the created session may not be
-				if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, SessionConfigKey.WorktreeFolders)) {
-					delete sessionConfig[SessionConfigKey.WorktreeFolders];
+				for (const key of [SessionConfigKey.WorktreeFolders, SessionConfigKey.WorktreeFolderBranches]) {
+					if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, key)) {
+						delete sessionConfig[key];
+					}
 				}
 				if (Object.keys(sessionConfig).length > 0) {
 					this._dispatchAction(resolvedSession, {

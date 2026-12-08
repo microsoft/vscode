@@ -13,7 +13,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { supportsAgentHostDevContainerFolderContainers } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
 import { agentHostAuthority, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import type { IDevContainerHostFolderContainer } from '../../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { getDevContainerFolderContainersFailureCause, type DevContainerFolderContainersFailureCause, type IDevContainerHostFolderContainer } from '../../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -24,6 +24,7 @@ import { DevContainerHostKind, getDevContainerHostKindOfAddress } from './devCon
 type DevContainerFolderDiscoveryEvent = {
 	hostKind: DevContainerHostKind | undefined;
 	outcome: 'listed' | 'failed' | 'timedOut';
+	failureCause: DevContainerFolderContainersFailureCause | undefined;
 	runningCount: number | undefined;
 	stoppedCount: number | undefined;
 	dockerCount: number | undefined;
@@ -34,7 +35,8 @@ type DevContainerFolderDiscoveryClassification = {
 	owner: 'chrmarti';
 	comment: 'Reports the first listing of the folder Dev Containers on each connection of an SSH, Tunnel, or WSL host, and on this computer once per Agents window, to understand how many folder containers discovery finds.';
 	hostKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The listed host: local (this computer), ssh, tunnel or wsl. Not set when the host is no longer configured.' };
-	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'listed, failed (every container engine failed or the request failed), or timedOut (every container engine of this computer stalled; hosts report that as failed).' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'listed, failed (every container engine failed or the request failed), or timedOut (every container engine of this computer or the host stalled; hosts that predate failureCause report that as failed).' };
+	failureCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Why the listing did not succeed, a fixed identifier. Classified where it failed, from the first container engine that failed other than by stalling: daemon (the engine is installed but its daemon is not running or not reachable), network, engineUnavailable (no engine found), spawn, system, other; or timeout when every engine stalled. A host request can also fail with hostConnection (the request failed on this client, e.g., the connection closed) or hostOutdated (the host predates failure causes). Not set when listed.' };
 	runningCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of listed folders with a running Dev Container. Not set when the listing did not succeed.' };
 	stoppedCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of listed folders whose Dev Containers are not running. Not set when the listing did not succeed.' };
 	dockerCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of listed folders whose Dev Container is in Docker (preferring a running container, then Docker, when both engines have one). Not set when the listing did not succeed.' };
@@ -181,8 +183,10 @@ export class DevContainerFolderDiscovery extends Disposable {
 			containers = await request;
 		} catch (error) {
 			if (reportsListing) {
-				// This computer's listing fails with a cancellation only when every engine stalled; a host's connection can also cancel its request.
-				this._reportListing(address, !connection && isCancellationError(error) ? 'timedOut' : 'failed', undefined);
+				// This computer's listing fails with a cancellation only when every engine stalled, which hosts send as `timeout`;
+				// a cancellation of a host's request is the connection's.
+				const failureCause = isCancellationError(error) ? (connection ? 'hostConnection' : 'timeout') : getDevContainerFolderContainersFailureCause(error) ?? 'other';
+				this._reportListing(address, failureCause === 'timeout' ? 'timedOut' : 'failed', undefined, failureCause);
 			}
 			if (isCurrent()) {
 				this._logService.warn(`[DevContainerFolderDiscovery] Failed to list the folder Dev Containers on ${address}`, error);
@@ -228,7 +232,7 @@ export class DevContainerFolderDiscovery extends Disposable {
 		return true;
 	}
 
-	private _reportListing(address: string, outcome: 'listed' | 'failed' | 'timedOut', containers: readonly IDevContainerHostFolderContainer[] | undefined): void {
+	private _reportListing(address: string, outcome: 'listed' | 'failed' | 'timedOut', containers: readonly IDevContainerHostFolderContainer[] | undefined, failureCause?: DevContainerFolderContainersFailureCause): void {
 		if (this._store.isDisposed) {
 			return;
 		}
@@ -237,6 +241,7 @@ export class DevContainerFolderDiscovery extends Disposable {
 		this._telemetryService.publicLog2<DevContainerFolderDiscoveryEvent, DevContainerFolderDiscoveryClassification>('vscodeAgents.devContainer/folderDiscovery', {
 			hostKind: getDevContainerHostKindOfAddress(address, this._remoteAgentHostService),
 			outcome,
+			failureCause,
 			runningCount: running,
 			stoppedCount: containers && running !== undefined ? containers.length - running : undefined,
 			// Hosts that predate other engines list Docker's containers without an engine.

@@ -395,8 +395,19 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	 * there since the schema is still being resolved.
 	 */
 	replaceSessionConfig(sessionId: string, values: Record<string, unknown>): Promise<void>;
-	/** Returns dynamic completions; new-session branch lists reuse the request started when their workspace was selected. */
-	getSessionConfigCompletions(sessionId: string, property: string, query?: string): Promise<readonly SessionConfigValueItem[]>;
+	/**
+	 * Returns dynamic completions; new-session branch lists reuse the request started when their workspace was selected.
+	 * Pass `workingDirectory`, a session folder, for the branches of the repository of that folder rather than of the default folder.
+	 */
+	getSessionConfigCompletions(sessionId: string, property: string, query?: string, workingDirectory?: URI): Promise<readonly SessionConfigValueItem[]>;
+	/**
+	 * The base branch picked for the worktree of `folder`, a folder after the first of the new session `sessionId`, when
+	 * it gets a worktree of its own; `undefined` when none was picked, and the worktree starts from its repository's
+	 * default branch.
+	 */
+	getWorktreeFolderBranch(sessionId: string, folder: URI): string | undefined;
+	/** Picks the base branch of the worktree of `folder`, a folder after the first of the new session `sessionId`. */
+	setWorktreeFolderBranch(sessionId: string, chat: URI, folder: URI, branch: string): Promise<void>;
 	/** Returns the resolved config that should be sent to createSession. */
 	getCreateSessionConfig(sessionId: string): Record<string, unknown> | undefined;
 	/** Clears dynamic configuration state for an abandoned new session. */
