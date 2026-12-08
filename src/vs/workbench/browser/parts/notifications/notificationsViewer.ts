@@ -118,6 +118,8 @@ export class NotificationsListDelegate implements IListVirtualDelegate<INotifica
 			actions++; // secondary actions
 		}
 		this.offsetHelper.style.width = `${450 /* notifications container width */ - (10 /* padding */ + 30 /* severity icon */ + (actions * 30) /* actions */ - (Math.max(actions - 1, 0) * 4) /* less padding for actions > 1 */)}px`;
+		// Layouts with larger toolbar buttons, such as the phone workbench, size the helper themselves.
+		this.offsetHelper.style.setProperty('--notification-toolbar-actions', String(actions));
 
 		// Render message into offset helper
 		const renderedMessage = NotificationMessageRenderer.render(notification.message);

@@ -1161,6 +1161,7 @@
 		"--notebook-editor-font-family",
 		"--notebook-editor-font-size",
 		"--notebook-editor-font-weight",
+		"--notification-toolbar-actions",
 		"--outline-element-color",
 		"--agents-aquarium-strip-index",
 		"--separator-border",
