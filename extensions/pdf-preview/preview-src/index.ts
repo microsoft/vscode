@@ -49,7 +49,6 @@ const viewer = new PDFViewer({
 });
 linkService.setViewer(viewer);
 
-// The toolbar at the bottom of the preview, which shows like in browsers (see index.css)
 const toolbar = document.getElementById('toolbar')!;
 const pageInput = document.getElementById('pageInput') as HTMLInputElement;
 const zoomSelect = document.getElementById('zoomSelect') as HTMLSelectElement;
@@ -74,7 +73,6 @@ function setToolbarDocument(pageCount: number, pageLabels: readonly string[] | n
 	showToolbar();
 	if (pageCount && pendingFocusPage && document.hasFocus()) {
 		pageInput.focus();
-		pageInput.select();
 	}
 	pendingFocusPage &&= !pageCount;
 }
@@ -132,9 +130,9 @@ toolbar.addEventListener('keydown', event => {
 	}
 });
 // A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard, unless it is in a field.
-// Like Tab, a click that focuses the page field selects the page, so that typing replaces it.
+// Like Tab, a click on the page field selects the page, so that typing replaces it, unless the user typed a page.
 toolbar.addEventListener('mousedown', event => {
-	if (event.target === pageInput && document.activeElement !== pageInput) {
+	if (event.target === pageInput && !pageEdited) {
 		event.preventDefault();
 		pageInput.focus();
 		pageInput.select();
@@ -146,7 +144,11 @@ for (const [id, steps] of [['zoomOut', -1], ['zoomIn', 1]] as const) {
 	document.getElementById(id)!.addEventListener('click', () => { viewer.updateScale({ steps }); showZoom(); });
 }
 zoomSelect.addEventListener('change', () => viewer.currentScaleValue = zoomSelect.value);
+// After a pick with the pointer, return to the document, unlike when the keyboard browses the zoom levels
+const focusDocument = () => container.focus();
+zoomSelect.addEventListener('pointerdown', () => zoomSelect.addEventListener('change', focusDocument, { once: true }));
 document.addEventListener('pointermove', showToolbar);
+document.addEventListener('click', showToolbar); // A tap doesn't move the pointer
 container.addEventListener('scroll', showToolbar);
 
 let loadingTask: PDFDocumentLoadingTask | undefined;
@@ -254,7 +256,7 @@ function sendView(): void {
 	}
 }
 eventBus.on('pagechanging', sendView);
-eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; pdfOpenParams: string } }) => {
+eventBus.on('updateviewarea', ({ location }: { location: { pdfOpenParams: string } }) => {
 	vscode.setState({ location: location.pdfOpenParams.slice(1) });
 	sendView();
 });

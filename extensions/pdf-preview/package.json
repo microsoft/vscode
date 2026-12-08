@@ -47,14 +47,12 @@
 			{
 				"command": "pdfPreview.zoomIn",
 				"title": "%command.zoomIn%",
-				"category": "%command.category%",
-				"icon": "$(zoom-in)"
+				"category": "%command.category%"
 			},
 			{
 				"command": "pdfPreview.zoomOut",
 				"title": "%command.zoomOut%",
-				"category": "%command.category%",
-				"icon": "$(zoom-out)"
+				"category": "%command.category%"
 			},
 			{
 				"command": "pdfPreview.selectZoom",
