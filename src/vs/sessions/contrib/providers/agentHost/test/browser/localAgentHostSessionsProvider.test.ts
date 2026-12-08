@@ -1856,6 +1856,33 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(provider.getSessions().map(session => session.title.get()), ['Discovered while disconnected']);
 	}));
 
+	for (const withExit of [true, false]) {
+		test(`session-list readiness resets on host start${withExit ? ' after exit' : ' without exit'} until discovery succeeds`, () => runWithFakedTimers({}, async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const initiallyReady = provider.sessionListVersion.get() > 0;
+			const barrier = new DeferredPromise<void>();
+			agentHost.listSessionsBarrier = barrier;
+			if (withExit) {
+				agentHost.fireAgentHostExit();
+			}
+			const afterExit = provider.sessionListVersion.get();
+			agentHost.failListSessionsCount = 1;
+			agentHost.fireAgentHostStart();
+			await timeout(0);
+			const whileListing = provider.sessionListVersion.get();
+			await barrier.complete();
+			await timeout(0);
+			const afterFailure = provider.sessionListVersion.get();
+			await timeout(1_100);
+
+			assert.deepStrictEqual({
+				initiallyReady, afterExit: withExit ? afterExit : undefined,
+				whileListing, afterFailure, recovered: provider.sessionListVersion.get() > 0,
+			}, { initiallyReady: true, afterExit: withExit ? 0 : undefined, whileListing: 0, afterFailure: 0, recovered: true });
+		}));
+	}
+
 	test('a late list response from before reconnect cannot replace the restarted host catalog', () => runWithFakedTimers({}, async () => {
 		const pending = new DeferredPromise<IAgentSessionMetadata[]>();
 		let lists = 0;

@@ -283,6 +283,7 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 		};
 		bindConnection();
 		this._register(this._agentHostService.onAgentHostStart(() => {
+			this._sessionListVersion.set(0, undefined);
 			bindConnection();
 			// Reconcile missed notifications and open the restarted host's first-listing discovery barrier.
 			if (!this._agentHostService.authenticationPending.get()) {
@@ -290,6 +291,7 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 			}
 		}));
 		this._register(this._agentHostService.onAgentHostExit(() => {
+			this._sessionListVersion.set(0, undefined);
 			connectionListeners.clear();
 			automations.clearConnection();
 			this._abandonSessionRefresh();
