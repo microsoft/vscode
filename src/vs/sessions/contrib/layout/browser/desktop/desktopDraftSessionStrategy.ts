@@ -573,9 +573,15 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				this._ctx.onDidEndSessionLayoutRestore,
 			)(applyPendingSidePaneOpen),
 		);
+		// While maximized, a whole side-pane toggle stays window-global: it cancels a pending entry restore before any part changes.
+		this._register(this._layoutService.onWillToggleSidePane(() => {
+			if (this._ctx.multipleChatsVisibleObs.get() && !this._ctx.multipleChatsShownObs.get()) {
+				this._pendingEntryHideSessionKey = undefined;
+			}
+		}));
 		this._register(
 			this._layoutService.onDidToggleSidePane(({ before, after }) => {
-				const sessionKey = this._getActiveNewSessionKey(true);
+				const sessionKey = this._getActiveNewSessionKey();
 				if (!sessionKey) {
 					return;
 				}

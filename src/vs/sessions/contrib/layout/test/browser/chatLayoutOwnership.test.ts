@@ -1673,12 +1673,6 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		harness.additionalShownChatsObs.set(harness.additionalShownChatsObs.get() - 1, undefined);
 	}
 
-	/** Restores the maximized pane as the grid does: the pane it hid shows its chat before it stops being maximized. */
-	function restorePane(): void {
-		harness.additionalShownChatsObs.set(harness.additionalShownChatsObs.get() + 1, undefined);
-		harness.paneMaximizedObs.set(false, undefined);
-	}
-
 	function paneState() {
 		return { sidePane: visible(), panel: harness.layoutService.isVisible(Parts.PANEL_PART) };
 	}
@@ -1696,22 +1690,8 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		await settle();
 	}
 
-	/** Opens the side pane of `session` with `tab` as its only tab, and the bottom panel. */
-	async function openSidePane(session: ITestSessionWithChat, tab: 'Changes' | 'Browser'): Promise<void> {
-		const editor = store.add(tab === 'Changes'
-			? harness.instaService.createInstance(SessionChangesEditorInput, harness.sessionChangesService.getChangesEditorResource(session.resource))
-			: new TestStubEditorInput(URI.parse(`browser://${session.resource.path}`)));
-		harness.activeGroupEditors = [editor];
-		harness.activeEditorInput = editor;
-		harness.onDidEditorsChange.fire();
-		harness.onDidActiveEditorChange.fire();
-		setVisible(true, true);
-		harness.layoutService.setPartHidden(false, Parts.PANEL_PART);
-		await settle();
-	}
-
-	for (const [tabs, besideDetachedChat] of [['Changes', false], ['Browser', false], ['Changes', true]] as const) {
-		test(`[R5] enabled: maximizing and restoring a session pane keeps a side pane with ${tabs} and the bottom panel as they were${besideDetachedChat ? ', beside a detached chat shown since the window opened' : ''}`, async () => {
+	for (const [tab, besideDetachedChat] of [['Changes', false], ['Browser', false], ['Changes', true]] as const) {
+		test(`[R5] enabled: maximizing and restoring a session pane keeps a side pane with ${tab} and the bottom panel as they were${besideDetachedChat ? ', beside a detached chat shown since the window opened' : ''}`, async () => {
 			createDesktopController({ chatLayoutMode: 'chat' });
 			await settle();
 			const sessionA = makeSession(URI.parse('session:a'));
@@ -1725,13 +1705,25 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 			} else {
 				await showBesideOtherSession(sessionA);
 			}
-			await openSidePane(sessionA, tabs);
+			// Its side pane shows only `tab`, with the bottom panel open.
+			const editor = store.add(tab === 'Changes'
+				? harness.instaService.createInstance(SessionChangesEditorInput, harness.sessionChangesService.getChangesEditorResource(sessionA.resource))
+				: new TestStubEditorInput(URI.parse('browser://a')));
+			harness.activeGroupEditors = [editor];
+			harness.activeEditorInput = editor;
+			harness.onDidEditorsChange.fire();
+			harness.onDidActiveEditorChange.fire();
+			setVisible(true, true);
+			harness.layoutService.setPartHidden(false, Parts.PANEL_PART);
+			await settle();
 			const before = paneState();
 
 			maximizePane();
 			await settle();
 			const maximized = paneState();
-			restorePane();
+			// The pane it hid shows its chat before it stops being maximized.
+			harness.additionalShownChatsObs.set(harness.additionalShownChatsObs.get() + 1, undefined);
+			harness.paneMaximizedObs.set(false, undefined);
 			await settle();
 
 			assert.deepStrictEqual({ maximized, restored: paneState() }, { maximized: before, restored: before });
@@ -1760,9 +1752,9 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		});
 	}
 
-	for (const [peerOnPhone, opens, hidesDetails] of [[false, undefined, false], [true, undefined, false], [true, 'a file', false], [true, 'the side pane', false], [false, undefined, true]] as const) {
-		test(`[R5] enabled: returning from the phone layout applies the saved layout of a maximized draft${peerOnPhone ? ' once the working set of a chat focused there is restored' : ''}${opens ? `, unless ${opens} opens first` : ''}${hidesDetails ? ', saving Details hidden before its editors open' : ''}`, async () => {
-			createDesktopController({ chatLayoutMode: 'chat' });
+	for (const [peerOnPhone, opens, unsaved] of [[false, undefined, undefined], [true, undefined, undefined], [true, 'a file', undefined], [true, 'the side pane', undefined], [false, undefined, 'hides Details'], [false, undefined, 'toggles the side pane']] as const) {
+		test(`[R5] enabled: returning from the phone layout applies the saved layout of a maximized draft${peerOnPhone ? ' once the working set of a chat focused there is restored' : ''}${opens ? `, unless ${opens} opens first` : ''}${unsaved === 'hides Details' ? ', saving Details hidden by a draft without one before its editors open' : unsaved ? ', but not a side-pane toggle of a draft without one' : ''}`, async () => {
+			const controller = createDesktopController({ chatLayoutMode: 'chat' });
 			await settle();
 			const draft = makeSession(URI.parse('session:draft'), { status: SessionStatus.Untitled, isCreated: false });
 			const focused = peerOnPhone ? addPeerChat(draft, URI.parse('chat:draft-peer')) : draft.mainChat.get();
@@ -1770,7 +1762,7 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 			harness.visibleSessionsObs.set([draft], undefined);
 			setActiveChat(draft, focused);
 			await settle();
-			if (!hidesDetails) {
+			if (!unsaved) {
 				setVisible(false, true);
 				await settle();
 			}
@@ -1795,14 +1787,20 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 				harness.layoutService.toggleSidePane();
 			}
 			await settle();
-			if (hidesDetails) {
+			if (unsaved === 'toggles the side pane') {
+				// A whole side-pane toggle of a maximized pane is window-global, not the draft's own.
+				harness.layoutService.toggleSidePane();
+				assert.strictEqual(controller.composition(controller.ownerKeyFor(draft)), undefined);
+				return;
+			}
+			if (unsaved) {
 				harness.layoutService.setPartHidden(true, Parts.AUXILIARYBAR_PART);
 				harness.activeGroupEditors = [store.add(harness.instaService.createInstance(EmptyFileEditorInput, draft.workspace.get()))];
 				harness.onDidEditorsChange.fire();
 				await settle();
 			}
 
-			assert.deepStrictEqual(visible(), hidesDetails ? { editor: true, auxiliaryBar: false } : { editor: !!opens, auxiliaryBar: true });
+			assert.deepStrictEqual(visible(), unsaved ? { editor: true, auxiliaryBar: false } : { editor: !!opens, auxiliaryBar: true });
 		});
 	}
 
