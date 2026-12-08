@@ -2335,7 +2335,6 @@ export type IAgentNextActionPredictionChange = Omit<IAgentHostNextActionPredicti
 
 export interface IAgentNextActionPrediction {
 	readonly onDidChange: Event<IAgentNextActionPredictionChange>;
-	get(chat: URI): Promise<IAgentNextActionPredictionChange | undefined>;
 	snapshots(): readonly IAgentNextActionPredictionChange[];
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;

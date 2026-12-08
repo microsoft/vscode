@@ -68,7 +68,7 @@ import { isAnnotationsUri } from '../common/annotationsUri.js';
 import { hasChangesetPath } from '../common/changesetUri.js';
 import { type IAgentService } from '../common/agentService.js';
 import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
-import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, NextActionPredictionChangedNotification, NextActionPredictionGetExtensionMethod, NextActionPredictionPresenceExtensionMethod, NextActionPredictionReportExtensionMethod, NextActionPredictionListExtensionMethod, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey } from '../common/agentHostExtensionProtocol.js';
+import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, NextActionPredictionSuggestionsNotification, NextActionPredictionOpenExtensionMethod, NextActionPredictionUpdateExtensionMethod, NextActionPredictionReportExtensionMethod, NextActionPredictionCloseExtensionMethod, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey } from '../common/agentHostExtensionProtocol.js';
 import { CleanupManagedWorktreeExtensionMethod, cleanupManagedWorktreeParamsValidator, ListManagedWorktreesExtensionMethod, listManagedWorktreesParamsValidator, PrepareSessionWorktreeCleanupExtensionMethod, prepareSessionWorktreeCleanupParamsValidator, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupParamsValidator } from '../common/agentHostWorktreeCleanup.js';
 import { AgentHostWorktreeCleanupCapabilityMetaKey, ForceWorktreeCleanupCapabilityMetaKey, ManagedWorktreesCapabilityMetaKey, PrepareSessionWorktreeCleanupCapabilityMetaKey } from '../common/meta/agentHostWorktreeCleanupMeta.js';
 import { savedChatToDto } from '../common/agentHostSavedChat.js';
@@ -130,7 +130,7 @@ import { AgentHostStateManager } from './agentHostStateManager.js';
 import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../common/meta/agentNextActionPredictionMeta.js';
-import { agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, type IAgentHostNextActionPredictionSnapshot } from '../common/agentHostNextActionPrediction.js';
+import { agentHostNextActionPredictionChannelParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionUpdateParamsValidator, isNextActionPredictionChannel, type IAgentHostNextActionPredictionSnapshot } from '../common/agentHostNextActionPrediction.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {
 	buildOtlpLogsChannelUri,
@@ -781,6 +781,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * {@link IClientRecord}.
 	 */
 	private readonly _clients = new Map<string, IClientRecord>();
+	/** Each open `vscode-nap:` channel, and the client that opened it. */
+	private readonly _nextActionPredictionChannels = new Map<string, string>();
 	private readonly _relayClientDispatchSequencer = new SequencerByKey<string>();
 	/**
 	 * State channels a client is subscribed to but has never been given a
@@ -962,7 +964,6 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 								transport.send(this._handshakeResponse(result.client, previousRecord, msg.id,
 									() => ({ ...response, snapshots: this._projectRelaySnapshots(result.client, response.snapshots) })));
 								this._onDidChangeQueuedCredentials.fire();
-								this._sendNextActionPredictionSnapshots(result.client);
 							}
 						};
 						if (result.response instanceof Promise) {
@@ -998,7 +999,6 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 								channels.respond(this._handshakeResponse(reconnectingClient, previousRecord, msg.id,
 									() => this._projectRelayReconnectResult(reconnectingClient, response, msg.params.subscriptions)), response.windows?.items);
 								this._onDidChangeQueuedCredentials.fire();
-								this._sendNextActionPredictionSnapshots(reconnectingClient);
 							}
 						}).catch(err => {
 							if (client === reconnectingClient) {
@@ -2045,6 +2045,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _handleClientDisconnected(clientId: string): void {
 		// The runtime keys input and presence by its own connection, which this host shares between its clients.
 		this._agentService.nextActionPrediction?.clientDisconnected(clientId);
+		for (const [channel, owner] of this._nextActionPredictionChannels) {
+			if (owner === clientId) {
+				this._nextActionPredictionChannels.delete(channel);
+			}
+		}
 		const record = this._clients.get(clientId);
 		if (record?.state === 'grace') {
 			// A client that reconnects within the grace period keeps the managed settings and model sources it contributes.
@@ -4139,11 +4144,29 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				return undefined;
 			}
 		};
+		const { content: target } = agentHostNextActionPredictionChannelParamsValidator.validate(params);
+		const channel = target?.channel;
+		if (!channel || !isNextActionPredictionChannel(channel)) {
+			return invalid('channel must be a vscode-nap: URI');
+		}
+		if (method === NextActionPredictionOpenExtensionMethod) {
+			if (this._nextActionPredictionChannels.has(channel)) {
+				return invalid('channel is already open');
+			}
+			this._nextActionPredictionChannels.set(channel, client.clientId);
+			return Promise.resolve({ snapshots: nap.snapshots().filter(snapshot => this._isChannelVisible(client, snapshot.chat)) });
+		}
+		if (this._nextActionPredictionChannels.get(channel) !== client.clientId) {
+			return invalid('channel is not open');
+		}
 		switch (method) {
-			case NextActionPredictionGetExtensionMethod: {
-				const { content, error } = agentHostNextActionPredictionChatParamsValidator.validate(params);
-				const chat = content && chatOf(content.chat);
-				return error || !chat ? invalid(error?.message ?? 'chat must be a visible Agent Host chat URI') : nap.get(chat).then(snapshot => snapshot ?? null);
+			case NextActionPredictionUpdateExtensionMethod: {
+				const { content, error } = agentHostNextActionPredictionUpdateParamsValidator.validate(params);
+				if (error || !content) {
+					return invalid(error?.message ?? 'invalid update');
+				}
+				nap.updatePresence(client.clientId, content.presence.filter(p => !!chatOf(p.chat)));
+				return Promise.resolve();
 			}
 			case NextActionPredictionReportExtensionMethod: {
 				const { content, error } = agentHostNextActionPredictionReportParamsValidator.validate(params);
@@ -4155,16 +4178,12 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				nap.report(chat, content.report);
 				return Promise.resolve();
 			}
-			case NextActionPredictionPresenceExtensionMethod: {
-				const { content, error } = agentHostNextActionPredictionPresenceParamsValidator.validate(params);
-				if (error || !content) {
-					return invalid(error?.message ?? 'invalid presence');
+			case NextActionPredictionCloseExtensionMethod:
+				this._nextActionPredictionChannels.delete(channel);
+				if (![...this._nextActionPredictionChannels.values()].includes(client.clientId)) {
+					nap.updatePresence(client.clientId, []);
 				}
-				nap.updatePresence(client.clientId, content.presence.filter(p => !!chatOf(p.chat)));
 				return Promise.resolve();
-			}
-			case NextActionPredictionListExtensionMethod:
-				return Promise.resolve({ snapshots: nap.snapshots().filter(snapshot => this._isChannelVisible(client, snapshot.chat)) });
 		}
 		return undefined;
 	}
@@ -4801,7 +4820,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (method === StopBackgroundWorkExtensionMethod) {
 			return this._handleStopBackgroundWorkRequest(params);
 		}
-		if (method.startsWith('vscode/nextActionPrediction/')) {
+		if (method.startsWith('vscode/nap/')) {
 			return this._handleNextActionPredictionRequest(client, method, params);
 		}
 		if (method === AnswerShellAuthenticationExtensionMethod) {
@@ -5658,23 +5677,12 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	private _sendNextActionPrediction(client: IConnectedClient, snapshot: IAgentHostNextActionPredictionSnapshot): void {
-		if (this._servesNextActionPrediction(client.transport) && this._isChannelVisible(client, snapshot.chat)) {
-			client.channels.send({ jsonrpc: '2.0', method: NextActionPredictionChangedNotification, params: snapshot });
-		}
-	}
-
-	private _sendNextActionPredictionSnapshots(client: IConnectedClient): void {
-		for (const snapshot of this._agentService.nextActionPrediction?.snapshots() ?? []) {
-			this._sendNextActionPrediction(client, snapshot);
-		}
-	}
-
+	/** Streams a chat's suggestions on every open `vscode-nap:` channel whose client may see the chat. */
 	private _broadcastNextActionPrediction(snapshot: IAgentHostNextActionPredictionSnapshot): void {
-		for (const record of this._clients.values()) {
-			const client = this._getActiveClientFromRecord(record);
-			if (client) {
-				this._sendNextActionPrediction(client, snapshot);
+		for (const [channel, clientId] of this._nextActionPredictionChannels) {
+			const client = this._getActiveClient(clientId);
+			if (client && this._isChannelVisible(client, snapshot.chat)) {
+				client.channels.send({ jsonrpc: '2.0', method: NextActionPredictionSuggestionsNotification, params: { ...snapshot, channel } });
 			}
 		}
 	}

@@ -131,12 +131,6 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		return this._providerService.getProviders().flatMap(p => p.nextActionPrediction ? [p.nextActionPrediction] : []);
 	}
 
-	async get(chat: URI): Promise<IAgentHostNextActionPredictionSnapshot | undefined> {
-		const target = this._forChat(chat);
-		const snapshot = await target?.nap.get(chat);
-		return target && snapshot ? { ...snapshot, session: target.session } : undefined;
-	}
-
 	snapshots(): readonly IAgentHostNextActionPredictionSnapshot[] {
 		return this._all.flatMap(nap => nap.snapshots().flatMap(change => {
 			const session = this._ownerOf(change.chat);

@@ -35,7 +35,7 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionChannelSnapshot, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
@@ -1095,7 +1095,6 @@ export interface IAgentServiceCreateSessionConfig extends IAgentCreateSessionCon
 
 export interface IAgentServiceNextActionPrediction {
 	readonly onDidChange: Event<IAgentHostNextActionPredictionSnapshot>;
-	get(chat: URI): Promise<IAgentHostNextActionPredictionSnapshot | undefined>;
 	snapshots(): readonly IAgentHostNextActionPredictionSnapshot[];
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
@@ -1103,12 +1102,15 @@ export interface IAgentServiceNextActionPrediction {
 	clientDisconnected(clientId: string): void;
 }
 
+/** A window's one-off `vscode-nap:` channels to the host's suggestions. */
 export interface IAgentConnectionNextActionPrediction {
-	readonly onDidChange: Event<IAgentHostNextActionPredictionSnapshot>;
-	get(chat: URI): Promise<IAgentHostNextActionPredictionSnapshot | undefined>;
-	report(chat: URI, report: IAgentHostNextActionPredictionReport): Promise<void>;
-	updatePresence(presence: readonly IAgentHostNextActionPredictionPresence[]): Promise<void>;
-	list(): Promise<readonly IAgentHostNextActionPredictionSnapshot[]>;
+	/** A chat's suggestions changed, on an open channel. */
+	readonly onDidChange: Event<IAgentHostNextActionPredictionChannelSnapshot>;
+	/** Opens `channel` and resolves to every chat's suggestions so far; later changes come on it. */
+	open(channel: string): Promise<readonly IAgentHostNextActionPredictionSnapshot[]>;
+	update(channel: string, presence: readonly IAgentHostNextActionPredictionPresence[]): Promise<void>;
+	report(channel: string, chat: URI, report: IAgentHostNextActionPredictionReport): Promise<void>;
+	close(channel: string): Promise<void>;
 }
 
 export interface IAgentService {

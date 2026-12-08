@@ -140,7 +140,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual({ states: published.map(p => p.served), inputs: session.inputs }, { states: [false, true, false], inputs: [] });
 	});
 
-	test('a republish of the same (epoch, revision) carries a higher publish counter', async () => {
+	test('linking a request republishes the same (epoch, revision) with the host\'s request id', async () => {
 		const session = new FakeSession();
 		const { bridge, changed, published } = createBridge(session);
 		bridge.start();
@@ -149,8 +149,6 @@ suite('CopilotNextActionPrediction', () => {
 		const [before, after] = published.slice(-2);
 		assert.deepStrictEqual([before.epoch, before.revision, before.suggestions[0].answers?.requestId], [1, 1, 'rt-1']);
 		assert.deepStrictEqual([after.epoch, after.revision, after.suggestions[0].answers?.requestId], [1, 1, 'ahp-1']);
-		assert.ok(after.seq! > before.seq!);
-		assert.strictEqual(bridge.snapshot()?.seq, after.seq, 'a get reports the last publish');
 	});
 
 	test('a reconnecting window\'s drafts are sent again with a new version', async () => {
@@ -303,7 +301,6 @@ suite('CopilotNextActionPrediction', () => {
 		assert.strictEqual(hub.snapshots().length, 1);
 		hub.forgetChat(CHAT);
 		assert.deepStrictEqual(hub.snapshots(), []);
-		assert.strictEqual(await hub.get(CHAT), undefined);
 		// Deleted while its session still runs: the session's teardown leaves nothing behind.
 		const second = createBridge(new FakeSession()).bridge;
 		second.start();
@@ -325,10 +322,8 @@ suite('CopilotNextActionPrediction', () => {
 		registration.dispose();
 		// The same (epoch, revision), published again, so that the windows take it: only a reply outlives the session.
 		const released = { chat: CHAT.toString(), epoch: 2, revision: 3, suggestions: [{ id: 'r', kind: 'reply', text: 'text r' }], served: true };
-		assert.deepStrictEqual(published.map(({ seq: _seq, ...p }) => p), [released]);
-		assert.ok(published[0].seq! > bridge.snapshot().seq!);
-		assert.deepStrictEqual(hub.snapshots().map(({ seq: _seq, ...p }) => p), [released]);
-		assert.strictEqual((await hub.get(CHAT))?.served, true);
+		assert.deepStrictEqual(published, [released]);
+		assert.deepStrictEqual(hub.snapshots(), [released]);
 
 		// Turning Next Action Prediction off stops serving it, once, with nothing on offer.
 		hub.stopServingReleased();
@@ -389,7 +384,6 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.start();
 		hub.register(bridge).dispose();
 		assert.deepStrictEqual(service.snapshots().map(c => ({ session: c.session, served: c.served })), [{ session: 'ahp-session:/s1', served: true }]);
-		assert.deepStrictEqual((await service.get(CHAT))?.session, 'ahp-session:/s1');
 		const published: IAgentHostNextActionPredictionSnapshot[] = [];
 		store.add(service.onDidChange(c => published.push(c)));
 		hub.stopServingReleased();

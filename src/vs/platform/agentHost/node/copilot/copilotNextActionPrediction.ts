@@ -101,8 +101,6 @@ export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionO
 	return Object.keys(update).length ? update : undefined;
 }
 
-let publishSeq = 0;
-
 export class NextActionPredictionSnapshot {
 	epoch = -1;
 	revision = -1;
@@ -181,7 +179,6 @@ interface IRequestLink {
 
 export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _snapshot = new NextActionPredictionSnapshot();
-	private _seq = 0;
 	private _focusedAt: (clientId: string) => number | undefined = () => undefined;
 
 	private readonly _answeredWith = new Map<string, string>();
@@ -288,7 +285,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (this._snapshot.suggestions.length) {
 			this._kept = [];
 		}
-		this._seq = ++publishSeq;
 		this._onDidChange.fire(this.snapshot());
 	}
 
@@ -300,7 +296,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			revision: Math.max(0, this._snapshot.revision),
 			suggestions: this._kept.length ? [...this._kept] : this._snapshot.suggestions.map(s => this._projectSuggestion(s)),
 			served: this.served,
-			seq: this._seq,
 			...(notifier ? { notifier } : {}),
 		};
 	}
@@ -577,7 +572,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				// The last reply stays on offer while no runtime session runs the chat, until a resumed one offers its own or
 				// the chat moves on. It still counts as served until it resumes.
 				const { epoch, revision, served, suggestions } = bridge.snapshot();
-				const released: IAgentNextActionPredictionChange = { chat: chat.toString(), epoch, revision, suggestions: suggestions.filter(s => s.kind === 'reply' && !s.answers), served, seq: ++publishSeq };
+				const released: IAgentNextActionPredictionChange = { chat: chat.toString(), epoch, revision, suggestions: suggestions.filter(s => s.kind === 'reply' && !s.answers), served };
 				if (served) {
 					this._released.set(chat, released);
 					this._carried.set(chat, { previous: bridge, reports: [] });
@@ -596,7 +591,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 			this._released.delete(chat);
 			this._carried.delete(chat);
 			this._inputs.delete(chat);
-			this._onDidChange.fire({ ...released, suggestions: [], served: false, seq: ++publishSeq });
+			this._onDidChange.fire({ ...released, suggestions: [], served: false });
 		}
 	}
 
@@ -607,10 +602,6 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		this._inputs.delete(chat);
 	}
 
-	async get(chat: URI): Promise<IAgentNextActionPredictionChange | undefined> {
-		return this._bridges.get(chat)?.snapshot() ?? this._released.get(chat);
-	}
-
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void {
 		const bridge = this._bridges.get(chat);
 		if (bridge) {
@@ -619,7 +610,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 			this._carried.get(chat)?.reports.push(report);
 			const released = this._released.get(chat);
 			if (released && report.action === 'dismissed' && released.suggestions.some(s => s.id === report.suggestionId)) {
-				const change = { ...released, suggestions: [], seq: ++publishSeq };
+				const change = { ...released, suggestions: [] };
 				this._released.set(chat, change);
 				this._onDidChange.fire(change);
 			}

@@ -15,7 +15,7 @@ import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import type { ITextModel } from '../../../../../../../editor/common/model.js';
-import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import type { IAgentHostNextActionPredictionChannelSnapshot, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
@@ -111,7 +111,7 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly ambient?: boolean;
 			/** The window's agent host serves sessions it doesn't show: the chat isn't bound here. */
 			readonly unbound?: boolean;
-			readonly get?: () => IAgentHostNextActionPredictionSnapshot | undefined;
+			/** What the host has when the window opens a channel; by default, what it last published. */
 			readonly list?: (chat: string) => readonly IAgentHostNextActionPredictionSnapshot[];
 			readonly enabled?: boolean | 'unset';
 			readonly acknowledgePresence?: () => Promise<void>;
@@ -124,10 +124,10 @@ suite('AgentHostNextActionPrediction', () => {
 		function createHost(store: DisposableStore, chat: string, options: ISetupOptions) {
 			const reports: IAgentHostNextActionPredictionReport[] = [];
 			const presence: (readonly IAgentHostNextActionPredictionPresence[])[] = [];
-			const changes = store.add(new Emitter<IAgentHostNextActionPredictionSnapshot>());
-			// What the host holds: the last snapshot it pushed, which a get or a list reads when it gets to it.
+			const changes = store.add(new Emitter<IAgentHostNextActionPredictionChannelSnapshot>());
+			// What the host holds: the last snapshot it published, which opening a channel reads when it gets to it.
 			let last: IAgentHostNextActionPredictionSnapshot | undefined;
-			store.add(changes.event(snapshot => last = snapshot));
+			let channel = '';
 			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostNextActionPredictionCapabilityMetaKey]: true } }) as never;
 			const initializeResult = observableValue('init', initialized());
 			const connection = upcastPartial<IAgentConnection>({
@@ -136,18 +136,19 @@ suite('AgentHostNextActionPrediction', () => {
 				resourceUris: identityAgentHostResourceUriMapper,
 				nextActionPrediction: {
 					onDidChange: changes.event,
-					get: async () => { await Promise.resolve(); return options.get ? options.get() : last; },
-					list: async () => { await Promise.resolve(); return options.list ? options.list(chat) : last ? [last] : []; },
-					report: async (_chat, r) => { reports.push(r); },
-					updatePresence: async p => { presence.push(p); await options.acknowledgePresence?.(); },
+					open: async id => { channel = id; await Promise.resolve(); return options.list ? options.list(chat) : last ? [last] : []; },
+					update: async (_channel, p) => { presence.push(p); await options.acknowledgePresence?.(); },
+					report: async (_channel, _chat, r) => { reports.push(r); },
+					close: async () => { },
 				},
 			});
 			let revision = 0;
-			const push = (suggestions: IAgentHostNextActionSuggestion[]) => changes.fire({
+			const pushSnapshot = (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire({ ...(last = snapshot), channel });
+			const push = (suggestions: IAgentHostNextActionSuggestion[]) => pushSnapshot({
 				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions, served: true,
 			});
 			const reinitialize = () => initializeResult.set(initialized(), undefined);
-			return { connection, reports, presence, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), reinitialize };
+			return { connection, reports, presence, push, pushSnapshot, reinitialize };
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -479,16 +480,16 @@ suite('AgentHostNextActionPrediction', () => {
 		test('an unbound host session may only mark the resource resolving back to its connection', async () => {
 			const local = setup({ ambient: true, unbound: true });
 			const remote = local.addHost('remote');
-			const unbound = (seq: number) => remote.pushSnapshot({ chat: 'opaque:/unbound', session: 'ahp-session:/s', epoch: 0, revision: 0, seq, served: true, suggestions: [] });
+			const unbound = () => remote.pushSnapshot({ chat: 'opaque:/unbound', session: 'ahp-session:/s', epoch: 0, revision: 0, served: true, suggestions: [] });
 			const remoteCatalog = remote.resource.with({ path: '/catalog' });
 			local.connections.connections[1].resource = remoteCatalog;
 			await timeout(0);
-			unbound(1);
+			unbound();
 			const registry = agentHostNextActionPredictionRegistry;
 			assert.deepStrictEqual([registry.isServed(remoteCatalog, remote.connection), registry.isServed(local.resource, local.connection)], [true, false]);
 
 			local.connections.findSessionResource = () => local.resource;
-			unbound(2);
+			unbound();
 			assert.deepStrictEqual([registry.isServed(remoteCatalog, remote.connection), registry.isServed(local.resource, remote.connection)], [false, false]);
 		});
 
@@ -517,38 +518,42 @@ suite('AgentHostNextActionPrediction', () => {
 
 		test('a served session reads as served from its first snapshot, while nothing is on offer', () => {
 			const { resource, connection, chat, suggestions, pushSnapshot } = setup();
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, served: true });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
 			// The same snapshot again (a window's reconnect) changes nothing, and still reads as served.
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, served: true });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
 			assert.deepStrictEqual(suggestions.set, []);
 		});
 
-		test('takes a republish of the same (epoch, revision) with a higher publish counter, and nothing older', () => {
+		test('takes a republish of the same (epoch, revision)', () => {
 			const { chat, suggestions, pushSnapshot } = setup();
 			const reply = (requestId: string) => suggestion('q', { text: '', answers: { request: 'user_input', requestId, fields: [{ selectedOptions: ['Blue'] }] } });
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], seq: 10, served: true });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], served: true });
 			// The host linked the runtime's request id to its own: the same pair, published again.
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('ahp-1')], seq: 11, served: true });
-			// A late get of the earlier publish changes nothing.
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], seq: 10, served: true });
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 4, suggestions: [], seq: 12, served: true });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('ahp-1')], served: true });
 			assert.deepStrictEqual(suggestions.set.map(x => x?.answer?.questionId), ['rt-1', 'ahp-1']);
 		});
 
+		test('a change that comes before its channel opened is newer than what the channel opens with', async () => {
+			const { chat, suggestions, pushSnapshot } = setup({ list: chat => [{ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [suggestion('old')], served: true }] });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 2, suggestions: [suggestion('new')], served: true });
+			await timeout(0);
+			assert.deepStrictEqual(suggestions.set.map(x => x?.text), ['text new']);
+		});
+
 		test('a window opened after the host published reads a served session it doesn\'t show as served (A)', async () => {
-			const { resource, connection } = setup({ ambient: true, unbound: true, list: chat => [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 3, served: true }] });
+			const { resource, connection } = setup({ ambient: true, unbound: true, list: chat => [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true }] });
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
 		});
 
-		test('after a reconnect to a restarted host, its lower publish counter is taken, and a chat it no longer serves is forgotten (B)', async () => {
+		test('after a reconnect to a restarted host, a new channel takes what it lists, and a chat it no longer serves is forgotten (B)', async () => {
 			let served = true;
-			const { resource, connection, chat, suggestions, presence, pushSnapshot, reinitialize } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], seq: 1, served: true }] : [] });
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [suggestion('r')], seq: 40, served: true });
+			const { resource, connection, chat, suggestions, presence, pushSnapshot, reinitialize } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], served: true }] : [] });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [suggestion('r')], served: true });
 			assert.deepStrictEqual(suggestions.set.map(x => x?.text), ['text r']);
-			// The restarted host counts from 1 again; its first snapshot has nothing on offer.
+			// The restarted host has nothing on offer.
 			reinitialize();
 			await timeout(0);
 			assert.deepStrictEqual(suggestions.set.map(x => x?.text), ['text r', undefined]);
@@ -561,16 +566,16 @@ suite('AgentHostNextActionPrediction', () => {
 
 		test('opening a chat shows its already published suggestions, and decides once on its steer\'s notification', async () => {
 			const { resource, chat, connection, suggestions, drafts, notifications, pushSnapshot } = setup({ ambient: true, unbound: true });
-			const snapshot = (seq: number) => pushSnapshot({
-				session: 'ahp-session:/s', chat, epoch: 1, revision: 1, seq, served: true,
+			const snapshot = () => pushSnapshot({
+				session: 'ahp-session:/s', chat, epoch: 1, revision: 1, served: true,
 				suggestions: [suggestion('reply'), suggestion('steer', { kind: 'steer' })],
 			});
-			snapshot(1);
+			snapshot();
 			await timeout(0);
 			assert.deepStrictEqual([suggestions.set, drafts.getDrafts(resource), notifications], [[], [], []]);
 
 			disposables.add(agentHostNextActionPredictionRegistry.bind(resource, chat, connection));
-			snapshot(2);
+			snapshot();
 			await timeout(0);
 			assert.deepStrictEqual({
 				replies: suggestions.set.map(s => s?.text),
@@ -579,18 +584,17 @@ suite('AgentHostNextActionPrediction', () => {
 			}, { replies: ['text reply'], drafts: ['text steer'], notifications: [{ body: 'text steer' }] });
 		});
 
-		test('a get that finds no bridge clears what the window holds and the served flag (B)', async () => {
+		test('a chat that a new channel no longer lists loses what the window holds and the served flag (B)', async () => {
 			let served = true;
-			const { resource, chat, connection } = setup({
+			const { resource, connection, reinitialize } = setup({
 				ambient: true, unbound: true,
-				get: () => undefined,
-				list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, served: true }] : [],
+				list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true }] : [],
 			});
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
-			// The session ended in the host; the window then opens the chat and reads it.
+			// The session ended in the host while the window was away.
 			served = false;
-			disposables.add(agentHostNextActionPredictionRegistry.bind(resource, chat, connection));
+			reinitialize();
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), false);
 		});

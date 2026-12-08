@@ -7,12 +7,14 @@ import { RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { equals } from '../../../../../../base/common/objects.js';
+import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { isNextActionInteractionReason, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { isNextActionInteractionReason, NextActionPredictionChannelScheme, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
@@ -81,7 +83,6 @@ export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 
 class ChatEntry {
 	epoch = -1;
 	revision = -1;
-	seq = -1;
 	suggestions: readonly IAgentHostNextActionSuggestion[] = [];
 	served = false;
 	servedResource: URI | undefined;
@@ -102,28 +103,25 @@ class ChatEntry {
 		return localId.startsWith(`${this.key}:`) ? localId.slice(this.key.length + 1) : undefined;
 	}
 
+	/** A channel delivers the host's publishes in order, so the latest always wins. */
 	accept(snapshot: IAgentHostNextActionPredictionSnapshot): boolean {
-		const seq = snapshot.seq ?? -1;
-		const later = snapshot.seq === undefined || seq > this.seq;
-		let changed = false;
-		if (later) {
-			changed = snapshot.served !== this.served;
-			this.served = snapshot.served;
-			this.notifier = snapshot.notifier;
-		}
-		const newer = snapshot.epoch > this.epoch || (snapshot.epoch === this.epoch && (snapshot.revision > this.revision || (snapshot.revision === this.revision && seq > this.seq)));
-		if (newer) {
-			this.epoch = snapshot.epoch;
-			this.revision = snapshot.revision;
-			this.suggestions = snapshot.suggestions;
-			changed = true;
-		}
-		this.seq = Math.max(this.seq, seq);
+		const changed = snapshot.served !== this.served || snapshot.epoch !== this.epoch || snapshot.revision !== this.revision || !equals(snapshot.suggestions, this.suggestions);
+		this.served = snapshot.served;
+		this.notifier = snapshot.notifier;
+		this.epoch = snapshot.epoch;
+		this.revision = snapshot.revision;
+		this.suggestions = snapshot.suggestions;
 		return changed;
 	}
 
 	get reply() { return this.suggestions.find(s => s.kind === 'reply' && !s.applied); }
 	get steer() { return this.suggestions.find(s => s.kind === 'steer' && !s.applied); }
+}
+
+interface IChannel {
+	readonly id: string;
+	/** Until the channel opened: the chats whose changes came first, and are newer than what it opened with. */
+	pushed: Set<string> | undefined;
 }
 
 interface ISubmission {
@@ -144,8 +142,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private readonly _unseen = new Map<string, { readonly entry: ChatEntry; readonly report: IAgentHostNextActionPredictionReport }>();
 	private readonly _submissions: ISubmission[] = [];
 	private readonly _lastPresence = new Map<IAgentConnection, { readonly key: string; readonly sent: Promise<void> }>();
-	/** Counts each connection's (re)connects: a read's reply from before the latest one is stale. */
-	private readonly _generations = new Map<IAgentConnection, number>();
+	/** Each serving host's channel. */
+	private readonly _channels = new Map<IAgentConnection, IChannel>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
 	private readonly _connectionsService: IAgentHostConnectionsService | undefined;
 
@@ -180,7 +178,14 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}));
 		this._register(registry.onDidBind(binding => {
 			this._watchConnection(binding.connection);
-			void this._fetch(binding.connection, binding.chat);
+			// Opening a chat can make an unchanged, previously unbound suggestion visible.
+			const entry = this._entries.get(this._registry.chatKey(binding.connection, binding.chat));
+			const resource = entry && this._resourceFor(entry);
+			if (entry && resource) {
+				this._updateServed(entry, resource);
+				this._render(entry, resource);
+				this._presenceScheduler.schedule();
+			}
 		}));
 		this._connectionsService = optionalService(this._instantiationService, IAgentHostConnectionsService);
 		const ambient = this._connectionsService?.ambientConnection;
@@ -308,74 +313,70 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		const store = new DisposableStore();
-		store.add(connection.nextActionPrediction.onDidChange(snapshot => this._onSnapshot(connection, snapshot, 'push')));
+		store.add(connection.nextActionPrediction.onDidChange(snapshot => {
+			const channel = this._channels.get(connection);
+			if (channel?.id === snapshot.channel) {
+				channel.pushed?.add(snapshot.chat);
+				this._onSnapshot(connection, snapshot, 'push');
+			}
+		}));
 		store.add(autorun(reader => {
 			const initialized = connection.initializeResult.read(reader);
 			const available = connection.connectionAvailable?.read(reader) !== false;
-			this._generations.set(connection, (this._generations.get(connection) ?? 0) + 1);
-			// A restarted host counts its publishes from the start again.
 			for (const entry of this._entries.values()) {
 				if (entry.connection === connection) {
-					entry.seq = -1;
 					entry.served = false;
 					entry.resendDraft = true;
 					this._updateServed(entry, undefined);
 				}
 			}
+			this._lastPresence.delete(connection);
+			this._closeChannel(connection);
 			if (available && supportsAgentHostNextActionPrediction(initialized)) {
-				void this._list(connection);
-				this._sendPresence(connection);
-			} else {
-				this._lastPresence.delete(connection);
+				void this._openChannel(connection);
 			}
 		}));
-		store.add(toDisposable(() => this._generations.delete(connection)));
+		store.add(toDisposable(() => this._closeChannel(connection)));
 		this._connections.set(connection, store);
 	}
 
-	private async _fetch(connection: IAgentConnection, chat: string): Promise<void> {
-		if (!this._supports(connection)) {
-			return;
-		}
-		const generation = this._generations.get(connection);
-		try {
-			const snapshot = await connection.nextActionPrediction!.get(URI.parse(chat));
-			if (generation !== this._generations.get(connection)) {
-				return;
-			}
-			if (snapshot) {
-				this._onSnapshot(connection, snapshot, 'bind');
-			} else {
-				this._forget(chat, connection);
-			}
-		} catch (error) {
-			this._logService.trace('[NAP] get failed', error);
-		}
-	}
-
-	private async _list(connection: IAgentConnection): Promise<void> {
-		if (!this._supports(connection)) {
-			return;
-		}
-		const generation = this._generations.get(connection);
+	/** Opens a one-off channel to the host's suggestions: every chat's so far, then each change in order. */
+	private async _openChannel(connection: IAgentConnection): Promise<void> {
+		const channel: IChannel = { id: `${NextActionPredictionChannelScheme}:/${generateUuid()}`, pushed: new Set() };
+		this._channels.set(connection, channel);
+		// The host takes requests in order, so the channel is open for what follows.
+		const opened = connection.nextActionPrediction!.open(channel.id);
+		this._sendPresence(connection);
 		let snapshots: readonly IAgentHostNextActionPredictionSnapshot[];
 		try {
-			snapshots = await connection.nextActionPrediction!.list();
+			snapshots = await opened;
 		} catch (error) {
-			this._logService.trace('[NAP] list failed', error);
+			this._logService.trace('[NAP] open failed', error);
 			return;
 		}
-		if (generation !== this._generations.get(connection)) {
+		if (this._channels.get(connection) !== channel) {
 			return;
 		}
+		const pushed = channel.pushed ?? new Set<string>();
+		channel.pushed = undefined;
 		const listed = new Set(snapshots.map(snapshot => snapshot.chat));
 		for (const entry of [...this._entries.values()]) {
-			if (entry.connection === connection && !listed.has(entry.chat)) {
+			if (entry.connection === connection && !listed.has(entry.chat) && !pushed.has(entry.chat)) {
 				this._forget(entry.chat, connection);
 			}
 		}
 		for (const snapshot of snapshots) {
-			this._onSnapshot(connection, snapshot, 'list');
+			if (!pushed.has(snapshot.chat)) {
+				this._onSnapshot(connection, snapshot, 'list');
+			}
+		}
+	}
+
+	private _closeChannel(connection: IAgentConnection): void {
+		const channel = this._channels.get(connection);
+		this._channels.delete(connection);
+		if (channel) {
+			connection.nextActionPrediction?.close(channel.id).catch(error => this._logService.trace('[NAP] close failed', error));
 		}
 	}
 
@@ -417,7 +418,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return resource && resolved?.connection === entry.connection && isEqual(resolved.backendSession, session) && !this._registry.forResource(resource) ? resource : undefined;
 	}
 
-	private _onSnapshot(connection: IAgentConnection, snapshot: IAgentHostNextActionPredictionSnapshot, source: 'push' | 'bind' | 'list'): void {
+	private _onSnapshot(connection: IAgentConnection, snapshot: IAgentHostNextActionPredictionSnapshot, source: 'push' | 'list'): void {
 		const key = this._registry.chatKey(connection, snapshot.chat);
 		let entry = this._entries.get(key);
 		if (!entry) {
@@ -432,8 +433,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (resource && source === 'push' && (entry.epoch !== epoch || entry.revision !== revision) && !entry.steer) {
 			this._setNotifiedSteer(resource, undefined);
 		}
-		// Opening a chat can make an unchanged, previously unbound suggestion visible.
-		if (!resource || (!changed && source !== 'bind')) {
+		if (!resource || !changed) {
 			return;
 		}
 		this._render(entry, resource);
@@ -535,7 +535,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _report(entry: ChatEntry, report: IAgentHostNextActionPredictionReport, repeatable = false): void {
-		if (!this._aiFeaturesEnabled() || !entry.connection.nextActionPrediction) {
+		const channel = this._channels.get(entry.connection);
+		if (!this._aiFeaturesEnabled() || !entry.connection.nextActionPrediction || !channel) {
 			return;
 		}
 		const key = JSON.stringify([entry.key, report.suggestionId, report.action]);
@@ -553,7 +554,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				this._reported.delete(this._reported.values().next().value!);
 			}
 		}
-		entry.connection.nextActionPrediction.report(URI.parse(entry.chat), report)
+		entry.connection.nextActionPrediction.report(channel.id, URI.parse(entry.chat), report)
 			.catch(error => this._logService.trace(`[NAP] report ${report.action} dropped`, error));
 	}
 
@@ -603,11 +604,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 		}
 		for (const [connection, presence] of byConnection) {
+			const channel = this._channels.get(connection);
 			const key = JSON.stringify(presence);
-			if (connection !== forceConnection && this._lastPresence.get(connection)?.key === key) {
+			if (!channel || (connection !== forceConnection && this._lastPresence.get(connection)?.key === key)) {
 				continue;
 			}
-			const sent: Promise<void> = connection.nextActionPrediction!.updatePresence(presence).catch(error => {
+			const sent: Promise<void> = connection.nextActionPrediction!.update(channel.id, presence).catch(error => {
 				if (this._lastPresence.get(connection)?.sent === sent) {
 					this._lastPresence.delete(connection);
 				}

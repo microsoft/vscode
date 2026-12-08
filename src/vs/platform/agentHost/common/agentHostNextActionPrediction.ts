@@ -41,11 +41,6 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	/** The host accepts client drafts and outside-session data. Suggestions can be offered independently. */
 	served: vBoolean(),
 	notifier: vOptionalProp(vString()),
-	/**
-	 * Orders the host's publishes: a window takes a snapshot of the same `(epoch, revision)` with a higher `seq`, a
-	 * republish with the host's request ids linked, a released session's, or a change of `served`.
-	 */
-	seq: vOptionalProp(vNumber()),
 });
 
 export type IAgentHostNextActionPredictionSnapshot = ValidatorType<typeof agentHostNextActionPredictionSnapshotValidator>;
@@ -96,11 +91,23 @@ export interface IAgentHostNextActionReportedSession {
 	readonly turns: IAgentHostNextActionReportedTurn[];
 }
 
-export const agentHostNextActionPredictionChatParamsValidator = vObj({ chat: vString() });
-export const agentHostNextActionPredictionReportParamsValidator = vObj({ chat: vString(), report: agentHostNextActionPredictionReportValidator });
-/** Every chat a window shows that the host serves, replacing what the window reported before. */
-export const agentHostNextActionPredictionPresenceParamsValidator = vObj({ presence: vArray(agentHostNextActionPredictionPresenceValidator) });
-export const agentHostNextActionPredictionListParamsValidator = vObj({});
+/**
+ * A window's one-off channel to a host's suggestions, `vscode-nap:/<id>` with an id the window chooses. The window
+ * opens it and gets every chat's suggestions so far, then each change as a `vscode/nap/suggestions`
+ * notification on it; it updates what the user sees and types on it, reports what they did with a suggestion on it, and closes it.
+ */
+export const NextActionPredictionChannelScheme = 'vscode-nap';
+
+export function isNextActionPredictionChannel(channel: string): boolean {
+	return channel.startsWith(`${NextActionPredictionChannelScheme}:/`);
+}
+
+export const agentHostNextActionPredictionChannelParamsValidator = vObj({ channel: vString() });
+export const agentHostNextActionPredictionReportParamsValidator = vObj({ channel: vString(), chat: vString(), report: agentHostNextActionPredictionReportValidator });
+/** Every chat the window shows that the host serves, replacing what the window sent before. */
+export const agentHostNextActionPredictionUpdateParamsValidator = vObj({ channel: vString(), presence: vArray(agentHostNextActionPredictionPresenceValidator) });
+
+export type IAgentHostNextActionPredictionChannelSnapshot = IAgentHostNextActionPredictionSnapshot & { readonly channel: string };
 
 export type AgentHostNextActionPredictionInput =
 	| { readonly kind: 'composer'; readonly text: string }

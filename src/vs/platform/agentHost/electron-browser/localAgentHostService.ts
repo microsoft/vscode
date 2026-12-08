@@ -96,7 +96,7 @@ import {
 	type IAgentImportSessionOptions,
 	type IAgentConnectionNextActionPrediction,
 } from '../common/agentService.js';
-import type { IAgentHostNextActionPredictionSnapshot } from '../common/agentHostNextActionPrediction.js';
+import type { IAgentHostNextActionPredictionChannelSnapshot } from '../common/agentHostNextActionPrediction.js';
 import type { AgentChatMoveDestination } from '../common/agentHostChatMove.js';
 import type { IRemoteWatchHandle } from '../common/agentHostFileSystemProvider.js';
 import type { IActiveSubscriptionInfo, IAgentSubscription } from '../common/state/agentSubscription.js';
@@ -237,13 +237,13 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	readonly onMcpNotification = this._onMcpNotification.event;
 	private readonly _onDidReceiveOtlpLogs = this._register(new Relay<OtlpExportLogsParams>());
 	readonly onDidReceiveOtlpLogs = this._onDidReceiveOtlpLogs.event;
-	private readonly _nextActionPredictionChanges = this._register(new Relay<IAgentHostNextActionPredictionSnapshot>());
+	private readonly _nextActionPredictionChanges = this._register(new Relay<IAgentHostNextActionPredictionChannelSnapshot>());
 	readonly nextActionPrediction: IAgentConnectionNextActionPrediction = {
 		onDidChange: this._nextActionPredictionChanges.event,
-		get: chat => this._requireClient().nextActionPrediction.get(chat),
-		report: (chat, report) => this._requireClient().nextActionPrediction.report(chat, report),
-		updatePresence: presence => this._requireClient().nextActionPrediction.updatePresence(presence),
-		list: () => this._requireClient().nextActionPrediction.list(),
+		open: channel => this._requireClient().nextActionPrediction.open(channel),
+		update: (channel, presence) => this._requireClient().nextActionPrediction.update(channel, presence),
+		report: (channel, chat, report) => this._requireClient().nextActionPrediction.report(channel, chat, report),
+		close: channel => this._requireClient().nextActionPrediction.close(channel),
 	};
 	private readonly _artifactIntegrationUpdates = this._register(new Relay<ArtifactIntegrationUpdate>());
 	private readonly _artifactIntegrationReset = this._register(new Relay<void>());

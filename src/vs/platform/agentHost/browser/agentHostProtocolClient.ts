@@ -61,9 +61,9 @@ import { readAgentHostAuthenticationEncryption, type IAgentHostAuthenticationEnc
 import { sealAgentHostCredential } from './agentHostCredentialSealing.js';
 import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
 import { supportsAgentHostDebugLogsCancellation } from '../common/meta/agentHostDebugLogsMeta.js';
-import { AcknowledgeAutomationDeletionExtensionMethod, AnswerShellAuthenticationExtensionMethod, CancelWorktreeDiskUsageExtensionMethod, MeasureWorktreeDiskUsageExtensionMethod, AgentHostSessionMoveUnsupportedError, MoveAgentHostSessionExtensionMethod, supportsAgentHostSessionMove, CompleteSavedChatContinuationExtensionMethod, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, ListAgentExtensionsExtensionMethod, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, SetAgentExtensionEnabledExtensionMethod, SetAgentHostDetachedWorktreeArchivedExtensionMethod, SetChatWorkspaceExtensionMethod, StopBackgroundWorkExtensionMethod, DeleteAutomationExtensionMethod, supportsAgentHostChatStateFile, supportsAgentHostCreateChatWorkspace, supportsAgentHostDevContainerEngines, supportsAgentHostDevContainers, type IAgentHostExtensionCommandMap, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, ReadSavedChatExtensionMethod, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, type IAgentHostGitHubEnvironmentRegistration, NextActionPredictionChangedNotification, NextActionPredictionGetExtensionMethod, NextActionPredictionPresenceExtensionMethod, NextActionPredictionReportExtensionMethod, NextActionPredictionListExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions } from '../common/agentHostExtensionProtocol.js';
+import { AcknowledgeAutomationDeletionExtensionMethod, AnswerShellAuthenticationExtensionMethod, CancelWorktreeDiskUsageExtensionMethod, MeasureWorktreeDiskUsageExtensionMethod, AgentHostSessionMoveUnsupportedError, MoveAgentHostSessionExtensionMethod, supportsAgentHostSessionMove, CompleteSavedChatContinuationExtensionMethod, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, ListAgentExtensionsExtensionMethod, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, SetAgentExtensionEnabledExtensionMethod, SetAgentHostDetachedWorktreeArchivedExtensionMethod, SetChatWorkspaceExtensionMethod, StopBackgroundWorkExtensionMethod, DeleteAutomationExtensionMethod, supportsAgentHostChatStateFile, supportsAgentHostCreateChatWorkspace, supportsAgentHostDevContainerEngines, supportsAgentHostDevContainers, type IAgentHostExtensionCommandMap, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, ReadSavedChatExtensionMethod, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, type IAgentHostGitHubEnvironmentRegistration, NextActionPredictionSuggestionsNotification, NextActionPredictionOpenExtensionMethod, NextActionPredictionUpdateExtensionMethod, NextActionPredictionReportExtensionMethod, NextActionPredictionCloseExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions } from '../common/agentHostExtensionProtocol.js';
 import { agentHostGitHubEnvironmentStatusValidator, getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
-import { agentHostNextActionPredictionSnapshotValidator, type IAgentHostNextActionPredictionSnapshot } from '../common/agentHostNextActionPrediction.js';
+import { agentHostNextActionPredictionSnapshotValidator, type IAgentHostNextActionPredictionChannelSnapshot } from '../common/agentHostNextActionPrediction.js';
 import { supportsAgentHostAutomationHistory } from '../common/meta/agentHostAutomationsMeta.js';
 import { supportsAgentHostCopilotExtensions } from '../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../common/meta/agentHostSavedChatMeta.js';
@@ -437,26 +437,16 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 */
 	private readonly _initializeResult = observableValue<IAgentHostExtensionInitializeResult | undefined>('agentHostInitializeResult', undefined);
 	private readonly _gitHubEnvironment = observableValueOpts<IAgentHostGitHubEnvironmentStatus | undefined>({ owner: this, debugName: 'agentHostGitHubEnvironment', equalsFn: structuralEquals }, undefined);
-	private readonly _onDidChangeNextActionPrediction = this._register(new Emitter<IAgentHostNextActionPredictionSnapshot>());
+	private readonly _onDidChangeNextActionPrediction = this._register(new Emitter<IAgentHostNextActionPredictionChannelSnapshot>());
 	readonly nextActionPrediction: IAgentConnectionNextActionPrediction = {
 		onDidChange: this._onDidChangeNextActionPrediction.event,
-		get: async chat => {
-			const snapshot = await this._sendExtensionRequest(NextActionPredictionGetExtensionMethod, { chat: chat.toString() });
-			if (snapshot === null || snapshot === undefined) {
-				return undefined;
-			}
-			const validated = agentHostNextActionPredictionSnapshotValidator.validate(snapshot);
-			if (validated.error) {
-				throw new ClientProtocolError(JsonRpcErrorCodes.InvalidParams, 'Agent Host returned an invalid Next Action Prediction snapshot');
-			}
-			return validated.content;
-		},
-		report: (chat, report) => this._sendExtensionRequest(NextActionPredictionReportExtensionMethod, { chat: chat.toString(), report }),
-		updatePresence: presence => this._sendExtensionRequest(NextActionPredictionPresenceExtensionMethod, { presence: [...presence] }),
-		list: async () => {
-			const { snapshots } = await this._sendExtensionRequest(NextActionPredictionListExtensionMethod, {});
+		open: async channel => {
+			const { snapshots } = await this._sendExtensionRequest(NextActionPredictionOpenExtensionMethod, { channel });
 			return snapshots.flatMap(snapshot => agentHostNextActionPredictionSnapshotValidator.validate(snapshot).content ?? []);
 		},
+		update: (channel, presence) => this._sendExtensionRequest(NextActionPredictionUpdateExtensionMethod, { channel, presence: [...presence] }),
+		report: (channel, chat, report) => this._sendExtensionRequest(NextActionPredictionReportExtensionMethod, { channel, chat: chat.toString(), report }),
+		close: channel => this._sendExtensionRequest(NextActionPredictionCloseExtensionMethod, { channel }),
 	};
 	private _authenticationHandshake: Pick<InitializeResult, '_meta'> | undefined;
 	/** This window's experiment assignment context, or `undefined` until it is known. */
@@ -3833,10 +3823,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 			return;
 		}
-		if (notification.method === NextActionPredictionChangedNotification) {
-			const { content, error } = agentHostNextActionPredictionSnapshotValidator.validate(notification.params);
-			if (content) {
-				this._onDidChangeNextActionPrediction.fire(content);
+		if (notification.method === NextActionPredictionSuggestionsNotification) {
+			const params = notification.params as { readonly channel?: unknown } | undefined;
+			const { content, error } = agentHostNextActionPredictionSnapshotValidator.validate(params);
+			if (content && typeof params?.channel === 'string') {
+				this._onDidChangeNextActionPrediction.fire({ ...content, channel: params.channel });
 			} else {
 				this._logService.error(`[RemoteAgentHostProtocol] Invalid Next Action Prediction snapshot from ${this._address}: ${error?.message}`);
 			}
