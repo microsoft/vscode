@@ -715,7 +715,6 @@ suite('CopilotNextActionPrediction', () => {
 			snapshots: () => [snapshot('c', 1)],
 			report: (target, report) => calls.push(['report', target.toString(), report.action]),
 			updatePresence: (clientId, presence) => calls.push(['presence', clientId, presence.map(p => `${p.chat} ${p.sessionVisible}`)]),
-			updateInput: () => { },
 			clientDisconnected: clientId => calls.push(['disconnected', clientId]),
 		});
 		const actions: string[] = [];

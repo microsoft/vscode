@@ -9,21 +9,12 @@ import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IAgent, IAgentNextActionPrediction, IAgentSessionMetadata } from '../common/agent.js';
 import type { IAgentHostCustomChannel, IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
-import { NextActionPredictionActionType, nextActionPredictionInteractionReportedValidator, nextActionPredictionPresenceChangedValidator, parseNextActionPredictionChannel, type AgentHostNextActionPredictionInput, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
+import { NextActionPredictionActionType, nextActionPredictionInteractionReportedValidator, nextActionPredictionPresenceChangedValidator, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../common/meta/agentMessageMeta.js';
 import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, type Turn } from '../common/state/sessionState.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
-
-export interface IAgentServiceNextActionPrediction {
-	readonly onDidChange: Event<IAgentHostNextActionPredictionSnapshot>;
-	snapshots(): readonly IAgentHostNextActionPredictionSnapshot[];
-	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
-	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
-	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
-	clientDisconnected(clientId: string): void;
-}
 
 const REPORTED_SESSIONS_MS = 7 * 86_400_000;
 const LATEST_TURNS = 3;
@@ -50,7 +41,7 @@ function reportedTurns(turns: readonly Turn[]): IAgentHostNextActionReportedTurn
 	return result.length > LATEST_TURNS + 1 ? [result[0], ...result.slice(-LATEST_TURNS)] : result;
 }
 
-export class AgentServiceNextActionPrediction extends Disposable implements IAgentServiceNextActionPrediction {
+export class AgentServiceNextActionPrediction extends Disposable {
 	private readonly _onDidChange = this._register(new Emitter<IAgentHostNextActionPredictionSnapshot>());
 	readonly onDidChange = this._onDidChange.event;
 
@@ -185,7 +176,7 @@ export class NextActionPredictionChannelProvider implements IAgentHostCustomChan
 	/** By client, then chat: the channels open on it, and what the client last said it shows of it. */
 	private readonly _clients = new Map<string, Map<string, { channels: number; presence?: IAgentHostNextActionPredictionChatPresence }>>();
 
-	constructor(private readonly _nap: IAgentServiceNextActionPrediction) { }
+	constructor(private readonly _nap: Pick<AgentServiceNextActionPrediction, 'onDidChange' | 'snapshots' | 'report' | 'updatePresence' | 'clientDisconnected'>) { }
 
 	open(channel: string, clientId: string): IAgentHostCustomChannel {
 		const chat = parseNextActionPredictionChannel(channel);
