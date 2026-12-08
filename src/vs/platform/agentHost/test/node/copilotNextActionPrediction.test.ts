@@ -734,7 +734,6 @@ suite('CopilotNextActionPrediction', () => {
 		changed.fire(snapshot('c', 2));
 		d.dispose();
 		c.dispose();
-		c.dispatch({ type: NextActionPredictionActionType.InteractionReported, report: { suggestionId: 's', action: 'shown' } });
 		assert.throws(() => provider.open('x-vscode-nap:/not%20a%20chat', 'a'));
 		assert.deepStrictEqual({ states: [c.state, d.state], resources: [c.resource, d.resource], actions, calls }, {
 			states: [snapshot('c', 1), { epoch: -1, revision: -1, suggestions: [], served: false }],

@@ -204,21 +204,13 @@ export class NextActionPredictionChannelProvider implements IAgentHostCustomChan
 			}
 		});
 		const current = this._nap.snapshots().find(snapshot => snapshot.chat === chat);
-		let closed = false;
+		// The host dispatches to a channel only while it is open, and closes it once.
 		return {
 			resource: chat,
 			state: current ?? { epoch: -1, revision: -1, suggestions: [], served: false },
 			onDidAction: onDidAction.event,
-			dispatch: action => {
-				if (!closed) {
-					this._dispatch(clientId, chat, entry, action);
-				}
-			},
+			dispatch: action => this._dispatch(clientId, chats, chat, entry, action),
 			dispose: () => {
-				if (closed) {
-					return;
-				}
-				closed = true;
 				listener.dispose();
 				onDidAction.dispose();
 				if (--entry.channels > 0) {
@@ -235,12 +227,11 @@ export class NextActionPredictionChannelProvider implements IAgentHostCustomChan
 		};
 	}
 
-	private _dispatch(clientId: string, chat: string, entry: { presence?: IAgentHostNextActionPredictionChatPresence }, action: IAgentHostCustomChannelAction): void {
+	private _dispatch(clientId: string, chats: ReadonlyMap<string, { presence?: IAgentHostNextActionPredictionChatPresence }>, chat: string, entry: { presence?: IAgentHostNextActionPredictionChatPresence }, action: IAgentHostCustomChannelAction): void {
 		switch (action.type) {
 			case NextActionPredictionActionType.PresenceChanged: {
 				const { content } = nextActionPredictionPresenceChangedValidator.validate(action);
-				const chats = this._clients.get(clientId);
-				if (content && chats) {
+				if (content) {
 					entry.presence = content.presence;
 					this._updatePresence(clientId, chats);
 				}
