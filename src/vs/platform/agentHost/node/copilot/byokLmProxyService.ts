@@ -315,13 +315,15 @@ export class ByokLmProxyService extends LoopbackProxyServer<ByokLmProxyState> im
 			return;
 		}
 
-		// Match extension-host chat so BYOK providers can derive a stable prompt_cache_key.
+		// Match extension-host chat so BYOK providers can derive a stable prompt_cache_key, and
+		// send a Messages model the thinking its settings ask for, which the provider only
+		// sends when the request enables thinking.
 		// A streamed request is also named, so the renderer's deltas can be routed
 		// back to this response; a buffered one is answered from the result alone.
 		const streamingRequest = body.stream === true;
 		bridgeRequest = {
 			...bridgeRequest,
-			modelOptions: { ...bridgeRequest.modelOptions, _conversationId: sessionId },
+			modelOptions: { ...bridgeRequest.modelOptions, _conversationId: sessionId, _enableThinking: true },
 			...(streamingRequest ? { requestId: nextRequestId() } : {}),
 		};
 

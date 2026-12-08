@@ -977,10 +977,9 @@ export function protectedResourcesRequireGitHubCopilotSignIn(resources: readonly
 		resource.resource === GITHUB_COPILOT_PROTECTED_RESOURCE.resource && resource.required !== false);
 }
 
-export interface IAgentSessionSyncWorkspace {
-	readonly kind: 'folder' | 'workspace';
-	readonly uri: URI;
-}
+export type IAgentSessionSyncWorkspace =
+	| { readonly kind: 'folder' | 'workspace'; readonly uri: URI }
+	| { readonly kind: 'workspaceless' };
 
 export interface IAgentCreateSessionConfig {
 	readonly credentials?: IAgentHostCredentialSource;
@@ -1008,7 +1007,7 @@ export interface IAgentCreateSessionConfig {
 	 */
 	readonly workingDirectories?: readonly URI[];
 	readonly config?: Record<string, unknown>;
-	/** Owning workspace for local session sync; sent over the desktop management channel only. */
+	/** Settings scope for local session sync; sent over the desktop management channel only. */
 	readonly sessionSyncWorkspace?: IAgentSessionSyncWorkspace;
 	/**
 	 * Eagerly claim the active client role for the new session. When provided,
@@ -2418,11 +2417,11 @@ export interface IAgent {
 	resolveTurnModel?(chat: URI, request: IAgentTurnModelRequest, context: IAgentChatContext, token: CancellationToken): Promise<IAgentTurnModelResolution>;
 
 	/**
-	 * Asks a decision model one-off yes/no, choice or score questions, as the given account (the
-	 * host's own when omitted). Calls are deduplicated and paused after failures, per account.
-	 * Rejects with typed error data (`agentDecisionErrorData`) when decisions are unavailable.
+	 * Asks a decision model one-off yes/no, choice or score questions as the given account (the
+	 * host's own when omitted), rejecting with typed error data (`agentDecisionErrorData`) when unavailable.
+	 * Gates are kept per account and origin so a background client's failures never pause model routing.
 	 */
-	askDecisions?(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
+	askDecisions?(request: IAgentDecisionsRequest, origin: 'modelRouter' | 'client', credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
 
 	/** Refresh live Connector state, optionally reinitializing only the named Connector. */
 	refreshConnectorSessions?(forceConnectorName?: string): Promise<void>;

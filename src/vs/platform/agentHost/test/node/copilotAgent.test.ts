@@ -31407,25 +31407,31 @@ suite('CopilotAgent', () => {
 			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
 			const session = AgentSession.uri('ahp-session', sdkId);
 			const chat = defaultChatUri(session);
+			const userHome = URI.file(await fs.mkdtemp(`${os.tmpdir()}/copilot-sync-scratch-`));
+			afterTest(() => fs.rm(userHome.fsPath, { recursive: true, force: true }));
 			const sharedIdentity: boolean[] = [];
-			for (const { enabled, workspace } of [
-				{ enabled: false, workspace: undefined },
-				{ enabled: true, workspace: undefined },
-				{ enabled: true, workspace: null },
+			for (const { enabled, workspace, workingDirectories } of [
+				{ enabled: false, workspace: undefined, workingDirectories: [URI.file('/workspace')] },
+				{ enabled: true, workspace: undefined, workingDirectories: [URI.file('/workspace')] },
+				{ enabled: true, workspace: null, workingDirectories: [URI.file('/workspace')] },
+				{ enabled: false, workspace: { kind: 'workspaceless' } as const, workingDirectories: undefined },
+				{ enabled: true, workspace: { kind: 'workspaceless' } as const, workingDirectories: undefined },
+				{ enabled: true, workspace: null, workingDirectories: undefined },
 			]) {
 				const agent = createTestAgent(disposables, {
 					copilotClient: new TestCopilotClient([]),
+					userHome,
 					sessionDataService: disposables.add(new TestSessionDataService()),
 					rootConfig: { [CopilotCliConfigKey.SessionSyncEnabled]: enabled },
 				});
 				afterTest(() => disposeAgent(agent));
 				await agent.authenticate('https://api.github.com', 'token');
 				const result = await agent.chats.createChat(chat, exactChatContext(session, chat, session), {
-					workingDirectories: [URI.file('/workspace')], deferBacking: true, sessionSyncWorkspace: workspace,
+					workingDirectories, deferBacking: true, sessionSyncWorkspace: workspace,
 				});
 				sharedIdentity.push(JSON.parse(result!.providerData!).sdkSessionId === sdkId);
 			}
-			assert.deepStrictEqual(sharedIdentity, [false, true, false]);
+			assert.deepStrictEqual(sharedIdentity, [false, true, false, false, true, false]);
 		});
 
 		test('one createChat entry serves both a deferred first backing and an eager additional backing', async () => {

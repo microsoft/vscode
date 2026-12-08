@@ -3185,7 +3185,7 @@ export class AgentService extends Disposable implements IAgentService {
 			|| !agent?.askDecisions || this._isAgentDisabledOnHost(agent.id)) {
 			return Promise.reject(new AgentDecisionsUnavailableError({ kind: 'notEnabled' }));
 		}
-		return agent.askDecisions(request, credentials, token);
+		return agent.askDecisions(request, 'client', credentials, token);
 	}
 
 	private _isArtifactToolsEnabled(): boolean {

@@ -35,7 +35,7 @@ import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { type AgentHostEndpointAddress, selectAgentHostEndpoint } from '../common/agentHostEndpointRegistry.js';
 import { telemetryLevelToAgentHostValue } from '../common/agentHostTelemetry.js';
-import { DevContainerConnectConfigFailureCause, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEnvironmentVolumeLookupTimeoutMs, DevContainerFolderContainersLookupTimeoutMs, devContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, VSCODE_REMOTE_CONTAINERS_SESSION_ENV, type DevContainerAgentHostSource, type DevContainerEngine } from '../common/devContainerAgentHost.js';
+import { DevContainerConnectConfigFailureCause, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEnvironmentVolumeLookupTimeoutMs, DevContainerFolderContainersError, DevContainerFolderContainersLookupTimeoutMs, devContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerFolderContainersFailureCause, VSCODE_REMOTE_CONTAINERS_SESSION_ENV, type DevContainerAgentHostSource, type DevContainerEngine } from '../common/devContainerAgentHost.js';
 import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '../common/devContainerEnvironments.js';
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
@@ -1520,8 +1520,15 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		}
 		const failures = listings.filter((listing): listing is PromiseRejectedResult => listing.status === 'rejected');
 		if (failures.length && failures.length === listings.length) {
-			// Clients report a cancellation, which a stalled engine's timeout causes, as the listing timing out.
-			throw (failures.find(failure => !isCancellationError(failure.reason)) ?? failures[0]).reason;
+			// The first failure in the order of `devContainerEngines` decides the cause, so it is deterministic when engines
+			// fail differently, e.g., Docker's daemon is not running and WSLc fails otherwise. Clients report a cancellation,
+			// which a stalled engine's timeout causes, as the listing timing out, so it only decides when every engine stalled.
+			const failure = failures.find(failure => !isCancellationError(failure.reason));
+			if (!failure) {
+				throw failures[0].reason;
+			}
+			const cause = getConnectFailureCause(failure.reason);
+			throw new DevContainerFolderContainersError(isDevContainerFolderContainersFailureCause(cause) ? cause : 'other', getErrorMessage(failure.reason));
 		}
 		return [...folders.values()];
 	}

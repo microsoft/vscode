@@ -1410,7 +1410,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private _modelRouter: CopilotModelRouter | undefined;
 	/** Which model router agents each chat has. Routing never reads this; launches do. */
 	private readonly _modelRouterGuidance = new CopilotModelRouterGuidance();
-	/** One decisions gate per client and account, so a restarted client or a new account starts fresh. */
+	/** One decisions gate per runtime client, account and origin, so background client failures never pause model routing. */
 	private readonly _decisionsGates = new WeakMap<CopilotClient, LRUCache<string, DecisionsGate>>();
 	private readonly _scopedModelClients = this._register(new DisposableMap<IAgentHostCredentialSource, ScopedCopilotClient>());
 	/**
@@ -4955,7 +4955,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			models,
 			previousTurns: request.previousTurns,
 			situation: { ...request.situation, ...(customAgentName ? { agent: customAgentName } : {}) },
-			picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, context.credentials, token), this._configurationService.getRootValue(platformRootSchema, ModelRouterDecisionModelConfigKey)),
+			picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, 'modelRouter', context.credentials, token), this._configurationService.getRootValue(platformRootSchema, ModelRouterDecisionModelConfigKey)),
 		});
 		if (file?.router && resolution.routed) {
 			this._modelRouterGuidance.routeTurn(chatKey, request.turnId, resolveModelRouterGuidance(file.router, resolution.routed, models), request.previousTurns.length > 0);
@@ -5002,7 +5002,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._models.get();
 	}
 
-	async askDecisions(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult> {
+	async askDecisions(request: IAgentDecisionsRequest, origin: 'modelRouter' | 'client', credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult> {
 		let gitHubToken: string | undefined;
 		if (credentials) {
 			const resource = this._gitHubEndpointService.getCopilotResource();
@@ -5021,14 +5021,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const client = await raceCancellationError(this._ensureClient(), token);
 		let gates = this._decisionsGates.get(client);
 		if (!gates) {
-			gates = new LRUCache<string, DecisionsGate>(20);
+			gates = new LRUCache<string, DecisionsGate>(40);
 			this._decisionsGates.set(client, gates);
 		}
-		let gate = gates.get(gitHubToken);
+		const gateKey = `${origin}:${gitHubToken}`;
+		let gate = gates.get(gateKey);
 		if (!gate) {
 			const accountToken = gitHubToken;
 			gate = new DecisionsGate(decisionsRequest => client.rpc.decisions.ask({ ...decisionsRequest, gitHubToken: accountToken }));
-			gates.set(gitHubToken, gate);
+			gates.set(gateKey, gate);
 		}
 		return gate.ask(request, token);
 	}
@@ -7741,7 +7742,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 		const sdkSessionId = reserved?.sdkSessionId ?? (
 			sessionStorage && isEqual(sessionStorage, session)
-				&& options.workingDirectories?.length === 1 && workingDirectory.scheme === Schemas.file
+				&& (isWorkspaceless ? options.sessionSyncWorkspace?.kind === 'workspaceless' : options.workingDirectories?.length === 1)
+				&& workingDirectory.scheme === Schemas.file
 				&& !options.isEphemeral && !options.isInlineChatSurface && !options.hasScopedEditSurface
 				&& !context.credentials && !this._credentialSources.has(chat.toString()) && !this._gitHubEndpointService.getEnterpriseHost()
 				&& await this._sessionSync.reserve(session, options.sessionSyncWorkspace)
@@ -11940,6 +11942,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					() => isEqual(identity.resource, owner.get()) && owner.isDefaultChat?.() !== false,
 					owner.onDidChange,
 					!launchPlan.isEphemeral && !launchPlan.accountContext && !credentials && workspace?.kind === 'local' && !this._gitHubEndpointService.getEnterpriseHost(),
+					launchPlan.workspaceless ? this._workspacelessScratchDir(launchPlan.sessionId) : undefined,
 				),
 				stopSessionSync: sdk => this._sessionSync.stop(sdk),
 				sessionLauncher: this._sessionLauncher,

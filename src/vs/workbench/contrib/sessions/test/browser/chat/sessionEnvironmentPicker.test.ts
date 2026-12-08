@@ -489,7 +489,8 @@ suite('SessionEnvironmentPicker', () => {
 					get accountKey() { return inventory.accountKey; },
 				});
 				instantiation.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>(id: string) => providers.find(provider => provider.id === id) as T | undefined });
-				let configuredEntries = entries.filter(entry => entry.connection.type !== RemoteAgentHostEntryType.CloudSandbox);
+				// A WebSocket host the user disconnected isn't dialed, so only its settings entry describes it.
+				let configuredEntries = entries.filter(entry => entry.connection.type !== RemoteAgentHostEntryType.CloudSandbox && entry.name !== 'Secure WebSocket');
 				instantiation.stub(IRemoteAgentHostService, { get configuredEntries() { return configuredEntries; } });
 				instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
 				instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
@@ -511,7 +512,7 @@ suite('SessionEnvironmentPicker', () => {
 				let hide: (() => void) | undefined;
 				let menu: { label: string | undefined; separator: boolean }[] = [];
 				let submenus: (readonly string[] | undefined)[] = [];
-				let websocketActions: readonly IAction[] | undefined;
+				let unknownActions: readonly IAction[] | undefined;
 				let hideDefaultKeybindingTooltip: boolean | undefined;
 				instantiation.stub(IActionWidgetService, upcastPartial<IActionWidgetService>({
 					isVisible: false,
@@ -521,7 +522,7 @@ suite('SessionEnvironmentPicker', () => {
 						hideDefaultKeybindingTooltip = options?.hideDefaultKeybindingTooltip;
 						menu = items.map(item => ({ label: item.label, separator: item.kind === ActionListItemKind.Separator }));
 						submenus = items.filter(item => item.kind === ActionListItemKind.Action).map(item => item.submenuActions?.map(action => action.label));
-						websocketActions = items.find(item => item.label === 'WebSocket')?.submenuActions;
+						unknownActions = items.find(item => item.label === 'Unknown')?.submenuActions;
 						hide = () => delegate.onHide();
 						accept = index => delegate.onSelect(items[index].item!);
 					},
@@ -540,7 +541,7 @@ suite('SessionEnvironmentPicker', () => {
 				assert.deepStrictEqual(telemetry.triggers, []);
 				trigger.click();
 				const showManage = remotesEnabled && environmentPickerEnabled && manageEnabled === true;
-				await websocketActions?.[0].run();
+				await unknownActions?.[0].run();
 				if (showManage) {
 					accept!(menu.length - 1);
 					await Promise.resolve();
@@ -559,13 +560,15 @@ suite('SessionEnvironmentPicker', () => {
 					remoteSubmenus: [
 						['Manage Dev Container'],
 						showManage ? undefined : ['Manage Environment'],
-						['Manage Future Environment'], ['Manage Managed Sandbox'], ['Manage Secure WebSocket'],
+						['Manage Future Environment'], ['Manage Managed Sandbox'],
+						showManage ? undefined : ['Manage Secure WebSocket'],
 						showManage ? undefined : ['Manage SSH'],
 						showManage ? undefined : ['Manage Tunnel'],
-						['Manage Unknown'], ['Manage WebSocket'],
+						['Manage Unknown'],
+						showManage ? undefined : ['Manage WebSocket'],
 						showManage && isWindows ? undefined : ['Manage WSL'],
 					],
-					calls: ['manage:WebSocket', ...(showManage ? ['hide', `command:${OPEN_REMOTES_EDITOR_COMMAND_ID}:`] : [])],
+					calls: ['manage:Unknown', ...(showManage ? ['hide', `command:${OPEN_REMOTES_EDITOR_COMMAND_ID}:`] : [])],
 					selected: 'local', expanded: showManage ? 'false' : 'true',
 					triggers: remotesEnabled && environmentPickerEnabled ? [`config.${ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING}`] : [],
 				});
@@ -582,7 +585,7 @@ suite('SessionEnvironmentPicker', () => {
 					visibleAfterSettingChange: remotesEnabled && environmentPickerEnabled && !manageEnabled,
 					sshSubmenu: remotesEnabled && environmentPickerEnabled && !manageEnabled ? undefined : ['Manage SSH'],
 					environmentSubmenu: remotesEnabled && environmentPickerEnabled && !manageEnabled ? undefined : ['Manage Environment'],
-					websocketSubmenu: ['Manage WebSocket'],
+					websocketSubmenu: remotesEnabled && environmentPickerEnabled && !manageEnabled ? undefined : ['Manage WebSocket'],
 					triggers: remotesEnabled && environmentPickerEnabled ? [`config.${ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING}`] : [],
 				});
 				if (showManage) {

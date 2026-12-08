@@ -405,6 +405,20 @@ export function getStoredSessionsGrouping(stored: string | undefined, groupings:
 	return groupings.find(grouping => grouping === stored);
 }
 
+/**
+ * Reveals in `list` the session the main window shows, as it changes. Until the window's initial restore of the sessions
+ * it showed completes, the reveal is passive: it does not expand, and so persist as expanded, a section the user
+ * collapsed, such as the Groups header or a custom group that holds the restored session.
+ */
+export function revealMainWindowSession(list: Pick<SessionsList, 'reveal' | 'clearFocus'>, session: IObservable<ISession | undefined>, initialRestoreComplete: IObservable<boolean>): IDisposable {
+	return autorun(reader => {
+		const activeSession = session.read(reader);
+		if (!activeSession || !list.reveal(activeSession.resource, !initialRestoreComplete.read(undefined))) {
+			list.clearFocus();
+		}
+	});
+}
+
 export interface ISessionsHeaderElements {
 	readonly row: HTMLElement;
 	readonly label: HTMLElement;
@@ -748,6 +762,7 @@ export class SessionsView extends ViewPane {
 		const listInstantiationService = this._register(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.scopedContextKeyService])));
 		const listsQuickChats = listsQuickChatsIn(this.workspaceContextService);
 		const sessionsControl = this.sessionsControl = this._register(listInstantiationService.createInstance(SessionsList, this.sessionsControlContainer, {
+			enableNestedStatus: IsSessionsWindowContext.getValue(this.scopedContextKeyService) === true,
 			pendingSections: derived(this, reader => {
 				const claimedDraftIds = this.scheduledChatsService.claimedDraftIds.read(reader);
 				const drafts = this.sessionDraftsService.sections.read(reader)
@@ -955,16 +970,7 @@ export class SessionsView extends ViewPane {
 		// When the session the main window shows changes, reveal it in the sessions list: chat windows, which are other
 		// windows, do not select theirs.
 		this._register(this.sessionDraftsService.onDidOpenDraft(id => sessionsControl.revealPendingSession(id)));
-		this._register(autorun(reader => {
-			const activeSession = this._mainWindowHost.session.read(reader);
-			if (activeSession) {
-				if (!sessionsControl.reveal(activeSession.resource)) {
-					sessionsControl.clearFocus();
-				}
-			} else {
-				sessionsControl.clearFocus();
-			}
-		}));
+		this._register(revealMainWindowSession(sessionsControl, this._mainWindowHost.session, this.sessionsService.initialRestoreComplete));
 
 		this.sidebarSplitView = this._register(new SplitView(this.sidebarSplitViewContainer, {
 			orientation: Orientation.VERTICAL,
