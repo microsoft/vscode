@@ -45,13 +45,14 @@ flakySuite('Crypto', () => {
 		);
 	});
 
-	test('timingSafeTokenEqual compares strings in constant time and rejects non-strings or wrong lengths', () => {
+	test('timingSafeTokenEqual compares equal-length strings in constant time and preserves exact equality', () => {
 		assert.deepStrictEqual([
 			timingSafeTokenEqual('secret-token-123', 'secret-token-123'),
 			timingSafeTokenEqual('secret-token-123', 'secret-token-124'),
 			timingSafeTokenEqual('secret-token-123', 'secret-token'),
 			timingSafeTokenEqual('secret-token-123', ['secret-token-123']),
 			timingSafeTokenEqual('secret-token-123', undefined),
-		], [true, false, false, false, false]);
+			timingSafeTokenEqual('\uD800', '\uD801'),
+		], [true, false, false, false, false, false]);
 	});
 });

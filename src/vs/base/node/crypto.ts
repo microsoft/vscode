@@ -39,13 +39,12 @@ export async function checksum(path: string, sha256hash: string | undefined): Pr
 }
 
 /**
- * Compares a secret token against a candidate value in constant time to prevent timing side-channels.
+ * Compares a secret token against a candidate value, using constant-time comparison for equal-length strings.
+ * Non-string and length-mismatched inputs return early without comparing contents.
  */
 export function timingSafeTokenEqual(expected: string, candidate: unknown): boolean {
-	if (typeof candidate !== 'string') {
+	if (typeof candidate !== 'string' || candidate.length !== expected.length) {
 		return false;
 	}
-	const expectedBuf = Buffer.from(expected, 'utf8');
-	const candidateBuf = Buffer.from(candidate, 'utf8');
-	return expectedBuf.length === candidateBuf.length && crypto.timingSafeEqual(expectedBuf, candidateBuf);
+	return crypto.timingSafeEqual(Buffer.from(expected, 'utf16le'), Buffer.from(candidate, 'utf16le'));
 }
