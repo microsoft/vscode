@@ -3,9 +3,9 @@
 This built-in extension provides two file icon themes:
 
 - **VS Code Modern Icons** (`fileicons/vscode-modern-icons-icon-theme.json`) is a monochrome icon set. Image icons are rendered as masks filled with the current VS Code foreground color, so only the shape of each icon matters.
-- **VS Code Modern Color Icons** (`fileicons/vscode-modern-color-icons-icon-theme.json`) uses the same glyphs with a single brand or file-type tint, while neutral icons and ignore slashes follow the foreground color. CSS and JavaScript retain their approved logo colors.
+- **VS Code Modern Color Icons** (`fileicons/vscode-modern-color-icons-icon-theme.json`) uses the same glyphs with a single brand or file-type tint, while neutral icons and ignore slashes follow the foreground color. CSS, JavaScript and TypeScript retain their logo colors.
 
-Both themes contain the same 162 icon definitions and file, language and folder associations. Switching themes changes the color treatment, not the available file types or underlying glyphs. CSS and JavaScript use transparent lettering in the monochrome theme so their logos remain legible as foreground masks.
+Both themes contain the same 162 icon definitions and file, language and folder associations. Switching themes changes the color treatment, not the available file types or underlying glyphs. CSS, JavaScript and TypeScript use transparent lettering in the monochrome theme so their logos remain legible as foreground masks.
 
 ## Design source
 
@@ -30,11 +30,11 @@ The brand palette and additional icon designs come from the Color frame of [Visu
 Color icons follow the same rules, with these differences:
 
 - Use literal colors instead of `currentColor`. The color theme does not set `usesCurrentColor`, so icons are rendered as images and `currentColor` does not resolve to the VS Code foreground color.
-- Color tints are shared across light, dark and high contrast themes and maintain at least 3:1 contrast against standard light and dark workbench backgrounds. The JavaScript logo retains its official yellow tile and dark lettering. Neutral icons and dark ignore slashes follow the surrounding text color through a separate foreground mask.
+- Color tints are shared across light, dark and high contrast themes and maintain at least 3:1 contrast against standard light and dark workbench backgrounds. JavaScript uses a yellow tile with dark lettering, and TypeScript uses a `#3179c6` tile with white lettering. `tsconfig.json` uses blue JSON braces. Neutral icons and dark ignore slashes follow the surrounding text color through a separate foreground mask.
 - Use a varied file-type palette rather than defaulting to blue: purple audio, teal images, green CSV, red PDF, rose YAML, and warm SVG, XML and configuration marks. Related WebAssembly marks use distinct violet tones, and Markdown-related marks share purple. Retain recognizable brand hues, including blue TypeScript and PowerShell and purple Kotlin. Shape and filename remain the primary identifiers; color is supplementary.
 - Embedded CSV and SVG labels also use foreground masks so their lettering follows the surrounding text color.
-- Keep ordinary glyphs near a 14px footprint inside the 16px canvas. Solid square logo tiles use the same inset so they do not visually outweigh nearby marks. Align text wordmarks to a shared cap height and baseline, allowing their natural widths to vary. Preserve recognizable brand hues while keeping chromatic tints legible on dark surfaces.
-- Reuse the monochrome glyph geometry rather than maintaining a differently drawn color variant. Update both assets together. CSS and JavaScript retain filled color backgrounds and lettering, with cutout counterparts in monochrome.
+- Keep ordinary glyphs near a 14px footprint inside the 16px canvas. JavaScript and TypeScript use full-canvas rounded tiles as designed. Align text wordmarks to a shared cap height and baseline, allowing their natural widths to vary. Preserve recognizable brand hues while keeping chromatic tints legible on dark surfaces.
+- Reuse the monochrome glyph geometry rather than maintaining a differently drawn color variant. Update both assets together. CSS, JavaScript and TypeScript retain filled color backgrounds and lettering, with cutout counterparts in monochrome.
 - Place files in `fileicons/images-color`, reusing the monochrome file name when an icon exists in both sets.
 - Preserve the exported view box for artwork with a non-square source canvas.
 - Place foreground masks in `fileicons/images-color-masks` and reference them with `iconMaskPath` alongside `iconPath`. Only the mask's alpha channel is used. Keep colored details out of the mask, including details that overlap neutral shapes.
@@ -57,7 +57,7 @@ For example:
 ## Color icon artwork
 
 - The CSS icon is based on the [CSS-Next small logo](https://github.com/CSS-Next/logo.css/blob/main/css.small.svg), released under CC0 1.0. Its purple background is adjusted to `#8458b4` for contrast in dark themes.
-- The JavaScript icon uses the community [logo.js mark](https://github.com/voodootikigod/logo.js), released under the MIT License. The SVG retains the original copyright and license notice.
+- The JavaScript icon uses the community [logo.js mark](https://github.com/voodootikigod/logo.js), released under the MIT License, with a rounded tile. The SVG retains the original copyright and license notice.
 - The Less wordmark is too wide to remain legible at the 16-pixel file-icon size, so the existing brace design is retained and recolored with a brighter navy based on the [Less logo](https://github.com/less/logo/blob/master/less_logo.svg) (`#4e6f98`) for visibility on dark surfaces.
 
 ## Theme mappings

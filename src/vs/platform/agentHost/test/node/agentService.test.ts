@@ -148,7 +148,7 @@ import { buildMcpChannel } from '../../node/shared/mcpCustomizationController.js
 import { readEphemeralSessionMeta, withEphemeralSessionMeta } from '../../common/meta/agentEphemeralSessionMeta.js';
 import { readChatSurfaceMeta, withChatSurfaceMeta } from '../../common/meta/agentChatSurfaceMeta.js';
 import type { IPendingWorktreeRemoval, IWorktreeRemovalRequest } from '../../node/agentHostWorktreeRemovalDatabase.js';
-import { createTestAgentHostWorktreeIsolation, createTestAgentService, getTestAgentHostDatabase, getTestGitStateService, getTestWorktreeCleanupService, getTestAgentHostProviderService, getTestAgentHostWorktreeIsolation, getTestAgentServiceComposition, getTestAgentStateManager, getTestChatPersistenceService, getTestSessionStateStore, registerTestAgentProvider, setTestAgentHostWorktreeIsolation, whenArchivedChatWorkspaceUpdatesSettled } from './agentServiceTestUtils.js';
+import { createTestAgentHostWorktreeIsolation, createTestAgentService, getTestAgentHostDatabase, getTestGitStateService, getTestWorktreeCleanupService, getTestAgentHostManagedSettingsService, getTestAgentHostProviderService, getTestAgentHostWorktreeIsolation, getTestAgentServiceComposition, getTestAgentStateManager, getTestChatPersistenceService, getTestSessionStateStore, registerTestAgentProvider, setTestAgentHostWorktreeIsolation, whenArchivedChatWorkspaceUpdatesSettled } from './agentServiceTestUtils.js';
 import { parseSessionArtifacts, readSessionArtifacts, SESSION_META_ARTIFACTS_KEY, SessionArtifactType, withSessionArtifacts } from '../../common/sessionArtifacts.js';
 import { creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { deriveLegacyDefaultChat } from '../../common/agentHostLegacyDefaultChat.js';
@@ -5014,6 +5014,28 @@ suite('AgentService (node dispatcher)', () => {
 			readSessionFolderPickerDecision(getStateManager(localService).getSessionState(session.toString())?._meta),
 			{ hidden: false },
 		);
+	});
+
+	test('desktop session creation does not infer a sync workspace from a working directory', async () => {
+		const observed: IAgentCreateChatOptions['sessionSyncWorkspace'][] = [];
+		class SyncWorkspaceAgent extends MockAgent {
+			override readonly chats: IAgentChats = withChatOverrides(getChatSurface(this), base => ({
+				createChat: (chat, context, options) => {
+					observed.push(options?.sessionSyncWorkspace);
+					return base.createChat(chat, context, options);
+				},
+			}));
+		}
+		const agent = disposables.add(new SyncWorkspaceAgent('copilot'));
+		const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(), { _serviceBrand: undefined } as IProductService, createNoopGitService(), undefined, undefined, undefined, undefined, undefined, undefined, AgentHostLaunchKind.VSCodeMainProcess));
+		registerTestAgentProvider(localService, agent);
+		const folder = URI.file('/workspace');
+		const workspace = { kind: 'workspace' as const, uri: URI.file('/team.code-workspace') };
+
+		await localService.createSession({ legacyChatUris: false, provider: agent.id, workingDirectories: [folder] });
+		await localService.createSession({ legacyChatUris: false, provider: agent.id, workingDirectories: [folder], sessionSyncWorkspace: workspace });
+
+		assert.deepStrictEqual(observed, [null, workspace]);
 	});
 
 	test('createSession seeds the harness-pinned folder-picker decision into session metadata', async () => {
@@ -9914,6 +9936,65 @@ suite('AgentService (node dispatcher)', () => {
 	});
 
 	suite('createSession', () => {
+		test('managed settings remove the denied harness from advertising and block new chats without deleting existing ones', async () => {
+			const claude = disposables.add(new MockAgent('claude'));
+			registerTestAgentProvider(service, claude);
+			registerTestAgentProvider(service, disposables.add(new MockAgent('codex')));
+			const existing = await service.createSession({ legacyChatUris: true, provider: 'claude' });
+			const stateManager = getStateManager(service);
+			const before = stateManager.rootState.agents.map(agent => agent.provider);
+			disposables.add(getTestAgentHostManagedSettingsService(service).setSource(async () => ({ deniedHarnesses: new Set(['claude']) })));
+			await assert.rejects(service.createSession({ legacyChatUris: true, provider: 'claude' }), /managed settings do not allow new chats/);
+			await assert.rejects(service.createChat(existing, URI.parse(buildChatUri(existing, 'peer'))), /managed settings do not allow new chats/);
+			assert.deepStrictEqual({
+				before,
+				after: stateManager.rootState.agents.map(agent => agent.provider),
+				existing: stateManager.getSessionState(existing.toString())?.chats.map(chat => chat.resource),
+				providerCreates: claude.chatContexts.filter(context => context.boundary === 'createChat').length,
+			}, {
+				before: ['claude', 'codex'],
+				after: ['codex'],
+				existing: [buildDefaultChatUri(existing)],
+				providerCreates: 1,
+			});
+		});
+
+		test('new third-party sessions fail closed if policy is stale or unavailable without querying for other providers', async () => {
+			const claude = disposables.add(new MockAgent('claude'));
+			registerTestAgentProvider(service, claude);
+			const policy = getTestAgentHostManagedSettingsService(service);
+			const stale = new DeferredPromise<ReadonlySet<string>>();
+			let result = Promise.resolve<ReadonlySet<string>>(new Set());
+			const started = new DeferredPromise<void>();
+			let lookups = 0;
+			disposables.add(policy.setSource(async () => {
+				lookups++;
+				const request = result;
+				if (request === stale.p) {
+					started.complete();
+				}
+				return { deniedHarnesses: await request, isCurrent: () => request === result };
+			}));
+			registerTestAgentProvider(service, copilotAgent);
+			await service.createSession({ legacyChatUris: true, provider: copilotAgent.id });
+			const lookupsAfterCopilot = lookups;
+			result = stale.p;
+			const staleRequest = assert.rejects(service.createSession({ legacyChatUris: true, provider: 'claude' }), /Unable to verify.*managed settings/);
+			await started.p;
+			const current = new DeferredPromise<ReadonlySet<string>>();
+			result = current.p;
+			await stale.complete(new Set(['codex']));
+			await staleRequest;
+			const currentRequest = assert.rejects(service.createSession({ legacyChatUris: true, provider: 'claude' }), /Unable to verify.*managed settings/);
+			await current.error(new Error('Policy lookup failed'));
+			await currentRequest;
+			assert.deepStrictEqual({
+				lookupsAfterCopilot,
+				deniedHarnesses: [...policy.policy.get().deniedHarnesses],
+				creates: claude.chatContexts.filter(context => context.boundary === 'createChat'),
+			}, { lookupsAfterCopilot: 0, deniedHarnesses: [], creates: [] });
+		});
+
 		for (const { name, defaultBranch, branch, repository, expected } of [
 			{ name: 'default branch upstream', defaultBranch: { kind: GitRefType.Head, name: 'main', ref: 'refs/heads/main', upstream: { name: 'origin/main', ref: 'refs/remotes/origin/main', remote: 'origin' } }, repository: true, expected: 'refs/remotes/origin/main' },
 			{ name: 'remote default branch', defaultBranch: { kind: GitRefType.RemoteHead, name: 'upstream/main', ref: 'refs/remotes/upstream/main', remote: 'upstream' }, repository: true, expected: 'refs/remotes/upstream/main' },
@@ -27128,6 +27209,28 @@ suite('AgentService (node dispatcher)', () => {
 
 			await service.shutdown();
 			assert.ok(copilotShutdown);
+		});
+
+		test('waits for pending Automation wake publication before shutdown completes', async () => {
+			const entered = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			const svc = disposables.add(createTestAgentService(
+				new NullLogService(), fileService, nullSessionDataService, { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+				undefined, undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+				publish: () => { },
+				whenIdle: async () => {
+					await entered.complete();
+					await release.p;
+				},
+			},
+			));
+			let finished = false;
+			const shutdown = svc.shutdown().then(() => { finished = true; });
+			await Promise.race([entered.p, shutdown]);
+			const completedBeforePublication = finished;
+			await release.complete();
+			await shutdown;
+			assert.strictEqual(completedBeforePublication, false);
 		});
 
 		test('preserves worktrees owned by persistent sessions', async () => {

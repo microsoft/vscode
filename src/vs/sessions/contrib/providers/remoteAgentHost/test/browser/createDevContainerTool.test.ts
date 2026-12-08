@@ -15,12 +15,13 @@ import { runWithFakedTimers } from '../../../../../../base/test/common/timeTrave
 import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionsManagementService } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerWslcEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostService, IDevContainerEngineOptions, IDevContainerEnvironment, LocalDevContainerEnvironmentHost } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerWslcEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostService, IDevContainerEnvironmentCreateOptions, LocalDevContainerEnvironmentHost } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { IChat, ISession } from '../../../../../../workbench/services/sessions/common/session.js';
 import { IRemoteSessionService } from '../../../../remoteSessions/common/remoteSessions.js';
 import { CreateDevContainerTool, ShowDevContainerEnvironmentLogCommandId } from '../../browser/createDevContainerTool.js';
@@ -38,7 +39,7 @@ suite('CreateDevContainerTool', () => {
 	});
 	const asLink = (message: unknown) => message instanceof MarkdownString ? { value: message.value, isTrusted: message.isTrusted } : message;
 
-	function setup(options: { readonly hosts?: readonly string[]; readonly handoff?: boolean; readonly wslc?: boolean } = {}) {
+	function setup(options: { readonly hosts?: readonly string[]; readonly handoff?: boolean; readonly wslc?: boolean; readonly createFailure?: Error } = {}) {
 		const configuration = new TestConfigurationService({
 			[RemoteAgentHostsEnabledSettingId]: true,
 			[DevContainerAgentHostEnabledSettingId]: true,
@@ -61,20 +62,24 @@ suite('CreateDevContainerTool', () => {
 			upcastPartial<IAgentHostSessionsProvider>({ id: 'agenthost-local-folder', label: 'app Dev Container', remoteAddress: 'devcontainer:3', devContainerSourceWorkspace: URI.file('/src/app') }),
 		];
 		const created: string[] = [];
-		const createdEngines: { readonly engine?: string; readonly promptForEngine?: boolean }[] = [];
+		const createdEngines: { readonly origin?: string; readonly engine?: string; readonly promptForEngine?: boolean }[] = [];
 		const trusted: string[] = [];
 		const readinessChecks: string[] = [];
+		const events: { readonly eventName: string; readonly data: unknown }[] = [];
 		let rejections: readonly string[] = ['No usable agents have been advertised.'];
 		const environmentHosts = observableValue<ReadonlySet<string>>('hosts', new Set(options.hosts ?? [LocalDevContainerEnvironmentHost, 'ssh:build']));
 		const devContainerService = upcastPartial<IDevContainerAgentHostService>({
 			environmentHosts,
-			createEnvironment: async (sourceAddress: string, createOptions?: IDevContainerEngineOptions & { readonly onWillConnect?: (environment: IDevContainerEnvironment) => void }): Promise<ICreatedDevContainerEnvironment> => {
+			createEnvironment: async (sourceAddress: string, createOptions: IDevContainerEnvironmentCreateOptions): Promise<ICreatedDevContainerEnvironment> => {
 				created.push(sourceAddress);
-				createdEngines.push({ engine: createOptions?.engine, promptForEngine: createOptions?.promptForEngine });
+				createdEngines.push({ origin: createOptions.origin, engine: createOptions.engine, promptForEngine: createOptions.promptForEngine });
+				if (options.createFailure) {
+					throw options.createFailure;
+				}
 				const environment = { address: 'devcontainer:1', sourceAddress, providerId: container.id };
-				createOptions?.onWillConnect?.(environment);
+				createOptions.onWillConnect?.(environment);
 				// Without a requested engine, the user's setting or a fallback chooses one, here WSLc.
-				return { ...environment, workspaceUri, engine: createOptions?.engine ?? 'wslc' };
+				return { ...environment, workspaceUri, engine: createOptions.engine ?? 'wslc' };
 			},
 		});
 		const tool = new CreateDevContainerTool(
@@ -98,10 +103,11 @@ suite('CreateDevContainerTool', () => {
 			upcastPartial<IRemoteAgentHostService>({
 				configuredEntries: [{ name: 'Build', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:build', hostName: 'build' } }],
 			}),
+			upcastPartial<ITelemetryService>({ publicLog2: (eventName: string, data?: ITelemetryData) => { events.push({ eventName, data }); } }),
 		);
 		const becomeReady = () => { rejections = []; };
 		const disconnect = (address: string) => environmentHosts.set(new Set([...environmentHosts.get()].filter(host => host !== address)), undefined);
-		return { tool, configuration, created, createdEngines, trusted, readinessChecks, becomeReady, disconnect };
+		return { tool, configuration, created, createdEngines, trusted, readinessChecks, events, becomeReady, disconnect };
 	}
 
 	async function prepare(tool: CreateDevContainerTool, parameters: unknown, originatingChatResource?: URI) {
@@ -269,7 +275,7 @@ suite('CreateDevContainerTool', () => {
 		await confirmAndInvoke(tool, {}, undefined);
 		await confirmAndInvoke(tool, { engine: 'wslc' }, undefined);
 		// The pick of `ask` could interrupt the user while the agent's chat runs in the background.
-		assert.deepStrictEqual(createdEngines, [{ engine: undefined, promptForEngine: false }, { engine: 'wslc', promptForEngine: false }]);
+		assert.deepStrictEqual(createdEngines, [{ origin: 'agentTool', engine: undefined, promptForEngine: false }, { origin: 'agentTool', engine: 'wslc', promptForEngine: false }]);
 	});
 
 	test('creates nothing with WSL containers while new Dev Containers cannot use them, also once confirmed, and suggests only Docker for missing hosts', async () => {
@@ -297,6 +303,26 @@ suite('CreateDevContainerTool', () => {
 			created: [],
 		});
 	});
+
+	test('reports how calls end, the host and engine of their container, and how long until it could start sessions', () => runWithFakedTimers({ maxTaskCount: 200 }, async () => {
+		const ready = setup();
+		ready.becomeReady();
+		await confirmAndInvoke(ready.tool, { host: 'agenthost-build', engine: 'docker' }, undefined);
+		const notReady = setup();
+		await confirmAndInvoke(notReady.tool, {}, undefined);
+		const failing = setup({ createFailure: new Error('Docker failed') });
+		await assert.rejects(confirmAndInvoke(failing.tool, {}, undefined), /Docker failed/);
+		const noHosts = setup({ hosts: [] });
+		await prepare(noHosts.tool, { engine: 'wslc' });
+		const eventName = 'vscodeAgents.devContainer/handoff';
+		assert.deepStrictEqual([...ready.events, ...notReady.events, ...failing.events, ...noHosts.events], [
+			{ eventName, data: { status: 'created', failureCategory: undefined, engineRequested: true, engine: 'docker', hostKind: 'ssh', durationMs: 0 } },
+			{ eventName, data: { status: 'notReady', failureCategory: undefined, engineRequested: false, engine: 'wslc', hostKind: 'local', durationMs: 30_000 } },
+			{ eventName, data: { status: 'failed', failureCategory: 'create', engineRequested: false, engine: undefined, hostKind: 'local', durationMs: 0 } },
+			// Calls can fail before their confirmation, e.g., when no host can run Dev Containers.
+			{ eventName, data: { status: 'failed', failureCategory: 'noHost', engineRequested: true, engine: undefined, hostKind: undefined, durationMs: undefined } },
+		]);
+	}));
 
 	test('guides the agent to continue with create_remote_session and not to retry blindly', () => {
 		const { tool } = setup();
