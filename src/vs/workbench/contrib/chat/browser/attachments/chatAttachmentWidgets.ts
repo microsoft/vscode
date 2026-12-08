@@ -2154,6 +2154,7 @@ export class BrowserViewAttachmentWidget extends AbstractChatAttachmentWidget {
 	private _resolveInput(): void {
 		const input = this._browserViewService.getKnownBrowserViews().get(this._attachment.browserId);
 		if (this._input === input) {
+			this._updateLabel();
 			return;
 		}
 
