@@ -199,7 +199,7 @@ for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 			findCount.title = findCount.textContent = total ? findWidget.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
 				: state === FindState.NOT_FOUND ? findWidget.dataset.noResults! : '';
 			findCount.classList.toggle('no-results', state === FindState.NOT_FOUND);
-			statusTimer = setTimeout(() => { findStatus.textContent = findWidget.hidden ? '' : findCount.textContent; }, 500);
+			statusTimer = setTimeout(() => { findStatus.textContent = findCount.textContent; }, 500);
 		}
 	});
 }
@@ -260,7 +260,6 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			void linkService.goToDestination(sectionDestinations[data.index]);
 			break;
 		case 'find':
-			// Unless a message covers the document
 			if (message.textContent) {
 				break;
 			}
@@ -269,7 +268,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 				const searchAgain = data.query ? data.previous === undefined : !!findInput.value && !!viewer.findController?.state;
 				findInput.value = data.query;
 				if (searchAgain) {
-					search();
+					find('');
 				}
 			}
 			findWidget.hidden = false;
