@@ -13,7 +13,7 @@ import { StopWatch } from '../../../../../base/common/stopwatch.js';
 import { localize } from '../../../../../nls.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { cloudSandboxAddress, ICloudSandboxAgentHostService, ICloudSandboxApiService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IMissionControlSharingService, MissionControlConnectBlockedError, MissionControlConnectBlockedReason } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { isGitHubEnvironmentsHostPolicyDenied } from '../../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { formatConnectionDiagnosticError, getConnectionDiagnosticError } from '../../../../../platform/agentHost/common/connectionDiagnostics.js';
@@ -28,6 +28,8 @@ import { IAuthenticationService } from '../../../../services/authentication/comm
 const INVENTORY_PREFIX = 'missionControl.userLocalHosts.v1.';
 const OWN_ENVIRONMENT_PREFIX = 'missionControl.ownEnvironment.v1.';
 const CONNECT_TIMEOUT_MS = 60_000;
+/** How often a connection lists environments again when a newer list supersedes its own. */
+const MAX_SUPERSEDED_CONNECT_DISCOVERIES = 2;
 
 type MissionControlConnectionAttemptEvent = IConnectionTelemetryError & {
 	outcome: 'success' | 'failure' | 'cancelled' | 'timeout';
@@ -286,10 +288,18 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 			source.cancel();
 		}, CONNECT_TIMEOUT_MS));
 		try {
-			await raceCancellationError(this.initialize(), source.token);
-			const host = this._requireHost(id);
-			const generation = this._generation;
+			// Register first so a disconnect or deletion also cancels the preflight below.
 			this._connects.set(id, source);
+			const blocked = this._connectBlockedReason();
+			if (blocked) {
+				throw new MissionControlConnectBlockedError(blocked);
+			}
+			await raceCancellationError(this.initialize(), source.token);
+			if (!this._accountKey) {
+				throw new MissionControlConnectBlockedError('signedOut');
+			}
+			const host = await this._findHost(id, source.token);
+			const generation = this._generation;
 			const reuseConnection = async (): Promise<boolean> => {
 				const connection = this._remote.connections.find(connection => connection.address === cloudSandboxAddress(id));
 				if (!connection || (connection.status.kind !== 'connected' && connection.status.kind !== 'connecting' && connection.status.kind !== 'reconnecting')) {
@@ -415,6 +425,45 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 			throw new CancellationError();
 		}
 		return host;
+	}
+
+	/** Why {@link enabled} is `false`, or `undefined` while it is `true`. */
+	private _connectBlockedReason(): MissionControlConnectBlockedReason | undefined {
+		const offSettings = [GitHubEnvironmentsEnabledSettingId, RemoteAgentHostsEnabledSettingId].filter(key => this._configuration.getValue<boolean>(key) !== true);
+		if (this._configuration.getValue<boolean>('chat.disableAIFeatures') === true) {
+			offSettings.push('chat.disableAIFeatures');
+		}
+		const hostPolicy = this._availabilityService.hostPolicy.get();
+		if (isGitHubEnvironmentsHostPolicyDenied(hostPolicy) || offSettings.some(key => this._configuration.inspect(key).policyValue !== undefined)) {
+			return hostPolicy === 'requireSSOUnsatisfied' ? 'requireSSOUnsatisfied' : 'policyDisabled';
+		}
+		return offSettings.length || this._entitlement.sentiment.hidden ? 'disabled' : undefined;
+	}
+
+	/**
+	 * A window that never listed environments, such as an editor window
+	 * reopening a folder on one, has no cached inventory: list them first.
+	 */
+	private async _findHost(id: string, token: CancellationToken): Promise<IMissionControlHost> {
+		const generation = this._generation;
+		for (let superseded = 0; !this.hosts.get().some(host => host.id === id); superseded++) {
+			// A token cancelled before a list starts would only stop it after the list returns.
+			this._checkGeneration(generation, token);
+			try {
+				await this.refresh(token);
+			} catch (error) {
+				// A newer list of the same account, such as the one started when a setting or the host policy changed, supersedes this one.
+				if (isCancellationError(error) && generation === this._generation && !token.isCancellationRequested && superseded < MAX_SUPERSEDED_CONNECT_DISCOVERIES) {
+					continue;
+				}
+				throw error;
+			}
+			this._checkGeneration(generation, token);
+			if (!this.hosts.get().some(host => host.id === id)) {
+				throw new MissionControlConnectBlockedError('notFound');
+			}
+		}
+		return this._requireHost(id);
 	}
 
 	private _persist(): void {
