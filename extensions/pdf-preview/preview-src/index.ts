@@ -130,12 +130,11 @@ toolbar.addEventListener('keydown', event => {
 	}
 });
 // A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard, unless it is in a field.
-// Like Tab, a click on the page field selects the page, so that typing replaces it, unless the user typed a page.
+// Like Tab, a click on the page field keeps the page selected, so that typing replaces it, unless the user typed or moved in it.
 toolbar.addEventListener('mousedown', event => {
-	if (event.target === pageInput && !pageEdited) {
+	if (event.target === pageInput && !pageEdited && pageInput.selectionStart === 0 && pageInput.selectionEnd === pageInput.value.length) {
 		event.preventDefault();
 		pageInput.focus();
-		pageInput.select();
 	} else if (!(event.target as Element).matches('input, select')) {
 		event.preventDefault();
 	}
@@ -144,9 +143,9 @@ for (const [id, steps] of [['zoomOut', -1], ['zoomIn', 1]] as const) {
 	document.getElementById(id)!.addEventListener('click', () => { viewer.updateScale({ steps }); showZoom(); });
 }
 zoomSelect.addEventListener('change', () => viewer.currentScaleValue = zoomSelect.value);
-// After a pick with the pointer, return to the document, unlike when the keyboard browses the zoom levels
+// After a pick with the pointer's primary button, return to the document, unlike when the keyboard browses the zoom levels
 const focusDocument = () => container.focus();
-zoomSelect.addEventListener('pointerdown', () => zoomSelect.addEventListener('change', focusDocument, { once: true }));
+zoomSelect.addEventListener('pointerdown', event => event.button === 0 && zoomSelect.addEventListener('change', focusDocument, { once: true }));
 document.addEventListener('pointermove', showToolbar);
 document.addEventListener('click', showToolbar); // A tap doesn't move the pointer
 container.addEventListener('scroll', showToolbar);
