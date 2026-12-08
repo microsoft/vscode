@@ -20724,6 +20724,109 @@ suite('LocalAgentHostSessionsProvider', () => {
 			await assert.rejects(provider.addChatFolder(session.sessionId, session.mainChat.get().resource, web), /Session is workspace-less/);
 		});
 
+		/** Records each working-directory action as `<type> <directory>`, refusing those `refuse` returns a reason for. */
+		function recordFolderActions(refuse: (type: string, directory: string | undefined) => string | undefined = () => undefined): string[] {
+			const dispatched: string[] = [];
+			agentHost.dispatchConfirmed = async (channel, _subscription, action) => {
+				const directory = (action as { directory?: string }).directory;
+				dispatched.push(`${action.type} ${directory}`);
+				const rejectionReason = refuse(action.type, directory);
+				return { channel, action, serverSeq: 1, origin: undefined, ...(rejectionReason ? { rejectionReason } : {}) };
+			};
+			return dispatched;
+		}
+
+		for (const kind of agentHostConnectionKinds) {
+			test(`adds, rolls back and removes a chat folder in the host's URI space, mapping each folder once (${kind.name})`, async () => {
+				agentHost.resourceUris = kind.resourceUris;
+				const docs = URI.file('/work/docs');
+				const notes = URI.file('/work/notes');
+				// As the host's client lists them: the session's folders in the client's URI space, its chats' as the host's
+				addProject('mapped', [kind.toClient(api), kind.toClient(web)], [api, web]);
+				const provider = createProvider(disposables, agentHost);
+				await timeout(0);
+				const session = provider.getSessions()[0];
+				const chat = session.mainChat.get().resource;
+				const dispatched = recordFolderActions((type, directory) => type === ActionType.ChatWorkingDirectorySet && directory === notes.toString() ? 'Refused' : undefined);
+				await provider.addChatFolder(session.sessionId, chat, kind.toClient(docs));
+				await assert.rejects(provider.addChatFolder(session.sessionId, chat, kind.toClient(notes)), /Refused/);
+				await provider.removeChatFolder(session.sessionId, chat, kind.toClient(web));
+				await assert.rejects(provider.removeChatFolder(session.sessionId, chat, kind.toClient(api)), /default folder/);
+				assert.deepStrictEqual({ folders: session.workspace.get()?.folders.map(folder => folder.workingDirectory.toString()), dispatched }, {
+					folders: [kind.toClient(api), kind.toClient(web)].map(String),
+					dispatched: [
+						`${ActionType.SessionWorkingDirectorySet} ${docs}`,
+						`${ActionType.ChatWorkingDirectorySet} ${docs}`,
+						`${ActionType.SessionWorkingDirectorySet} ${notes}`,
+						`${ActionType.ChatWorkingDirectorySet} ${notes}`,
+						// The session did not have the folder before, and no other chat works in it
+						`${ActionType.SessionWorkingDirectoryRemoved} ${notes}`,
+						`${ActionType.ChatWorkingDirectoryRemoved} ${web}`,
+						`${ActionType.SessionWorkingDirectoryRemoved} ${web}`,
+					],
+				});
+			});
+		}
+
+		test('dispatches nothing for a folder the chat works in, and keeps a folder the session had when the chat refuses it', async () => {
+			addProject('had', [api, web], [api]);
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const session = provider.getSessions()[0];
+			const chat = session.mainChat.get().resource;
+			const dispatched = recordFolderActions(type => type === ActionType.ChatWorkingDirectorySet ? 'Refused' : undefined);
+			await provider.addChatFolder(session.sessionId, chat, api);
+			await assert.rejects(provider.addChatFolder(session.sessionId, chat, web), /Refused/);
+			assert.deepStrictEqual(dispatched, [
+				`${ActionType.SessionWorkingDirectorySet} ${web}`,
+				`${ActionType.ChatWorkingDirectorySet} ${web}`,
+			]);
+		});
+
+		test('surfaces the chat\'s refusal of a folder when rolling back the session\'s half fails too', async () => {
+			addProject('rollback', [api], [api]);
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const session = provider.getSessions()[0];
+			const dispatched = recordFolderActions(type => type === ActionType.ChatWorkingDirectorySet ? 'Chat refused' : type === ActionType.SessionWorkingDirectoryRemoved ? 'Session refused' : undefined);
+			await assert.rejects(provider.addChatFolder(session.sessionId, session.mainChat.get().resource, web), /Chat refused/);
+			assert.deepStrictEqual(dispatched, [
+				`${ActionType.SessionWorkingDirectorySet} ${web}`,
+				`${ActionType.ChatWorkingDirectorySet} ${web}`,
+				`${ActionType.SessionWorkingDirectoryRemoved} ${web}`,
+			]);
+		});
+
+		test('keeps a session folder that another chat works in when removing it from a chat', async () => {
+			const backend = (rawId: string) => AgentSession.uri('copilotcli', rawId);
+			agentHost.addSession(createSession('own', {
+				workingDirectories: [api, web],
+				chats: [
+					{ chat: URI.parse(buildDefaultChatUri(backend('own'))), kind: 'default', workingDirectories: [api.toString(), web.toString()] },
+					{ chat: URI.parse(buildChatUri(backend('own'), 'other')), kind: 'peer', workingDirectories: [api.toString(), web.toString()] },
+				],
+			}));
+			agentHost.addSession(createSession('folderless', {
+				workingDirectories: [api, web],
+				chats: [
+					{ chat: URI.parse(buildDefaultChatUri(backend('folderless'))), kind: 'default', workingDirectories: [api.toString(), web.toString()] },
+					// Without folders of its own, it works in all of the session's
+					{ chat: URI.parse(buildChatUri(backend('folderless'), 'other')), kind: 'peer' },
+				],
+			}));
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const dispatched = recordFolderActions();
+			for (const rawId of ['own', 'folderless']) {
+				const session = provider.getSessions().find(candidate => candidate.resource.path.endsWith(`/${rawId}`))!;
+				await provider.removeChatFolder(session.sessionId, session.mainChat.get().resource, web);
+			}
+			assert.deepStrictEqual(dispatched, [
+				`${ActionType.ChatWorkingDirectoryRemoved} ${web}`,
+				`${ActionType.ChatWorkingDirectoryRemoved} ${web}`,
+			]);
+		});
+
 		test('does not support chat folders outside the Agents window', async () => {
 			const provider = createProvider(disposables, agentHost, undefined, { isSessionsWindow: false });
 			await timeout(0);
