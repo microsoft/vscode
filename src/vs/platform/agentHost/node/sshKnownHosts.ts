@@ -174,9 +174,29 @@ function hostCandidates(host: string, port: number): string[] {
  * run of characters) and `?` (a single character); everything else is literal.
  */
 function matchesPattern(pattern: string, candidate: string): boolean {
-	const escaped = pattern.toLowerCase().replace(/[.+^${}()|[\]\\]/g, '\\$&');
-	const regex = new RegExp(`^${escaped.replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
-	return regex.test(candidate);
+	const p = pattern.toLowerCase();
+	let pi = 0;
+	let ci = 0;
+	let starPi = -1;
+	let starCi = 0;
+	while (ci < candidate.length) {
+		if (pi < p.length && (p[pi] === '?' || p[pi] === candidate[ci])) {
+			pi++;
+			ci++;
+		} else if (pi < p.length && p[pi] === '*') {
+			starPi = pi++;
+			starCi = ci;
+		} else if (starPi !== -1) {
+			pi = starPi + 1;
+			ci = ++starCi;
+		} else {
+			return false;
+		}
+	}
+	while (pi < p.length && p[pi] === '*') {
+		pi++;
+	}
+	return pi === p.length;
 }
 
 /**
