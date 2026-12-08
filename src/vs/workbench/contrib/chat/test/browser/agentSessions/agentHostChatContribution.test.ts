@@ -104,7 +104,7 @@ import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnCom
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
-import { CompletionItemKind as AhpCompletionItemKind, type CompletionsParams, type CompletionsResult, type CreateChatParams, type InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
+import { CompletionItemKind as AhpCompletionItemKind, type CreateChatParams, type InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { sessionReducer, chatReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -3551,6 +3551,7 @@ suite('AgentHostChatContribution', () => {
 						attachment: { type: MessageAttachmentKind.Resource, uri: hostResource.toString(), label: '/tools:review', displayKind: 'skill' },
 					}],
 				});
+				disposables.add(agentHostService.getSubscription(StateComponents.Session, AgentSession.uri('copilot', 'abc')));
 				const item = (await sessionHandler.provideChatInputCompletions(URI.parse('agent-host-copilot:/abc'), { text: '/', offset: 1 }, CancellationToken.None))!.items[0];
 				instantiationService.stub(ILanguageFeaturesService, new LanguageFeaturesService());
 				const completions = disposables.add(instantiationService.createInstance(class extends AgentHostInputCompletions {
@@ -29232,12 +29233,33 @@ suite('AgentHostChatContribution', () => {
 
 	suite('provideChatInputCompletions', () => {
 
+		function seedSessionDefaultChat(agentHostService: MockAgentHostService, backendSession: URI, defaultChatUri = `ahp-chat:/${AgentSession.id(backendSession)}-default`): string {
+			const summary: SessionSummary = {
+				resource: backendSession.toString(),
+				provider: 'copilot',
+				title: 'Completions test',
+				status: SessionStatus.Idle,
+				createdAt: new Date(0).toISOString(),
+				modifiedAt: new Date(0).toISOString(),
+			};
+			const defaultChatSummary = createDefaultChatSummary(summary, defaultChatUri);
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState(summary),
+				lifecycle: SessionLifecycle.Ready,
+				defaultChat: defaultChatUri,
+				chats: [defaultChatSummary],
+			});
+			disposables.add(agentHostService.getSubscription(StateComponents.Session, backendSession));
+			return defaultChatUri;
+		}
+
 		test('forwards text/offset to the agent host and maps file attachments back to chat input items', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			const defaultChatUri = seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
-			const calls: CompletionsParams[] = [];
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async (params) => {
-				calls.push(params);
+			const calls: ({ chat: string } & Parameters<IAgentHostService['completions']>[1])[] = [];
+			agentHostService.completions = async (chat, params) => {
+				calls.push({ chat: chat.toString(), ...params });
 				return {
 					items: [
 						{
@@ -29264,6 +29286,7 @@ suite('AgentHostChatContribution', () => {
 			);
 
 			assert.strictEqual(calls.length, 1);
+			assert.strictEqual(calls[0].chat, defaultChatUri);
 			assert.strictEqual(calls[0].kind, AhpCompletionItemKind.UserMessage);
 			assert.strictEqual(calls[0].text, 'see @foo');
 			assert.strictEqual(calls[0].offset, 8);
@@ -29287,8 +29310,9 @@ suite('AgentHostChatContribution', () => {
 
 		test('skips attachments of unsupported kinds', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => ({
+			agentHostService.completions = async () => ({
 				items: [
 					{
 						insertText: '@dir/',
@@ -29326,8 +29350,9 @@ suite('AgentHostChatContribution', () => {
 
 		test('preserves skill completion metadata', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => ({
+			agentHostService.completions = async () => ({
 				items: [
 					{
 						insertText: '/agent-host-docs ',
@@ -29376,6 +29401,7 @@ suite('AgentHostChatContribution', () => {
 		for (const authority of ['local', 'sandbox']) {
 			test(`maps MCP skill completion resources and preserves namespaced invocation labels (${authority})`, async () => {
 				const { sessionHandler, agentHostService } = createContribution(disposables);
+				seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 				agentHostService.resourceUris = createAgentHostResourceUriMapper(authority);
 				const resource = URI.parse(buildMcpResourceUri('opaque-mcp-channel:skills', 'skill://server/friendly/SKILL.md', 'Friendly'));
 				const meta = { description: 'MCP skill (MCP: Server)' };
@@ -29400,8 +29426,9 @@ suite('AgentHostChatContribution', () => {
 
 		test('preserves the follow-up suggestion hint on command completions', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => ({
+			agentHostService.completions = async () => ({
 				items: [{
 					insertText: 'enable ',
 					rangeStart: 5,
@@ -29440,8 +29467,9 @@ suite('AgentHostChatContribution', () => {
 
 		test('preserves the submit-on-accept hint on command completions', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => ({
+			agentHostService.completions = async () => ({
 				items: [{
 					insertText: 'list ',
 					rangeStart: 8,
@@ -29480,8 +29508,9 @@ suite('AgentHostChatContribution', () => {
 
 		test('maps simple attachments without metadata to plain text completions', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => ({
+			agentHostService.completions = async () => ({
 				items: [{
 					insertText: 'microsoft/playwright-mcp',
 					rangeStart: 12,
@@ -29511,8 +29540,9 @@ suite('AgentHostChatContribution', () => {
 
 		test('uses a command attachment label when it differs from the inserted text', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => ({
+			agentHostService.completions = async () => ({
 				items: [
 					{
 						insertText: '',
@@ -29541,8 +29571,9 @@ suite('AgentHostChatContribution', () => {
 
 		test('preserves the runtime skill distinction on command attachments', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => ({
+			agentHostService.completions = async () => ({
 				items: [{
 					insertText: '/runtime-skill ',
 					attachment: {
@@ -29576,7 +29607,7 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
-		test('routes untitled completions to the current opaque provisional backend', async () => {
+		test('routes untitled completions to the provisional backend\'s default chat', async () => {
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/untitled-completions' });
 			const backendSession = AgentSession.uri('copilot', 'opaque-provisional');
 			const { sessionHandler, agentHostService } = createContribution(disposables, {
@@ -29585,9 +29616,10 @@ suite('AgentHostChatContribution', () => {
 					waitForPending: async () => backendSession,
 				},
 			});
-			let request: CompletionsParams | undefined;
-			(agentHostService as unknown as { completions: (params: CompletionsParams) => Promise<CompletionsResult> }).completions = async params => {
-				request = params;
+			const defaultChatUri = seedSessionDefaultChat(agentHostService, backendSession);
+			let request: ({ chat: string } & Parameters<IAgentHostService['completions']>[1]) | undefined;
+			agentHostService.completions = async (chat, params) => {
+				request = { chat: chat.toString(), ...params };
 				return { items: [] };
 			};
 
@@ -29597,7 +29629,7 @@ suite('AgentHostChatContribution', () => {
 				CancellationToken.None,
 			);
 
-			assert.strictEqual(request?.channel, backendSession.toString());
+			assert.strictEqual(request?.chat, defaultChatUri);
 		});
 
 		test('waits for a pending provisional before requesting untitled completions', async () => {
@@ -29615,9 +29647,10 @@ suite('AgentHostChatContribution', () => {
 					},
 				},
 			});
-			const requests: CompletionsParams[] = [];
-			(agentHostService as unknown as { completions: (params: CompletionsParams) => Promise<CompletionsResult> }).completions = async params => {
-				requests.push(params);
+			const defaultChatUri = seedSessionDefaultChat(agentHostService, backendSession);
+			const requests: ({ chat: string } & Parameters<IAgentHostService['completions']>[1])[] = [];
+			agentHostService.completions = async (chat, params) => {
+				requests.push({ chat: chat.toString(), ...params });
 				return { items: [] };
 			};
 
@@ -29628,13 +29661,78 @@ suite('AgentHostChatContribution', () => {
 			pending.complete();
 			await completions;
 
-			assert.strictEqual(requests[0]?.channel, backendSession.toString());
+			assert.strictEqual(requests[0]?.chat, defaultChatUri);
+		});
+
+		test('sends the chat URI as channel for hydrated default and peer chats', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables);
+			const backendSession = AgentSession.uri('copilot', 'multi-chat-completions');
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/multi-chat-completions' });
+			const defaultChatUri = 'ahp-chat:/11111111-1111-4111-8111-111111111111';
+			const peerChatUri = 'ahp-chat:/22222222-2222-4222-8222-222222222222';
+			const summary: SessionSummary = {
+				resource: backendSession.toString(),
+				provider: 'copilot',
+				title: 'Multi-chat completions',
+				status: SessionStatus.Idle,
+				createdAt: new Date(0).toISOString(),
+				modifiedAt: new Date(0).toISOString(),
+			};
+			const defaultChatSummary = createDefaultChatSummary(summary, defaultChatUri);
+			const peerChatSummary = createDefaultChatSummary(summary, peerChatUri);
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState(summary),
+				lifecycle: SessionLifecycle.Ready,
+				defaultChat: defaultChatUri,
+				chats: [defaultChatSummary, peerChatSummary],
+			});
+			agentHostService.chatStates.set(defaultChatUri, createChatState(defaultChatSummary));
+
+			// Hydrate session state via the default chat; leave the peer chat unopened so its
+			// fragment resource exercises `getSessionChatResource` in `_getChatURIOrDefault`.
+			disposables.add(await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None));
+
+			const chats: string[] = [];
+			agentHostService.completions = async chat => {
+				chats.push(chat.toString());
+				return { items: [] };
+			};
+
+			const peerResource = sessionResource.with({ fragment: getAgentHostChatId(peerChatUri) });
+			await sessionHandler.provideChatInputCompletions(sessionResource, { text: '@', offset: 1 }, CancellationToken.None);
+			await sessionHandler.provideChatInputCompletions(peerResource, { text: '@', offset: 1 }, CancellationToken.None);
+
+			assert.deepStrictEqual(chats, [defaultChatUri, peerChatUri]);
+		});
+
+		test('returns no completions when no one holds the backend session', async () => {
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/untitled-unheld' });
+			const backendSession = AgentSession.uri('copilot', 'unheld-provisional');
+			const { sessionHandler, agentHostService } = createContribution(disposables, {
+				provisionalServiceOverride: {
+					get: () => backendSession,
+					waitForPending: async () => backendSession,
+				},
+			});
+			let requests = 0;
+			agentHostService.completions = async () => {
+				requests++;
+				return { items: [] };
+			};
+
+			const result = await sessionHandler.provideChatInputCompletions(
+				sessionResource,
+				{ text: '@', offset: 1 },
+				CancellationToken.None,
+			);
+
+			assert.deepStrictEqual({ result, requests }, { result: undefined, requests: 0 });
 		});
 
 		test('returns no untitled completions when there is no current generation', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
 			let requests = 0;
-			(agentHostService as unknown as { completions: (_params: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => {
+			agentHostService.completions = async () => {
 				requests++;
 				return { items: [] };
 			};
@@ -29650,13 +29748,14 @@ suite('AgentHostChatContribution', () => {
 
 		test('surfaces a chat completion backend URI verbatim on the completion attachment', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
 			// The host advertises the peer chat by its opaque backend chat URI.
 			// Completion accept is now pure identity: the completion attachment
 			// carries that exact backend URI, which becomes the reference entry's
 			// value verbatim.
 			const backendChatUri = buildChatUri(AgentSession.uri('copilot', 'abc').toString(), 'peer-1');
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => ({
+			agentHostService.completions = async () => ({
 				items: [
 					{
 						insertText: '#chat:Design chat ',
@@ -29691,8 +29790,9 @@ suite('AgentHostChatContribution', () => {
 
 		test('returns undefined when the request is cancelled', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
+			seedSessionDefaultChat(agentHostService, AgentSession.uri('copilot', 'abc'));
 
-			(agentHostService as unknown as { completions: (p: CompletionsParams) => Promise<CompletionsResult> }).completions = async () => ({ items: [] });
+			agentHostService.completions = async () => ({ items: [] });
 
 			const cts = new CancellationTokenSource();
 			cts.cancel();
