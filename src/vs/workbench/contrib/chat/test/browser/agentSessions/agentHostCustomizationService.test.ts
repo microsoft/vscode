@@ -954,6 +954,20 @@ suite('AbstractAgentHostCustomizationService', () => {
 		assert.deepStrictEqual(operations, ['subscribe:other-logs://tenant/declared/info']);
 	});
 
+	test('Show Output retains a sandbox denial reported before the server recovered', async () => {
+		const { sut, session, target, records } = createMcpLogsSut(LogLevel.Info);
+		const server = mcpServer('opaque/server', 'context7');
+		const message = 'sandbox network host rules deny host mcp.context7.com';
+		target.customizations = [{ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } }];
+		const [failed] = sut.getMcpServers(session);
+		sut.updateTarget(target, [{ ...server, state: { kind: McpServerStatus.Ready } }]);
+		await sut.showMcpServerLog(session, failed.id);
+		assert.deepStrictEqual(records, [
+			{ level: LogLevel.Error, message: `Server 'context7' failed: ${message}` },
+			{ level: LogLevel.Info, message: `Server 'context7' is running` },
+		]);
+	});
+
 	test('MCP diagnostics without advertised logs retain state-only output', async () => {
 		const { sut, session, target, operations, records } = createMcpLogsSut(LogLevel.Debug);
 		target.customizations = [mcpServer('first', 'first')];
