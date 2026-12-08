@@ -21,6 +21,7 @@ import type { AutomaticTitleGenerationStrategy } from './agentHostSessionTitleCo
 import { captureProviderTurnTelemetryContext, getModelTelemetryContext } from './agentHostTurnTelemetryContext.js';
 import { canRefineContributor, toolSourceKindFromContributor } from './shared/toolCallContributor.js';
 import type { IOriginatingTrigger } from './shared/delegatedMessageAttribution.js';
+import type { McpServerSource } from '../common/meta/mcpCustomizationMeta.js';
 import { SessionInputRequestKind } from '../common/state/protocol/state.js';
 import { isSubagentSession, type ITurnTokenTotal, type ToolCallContributor } from '../common/state/sessionState.js';
 import { IAgentHostTelemetryReporter, type AgentHostInitiatorClientConnectionState, type AgentHostMessageOriginTelemetryKind, type AgentHostModelSelectionKind, type AgentHostModelTelemetryKind, type IAgentHostFusionTurnTelemetry, type AgentHostProviderDiagnosticState, type AgentHostTelemetryReporter, type AgentHostTurnFailureStage, type AgentHostTurnHangReason, type AgentHostTurnResult, type AgentHostTurnSendStage, type IAgentHostTurnCompletedReport, type IAgentHostTurnFailure, type IAgentHostTurnHungReport } from './agentHostTelemetryReporter.js';
@@ -60,6 +61,7 @@ interface IInFlightToolCall {
 	readonly toolId: string;
 	contributor: ToolCallContributor | undefined;
 	toolSourceKind: string;
+	mcpSourceKind: McpServerSource | undefined;
 }
 
 /** An outstanding session input request, and the tool call it gates if any. */
@@ -200,8 +202,8 @@ export interface IAgentHostTurnTracker extends IDisposable {
 	createProviderStageRecorder(session: string, turnId: string): IAgentProviderSendStageRecorder;
 	markActivity(session: string, turnId: string, activityKind: string): void;
 	setCurrentStage(session: string, turnId: string, stage: AgentHostTurnFailureStage): void;
-	toolCallStarted(session: string, turnId: string, toolCallId: string, toolName: string, contributor: ToolCallContributor | undefined): void;
-	toolCallMetadataUpdated(session: string, turnId: string, toolCallId: string, contributor: ToolCallContributor | undefined): void;
+	toolCallStarted(session: string, turnId: string, toolCallId: string, toolName: string, contributor: ToolCallContributor | undefined, mcpSourceKind?: McpServerSource): void;
+	toolCallMetadataUpdated(session: string, turnId: string, toolCallId: string, contributor: ToolCallContributor | undefined, mcpSourceKind?: McpServerSource): void;
 	toolCallEnded(session: string, turnId: string, toolCallId: string): void;
 	turnBlocked(session: string, turnId: string, requestId: string, kind: SessionInputRequestKind, toolCallId: string | undefined): void;
 	turnUnblocked(session: string, requestId: string): void;
@@ -596,11 +598,12 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 	 * enter the session input queue, so `agentHost.toolCallStalled` — which
 	 * only fires for blocked tool calls — cannot see them at all.
 	 */
-	toolCallStarted(session: string, turnId: string, toolCallId: string, toolName: string, contributor: ToolCallContributor | undefined): void {
+	toolCallStarted(session: string, turnId: string, toolCallId: string, toolName: string, contributor: ToolCallContributor | undefined, mcpSourceKind?: McpServerSource): void {
 		this._turnTimings.get(this._key(session, turnId))?.inFlightToolCalls.set(toolCallId, {
 			toolId: toolName,
 			contributor,
 			toolSourceKind: toolSourceKindFromContributor(contributor),
+			mcpSourceKind,
 		});
 	}
 
@@ -610,11 +613,12 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 	 * so `toolSourceKind` agrees between the two telemetry events for the same
 	 * tool call.
 	 */
-	toolCallMetadataUpdated(session: string, turnId: string, toolCallId: string, contributor: ToolCallContributor | undefined): void {
+	toolCallMetadataUpdated(session: string, turnId: string, toolCallId: string, contributor: ToolCallContributor | undefined, mcpSourceKind?: McpServerSource): void {
 		const inFlight = this._turnTimings.get(this._key(session, turnId))?.inFlightToolCalls.get(toolCallId);
 		if (inFlight && contributor && canRefineContributor(inFlight.contributor, contributor)) {
 			inFlight.contributor = contributor;
 			inFlight.toolSourceKind = toolSourceKindFromContributor(contributor);
+			inFlight.mcpSourceKind = mcpSourceKind ?? inFlight.mcpSourceKind;
 		}
 	}
 
@@ -1069,6 +1073,7 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 				blockedOn: userBlocker?.kind,
 				toolId: stuckTool?.toolId,
 				toolSourceKind: stuckTool?.toolSourceKind,
+				mcpSourceKind: stuckTool?.mcpSourceKind,
 				inFlightToolCallCount: timing.inFlightToolCalls.size,
 				quietTimeMs: timing.quietStopWatch.elapsed(),
 				turnElapsedMs: timing.stopWatch.elapsed(),

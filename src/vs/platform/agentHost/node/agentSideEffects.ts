@@ -29,7 +29,7 @@ import { resolveAgentMessageProvenance } from '../common/agentMessageProvenance.
 import { getPendingSteeringMessages } from '../common/agentSessionMessage.js';
 import { isRenameChatTool } from '../common/serverToolNames.js';
 import { type AgentHostPrewarmSkipReason, type CodexModelProvider, AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
-import { AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
+import { AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
 import { readCodexSessionModel, withCodexSessionModel } from '../common/meta/codexSessionModel.js';
 import { isPresentationOnlyToolCall, readToolCallMeta, toToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { isAgentMergeMessage } from '../common/meta/agentMergeMessageMeta.js';
@@ -97,6 +97,7 @@ import { IAgentConfigurationService, isChatConfigCompletion } from './agentConfi
 import { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
 import { createAgentChatContext, getSessionChatsForFanOut } from './agentChatContext.js';
 import { IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
+import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
 import { AgentHostTelemetryReporter, getMessageOriginTelemetryKind, type ModelRouterOutcome, IAgentHostTelemetryReporter, type AgentHostMessageOriginTelemetryKind, type AgentHostTurnFailureStage, type AgentHostTurnResult, type IAgentHostTurnFailure } from './agentHostTelemetryReporter.js';
 import { AgentHostToolCallTracker, IAgentHostToolCallTracker } from './agentHostToolCallTracker.js';
 import { updateAgentHostTelemetryLevelFromConfig } from './agentHostTelemetryService.js';
@@ -358,6 +359,7 @@ export class AgentSideEffects extends Disposable {
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 		@IAgentHostAuthenticationService private readonly _authenticationService: IAgentHostAuthenticationService,
 		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
+		@IAgentHostManagedSettingsService private readonly _managedSettingsService: IAgentHostManagedSettingsService,
 	) {
 		super();
 		this.onDidStartTurn = this._turnTracker.onDidStartTurn;
@@ -612,7 +614,9 @@ export class AgentSideEffects extends Disposable {
 	 * Publishes agent descriptors using the last known model lists.
 	 */
 	private _publishAgentInfos(agents: readonly IAgent[], reader?: IReader): void {
-		const infos: AgentInfo[] = agents.map(a => {
+		// Managed-policy denials affect advertising, not routing to existing chats.
+		const deniedHarnesses = this._managedSettingsService.policy.read(reader).deniedHarnesses;
+		const infos: AgentInfo[] = agents.filter(a => !deniedHarnesses.has(a.id)).map(a => {
 			const d = a.getDescriptor();
 			const protectedResources = a.getProtectedResources(reader);
 			const models = reader ? a.models.read(reader) : a.models.get();
@@ -1127,9 +1131,9 @@ export class AgentSideEffects extends Disposable {
 		}
 
 		if (action.type === ActionType.ChatToolCallStart) {
-			this._turnTracker.toolCallStarted(sessionKey, turnId, action.toolCallId, action.toolName, action.contributor);
+			this._turnTracker.toolCallStarted(sessionKey, turnId, action.toolCallId, action.toolName, action.contributor, getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, action.contributor));
 		} else if (action.type === ActionType.ChatToolCallReady) {
-			this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, action.toolCallId, action.contributor);
+			this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, action.toolCallId, action.contributor, getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, action.contributor));
 		}
 
 		// A denied confirmation is a terminal transition to `cancelled`: the
@@ -1733,6 +1737,7 @@ export class AgentSideEffects extends Disposable {
 			toolInput: e.shellCommand ?? getInlineToolInput(e.state.toolInput),
 			requestSandboxBypass: e.requestSandboxBypass,
 			shellLanguage: e.shellLanguage,
+			shellReadOnly: e.shellReadOnly,
 		};
 		// A write to a read-only host snapshot under the session attachments dir must be refused when
 		// we get an interactive confirmation for it (#331154), so decide this before (and instead of)
@@ -1849,7 +1854,7 @@ export class AgentSideEffects extends Disposable {
 		}
 		const mcpSourceKind = getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, readyAction.contributor);
 		this._toolCallTracker.toolCallMetadataUpdated(sessionKey, readyAction.toolCallId, readyAction.contributor, mcpSourceKind);
-		this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, readyAction.toolCallId, readyAction.contributor);
+		this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, readyAction.toolCallId, readyAction.contributor, mcpSourceKind);
 		if (readyAction.confirmed) {
 			this._toolCallTracker.toolCallExecutionStarted(sessionKey, readyAction.toolCallId);
 		}
@@ -2352,6 +2357,8 @@ export class AgentSideEffects extends Disposable {
 			let model: ModelSelection | undefined;
 			let routed: IRoutedTurnModel | undefined;
 			if (message.model && isModelRouterModelId(message.model.id)) {
+				// A router that a client registered and that is gone fails the turn here.
+				failureStage = 'modelSelection';
 				routed = await this._resolveRoutedTurnModel(agent, chatUri, turnChannel, turnId, message.model, message.text, message.agent, this._modelRouterSituation(sessionChannel, turnChannel, message.attachments, resolvedWorkingDirectories), clientOperationContext);
 				if (this._cancelledTurnIds.get(turnChannel)?.has(turnId)) {
 					await this._discardPendingTurnStartCheckpoint(checkpointCapture, sessionChannel, chatUri, turnId);
@@ -2503,6 +2510,7 @@ export class AgentSideEffects extends Disposable {
 	 * Lets the agent choose the model for a turn that selected a model router. The router id
 	 * itself never reaches `changeModel`: agents that can't route, subagents, a failed or
 	 * superseded resolution, and a resolution without a model all keep the chat's current model.
+	 * Only a router whose model source can't serve the turn fails it.
 	 * A chosen model's routing is published only once the model change succeeds, so a failed
 	 * change leaves no pick for the next turn to keep.
 	 */
@@ -2519,8 +2527,12 @@ export class AgentSideEffects extends Disposable {
 		try {
 			resolution = await agent.resolveTurnModel(chatUri, { turnId, selection, text, previousTurns: this._stateManager.getChatState(turnChannel)?.turns ?? [], situation, ...(customAgent ? { agent: customAgent } : {}) }, context, CancellationToken.None);
 		} catch (err) {
-			this._logService.error(`[AgentSideEffects] Routing ${selection.id} failed for ${turnChannel}; keeping the chat's model`, err);
 			this._turnTracker.updateFusionTelemetry(turnChannel, turnId, { modelRouterOutcome: 'failed' satisfies ModelRouterOutcome });
+			// The router's model source can't serve the turn: it fails, as it does for any model of an unavailable source.
+			if (err instanceof AgentModelSourceUnavailableError) {
+				throw err;
+			}
+			this._logService.error(`[AgentSideEffects] Routing ${selection.id} failed for ${turnChannel}; keeping the chat's model`, err);
 			this._markUnrouted(turnChannel, turnId, selection);
 			return undefined;
 		}

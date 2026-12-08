@@ -58,6 +58,7 @@ import { IConfigurationResolverService } from '../../../../../services/configura
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { AgentHostSessionHandler, toolDataToDefinition, toolResultToProtocol, UNOBSERVED_CLIENT_TOOL_GRACE_MS } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
+import { COPILOT_AGENT_HOST_ONLY_TOOL_TAG } from '../../../browser/agentSessions/agentHost/agentHostToolUtils.js';
 import { AgentHostActiveClientService, IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { AgentHostMcpAppToolsService, IAgentHostMcpAppToolsService } from '../../../browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
@@ -73,12 +74,13 @@ import { IStorageService, InMemoryStorageService, StorageScope } from '../../../
 import { IAccessibilitySignalService } from '../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
-import { mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
+import { IAllowedMcpServersService, mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
 import { ChatStateSubscription, IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ITerminalChatService } from '../../../../terminal/browser/terminal.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
+import { IAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { IAgentHostSessionWorkingDirectorySynchronizer } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectorySynchronizer.js';
 import { IAgentHostShellInitSynchronizer } from '../../../browser/agentSessions/agentHost/agentHostShellInitSynchronizer.js';
@@ -205,6 +207,15 @@ suite('AgentHostClientTools', () => {
 			setToolEnabled: () => { },
 		});
 
+		instantiationService.stub(IAllowedMcpServersService, {
+			_serviceBrand: undefined,
+			onDidChangeAllowedMcpServers: Event.None,
+			hasManagedAllowlist: false,
+			isAllowed: () => true,
+			isServerAllowedBeforeResolution: () => true,
+			isServerAllowed: () => true,
+			getServerPolicyVariableValues: () => [],
+		});
 		instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
 		const service = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
 		return { service, promptListings, getFullReferenceNameSnapshots: () => fullReferenceNameSnapshots };
@@ -551,6 +562,27 @@ suite('AgentHostClientTools', () => {
 			remote: await publishedTools(tools, REMOTE_COPILOT_CLI_SESSION_TYPE),
 			other: await publishedTools(tools, 'agent-host-claude'),
 		}, { local: expected, remote: expected, other: expected });
+	});
+
+	test('publishes Copilot-only tools to Copilot sessions only', async () => {
+		const copilotOnlyTool: IToolData = {
+			id: 'vscode_suggestConnector',
+			toolReferenceName: 'suggestConnector',
+			displayName: 'Suggest Connector',
+			modelDescription: 'Suggests a connector',
+			source: ToolDataSource.Internal,
+			tags: [COPILOT_AGENT_HOST_ONLY_TOOL_TAG],
+		};
+		const tools = [copilotOnlyTool, readFileTool];
+		assert.deepStrictEqual({
+			local: await publishedTools(tools, AGENT_HOST_COPILOT_CLI_SESSION_TYPE),
+			remote: await publishedTools(tools, REMOTE_COPILOT_CLI_SESSION_TYPE),
+			other: await publishedTools(tools, 'agent-host-claude'),
+		}, {
+			local: [['suggestConnector', 'Suggest Connector'], ['readFile', 'Read File']],
+			remote: [['suggestConnector', 'Suggest Connector'], ['readFile', 'Read File']],
+			other: [['readFile', 'Read File']],
+		});
 	});
 
 	test('computes full reference names once per client tool update rather than once per tool', async () => {
@@ -1254,6 +1286,7 @@ suite('AgentHostClientTools', () => {
 				getProfileForConnection: () => undefined,
 				registerEntry: () => ({ setName() { }, dispose() { } }),
 			});
+			instantiationService.stub(IAgentHostSandboxRepairService, { createCommandRunner: () => undefined });
 			instantiationService.stub(IAgentHostSessionWorkingDirectoryResolver, {
 				registerResolver: () => toDisposable(() => { }),
 				resolve: () => undefined,
@@ -1291,6 +1324,15 @@ suite('AgentHostClientTools', () => {
 
 			// Use the real active-client service so the handler's tools autorun
 			// observes the mocked ILanguageModelToolsService tool sets.
+			instantiationService.stub(IAllowedMcpServersService, {
+				_serviceBrand: undefined,
+				onDidChangeAllowedMcpServers: Event.None,
+				hasManagedAllowlist: false,
+				isAllowed: () => true,
+				isServerAllowedBeforeResolution: () => true,
+				isServerAllowed: () => true,
+				getServerPolicyVariableValues: () => [],
+			});
 			instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
 			const activeClientService = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
 			instantiationService.stub(IAgentHostActiveClientService, activeClientService);

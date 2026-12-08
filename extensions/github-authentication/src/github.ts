@@ -11,7 +11,7 @@ import { EntraTokenExchangeError, EntraTokenExchangeFailure, IEntraRenewedToken 
 import { PromiseAdapter, arrayEquals, promiseFromEvent } from './common/utils';
 import { ExperimentationTelemetry } from './common/experimentationService';
 import { Log } from './common/logger';
-import { AccountLinks, IAccountLink } from './common/accountLinks';
+import { AccountLinks, gitHubAccountsNamedBy, IAccountLink } from './common/accountLinks';
 import { SecretStorageMemento } from './common/secretStorageMemento';
 import { IGitHubUserInfo } from './common/gitHubAccount';
 import { MICROSOFT_PROVIDER_ID, MicrosoftAuthentication } from './common/microsoftAuthentication';
@@ -311,6 +311,10 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		return `${name}${this._accountLabelSuffix ?? ''}`;
 	}
 
+	/**
+	 * `options.account` names a GitHub account, or a Microsoft account standing for every GitHub account
+	 * linked through it; a GitHub account of that label comes first.
+	 */
 	async getSessions(scopes: string[] | undefined, options?: vscode.AuthenticationProviderSessionOptions): Promise<vscode.AuthenticationSession[]> {
 		const probe = (options as IWorkbenchProbeOptions | undefined)?.[WORKBENCH_ENTRA_EXCHANGE_PROBE];
 		if (probe !== undefined) {
@@ -329,15 +333,16 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		// ever renew a session, or drop one that cannot be renewed, when somebody actually wants it.
 		const persisted = await this._persistedSessionsPromise;
 		const candidates = [...persisted, ...this.transientSessions];
+		const requested = this.requestedGitHubAccounts(options?.account, candidates, links);
 		const matchesServer = (session: vscode.AuthenticationSession) => !options?.authorizationServer
 			|| !!session.authorizationServer && getEnterpriseUriKey(session.authorizationServer) === getEnterpriseUriKey(options.authorizationServer);
 		const wanted = candidates.filter(session =>
 			matchesServer(session)
-			&& (!options?.account || this.accountName(session.account.label) === this.accountName(options.account.label))
+			&& (!requested || requested.has(this.accountName(session.account.label)))
 			&& (!sortedScopes.length || arrayEquals([...session.scopes].sort(), sortedScopes)));
 
 		const finalSessions = await this.stillGood(wanted);
-		const restored = await this.restore(links, sortedScopes, options?.account, finalSessions);
+		const restored = await this.restore(links, sortedScopes, requested, finalSessions);
 		const answer = [...finalSessions, ...restored.filter(matchesServer)];
 
 		// The links are read again as the last thing awaited before the answer, so that a session whose
@@ -347,6 +352,15 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		const answered = answer.filter(session => held.has(session.id));
 		this._logger.info(`Got ${answered.length} sessions for ${describedScopes}...`);
 		return answered;
+	}
+
+	/** The GitHub accounts a request is narrowed to, or `undefined` when it names no account. */
+	private requestedGitHubAccounts(
+		account: vscode.AuthenticationSessionAccountInformation | undefined,
+		candidates: readonly vscode.AuthenticationSession[],
+		links: readonly IAccountLink[] | undefined
+	): ReadonlySet<string> | undefined {
+		return account && gitHubAccountsNamedBy(this.accountName(account.label), candidates.map(session => this.accountName(session.account.label)), links);
 	}
 
 	/**
@@ -390,18 +404,20 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	 * Nothing about scopes is remembered, because nothing needs to be: the exchange mints whatever
 	 * it is asked for. So a restore asks for exactly what this caller wants, and a caller that wants
 	 * no scopes in particular gets a session labelled with whatever GitHub grants.
+	 *
+	 * Only the links of the requested GitHub accounts are restored, or every link when none is requested.
 	 */
 	private async restore(
 		links: readonly IAccountLink[] | undefined,
 		scopes: readonly string[],
-		account: vscode.AuthenticationSessionAccountInformation | undefined,
+		requested: ReadonlySet<string> | undefined,
 		already: readonly vscode.AuthenticationSession[]
 	): Promise<vscode.AuthenticationSession[]> {
 		// A row whose account already answered this request needs nothing minting for it. The check
 		// is per account rather than across all of them, so one account having a session does not
 		// keep a second linked account signed out.
 		const missing = (links ?? []).filter(link =>
-			(!account || link.gitHubAccountLabel === this.accountName(account.label))
+			(!requested || requested.has(link.gitHubAccountLabel))
 			&& !already.some(session => this.accountName(session.account.label) === link.gitHubAccountLabel)
 			&& !this._restoresTried.has(this.restoreKey(link, scopes)));
 		if (!missing.length) {
@@ -937,11 +953,12 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	/**
 	 * Exchanges a Microsoft Entra sign in for a GitHub token and publishes it as a session that
 	 * lives for the lifetime of this process only. The token is never written to the Keychain.
+	 * `accountLabel` names the Microsoft account to sign in with, or a GitHub account linked through it.
 	 */
-	private async createMicrosoftSession(scopes: string[], gitHubAccountLabel: string | undefined, authorizationServer?: vscode.Uri): Promise<vscode.AuthenticationSession> {
-		const exchanged = await this._githubServer.loginWithMicrosoft(scopes, {
-			microsoftAccount: await this.rememberedMicrosoftAccount(gitHubAccountLabel)
-		});
+	private async createMicrosoftSession(scopes: string[], accountLabel: string | undefined, authorizationServer?: vscode.Uri): Promise<vscode.AuthenticationSession> {
+		const linked = await this.rememberedMicrosoftAccount(accountLabel);
+		const named = linked || !accountLabel ? undefined : (await this._microsoft.getAccounts()).find(account => account.label === accountLabel);
+		const exchanged = await this._githubServer.loginWithMicrosoft(scopes, { microsoftAccount: linked ?? named, keepMicrosoftAccount: !!named });
 		this.checkAuthorizationServer(exchanged, authorizationServer);
 		const session = this.storeTransientSession(this.sessionFor(exchanged.account, exchanged, scopes), exchanged.expiresAfter);
 		this.afterSessionLoad(session);

@@ -6,6 +6,7 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { compareFileNames } from '../../../../../base/common/comparers.js';
 import { escapeMarkdownSyntaxTokens } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, IObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -17,8 +18,9 @@ import { IMenuService, MenuItemAction } from '../../../../../platform/actions/co
 import { cloudSandboxAddress } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IExtensionRemoteAgentHostsService, toExtensionRemoteAgentHostEntry } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, type RemoteAgentHostConnection } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { getEntryAddress, IRemoteAgentHostService, parseWebSocketRemoteAgentHostEntries, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, type RemoteAgentHostConnection } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { normalizeRemoteAgentHostAddress } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -28,6 +30,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { Menus } from '../menus.js';
 import { getAgentHostConnectionStatusLabel, isAgentHostEnvironmentAvailable, isAgentHostProvider, isRemoteSessionCreationEnvironment } from '../../common/agentHostSessionsProvider.js';
 import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js';
@@ -66,12 +69,14 @@ export function getSessionCreationEnvironments(providers: readonly ISessionsProv
 	if (cloud.length) {
 		environments.push({ id: 'cloud', kind: 'cloud', label: localize('environmentPicker.cloud', "Cloud"), icon: Codicon.cloud, providerIds: cloud.map(provider => provider.id) });
 	}
+	const remotes: ISessionCreationEnvironment[] = [];
 	for (const provider of visible) {
 		const environment = getRemoteSessionCreationEnvironment(provider);
 		if (environment) {
-			environments.push(environment);
+			remotes.push(environment);
 		}
 	}
+	environments.push(...remotes.sort((a, b) => compareFileNames(a.label, b.label)));
 	return environments;
 }
 
@@ -176,6 +181,7 @@ export class SessionEnvironmentPicker extends Disposable {
 		@IRemoteAgentHostService private readonly remoteAgentHostService: IRemoteAgentHostService,
 		@IMissionControlEnvironmentService private readonly environmentService: IMissionControlEnvironmentService,
 		@IExtensionRemoteAgentHostsService private readonly extensionRemoteAgentHostsService: IExtensionRemoteAgentHostsService,
+		@IWorkbenchEnvironmentService private readonly workbenchEnvironmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 	}
@@ -250,8 +256,8 @@ export class SessionEnvironmentPicker extends Disposable {
 		}
 		const remotesEnabled = this.configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId);
 		const environmentPickerEnabled = this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING);
-		// Only a window that can open the Remote Environments editor, such as the Agents window, manages remotes there
-		const canManage = remotesEnabled && environmentPickerEnabled && !!CommandsRegistry.getCommand(OPEN_REMOTES_EDITOR_COMMAND_ID);
+		// Only the Agents window has the Remote Environments editor that Manage Remote Environments opens
+		const canManage = remotesEnabled && environmentPickerEnabled && this.workbenchEnvironmentService.isSessionsWindow;
 		const showManage = canManage && this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
 		const items: IActionListItem<IEnvironmentPickerItem>[] = this.environments.get().map(environment => ({
 			kind: ActionListItemKind.Action,
@@ -361,6 +367,7 @@ export class SessionEnvironmentPicker extends Disposable {
 		switch (connection?.type) {
 			case RemoteAgentHostEntryType.SSH:
 			case RemoteAgentHostEntryType.Tunnel:
+			case RemoteAgentHostEntryType.WebSocket:
 			case RemoteAgentHostEntryType.Extension:
 				return true;
 			case RemoteAgentHostEntryType.WSL:
@@ -399,8 +406,13 @@ export class SessionEnvironmentPicker extends Disposable {
 		}
 		const remoteAddress = provider.remoteAddress;
 		const configured = this.remoteAgentHostService.configuredEntries.find(entry => getEntryAddress(entry) === remoteAddress)?.connection;
-		// An extension's host that the user disconnected is not dialed, so only its registration describes it.
-		const registered = configured ? undefined : this.extensionRemoteAgentHostsService.hosts.get().find(host => host.address === remoteAddress);
-		return configured ?? (registered && toExtensionRemoteAgentHostEntry(registered).connection);
+		if (configured) {
+			return configured;
+		}
+		// A host the user disconnected is not dialed, so only its registration or its settings entry describes it.
+		const registered = this.extensionRemoteAgentHostsService.hosts.get().find(host => host.address === remoteAddress);
+		return registered ? toExtensionRemoteAgentHostEntry(registered).connection
+			: parseWebSocketRemoteAgentHostEntries(this.configurationService.getValue(RemoteAgentHostsSettingId))
+				.find(entry => entry.connection.type === RemoteAgentHostEntryType.WebSocket && normalizeRemoteAgentHostAddress(entry.connection.address) === remoteAddress)?.connection;
 	}
 }

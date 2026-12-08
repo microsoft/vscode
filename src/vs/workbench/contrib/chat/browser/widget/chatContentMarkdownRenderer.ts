@@ -197,7 +197,7 @@ export class ChatContentMarkdownRenderer implements IMarkdownRenderer {
 		if (!options.actionHandler) {
 			// Links open with the opener of the renderer's scope, such as of the window that shows the chat, not the global one.
 			const openerService = this.openerService;
-			options = { ...options, actionHandler: (link, markdownString) => openLinkFromMarkdown(openerService, link, markdownString.isTrusted) };
+			options = { ...options, actionHandler: (link, markdownString, event) => openLinkFromMarkdown(openerService, link, markdownString.isTrusted, undefined, event?.altKey) };
 		}
 
 		const mdWithBody: IMarkdownString = (markdown && markdown.supportHtml) ?

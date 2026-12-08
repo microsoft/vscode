@@ -32,10 +32,10 @@ import { IInstantiationService } from '../../instantiation/common/instantiation.
 import { ILogService } from '../../log/common/log.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import { chatUriFormatOf, createChatUriError, mintDefaultChatUri, subagentChatUri } from '../common/agentHostChatMinting.js';
-import { AgentChatMigrationDeferred, type AgentCanvasDefinitionSnapshot, type AgentChatReleaseReason, AgentProvider, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, getChatSurfaceOptions, IAgent, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, IAgentCreateChatOptions, IAgentCreateChatRequestOptions, IAgentCreateChatResult, IAgentCreateChatSideChatSelection, IAgentCreateChatSideChatSource, type IAgentCreateChatWorkspace, IAgentCreateSessionConfig, IAgentCreateSessionResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDiscoveredChat, type IAgentExtensionInventory, IAgentLegacyChat, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPluginInstallRequest, type IAgentPluginUninstallRequest, IAgentResolveSessionConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentChatAdoptionResult, type AgentChatAdoptionReason, IAgentSessionConfigCompletionsParams, type IAgentSessionChatMetadata, IAgentSessionMetadata, IAgentSpawnChatEvent, AuthenticateParams, AuthenticateResult, SubagentChatSignal, subagentChatTitle, type IAgentImportedChat } from '../common/agent.js';
+import { AgentChatMigrationDeferred, type AgentCanvasDefinitionSnapshot, type AgentChatReleaseReason, AgentPolicyError, AgentProvider, AgentSession, AgentSignal, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, getChatSurfaceOptions, IAgent, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, IAgentCreateChatOptions, IAgentCreateChatRequestOptions, IAgentCreateChatResult, IAgentCreateChatSideChatSelection, IAgentCreateChatSideChatSource, type IAgentCreateChatWorkspace, IAgentCreateSessionConfig, IAgentCreateSessionResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDiscoveredChat, type IAgentExtensionInventory, IAgentLegacyChat, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPluginInstallRequest, type IAgentPluginUninstallRequest, IAgentResolveSessionConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentChatAdoptionResult, type AgentChatAdoptionReason, IAgentSessionConfigCompletionsParams, type IAgentSessionChatMetadata, IAgentSessionMetadata, IAgentSpawnChatEvent, AuthenticateParams, AuthenticateResult, SubagentChatSignal, subagentChatTitle, type IAgentImportedChat, type IAgentHostShutdownOptions } from '../common/agent.js';
 import { getPendingSteeringMessages } from '../common/agentSessionMessage.js';
 import { AUTOMATION_ACTIVE_CLIENT_ID } from '../common/agentPluginManager.js';
-import { type AgentHostDebugLogsArtifactKind, type IAgentCreateChatInitialMessageContext, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentService, type IAgentServiceCreateSessionConfig, type IAgentImportSessionOptions } from '../common/agentService.js';
+import { type AgentHostDebugLogsArtifactKind, type IAgentCreateChatInitialMessageContext, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, type IAgentHostProviderSessionActivity, IAgentHostNetworkFetchResult, IAgentService, type IAgentServiceCreateSessionConfig, type IAgentImportSessionOptions } from '../common/agentService.js';
 import { ISessionDatabase, ISessionDataService, ISessionStorageAccessCounts, SESSION_ATTACHMENTS_DIRNAME } from '../common/sessionDataService.js';
 import { EDIT_ATTRIBUTION_RESOURCE_SCHEME, IAgentEditAttributionService } from '../common/fileEditAttribution.js';
 import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpResourceUri.js';
@@ -84,9 +84,11 @@ import { AgentHostAutomationService, enqueueAutomationConversation } from './age
 import { agentHostAutomationSessionOrigin, getAgentHostScheduledChat } from '../common/meta/agentHostAutomationsMeta.js';
 import { createAgentChatContext, createAgentChatCreationContext, inheritedChatFolders } from './agentChatContext.js';
 import { captureCredentialSource, parseCredentialPrincipal, type IAgentHostAuthenticationScope, type IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
+import { AgentDecisionsUnavailableError, ClientDecisionsConfigKeys, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../common/agentDecisions.js';
 import { AgentHostDebugLogsCollector, type IAgentHostDebugLogsEnvironment } from './agentHostDebugLogs.js';
 import { withAgentHostDebugLogsProgress } from '../common/meta/agentHostDebugLogsMeta.js';
 import { IAgentHostDatabase, IAgentHostDatabaseSessionOptions, type IAgentHostDatabaseCatalogSnapshotEntry, type IAgentHostDatabaseSessionsV2Exclusion } from './agentHostDatabase.js';
+import { summarizeAgentSessionActivity } from './agentSessionActivity.js';
 import { AgentSessionRegistry, IRegisteredSession, IStoredRegisteredSession } from './agentSessionRegistry.js';
 import { IAgentHostSessionStateStore, type ISessionStateChatMove, type ISessionStateWorktreeListChanges, readSessionBaseBranch, SessionStateDeletedError, SessionStateMirrorFlush, sessionStatePatch, type SessionStateValuesPrefetch } from '../common/agentHostSessionStateStore.js';
 import { getSessionStateValueKey } from './agentHostSessionStateMirror.js';
@@ -105,6 +107,7 @@ import { AgentHostSavedChatService, type AgentHostSavedChatArchiveTarget } from 
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from '../common/agentHostSavedChat.js';
 import { hasSingleUserChat, ISessionWorkspaceConversionService } from './chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { persistSideChatSourceContext } from './chatContributions/sideChat/sideChatContext.js';
+import type { IAgentHostResumeAfterRestart } from './chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { AgentSessionResidency } from './agentSessionResidency.js';
 import { IAgentHostResourceProviders } from './agentHostResourceProviders.js';
 import { GIT_BLOB_SCHEME } from './gitDiffContent.js';
@@ -128,12 +131,14 @@ import { AgentHostCatalogDatabaseReference, AgentHostCatalogSyncService, type Ag
 import { AGENT_HOST_CATALOG_PAYLOAD_VERSION, AgentHostCatalogData, decodeAgentHostCatalogPayload, decodeUpgradableAgentHostCatalogPayloadData, hashAgentHostCatalogPayload } from './agentHostCatalogProjection.js';
 import { AgentHostCatalogReconciliationService, AgentHostCatalogReconciliationSourceResult, IAgentHostCatalogReconciliationOptions } from './agentHostCatalogReconciliationService.js';
 import { IAgentHostStorageService } from './agentHostStorageService.js';
+import { AGENT_HOST_NEXT_WAKE_FILE_NAME, AgentHostNextWakeFile, type IAgentHostNextWakePublisher } from './agentHostNextWake.js';
 import { AgentHostCatalogListReader, type AgentHostCatalogListManyResult } from './agentHostCatalogListReader.js';
 import { AgentHostSessionsV2CandidateResolution, AgentHostSessionsV2MigrationService, IAgentHostSessionsV2Candidate, type IAgentHostSessionsV2MigrationReport } from './agentHostSessionsV2MigrationService.js';
 
 import type { IIsolatableFolders } from './shared/sessionIsolationTools.js';
-import { detachedWorktreeRecordUri, getPullRequestSessionBranchName, IAgentHostWorktreeIsolation, type IRecordedWorktree, type IWorktreeHandOver, WORKTREE_META_REPOSITORY_ROOT, worktreeProjectFromRepositoryRoot } from './shared/worktreeIsolation.js';
+import { detachedWorktreeRecordUri, getPullRequestSessionBranchName, IAgentHostWorktreeIsolation, type IPullRequestClones, type IPullRequestRepository, type IRecordedWorktree, type IWorktreeHandOver, WORKTREE_META_REPOSITORY_ROOT, worktreeProjectFromRepositoryRoot } from './shared/worktreeIsolation.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
+import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
 import { findMcpServerName } from './shared/mcpCustomizationController.js';
 import type { IAgentHostSessionLifecycleCandidate } from './agentHostSessionLifecycle.js';
 import { IAgentHostCheckpointService } from '../common/agentHostCheckpointService.js';
@@ -862,6 +867,7 @@ export interface IAgentServiceOptions {
 	readonly providerConfigurations?: readonly IAgentCustomizationSettingsRegistration[];
 	readonly hostLaunchKind?: AgentHostLaunchKind;
 	readonly storageResource?: URI;
+	readonly nextWakePublisher?: IAgentHostNextWakePublisher;
 	readonly orchestratorDatabase?: IAgentHostDatabase;
 	readonly debugLogsEnvironment?: IAgentHostDebugLogsEnvironment;
 	readonly sessionResidencyLimit?: number;
@@ -921,6 +927,8 @@ export interface IAgentServiceCallbackBinder {
 }
 
 export interface IAgentServiceCollaborators {
+	/** Continues the chats working at a graceful shutdown once the host has started again. */
+	readonly resumeAfterRestart?: IAgentHostResumeAfterRestart;
 	readonly artifactIntegrations?: IAgentService['artifactIntegrations'];
 	readonly artifactIntegrationClients?: IAgentService['artifactIntegrationClients'];
 	readonly gitHubEndpointService: IAgentHostGitHubEndpointService;
@@ -1162,6 +1170,7 @@ export class AgentService extends Disposable implements IAgentService {
 	private readonly _authService: AgentHostAuthenticationService;
 	/** Shared side-effect handler for action dispatch and session lifecycle. */
 	private readonly _sideEffects: AgentSideEffects;
+	private readonly _resumeAfterRestart: IAgentHostResumeAfterRestart | undefined;
 	/** Model sources clients registered, and the credentials they delivered for them. */
 	private readonly _modelSourceRegistry: AgentHostModelSourceRegistry;
 	private readonly _agentMergeController: AgentMergeController;
@@ -1282,6 +1291,7 @@ export class AgentService extends Disposable implements IAgentService {
 		@IAgentHostWorktreeIsolation private readonly _worktree: IAgentHostWorktreeIsolation,
 		@IAgentHostWorktreeCleanupService private readonly _worktreeCleanup: IAgentHostWorktreeCleanupService,
 		@IAgentHostProviderService private readonly _providerService: IAgentHostProviderService,
+		@IAgentHostManagedSettingsService private readonly _managedSettingsService: IAgentHostManagedSettingsService,
 		@IAgentHostTurnService private readonly _turnService: IAgentHostTurnService,
 		@ISessionWorkspaceConversionService private readonly _workspaceConversionService: ISessionWorkspaceConversionService,
 		@IAgentHostOTelService private readonly _otelService: IAgentHostOTelService,
@@ -1339,6 +1349,7 @@ export class AgentService extends Disposable implements IAgentService {
 		this._terminalManager = collaborators.terminalManager;
 		this._localTurns = collaborators.localTurns;
 		this._sideEffects = collaborators.sideEffects;
+		this._resumeAfterRestart = collaborators.resumeAfterRestart;
 		this._modelSourceRegistry = this._register(new AgentHostModelSourceRegistry(this._stateManager, provider => this._providerService.getProvider(provider), this._logService));
 		this._serverToolHost = collaborators.serverToolHost;
 		this._catalogSyncService = new AgentHostCatalogSyncService(this._sessionDataService, this._orchestratorDatabase, this._sessionStateStore, this._logService);
@@ -1478,7 +1489,7 @@ export class AgentService extends Disposable implements IAgentService {
 			},
 			cancelSession: (session, turnId) => this._cancelAutomationSession(session, turnId),
 			resumeTurn: (session, turnId) => this._resumeAutomationTurn(session, turnId),
-		}));
+		}, options.nextWakePublisher ?? (options.storageResource ? this._register(new AgentHostNextWakeFile(joinPath(resourcesDirname(options.storageResource), AGENT_HOST_NEXT_WAKE_FILE_NAME), this._logService)) : undefined)));
 		this._register(this._providerService.registerProviderInitializer(provider => this._initializeProvider(provider)));
 		this._register(this._providerService.onDidRegisterProvider(provider => this._onDidRegisterProvider(provider)));
 		this._sessionResidency = this._register(instantiationService.createInstance(
@@ -2630,18 +2641,77 @@ export class AgentService extends Disposable implements IAgentService {
 			associatePullRequests: (chat, urls) => this._gitStateService.associateRecordedPullRequests?.(chat, urls) ?? Promise.resolve({ pending: [], unmatched: [...urls] }),
 			removePendingPullRequest: (session, chat, url) => this._gitStateService.removePendingRecordedPullRequest?.(session, chat, url) ?? Promise.resolve(),
 			reportAssociationError: error => this._logService.warn('[AgentService] Failed to reconcile a recorded pull request', error),
-			persist: async (session, artifacts) => {
-				try {
-					// Artifacts are published only once persisted: a failure must leave them as published.
-					await this._persistOrderedListVisibleSessionState(URI.parse(session), {
-						[SESSION_ARTIFACTS_KEY]: stringifySessionArtifacts(artifacts),
-					}, undefined, { rollbackOnFailure: true });
-				} catch (error) {
-					this._logService.error('[AgentService] Failed to persist session artifacts', error);
-					throw error;
-				}
-			},
+			persist: (session, artifacts) => this._persistSessionArtifacts(session, artifacts),
 		};
+	}
+
+	private async _persistSessionArtifacts(session: string, artifacts: readonly ISessionArtifact[]): Promise<void> {
+		try {
+			// Artifacts are published only once persisted: a failure must leave them as published.
+			await this._persistOrderedListVisibleSessionState(URI.parse(session), {
+				[SESSION_ARTIFACTS_KEY]: stringifySessionArtifacts(artifacts),
+			}, undefined, { rollbackOnFailure: true });
+		} catch (error) {
+			this._logService.error('[AgentService] Failed to persist session artifacts', error);
+			throw error;
+		}
+	}
+
+	/**
+	 * Records the pull request checked out in `chat`'s folder as an artifact of the chat, and associates it with that
+	 * folder, as recording it with the artifact tool does, when the folder's GitHub repository and branch match it. Given
+	 * `baseBranch`, the chat's Branch Changes compare against it first.
+	 */
+	async linkChatPullRequest(session: URI, chat: URI, pullRequestUrl: string, credentials: IAgentHostCredentialSource | undefined, baseBranch?: string): Promise<void> {
+		const sessionKey = session.toString();
+		const isDefaultChat = this._chatOwnership.isDefaultChat(sessionKey, chat.toString());
+		// The same target a chat records the base of its folder in when it starts (see `_resolveWorkingDirectoryBeforeSend`).
+		if (baseBranch && (!isDefaultChat || resolveGitHubStateFolder(this._stateManager, chat.toString()).isSessionFolder)) {
+			await this._sessionStateStore.writeMetadata(session, isDefaultChat ? session : chat, { [META_DIFF_BASE_BRANCH]: baseBranch }, SessionStateMirrorFlush.Immediate);
+			for (const summary of this._stateManager.getSessionState(sessionKey)?.chats ?? []) {
+				this._changesets.refreshChangesetCatalog(summary.resource);
+			}
+		}
+		await new SessionArtifacts(this._stateManager, sessionKey, chat.toString(), (key, entries) => this._persistSessionArtifacts(key, entries))
+			.recordPullRequest(pullRequestUrl, pullRequestUrl);
+		const association = await this._gitStateService.associateRecordedPullRequests?.(chat.toString(), [pullRequestUrl], credentials);
+		if (association?.unmatched.length) {
+			this._logService.info(`[AgentService] ${pullRequestUrl} is recorded for ${chat.toString()} but not associated with its folder, whose GitHub repository or branch does not match it`);
+		}
+	}
+
+	/**
+	 * The local clones of a pull request's repository on this host that `chat` can check it out from, looking in its
+	 * own folders, its main folder first, then in those the user recently used in the client `initiatingClientId`, and
+	 * in those of known sessions.
+	 */
+	async findPullRequestClones(chat: URI, initiatingClientId: string | undefined, pullRequest: IPullRequestRepository): Promise<IPullRequestClones> {
+		const chatFolders = this._configurationService.getEffectiveWorkingDirectories(chat.toString()) ?? [];
+		const [recentFolders, sessions] = await Promise.all([
+			initiatingClientId !== undefined ? this._clientConnections.listRecentFolders(initiatingClientId) : [],
+			this.listSessions(),
+		]);
+		return this._worktree.findPullRequestClones(chatFolders.map(folder => URI.parse(folder)), [
+			...recentFolders,
+			...sessions.flatMap(metadata => [...metadata.project ? [metadata.project.uri] : [], ...metadata.workingDirectories ?? []]),
+		], pullRequest);
+	}
+
+	/**
+	 * Whether a chat or session other than `chat` and the chats it started works in `checkout` or in a folder inside it.
+	 * Archived chats and sessions don't count.
+	 */
+	async isCheckoutInUseByOthers(chat: URI, checkout: URI): Promise<boolean> {
+		const isInCheckout = (folder: URI) => extUriBiasedIgnorePathCase.isEqualOrParent(folder, checkout);
+		const sessionKey = this._chatOwnership.requireChatOwner(chat.toString());
+		const chats = this._stateManager.getSessionState(sessionKey)?.chats ?? [];
+		if (this._getWorkingDirectoriesInUse(chats, chat.toString(), this._sessionFoldersOfChatWithoutOwn(sessionKey))
+			.some(scope => scope === undefined || scope.some(folder => isInCheckout(URI.parse(folder))))) {
+			return true;
+		}
+		return (await this.listSessions()).some(metadata => metadata.session.toString() !== sessionKey
+			&& !isSessionStatusArchived(metadata.status)
+			&& !!metadata.workingDirectories?.some(isInCheckout));
 	}
 
 	async detachSessionsFromWorkspace(workspaceFiles: readonly URI[]): Promise<readonly URI[]> {
@@ -3110,6 +3180,15 @@ export class AgentService extends Disposable implements IAgentService {
 		return await this._providerService.getProviderForChat(URI.parse(owner), chat)?.answerShellAuthentication?.(chat, requestId, answer) ?? false;
 	}
 
+	askDecisions(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult> {
+		const agent = this._providerService.getProvider(COPILOT_CLI_AGENT_PROVIDER_ID);
+		if (!ClientDecisionsConfigKeys.some(key => this._configurationService.getRootValue(platformRootSchema, key) === true)
+			|| !agent?.askDecisions || this._isAgentDisabledOnHost(agent.id)) {
+			return Promise.reject(new AgentDecisionsUnavailableError({ kind: 'notEnabled' }));
+		}
+		return agent.askDecisions(request, 'client', credentials, token);
+	}
+
 	private _isArtifactToolsEnabled(): boolean {
 		return this._configurationService.getRootValue(platformRootSchema, AgentHostArtifactToolsConfigKey) === true;
 	}
@@ -3189,12 +3268,30 @@ export class AgentService extends Disposable implements IAgentService {
 	}
 
 	/**
-	 * Whether a registered agent is disabled by its host-mirrored enablement. Agents disabled when the host starts
-	 * (setting or policy) are never registered, but Codex is registered once its mirrored `codexAgentEnabled` turns on
-	 * and stays registered when a setting or policy change turns it off; such an agent hosts no new chat or session.
+	 * Whether a registered agent is denied by managed settings or disabled by host configuration.
+	 * Codex stays registered after its mirrored `codexAgentEnabled` is turned off.
 	 */
 	private _isAgentDisabledOnHost(provider: AgentProvider): boolean {
+		return this._managedSettingsService.policy.get().deniedHarnesses.has(provider) || this._isAgentDisabledInHostConfig(provider);
+	}
+
+	private _isAgentDisabledInHostConfig(provider: AgentProvider): boolean {
 		return provider === CODEX_AGENT_PROVIDER_ID && this._configurationService.getRootValue(platformRootSchema, AgentHostCodexEnabledConfigKey) === false;
+	}
+
+	private async _assertHarnessCreationPolicy(provider: AgentProvider): Promise<void> {
+		if (provider !== CLAUDE_AGENT_PROVIDER_ID && provider !== CODEX_AGENT_PROVIDER_ID) {
+			return;
+		}
+		let deniedHarnesses: ReadonlySet<AgentProvider>;
+		try {
+			({ deniedHarnesses } = await this._managedSettingsService.resolve());
+		} catch {
+			throw new AgentPolicyError(localize('agentHost.harnessPolicy.unavailable', "Unable to verify your organization's managed settings for '{0}'. Please try again.", provider));
+		}
+		if (deniedHarnesses.has(provider)) {
+			throw new ProtocolError(AhpErrorCodes.PermissionDenied, localize('agentHost.harnessPolicy.denied', "Your organization's managed settings do not allow new chats with '{0}'.", provider));
+		}
 	}
 
 	/** Whether `provider` can start a new top-level session now. */
@@ -4829,6 +4926,13 @@ export class AgentService extends Disposable implements IAgentService {
 		return (metadata.get(AH_META_IS_ARCHIVED_DB_KEY) ?? metadata.get(AH_META_IS_DONE_DB_KEY)) === 'true';
 	}
 
+	/** Whether a session is archived, from its current summary or else its persisted state, without restoring it. */
+	async isSessionArchived(session: URI): Promise<boolean> {
+		const key = session.toString();
+		const summary = this._stateManager.getSessionSummary(key) ?? this._stateManager.getSurfacedSessionSummary(key);
+		return summary ? isSessionStatusArchived(summary.status) : this._isPersistedSessionArchived(session);
+	}
+
 	/** Mirrors a session's Agent Merge enablement into the host-owned index. */
 	private _syncAgentMergeIndex(session: URI, previous: SessionConfigState | undefined, current: SessionConfigState | undefined): void {
 		const sessionState = this._stateManager.getSessionState(session.toString());
@@ -5858,6 +5962,10 @@ export class AgentService extends Disposable implements IAgentService {
 
 	async getSessionCount(): Promise<number> {
 		return (await this._sessionRegistry.listSessionKeys()).size;
+	}
+
+	async getSessionActivity(since?: number): Promise<readonly IAgentHostProviderSessionActivity[]> {
+		return summarizeAgentSessionActivity(await this._listRegisteredSessions(), Date.now(), since);
 	}
 
 	async listSessions(mode = this._getExternalSessionsMode()): Promise<IAgentSessionMetadata[]> {
@@ -6896,6 +7004,7 @@ export class AgentService extends Disposable implements IAgentService {
 		if (config?.credentials) {
 			this._requireProviderCredentials(provider, config.credentials);
 		}
+		await this._assertHarnessCreationPolicy(provider.id);
 		if (config?.session?.scheme === 'ahp-session') {
 			const requested = config.session;
 			const registered = await this._orchestratorDatabase.getSessionV2Registration(requested.toString());
@@ -7288,6 +7397,10 @@ export class AgentService extends Disposable implements IAgentService {
 
 	reconcileDetachedWorktrees(scope: string, activeHandles: readonly string[]): Promise<void> {
 		return this._worktreeCleanup.reconcileDetachedWorktrees(scope, activeHandles);
+	}
+
+	async willResumeWorkingChatsAfterShutdown(turnIds: readonly string[], restart: boolean): Promise<boolean> {
+		return this._resumeAfterRestart?.willResumeWorkingChats(turnIds, restart) ?? false;
 	}
 
 	async refreshCopilotConnectorSessions(forceConnectorName?: string): Promise<void> {
@@ -8100,6 +8213,7 @@ export class AgentService extends Disposable implements IAgentService {
 		if (!this._supportsChats(provider)) {
 			throw new Error(`[AgentService] createChat: provider ${provider.id} does not support multiple chats`);
 		}
+		await this._assertHarnessCreationPolicy(provider.id);
 		this._orchestratorDatabase.recordChatStorageIdentity(sessionKey, chat.toString(), { kind: 'peer' });
 		const explicitTitle = requestedTitle?.trim() || undefined;
 		const normalizedProviderOptions: IAgentCreateChatOptions = {
@@ -10508,7 +10622,7 @@ export class AgentService extends Disposable implements IAgentService {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'This host does not support chats with their own agent.');
 		}
 		const provider = this._providerService.getProvider(requested);
-		if (!provider || this._isAgentDisabledOnHost(requested)) {
+		if (!provider || this._isAgentDisabledInHostConfig(requested)) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Agent ${requested} is unknown or disabled.`);
 		}
 		if (!this._supportsChats(provider)) {
@@ -11366,6 +11480,7 @@ export class AgentService extends Disposable implements IAgentService {
 
 	private _toCreateChatOptions(config: IAgentCreateSessionConfig): IAgentCreateChatOptions {
 		return {
+			...(this._hostLaunchKind === AgentHostLaunchKind.VSCodeMainProcess ? { sessionSyncWorkspace: config.sessionSyncWorkspace ?? null } : {}),
 			...(config.session && this._stateManager.isEphemeralSession(config.session.toString()) ? { isEphemeral: true } : {}),
 			...getChatSurfaceOptions(readChatSurfaceMeta(config)?.surface),
 			...(config.model ? { model: config.model } : {}),
@@ -14124,11 +14239,12 @@ export class AgentService extends Disposable implements IAgentService {
 			if (options.baseBranch !== undefined && !await this._gitService.getBranch(checkoutRoot, options.baseBranch)) {
 				throw new Error(localize('agentHost.worktreeBaseBranchMissing', "Branch '{0}' does not exist in {1}.", options.baseBranch, repositoryRoot.fsPath));
 			}
-			const selectedBranch = options.baseBranch
+			// A pull request worktree starts from the pull request, so it needs no base branch.
+			const selectedBranch = options.pullRequestUrl !== undefined ? 'HEAD' : options.baseBranch
 				?? (await this._gitService.getDefaultBranch(repositoryRoot))?.name
 				?? await this._gitService.getCurrentBranch(repositoryRoot)
 				?? 'HEAD';
-			const record = await this._createAdditionalWorktree(session, checkoutRoot, repositoryRoot, selectedBranch, credentials, options.prompt);
+			const record = await this._createAdditionalWorktree(session, checkoutRoot, repositoryRoot, selectedBranch, credentials, options.prompt, undefined, false, options.pullRequestUrl);
 			try {
 				const attached = await this._attachSessionWorkingDirectoryForChat(session, URI.parse(record.workingDirectory));
 				createdWorktree = record;
@@ -14153,10 +14269,11 @@ export class AgentService extends Disposable implements IAgentService {
 	 * Creates a worktree of `checkoutRoot`'s repository on a new session branch from `baseBranch`, owned by `session`
 	 * as one of its additional worktrees, recording the checkout it was created from. With `replacedFolderOf`, the
 	 * worktree replaces a folder of that chat. With `shared`, other folders of that checkout move into it too, for any
-	 * chat; otherwise it is the worktree of the one chat that moves into it. The caller holds the session's
+	 * chat; otherwise it is the worktree of the one chat that moves into it. With `pullRequestUrl`, the worktree checks
+	 * out that pull request instead of a new branch from `baseBranch`. The caller holds the session's
 	 * additional-worktree lock.
 	 */
-	private async _createAdditionalWorktree(session: URI, checkoutRoot: URI, repositoryRoot: URI, baseBranch: string, credentials: IAgentHostCredentialSource | undefined, prompt: string | undefined, replacedFolderOf?: URI, shared = false): Promise<ISessionAdditionalWorktree> {
+	private async _createAdditionalWorktree(session: URI, checkoutRoot: URI, repositoryRoot: URI, baseBranch: string, credentials: IAgentHostCredentialSource | undefined, prompt: string | undefined, replacedFolderOf?: URI, shared = false, pullRequestUrl?: string): Promise<ISessionAdditionalWorktree> {
 		const records = await readSessionAdditionalWorktrees(this._sessionStateStore, session);
 		const detached = await this._worktree.createDetachedWorktree({
 			workingDirectory: checkoutRoot,
@@ -14164,8 +14281,8 @@ export class AgentService extends Disposable implements IAgentService {
 				...this._configurationService.getSessionConfigValues(session.toString()),
 				[SessionConfigKey.Isolation]: 'worktree',
 				[SessionConfigKey.Branch]: baseBranch,
-				// An additional folder is a different repository than the session's pull request.
-				[SessionConfigKey.PullRequestUrl]: undefined,
+				// Never the session's own pull request, which an additional worktree doesn't check out.
+				[SessionConfigKey.PullRequestUrl]: pullRequestUrl,
 			},
 			prompt,
 			ownerSession: session,
@@ -17262,9 +17379,9 @@ export class AgentService extends Disposable implements IAgentService {
 		});
 	}
 
-	async shutdown(): Promise<void> {
-		this._logService.info('AgentService: shutting down all providers...');
-		this._chatContributions.willShutdown();
+	async shutdown(options?: IAgentHostShutdownOptions): Promise<void> {
+		this._logService.info(`AgentService: shutting down all providers${options?.restart ? ' to restart' : ''}...`);
+		this._chatContributions.willShutdown({ restart: options?.restart === true });
 		this._catalogReconciliationService.dispose();
 		try {
 			try {
@@ -17291,6 +17408,17 @@ export class AgentService extends Disposable implements IAgentService {
 					await this._sessionStateStore.whenIdle(undefined);
 				} catch (error) {
 					this._logService.error(error, '[AgentService] Failed to flush session state before shutdown');
+				}
+				try {
+					// Host storage written as shutdown began, such as the chats to resume after a restart, must land before the process exits.
+					await this._storageService.whenIdle();
+				} catch (error) {
+					this._logService.error(error, '[AgentService] Failed to flush host storage before shutdown');
+				}
+				try {
+					await this._automationService.whenIdle();
+				} catch (error) {
+					this._logService.error(error, '[AgentService] Failed to flush Automation state before shutdown');
 				}
 				await this._orchestratorDatabase.close();
 				this._downloadProgressInterest.clear();

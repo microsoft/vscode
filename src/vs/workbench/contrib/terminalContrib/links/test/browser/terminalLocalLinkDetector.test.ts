@@ -255,6 +255,16 @@ suite('Workbench - TerminalLocalLinkDetector', () => {
 			]);
 		});
 
+		test('should cover the full file path when wide characters wrap across rows', async () => {
+			xterm.resize(8, xterm.rows);
+			const path = '/文文文文/𬹼文文文.txt';
+			const uri = URI.file(path);
+			fileService.setFiles([uri]);
+			await assertLinks(TerminalBuiltinLinkType.LocalFile, `目录目录目录 ${path} (more)`, [
+				{ uri, range: [[6, 2], [4, 5]] }
+			]);
+		});
+
 		test('should support trimming extra quotes', async () => {
 			validResources = [URI.file('/parent/cwd/foo')];
 			fileService.setFiles(validResources);

@@ -127,7 +127,6 @@ function createMockHarnessService(): ICustomizationHarnessService {
 		override readonly availableHarnesses = observableValue<readonly IHarnessDescriptor[]>('harnesses', [descriptor]);
 		override findHarnessById(id: string) { return id === descriptor.id ? descriptor : undefined; }
 		override getActiveDescriptor() { return descriptor; }
-		override setActiveSession(sessionResource: URI) { activeSessionResource.set(sessionResource, undefined); }
 		override getSessionResourceForHarness() { return activeSessionResource.get(); }
 		override registerExternalHarness() { return { dispose() { } }; }
 	}();

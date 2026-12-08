@@ -54,10 +54,14 @@ import { registerTerminalCompressors } from './tools/terminalOutputCompressor.js
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { ITerminalSandboxService, TerminalSandboxService } from '../common/terminalSandboxService.js';
 import { isNumber } from '../../../../../base/common/types.js';
+import { IAgentHostSandboxRepairService } from '../../../chat/browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
+import { TerminalAgentHostSandboxRepairService } from '../../../chat/browser/agentSessions/agentHost/terminalAgentHostSandboxRepairService.js';
 
 // #region Services
 
 registerSingleton(ITerminalSandboxService, TerminalSandboxService, InstantiationType.Delayed);
+// Registered with the terminal sandbox service it runs commands through.
+registerSingleton(IAgentHostSandboxRepairService, TerminalAgentHostSandboxRepairService, InstantiationType.Delayed);
 
 // #endregion Services
 

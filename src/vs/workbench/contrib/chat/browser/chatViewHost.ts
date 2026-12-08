@@ -79,6 +79,8 @@ export interface IChatViewNewChatTarget {
 	 * {@link folder}.
 	 */
 	readonly placement?: 'worktree';
+	/** Whether the new chat works without a workspace, a quick chat, rather than in the window's folder, where its composer offers one. */
+	readonly noWorkspace?: boolean;
 }
 
 /** How {@link IChatViewHost.newChat} starts a new chat. */

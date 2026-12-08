@@ -8,7 +8,7 @@ import { SequencerByKey } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
-import { Schemas } from '../../../../base/common/network.js';
+import { isLocalFolderUri } from '../../common/agentHostWorkingDirectories.js';
 import { findAgentSessionMessage, getPendingSteeringMessages, readOwnedAgentSessionMessage } from '../../common/agentSessionMessage.js';
 import { toAgentMessageDelegationMeta, type IAgentMessageDelegationMeta, type IAgentMessageSessionDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
 import { localize } from '../../../../nls.js';
@@ -428,6 +428,8 @@ export type IAddSessionWorkingDirectoryOptions = ({
 	readonly forceNewWorktree?: boolean;
 	/** Branch the new worktree starts from; defaults to the repository's default branch. */
 	readonly baseBranch?: string;
+	/** Pull request a new worktree checks out instead of a new branch from {@link baseBranch}. */
+	readonly pullRequestUrl?: string;
 }) & { readonly credentialSource?: IAgentHostCredentialSource };
 
 /** A folder prepared for a new chat and added to its session. */
@@ -781,11 +783,6 @@ function parseWorkspaceUri(workspace: string): URI | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-/** Whether `folder` names a local folder by its path alone: an absolute `file` URI without a query or fragment. */
-function isLocalFolderUri(folder: URI): boolean {
-	return folder.scheme === Schemas.file && folder.path.startsWith('/') && !folder.query && !folder.fragment;
 }
 
 /** Validates and resolves the workspace requested by `set_workspace`. */

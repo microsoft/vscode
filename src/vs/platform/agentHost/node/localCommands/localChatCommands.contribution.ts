@@ -10,3 +10,4 @@
 // plus an import here.
 import './renameLocalCommand.js';
 import './bangLocalCommand.js';
+import './agentLocalCommand.js';

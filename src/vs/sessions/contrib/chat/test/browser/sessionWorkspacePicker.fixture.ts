@@ -12,10 +12,10 @@ import { URI } from '../../../../../base/common/uri.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IDialogService, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IFileService, IFileStatWithPartialMetadata } from '../../../../../platform/files/common/files.js';
 import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { IWorkspacesService } from '../../../../../platform/workspaces/common/workspaces.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ActionWidgetService, IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -27,7 +27,7 @@ import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessio
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IRecentWorkspace, ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { WorkspacePicker } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspacePicker.js';
@@ -120,7 +120,7 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 	}());
 	instantiationService.stub(IUriIdentityService, { extUri });
 	instantiationService.stub(IFileDialogService, {});
-	instantiationService.stub(IFileService, { onDidFilesChange: Event.None, onDidChangeFileSystemProviderRegistrations: Event.None, hasProvider: () => true, exists: async () => true });
+	instantiationService.stub(IFileService, { onDidFilesChange: Event.None, onDidChangeFileSystemProviderRegistrations: Event.None, hasProvider: () => true, exists: async () => true, stat: async () => upcastPartial<IFileStatWithPartialMetadata>({ isDirectory: true }) });
 	instantiationService.stub(IDialogService, {});
 	instantiationService.stub(IProgressService, {});
 	instantiationService.stub(IWorkspacesService, { getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None });
@@ -147,8 +147,8 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 		reflectsWorkspace: true,
 		attachesContext: false,
 	}]);
-	if (pick) {
-		await picker.pickSessionWorkspace();
+	if (pick && !await picker.pickSessionWorkspace()) {
+		throw new Error('The picker refused the Product workspace');
 	}
 	if (open) {
 		picker.showPicker();
