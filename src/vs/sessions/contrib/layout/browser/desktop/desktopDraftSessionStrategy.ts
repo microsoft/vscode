@@ -155,13 +155,14 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		);
 		let activeNewSessionKey: string | undefined;
 		let previousDraftKey: string | undefined;
+		let wasSuspended = false;
 
 		this._register(
 			this._editorService.onWillOpenEditor((event) => {
 				if (!this._ctx.isRestoringSessionLayout && !this._layoutService.isEditorPartAutoVisibilitySuppressed()) {
 					this._replacementDraftKey = undefined;
 				}
-				if (!this._getActiveNewSessionKey()) {
+				if (!this._getActiveNewSessionKey(true)) {
 					return;
 				}
 				if (!(event.editor instanceof EmptyFileEditorInput)) {
@@ -175,11 +176,6 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			if (!pendingSessionKey || this._ctx.isRestoringSessionLayout) {
 				return;
 			}
-			if (this._getActiveNewSessionKey() !== pendingSessionKey) {
-				this._pendingEntryHideSessionKey = undefined;
-				return;
-			}
-
 			const storedComposition = this._readOwnerComposition();
 			if (storedComposition) {
 				this._pendingEntryHideSessionKey = undefined;
@@ -228,7 +224,12 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 						this._logService.trace(`[DesktopLayout] Preserving draft composition: session=${this._replacementDraftKey} editor=${this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow)} details=${this._layoutService.isVisible(Parts.AUXILIARYBAR_PART)}`);
 					}
 				}
-				const sessionKey = this._readActiveNewSessionKey(reader);
+				// A maximized draft resuming from the phone layout applies its saved layout as a lone draft does, once its working set is restored.
+				const suspended = this._ctx.chatLayoutSuspended(reader);
+				const resuming = wasSuspended && !suspended;
+				wasSuspended = suspended;
+				const shownKey = this._readActiveNewSessionKey(reader, true);
+				const sessionKey = (resuming || shownKey === this._pendingEntryHideSessionKey) ? shownKey : this._readActiveNewSessionKey(reader);
 				if (!sessionKey) {
 					activeNewSessionKey = undefined;
 					this._pendingEntryHideSessionKey = undefined;
@@ -263,15 +264,16 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				this._pendingEditorRestoreKey = undefined;
 				const compositionBeforeNoWorkspace = this._compositionBeforeNoWorkspace;
 				this._compositionBeforeNoWorkspace = undefined;
-				if (compositionBeforeNoWorkspace && wasQuickChat && isDraftWorkspaceSelection && !this._ctx.multipleSessionsVisibleObs.read(reader) && !this._quickChatBesideOtherPanes(reader)) {
+				if (compositionBeforeNoWorkspace && wasQuickChat && isDraftWorkspaceSelection && !this._ctx.multipleSessionsVisibleObs.read(reader)) {
 					this._restoreCompositionAfterNoWorkspace(compositionBeforeNoWorkspace);
 				}
 				return;
 			}
 
 			const sessionKey = activeSession.resource.toString();
-			const multipleSessionsVisible = this._ctx.multipleSessionsVisibleObs.read(reader) || this._quickChatBesideOtherPanes(reader);
-			if (multipleSessionsVisible) {
+			const multipleSessionsVisible = this._ctx.multipleSessionsVisibleObs.read(reader);
+			const besideOtherPanes = multipleSessionsVisible || this._quickChatBesideOtherPanes(reader);
+			if (besideOtherPanes) {
 				this._pendingEditorRestoreKey = undefined;
 			}
 			if (this._activeQuickChatKey !== sessionKey) {
@@ -285,7 +287,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				if (!multipleSessionsVisible) {
 					if (isDraftWorkspaceSelection) {
 						this._showNoWorkspaceSidePaneAsEditor();
-					} else {
+					} else if (!besideOtherPanes) {
 						this._enterQuickChat(sessionKey, ownerUnchanged, hasSavedWorkingSet, isRestoringSessionLayout);
 					}
 				}
@@ -649,7 +651,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		return this._ctx.ownerKeyFor(shown)?.toString();
 	}
 
-	private _readActiveNewSessionKey(reader: IReader): string | undefined {
+	private _readActiveNewSessionKey(reader: IReader, shownOnly = false): string | undefined {
 		const shown = this._ctx.shownByMainWindow(reader);
 		const session = shown?.session;
 		if (
@@ -658,7 +660,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			isSessionCreated(session, reader) ||
 			isQuickChatShown(shown, reader) ||
 			!getLayoutWorkspace(shown, reader) ||
-			this._multipleLayoutOwnersVisible(reader)
+			this._multipleLayoutOwnersVisible(reader, shownOnly)
 		) {
 			return undefined;
 		}

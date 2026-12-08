@@ -1760,29 +1760,38 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		});
 	}
 
-	test('[R5] enabled: returning from the phone layout restores the side pane a maximized pane hid there', async () => {
-		createDesktopController({ chatLayoutMode: 'chat' });
-		await settle();
-		const sessionA = makeSession(URI.parse('session:a'));
-		harness.activeSessionObs.set(sessionA, undefined);
-		harness.visibleSessionsObs.set([sessionA], undefined);
-		await settle();
-		await openSidePane(sessionA, 'Browser');
-		harness.visibleSessionsObs.set([sessionA, makeSession(URI.parse('session:other'))], undefined);
-		await settle();
-		maximizePane();
-		await settle();
-		const before = visible();
+	for (const [peerOnPhone, openFile] of [[false, false], [true, false], [true, true]] as const) {
+		test(`[R5] enabled: returning from the phone layout applies the saved layout of a maximized draft${peerOnPhone ? ' once the working set of a chat focused there is restored' : ''}${openFile ? ', unless a file opens first' : ''}`, async () => {
+			createDesktopController({ chatLayoutMode: 'chat' });
+			await settle();
+			const draft = makeSession(URI.parse('session:draft'), { status: SessionStatus.Untitled, isCreated: false });
+			const focused = peerOnPhone ? addPeerChat(draft, URI.parse('chat:draft-peer')) : draft.mainChat.get();
+			harness.activeSessionObs.set(draft, undefined);
+			harness.visibleSessionsObs.set([draft], undefined);
+			setActiveChat(draft, focused);
+			await settle();
+			setVisible(false, true);
+			await settle();
+			setActiveChat(draft, draft.mainChat.get());
+			harness.visibleSessionsObs.set([draft, makeSession(URI.parse('session:other'))], undefined);
+			await settle();
+			maximizePane();
+			await settle();
 
-		harness.chatLayoutIsPhoneObs.set(true, undefined);
-		await settle();
-		setVisible(false, false);
-		await settle();
-		harness.chatLayoutIsPhoneObs.set(false, undefined);
-		await settle();
+			harness.chatLayoutIsPhoneObs.set(true, undefined);
+			await settle();
+			setActiveChat(draft, focused);
+			harness.layoutService.setPartHidden(false, Parts.EDITOR_PART);
+			await settle();
+			harness.chatLayoutIsPhoneObs.set(false, undefined);
+			if (openFile) {
+				harness.onWillOpenEditor.fire({ editor: store.add(new TestStubEditorInput(URI.file('/repo/file.ts'))), groupId: 1 });
+			}
+			await settle();
 
-		assert.deepStrictEqual(visible(), before);
-	});
+			assert.deepStrictEqual(visible(), { editor: openFile, auxiliaryBar: true });
+		});
+	}
 
 	// Returning from the phone layout to a chat focused there keeps main's behavior for each layout: beside another pane, the grid
 	// shows several chats again before the chat's working set settles, which cancels its restore; a maximized pane completes it.

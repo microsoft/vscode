@@ -544,14 +544,19 @@ suite('Desktop layout strategies', () => {
 		);
 	});
 
-	for (const { composition, noWorkspace } of [
+	for (const { composition, noWorkspace, besideDetachedChat } of [
 		{ composition: { editor: false, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
 		{ composition: { editor: true, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false } },
 		{ composition: { editor: true, auxiliaryBar: false }, noWorkspace: { editor: true, auxiliaryBar: false } },
 		{ composition: { editor: false, auxiliaryBar: false }, noWorkspace: { editor: false, auxiliaryBar: false } },
+		{ composition: { editor: false, auxiliaryBar: true }, noWorkspace: { editor: true, auxiliaryBar: false }, besideDetachedChat: true },
 	]) {
-		test(`workspace picker shows composition ${JSON.stringify(composition)} as Editor only in No workspace and restores it`, async () => {
-			const ctx = setup();
+		test(`workspace picker shows composition ${JSON.stringify(composition)} as Editor only in No workspace and restores it${besideDetachedChat ? ' beside a detached chat' : ''}`, async () => {
+			const ctx = setup({}, besideDetachedChat ? { multiplePanesVisible: constObservable(true) } : undefined);
+			if (besideDetachedChat) {
+				ctx.chatLayoutActive = () => true;
+				harness.additionalShownChatsObs.set(1, undefined);
+			}
 			const quickChat = makeSession(URI.parse('session:/quick'), { status: SessionStatus.Untitled, isCreated: false, isQuickChat: true });
 			const initialWorkspaceSession = makeSession(URI.parse('session:/workspace-initial'), { status: SessionStatus.Untitled, isCreated: false });
 			const restoredWorkspaceSession = makeSession(URI.parse('session:/workspace-restored'), { status: SessionStatus.Untitled, isCreated: false });
@@ -1254,34 +1259,43 @@ suite('Desktop layout strategies', () => {
 		}, 'a Quick Chat with a saved working set must keep its recorded shared profile instead of being forced through the editorless-hide default');
 	});
 
-	test('Quick Chat preserves the side pane when a pending restore crosses a multi-session layout', () => {
-		harness = createTestHarness(store);
-		const { ctx, state } = createStrategyTestContext(store, harness);
-		const quickChat = makeSession(URI.parse('session:/quick'), { isQuickChat: true });
-		const otherSession = makeSession(URI.parse('session:/other'));
-		state.isRestoringSessionLayout = true;
-		harness.editorGroupsHaveContent = false;
-		harness.partVisibility.set(Parts.EDITOR_PART, true);
-		harness.partVisibility.set(Parts.AUXILIARYBAR_PART, false);
-		createDraftStrategy(ctx);
+	for (const detached of [false, true]) {
+		test(`Quick Chat preserves the side pane when a pending restore crosses a multi-${detached ? 'pane layout with a detached pane' : 'session layout'}`, () => {
+			harness = createTestHarness(store);
+			const otherPane = observableValue('otherPane', false);
+			const { ctx, state } = createStrategyTestContext(store, harness, { multiplePanesVisible: otherPane });
+			ctx.chatLayoutActive = () => detached;
+			const quickChat = makeSession(URI.parse('session:/quick'), { isQuickChat: true });
+			const otherSession = makeSession(URI.parse('session:/other'));
+			state.isRestoringSessionLayout = true;
+			harness.editorGroupsHaveContent = false;
+			harness.partVisibility.set(Parts.EDITOR_PART, true);
+			harness.partVisibility.set(Parts.AUXILIARYBAR_PART, false);
+			createDraftStrategy(ctx);
 
-		activate(quickChat);
-		harness.visibleSessionsObs.set([quickChat, otherSession], undefined);
-		harness.visibleSessionsObs.set([quickChat], undefined);
-		harness.setPartHiddenCalls.length = 0;
-		state.isRestoringSessionLayout = false;
-		state.endSessionLayoutRestore();
+			activate(quickChat);
+			if (detached) {
+				otherPane.set(true, undefined);
+				otherPane.set(false, undefined);
+			} else {
+				harness.visibleSessionsObs.set([quickChat, otherSession], undefined);
+				harness.visibleSessionsObs.set([quickChat], undefined);
+			}
+			harness.setPartHiddenCalls.length = 0;
+			state.isRestoringSessionLayout = false;
+			state.endSessionLayoutRestore();
 
-		assert.deepStrictEqual({
-			editorVisible: harness.partVisibility.get(Parts.EDITOR_PART),
-			auxiliaryBarVisible: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
-			visibilityChanges: harness.setPartHiddenCalls,
-		}, {
-			editorVisible: true,
-			auxiliaryBarVisible: false,
-			visibilityChanges: [],
+			assert.deepStrictEqual({
+				editorVisible: harness.partVisibility.get(Parts.EDITOR_PART),
+				auxiliaryBarVisible: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+				visibilityChanges: harness.setPartHiddenCalls,
+			}, {
+				editorVisible: true,
+				auxiliaryBarVisible: false,
+				visibilityChanges: [],
+			});
 		});
-	});
+	}
 
 	test('Quick Chat reveals its restored editors after layout restoration settles', () => {
 		harness = createTestHarness(store);
