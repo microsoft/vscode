@@ -124,31 +124,10 @@ interface IPresenceEntry {
 	readonly reportedAt: number;
 }
 
+/** The window that last had the chat in focus, else the one focused last, else the one that reported last. */
 function pickNextActionNotifier(entries: ReadonlyMap<string, IPresenceEntry>, focusedAt: (clientId: string) => number | undefined): string | undefined {
-	let best: [string, number] | undefined;
-	for (const [clientId, entry] of entries) {
-		if (entry.focusedWithChatAt > 0 && (!best || entry.focusedWithChatAt > best[1])) {
-			best = [clientId, entry.focusedWithChatAt];
-		}
-	}
-	if (best) {
-		return best[0];
-	}
-	for (const clientId of entries.keys()) {
-		const at = focusedAt(clientId);
-		if (at !== undefined && (!best || at > best[1])) {
-			best = [clientId, at];
-		}
-	}
-	if (best) {
-		return best[0];
-	}
-	for (const [clientId, entry] of entries) {
-		if (!best || entry.reportedAt > best[1]) {
-			best = [clientId, entry.reportedAt];
-		}
-	}
-	return best?.[0];
+	const ranked = [...entries].map(([clientId, entry]) => ({ clientId, rank: [entry.focusedWithChatAt, focusedAt(clientId) ?? -1, entry.reportedAt] }));
+	return ranked.sort((a, b) => b.rank[0] - a.rank[0] || b.rank[1] - a.rank[1] || b.rank[2] - a.rank[2])[0]?.clientId;
 }
 
 function composerInputId(clientId: string): string {
