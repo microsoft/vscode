@@ -22,10 +22,40 @@ import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContent
 import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
-import { ChatConfiguration } from '../../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
+import { ChatSessionObserverService } from '../../../browser/sessionObserver/chatSessionObserverService.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 
 suite('chatSessionObserver', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function observerWidget(session: URI, focused = false) {
+		const shown = store.add(new Emitter<void>());
+		const hidden = store.add(new Emitter<void>());
+		const widget = {
+			location: ChatAgentLocation.Chat, visible: true, domNode: { isConnected: true }, viewModel: { sessionResource: session },
+			onDidChangeViewModel: Event.None, onDidShow: shown.event, onDidHide: hidden.event,
+			inputEditor: { hasTextFocus: () => focused, onDidFocusEditorText: Event.None, onDidBlurEditorText: Event.None },
+		};
+		return { widget: widget as unknown as IChatWidget, hide: () => { widget.visible = false; hidden.fire(); } };
+	}
+
+	function observer(widgets: IChatWidget[], lastFocused: IChatWidget) {
+		const widgetService = upcastPartial<IChatWidgetService>({
+			getAllWidgets: () => widgets, get lastFocusedWidget() { return lastFocused; },
+			onDidAddWidget: Event.None, onDidChangeFocusedWidget: Event.None, onDidChangeFocusedSession: Event.None,
+		});
+		return store.add(new ChatSessionObserverService(widgetService, upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None })));
+	}
+
+	test('presence: a chat that is hidden is no longer visible or focused', () => {
+		const session = URI.parse('copilotcli:/s1');
+		const { widget, hide } = observerWidget(session, true);
+		const service = observer([widget], widget);
+		const before = service.activeSessions.map(a => [a.windowFocused, a.inputFocused]);
+		hide();
+		assert.deepStrictEqual({ before, after: service.activeSessions }, { before: [[true, true]], after: [] });
+	});
 
 	test('drafts: one per session, edit then send resolves with the edit', () => {
 		const drafts = store.add(new ChatDraftRequestService());

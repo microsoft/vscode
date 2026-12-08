@@ -44,10 +44,13 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 		const widgets = [...this.chatWidgetService.getAllWidgets()].filter(w => w.location === ChatAgentLocation.Chat);
 		for (const w of widgets) {
 			this.widgetListeners.add(w.onDidChangeViewModel(() => this.updateActive()));
+			this.widgetListeners.add(w.onDidShow(() => this.updateActive()));
+			this.widgetListeners.add(w.onDidHide(() => this.updateActive()));
 			this.widgetListeners.add(w.inputEditor.onDidFocusEditorText(() => this.updateActive()));
 			this.widgetListeners.add(w.inputEditor.onDidBlurEditorText(() => this.updateActive()));
 			const resource = w.viewModel?.sessionResource;
-			if (!resource || seen.has(resource) || !w.domNode.isConnected) {
+			// A hidden chat can stay in the DOM.
+			if (!resource || seen.has(resource) || !w.domNode.isConnected || !w.visible) {
 				continue;
 			}
 			seen.set(resource, true);
