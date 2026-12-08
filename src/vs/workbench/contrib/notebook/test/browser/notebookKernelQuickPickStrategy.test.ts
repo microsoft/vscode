@@ -100,10 +100,11 @@ suite('Notebook kernel source picker', () => {
 			}
 		};
 		const executed: { id: string; args: unknown[] }[] = [];
+		const searches: string[] = [];
 		let heldCommand: { readonly started: DeferredPromise<void>; readonly finish: DeferredPromise<void> } | undefined;
 		const strategy = new KernelPickerMRUStrategy(
 			kernelService, upcastPartial<IProductService>({}), quickInput, upcastPartial<ILabelService>({}), new NullLogService(),
-			upcastPartial<IExtensionsWorkbenchService>({}), upcastPartial<IExtensionService>({ extensions: [] }),
+			upcastPartial<IExtensionsWorkbenchService>({ openSearch: async (text: string) => { searches.push(text); } }), upcastPartial<IExtensionService>({ extensions: [] }),
 			upcastPartial<IExtensionManagementServerService>({}),
 			upcastPartial<ICommandService>({
 				executeCommand: async <T>(id: string, ...args: unknown[]) => {
@@ -124,7 +125,7 @@ suite('Notebook kernel source picker', () => {
 		const action: INotebookKernelSourceAction = { label: 'Current source', command: { title: 'Select', id: 'test.kernel', arguments: [{ label: 'current' }] } };
 		const oldAction: INotebookKernelSourceAction = { label: 'Old source', command: 'test.oldKernel' };
 		return {
-			strategy, editor, picks, changes, executed, released, action, oldAction,
+			strategy, editor, picks, changes, executed, searches, released, action, oldAction,
 			async request(index: number) {
 				while (requests.length <= index) {
 					await Event.toPromise(requested.event);
@@ -237,6 +238,19 @@ suite('Notebook kernel source picker', () => {
 		fixture.picks[1].hide();
 		await result;
 		assert.deepStrictEqual({ releasedWhileOpen, released: fixture.released }, { releasedWhileOpen: [0], released: [0, 1] });
+	});
+
+	test('releases the displayed source actions when an item other than a source action is selected', async () => {
+		const fixture = createPicker();
+		const result = fixture.strategy.showQuickPick(fixture.editor);
+		await fixture.request(0);
+		await fixture.complete(0, []);
+		fixture.picks[1].acceptFirst();
+		assert.deepStrictEqual({ selected: await result, searches: fixture.searches, released: fixture.released }, {
+			selected: true,
+			searches: ['@tag:notebookKernelTest'],
+			released: [0],
+		});
 	});
 
 	test('releases the displayed source actions when the picker closes', async () => {
