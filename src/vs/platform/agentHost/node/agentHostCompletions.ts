@@ -62,8 +62,9 @@ export interface IAgentHostCompletionItemProvider {
 export interface IAgentHostCompletionContext {
 	/**
 	 * The chat the request is for, from recorded state: the requested channel
-	 * when it is a chat, else the default chat of the session it names (what
-	 * current clients send). `undefined` when the host knows neither.
+	 * when it is a chat, else the default chat of the session it names (for
+	 * older clients or clients without a known chat). `undefined` when the host
+	 * knows neither.
 	 */
 	readonly chat: ProtocolURI | undefined;
 
