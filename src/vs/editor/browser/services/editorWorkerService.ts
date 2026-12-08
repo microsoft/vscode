@@ -515,14 +515,18 @@ export class EditorWorkerClient extends Disposable implements IEditorWorkerClien
 	}
 
 	protected async _getProxy(): Promise<Proxied<EditorWorker>> {
+		const worker = this._getOrCreateWorker();
 		try {
-			const proxy = this._getOrCreateWorker().proxy;
-			await proxy.$ping();
-			return proxy;
+			await worker.proxy.$ping();
+			return worker.proxy;
 		} catch (err) {
-			logOnceWebWorkerWarning(err);
-			this._worker = this._createFallbackLocalWorker();
-			return this._worker.proxy;
+			// Every caller waiting on a failed worker lands here, but they must all share one fallback:
+			// models are only synced to the first proxy handed out
+			if (this._worker === worker) {
+				logOnceWebWorkerWarning(err);
+				this._worker = this._createFallbackLocalWorker();
+			}
+			return this._getOrCreateWorker().proxy;
 		}
 	}
 

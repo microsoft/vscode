@@ -127,10 +127,18 @@ function whenESMWorkerReady(worker: Worker): Promise<Worker> {
 		worker.onmessage = function (e) {
 			if (e.data.type === 'vscode-worker-ready') {
 				worker.onmessage = null;
+				worker.onerror = null;
 				resolve(worker);
 			}
 		};
-		worker.onerror = reject;
+		worker.onerror = e => {
+			// The rejection reports the failure, so stop the browser reporting it again as an uncaught error
+			e.preventDefault();
+			worker.onmessage = null;
+			worker.onerror = null;
+			worker.terminate();
+			reject(new Error(`Worker failed to load: ${e.message || 'the worker script could not be loaded'}`));
+		};
 	});
 }
 
@@ -147,6 +155,9 @@ export class WebWorker extends Disposable implements IWebWorker {
 
 	private readonly _onError = this._register(new Emitter<MessageEvent | ErrorEvent>());
 	public readonly onError = this._onError.event;
+
+	private readonly _onDidFailToLoad = this._register(new Emitter<Error>());
+	public readonly onDidFailToLoad = this._onDidFailToLoad.event;
 
 	constructor(worker: Promise<Worker>, id: number) {
 		super();
@@ -166,6 +177,8 @@ export class WebWorker extends Disposable implements IWebWorker {
 			if (typeof w.addEventListener === 'function') {
 				w.addEventListener('error', errorHandler);
 			}
+		}, err => {
+			this._onDidFailToLoad.fire(err instanceof Error ? err : new Error('Worker failed to load', { cause: err }));
 		});
 		this._register(toDisposable(() => {
 			this.worker?.then(w => {
@@ -173,7 +186,7 @@ export class WebWorker extends Disposable implements IWebWorker {
 				w.onmessageerror = null;
 				w.removeEventListener('error', errorHandler);
 				w.terminate();
-			});
+			}, () => { /* never started */ });
 			this.worker = null;
 		}));
 	}
@@ -190,6 +203,6 @@ export class WebWorker extends Disposable implements IWebWorker {
 				onUnexpectedError(err);
 				onUnexpectedError(new Error(`FAILED to post message to worker`, { cause: err }));
 			}
-		});
+		}, () => { /* reported by onDidFailToLoad */ });
 	}
 }

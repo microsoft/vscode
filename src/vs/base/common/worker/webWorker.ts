@@ -17,6 +17,10 @@ export interface IWebWorker extends IDisposable {
 	getId(): number;
 	readonly onMessage: Event<Message>;
 	readonly onError: Event<unknown>;
+	/**
+	 * Fires when the worker could not be started. It will never answer a message.
+	 */
+	readonly onDidFailToLoad: Event<Error>;
 	postMessage(message: Message, transfer: ArrayBuffer[]): void;
 }
 
@@ -105,6 +109,7 @@ class WebWorkerProtocol {
 	private _pendingEmitters: Map<string, Emitter<unknown>>;
 	private _pendingEvents: Map<string, IDisposable>;
 	private _handler: IMessageHandler;
+	private _failure: Error | undefined;
 
 	constructor(handler: IMessageHandler) {
 		this._workerId = -1;
@@ -119,7 +124,22 @@ class WebWorkerProtocol {
 		this._workerId = workerId;
 	}
 
+	/**
+	 * Rejects every pending and future request, for when the other side will never answer.
+	 */
+	public fail(error: Error): void {
+		this._failure = error;
+		const pendingReplies = this._pendingReplies;
+		this._pendingReplies = Object.create(null);
+		for (const req in pendingReplies) {
+			pendingReplies[req].reject(error);
+		}
+	}
+
 	public async sendMessage(channel: string, method: string, args: unknown[]): Promise<unknown> {
+		if (this._failure) {
+			throw this._failure;
+		}
 		const req = String(++this._lastSentReq);
 		return new Promise<unknown>((resolve, reject) => {
 			this._pendingReplies[req] = {
@@ -340,6 +360,9 @@ export class WebWorkerClient<W extends object> extends Disposable implements IWe
 			}
 		});
 		this._protocol.setWorkerId(this._worker.getId());
+		this._register(this._worker.onDidFailToLoad(err => {
+			this._protocol.fail(err);
+		}));
 
 		// Send initialize message
 		this._onModuleLoaded = this._protocol.sendMessage(DEFAULT_CHANNEL, INITIALIZE, [
