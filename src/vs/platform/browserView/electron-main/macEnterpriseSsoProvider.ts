@@ -95,7 +95,7 @@ export class MacEnterpriseSsoProvider extends Disposable implements IPlatformWeb
 		}
 		this.pending.delete(request);
 		request.store.dispose();
-		if (!completion.canPerformAuthorization && !completion.response && !completion.error) {
+		if (!completion.canPerformAuthorization) {
 			void request.result.complete({ result: { headers: {}, cookies: {}, rejected: [] }, details: 'No macOS SSO extension can perform authorization for this URL' });
 		} else if (completion.response) {
 			const headers = new Map(Object.entries(completion.response.headers).map(([name, value]) => [name.toLowerCase(), value]));
@@ -105,7 +105,7 @@ export class MacEnterpriseSsoProvider extends Disposable implements IPlatformWeb
 			void request.result.complete({ result: getEntraSsoCookieHeaders(ssoCookies ?? '{}'), details });
 		} else {
 			const error = completion.error ? describeError(completion.error) : 'unknown error';
-			void request.result.error(new Error(`The macOS SSO extension failed after ${durationMs}ms: ${error} (canPerformAuthorization=${completion.canPerformAuthorization}).`));
+			void request.result.error(new Error(`The macOS SSO extension failed after ${durationMs}ms: ${error}.`));
 		}
 	}
 

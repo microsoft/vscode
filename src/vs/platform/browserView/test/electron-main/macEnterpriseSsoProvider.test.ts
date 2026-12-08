@@ -88,7 +88,7 @@ suite('MacEnterpriseSsoProvider', () => {
 			presentationRequested: false,
 		});
 		const error = await outcome.then(() => undefined, (e: unknown) => toErrorMessage(e).replace(/\d+ms/, 'Nms'));
-		assert.strictEqual(error, 'The macOS SSO extension failed after Nms: com.apple.AuthenticationServices.AuthorizationError 1000: failed (MSALErrorDescriptionKey=no PRT); underlying MSALErrorDomain -50000: internal (canPerformAuthorization=true).');
+		assert.strictEqual(error, 'The macOS SSO extension failed after Nms: com.apple.AuthenticationServices.AuthorizationError 1000: failed (MSALErrorDescriptionKey=no PRT); underlying MSALErrorDomain -50000: internal.');
 	});
 
 	test('cancels the native request when the sign-in is cancelled', async () => {
