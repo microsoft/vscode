@@ -511,7 +511,7 @@ suite('Copilot SDK bump', () => {
 	});
 
 	test('the compiled workflow keeps the agent away from the manifests, the token and other pull requests', () => {
-		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { permissions: Record<string, string>; jobs: Record<string, { permissions?: Record<string, string>; steps?: { id?: string; name?: string; uses?: string; if?: string; env?: Record<string, string> }[] }> };
+		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { permissions: Record<string, string>; concurrency: { group: string }; jobs: Record<string, { if?: string; permissions?: Record<string, string>; steps?: { id?: string; name?: string; uses?: string; if?: string; env?: Record<string, string> }[] }> };
 		// A job without its own permissions gets none, rather than the repository's default token permissions.
 		assert.deepEqual(lock.permissions, {});
 		for (const [name, write] of Object.entries(lock.jobs).map(([name, job]) => [name, Object.entries(job.permissions ?? {}).filter(([, access]) => access === 'write').map(([scope]) => scope)] as const)) {
@@ -535,6 +535,10 @@ suite('Copilot SDK bump', () => {
 		const workflow = readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8');
 		assert.ok(!/^\s+schedule:/m.test(workflow));
 		assert.match(workflow, /github\.event\.label\.name == 'copilot-sdk-bump'/);
+		// gh-aw's `names` filter doesn't reach detect, and other label events must not replace a waiting bump.
+		const gate = `github.event_name == 'workflow_dispatch' || github.event.label.name == 'copilot-sdk-bump'`;
+		assert.equal(lock.jobs.detect.if, gate);
+		assert.equal(lock.concurrency.group, `\${{ (${gate}) && 'copilot-sdk-bump' || format('copilot-sdk-bump-run-{0}', github.run_id) }}`);
 		assert.ok([...workflow.matchAll(/GH_AW_ALLOWED_BOTS: "([^"]*)"/g)].every(match => match[1] === 'vs-code-issue-moderation[bot]'));
 		assert.deepEqual(lock.jobs.detect.permissions, { contents: 'read', issues: 'read' });
 		// The agent's logs and transcripts are public artifacts: they upload only after gh-aw redacted the token from them.
