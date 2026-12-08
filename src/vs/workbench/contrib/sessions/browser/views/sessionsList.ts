@@ -1465,7 +1465,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.navigationList) {
 			this._register(this.navigationList.onDidOpen(e => this.openNavigationSection(e.element, e.sideBySide)));
 			this._register(this.navigationList.onContextMenu(e => {
-				if (e.element?.id === AUTOMATIONS_SECTION_ID) {
+				if (e.element?.id === NEW_SESSION_SECTION_ID) {
+					// The row stands in for the sessions header's New split button, so it offers the same New menu
+					this.showEmptySpaceContextMenu(e.anchor);
+				} else if (e.element?.id === AUTOMATIONS_SECTION_ID) {
 					this.showAutomationsContextMenu(e.anchor);
 				} else if (e.element?.pinnedCanvas) {
 					this.showPinnedCanvasContextMenu(e.element.pinnedCanvas, e.anchor);
@@ -5333,7 +5336,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	/**
-	 * The actions of the list's empty space: the sessions header's New menu, whose New Group... the list runs itself so it
+	 * The actions of the list's empty space, and of the separate navigation list's New Session row: the sessions header's New menu, whose New Group... the list runs itself so it
 	 * shows the group once created. Inbox lists no groups. A host that shows its own context menu over the empty space, such
 	 * as the Chat view, shows these first in it.
 	 */

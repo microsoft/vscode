@@ -864,7 +864,7 @@ suite('Sessions rename', () => {
 			});
 		});
 
-		test('empty space offers the sessions header\'s New menu, with its items, order and separators, in both sidebar layouts', () => {
+		test('empty space, and the separate navigation\'s New Session row, offer the sessions header\'s New menu, with its items, order and separators, in both sidebar layouts', () => {
 			// Registered here unless another suite of the run has
 			if (!CommandsRegistry.getCommand(NEW_SESSION_ACTION_ID)) {
 				disposables.add(registerAction2(NewChatInSessionsWindowAction));
@@ -893,9 +893,15 @@ suite('Sessions rename', () => {
 					onSessionOpen: () => { },
 				}));
 				(list as unknown as { showEmptySpaceContextMenu(anchor: HTMLElement): void }).showEmptySpaceContextMenu(mainWindow.document.body);
+				// The separate navigation list's New Session row stands in for the header's New split button
+				list.layout(300, 400);
+				Array.from(navigationContainer.querySelectorAll<HTMLElement>('.monaco-list-row'))
+					.find(row => row.querySelector('.session-section-label')?.textContent === 'New Session')
+					?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
 				const labels = (actions: readonly IAction[]) => actions.map(action => action.id === Separator.ID ? '---' : action.label);
 				return {
 					emptySpace: labels(shown[0]?.getActions() ?? []),
+					newSessionRow: shown[1] && labels(shown[1].getActions()),
 					newMenu: labels(Separator.join(...menuService.getMenuActions(Menus.SidebarSessionsNew, contextKeyService).map(([, actions]) => getFlatContextMenuActions([['', actions]])))),
 				};
 			};
@@ -904,11 +910,19 @@ suite('Sessions rename', () => {
 			// Without the Group editor, neither offers a workspace or a group
 			const noEditor = menus(true, false);
 
-			assert.deepStrictEqual({ separate: separate.emptySpace, tree: tree.emptySpace, noEditor: noEditor.emptySpace, sameAsNewMenu: [separate, tree, noEditor].every(({ emptySpace, newMenu }) => emptySpace.join('|') === newMenu.join('|')) }, {
+			assert.deepStrictEqual({
+				separate: separate.emptySpace,
+				tree: tree.emptySpace,
+				noEditor: noEditor.emptySpace,
+				sameAsNewMenu: [separate, tree, noEditor].every(({ emptySpace, newMenu }) => emptySpace.join('|') === newMenu.join('|')),
+				newSessionRow: { separate: separate.newSessionRow, tree: tree.newSessionRow, noEditor: noEditor.newSessionRow },
+			}, {
 				separate: ['New Session', 'New Quick Chat', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
 				tree: ['New Session', 'New Quick Chat', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
 				noEditor: ['New Session', 'New Quick Chat', 'New Session in Folder...'],
 				sameAsNewMenu: true,
+				// The tree layout has no navigation list; its sessions header shows the New split button instead
+				newSessionRow: { separate: separate.emptySpace, tree: undefined, noEditor: noEditor.emptySpace },
 			});
 		});
 

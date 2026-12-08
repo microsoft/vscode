@@ -19,7 +19,6 @@ import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.j
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuRegistry, MenuId, registerAction2, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
-import { MenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService, isConfigured } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -81,8 +80,8 @@ import { IWindowCommandContext } from '../../../../workbench/common/windowComman
 import { groupSessionsForPicker } from './sessionsPicker.js';
 import { getSessionConversationActionId, SESSION_CONVERSATION_SIDE_CHATS_GROUP } from '../../../../workbench/contrib/sessions/browser/sessionConversationGroups.js';
 import { SessionsList } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
-import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsGrouping, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
-import { SessionsView, SessionsViewGroupingContext, SessionsViewId } from '../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SessionsView, SessionsViewId } from '../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import './media/newSessionActionViewItem.css';
 import { INewSessionComposerService } from '../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
@@ -2008,14 +2007,11 @@ export class NewSessionActionViewItemContribution extends Disposable implements 
 				return action instanceof MenuItemAction ? instantiationService.createInstance(NewSessionActionViewItem, action, 'titleBar', this.newSessionButtonStyle) : undefined;
 			}, onDidRegister.event));
 		}
-		// The sessions header shows its New menu as the New split button, or as the New Session icon in the Inbox layout.
+		// The sessions header shows its New menu as the New split button in every grouping, so the menu's other ways to start, such as New Workspace..., stay in the sidebar.
 		this._register(actionViewItemService.register(Menus.SidebarSessionsHeader, Menus.SidebarSessionsNew, (action, options, instantiationService) => {
 			const newSession = action instanceof SubmenuItemAction ? action.actions.find(candidate => candidate.id === NEW_SESSION_ACTION_ID) : undefined;
 			if (!(action instanceof SubmenuItemAction) || !(newSession instanceof MenuItemAction)) {
 				return undefined;
-			}
-			if (SessionsViewGroupingContext.getValue(contextKeyService) === SessionsGrouping.Inbox) {
-				return instantiationService.createInstance(MenuEntryActionViewItem, newSession, options);
 			}
 			return instantiationService.createInstance(NewSessionSplitButtonActionViewItem, action, newSession, options, this.newSessionButtonStyle);
 		}, onDidRegister.event));
