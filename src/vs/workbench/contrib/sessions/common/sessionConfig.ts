@@ -65,7 +65,7 @@ export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAuto
 
 export const SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING = 'sessions.list.inboxHighPriority.enabled';
 
-/** Whether a decision model marks finished sessions whose last message likely needs the user, and raises them in Inbox. */
+/** Whether a decision model marks finished sessions whose last response ends in a question for the user, and raises them in Inbox. */
 export const SESSIONS_LIST_NEEDS_YOU_SETTING = 'sessions.list.needsYou.enabled';
 
 /** Whether a decision model raises finished Inbox sessions that match a priority in `~/.copilot/inbox.md`. */
