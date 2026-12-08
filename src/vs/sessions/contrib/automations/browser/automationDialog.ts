@@ -2956,7 +2956,8 @@ export class AutomationsWorkspacePicker extends WorkspacePicker {
 			});
 			return items;
 		}
-		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME);
+		// An automation runs in a folder, not in a workspace file
+		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME && !item.item?.opensWorkspaceFile);
 		const noWorkspace: IActionListItem<IWorkspacePickerItem> = {
 			kind: ActionListItemKind.Action,
 			label: this._getNoWorkspaceLabel(),
