@@ -89,6 +89,7 @@ import { getPermissionLevelBadge } from '../../../../chat/browser/agentSessions/
 import { ensureSelectedBranchPickerItem, filterBranchPickerItems, getBranchPickerListOptions, IPinnedBranchGroup, takePinnedBranchItems } from '../../../../chat/browser/agentSessions/agentHost/agentHostBranchPicker.js';
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
 import { type IChat, type ISessionChangeset, UNCOMMITTED_CHANGES_CHANGESET_ID, ISession, SessionRepositoryKind } from '../../../../../services/sessions/common/session.js';
+import { getSessionRepositoryName } from '../../../common/changesRepositories.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { IChatViewFactory } from '../../../browser/chatViewFactory.js';
 import type { IConfigPickerItem, ISessionIsolationPickerPresentation } from '../../../browser/newSessionInputPresentation.js';
@@ -410,6 +411,13 @@ function triggerAriaLabel(title: string, label: string, isReadOnly: boolean, has
 		: localize('agentHostSessionConfig.triggerAria', "{0}: {1}", title, label);
 }
 
+/** `text`, a picker's title or description, naming the repository the picker is scoped to, if any. */
+function withRepositoryName(text: string, repositoryName: string | undefined): string {
+	return repositoryName && text
+		? localize({ key: 'agentHostSessionConfig.withRepository', comment: ['{0} is the title or description of a picker, {1} the name of the repository it applies to'] }, "{0} ({1})", text, repositoryName)
+		: text;
+}
+
 class ConfigCheckboxControl extends Disposable {
 	readonly slot: HTMLElement;
 	readonly checkbox: Checkbox;
@@ -526,6 +534,11 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	private readonly _workspacesEnabled: IObservable<boolean>;
 	/** Whether the session's folders are in at least two Git repositories, as the host finds them. */
 	private readonly _hasSeveralGitRepositories: IObservable<boolean>;
+	/**
+	 * The name of the repository of the session's default folder, which the pickers scoped to it show, when the folders are
+	 * in several Git repositories; `undefined` otherwise.
+	 */
+	private readonly _defaultRepositoryName: IObservable<string | undefined>;
 
 	constructor(
 		source: ISessionChatSource,
@@ -566,11 +579,25 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			}
 			return roots.size > 1;
 		});
+		this._defaultRepositoryName = derived(this, reader => {
+			if (!this._hasSeveralGitRepositories.read(reader)) {
+				return undefined;
+			}
+			const workspace = this._session.read(reader)?.workspace.read(reader);
+			const folder = workspace?.folders[0];
+			if (!folder) {
+				return undefined;
+			}
+			const extUri = this._uriIdentityService.extUri;
+			const repository = workspace.repositories?.find(candidate => candidate.kind === SessionRepositoryKind.Folder && extUri.isEqual(candidate.folder, folder.workingDirectory));
+			return repository ? getSessionRepositoryName(repository, folder, extUri) : folder.name;
+		});
 
 		this._register(autorun(reader => {
 			this._session.read(reader);
 			this._workspacesEnabled.read(reader);
 			this._hasSeveralGitRepositories.read(reader);
+			this._defaultRepositoryName.read(reader);
 			for (const changeset of this._chat.read(reader)?.changesets.read(reader) ?? []) {
 				changeset.operations?.read(reader);
 			}
@@ -760,7 +787,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			}
 			this._renderTrigger(trigger, session.sessionId, property, schema, value, isReadOnly);
 			if (isolationPresentation) {
-				const label = this._getDefaultFolderWorktreeLabel(session.sessionId, property, schema, value) ?? this._getLabel(session.sessionId, property, schema, value);
+				const label = this._getLabel(session.sessionId, property, schema, value);
 				this._renderDisposables.add(isolationPresentation.renderTrigger({
 					trigger, sessionId: session.sessionId, title: schema.title, label,
 					ariaLabel: triggerAriaLabel(schema.title, label, false, false),
@@ -991,12 +1018,16 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			: undefined;
 
 		const labelSpan = dom.append(trigger, dom.$('span.sessions-chat-dropdown-label'));
-		const label = this._getDefaultFolderWorktreeLabel(sessionId, property, schema, value) ?? this._getLabel(sessionId, property, schema, value);
-		labelSpan.textContent = label;
-		trigger.setAttribute('aria-label', triggerAriaLabel(schema.title, label, isReadOnly, false));
+		const label = this._getLabel(sessionId, property, schema, value);
+		const repositoryName = this._getScopedRepositoryName(sessionId, presentation);
+		labelSpan.textContent = repositoryName
+			? localize({ key: 'agentHostSessionConfig.labelWithRepository', comment: ['{0} is the name of a repository, {1} the value picked for it, such as a branch'] }, "{0}: {1}", repositoryName, label)
+			: label;
+		const title = withRepositoryName(schema.title, repositoryName);
+		trigger.setAttribute('aria-label', triggerAriaLabel(title, label, isReadOnly, false));
 
 		if (presentation === SessionConfigKey.Branch && icon && iconElement) {
-			this._trackBranchRepositoryState(trigger, iconElement, icon, schema, label, value, isReadOnly);
+			this._trackBranchRepositoryState(trigger, iconElement, icon, title, withRepositoryName(schema.description ?? schema.title, repositoryName), label, value, isReadOnly);
 		} else if (property === SessionConfigKey.AutoApprove) {
 			trigger.classList.toggle('warning', value === 'autopilot' || value === 'assisted');
 			trigger.classList.toggle('info', value === 'autoApprove');
@@ -1015,7 +1046,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	 * re-probes git whenever it observes a file change, so a flip while the
 	 * user has the branch dropdown open would otherwise destroy its anchor.
 	 */
-	private _trackBranchRepositoryState(trigger: HTMLElement, iconElement: HTMLElement, icon: ThemeIcon, schema: SessionConfigPropertySchema, label: string, value: unknown | undefined, isReadOnly: boolean): void {
+	private _trackBranchRepositoryState(trigger: HTMLElement, iconElement: HTMLElement, icon: ThemeIcon, title: string, description: string, label: string, value: unknown | undefined, isReadOnly: boolean): void {
 		let appliedHoverContent: string | undefined;
 		const hover = this._renderDisposables.add(new MutableDisposable<IDisposable>());
 
@@ -1034,14 +1065,13 @@ export class AgentHostSessionConfigPicker extends Disposable {
 
 			iconElement.className = '';
 			iconElement.classList.add(...ThemeIcon.asClassNameArray(hasUncommittedChanges ? Codicon.gitBranchChanges : icon));
-			trigger.setAttribute('aria-label', triggerAriaLabel(schema.title, label, isReadOnly, hasUncommittedChanges));
+			trigger.setAttribute('aria-label', triggerAriaLabel(title, label, isReadOnly, hasUncommittedChanges));
 
-			const branchName = schema.description ?? schema.title;
 			const content = !hasUncommittedChanges
-				? branchName
+				? description
 				: uncommittedChanges === 1
-					? localize('agentHostSessionConfig.branchHoverUncommittedChangeWithDescription', "{0}, {1} uncommitted file", branchName, uncommittedChanges)
-					: localize('agentHostSessionConfig.branchHoverUncommittedChangesWithDescription', "{0}, {1} uncommitted files", branchName, uncommittedChanges);
+					? localize('agentHostSessionConfig.branchHoverUncommittedChangeWithDescription', "{0}, {1} uncommitted file", description, uncommittedChanges)
+					: localize('agentHostSessionConfig.branchHoverUncommittedChangesWithDescription', "{0}, {1} uncommitted files", description, uncommittedChanges);
 
 			// This autorun re-runs for any workspace change, not just an
 			// uncommitted-changes flip, so only touch the hover when the text
@@ -1224,15 +1254,13 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				}
 				isolationRecommendation?.onSelect(item.value === WORKTREE_FOR_ALL_FOLDERS_VALUE ? 'worktree' : item.value);
 
-				// The isolation labels can name the default folder, so telemetry reports the option IDs in their place
-				const isIsolation = presentation === SessionConfigKey.Isolation;
 				reportNewChatPickerClosed(this._telemetryService, {
 					id: 'NewChatAgentHostSessionConfigPicker',
 					name: `NewChatAgentHostSessionConfigPicker.${property}`,
 					optionIdBefore: typeof currentValue === 'string' ? currentValue : undefined,
 					optionIdAfter: item.value,
-					optionLabelBefore: isIsolation ? currentItem?.value : currentItem?.label,
-					optionLabelAfter: isIsolation ? item.value : item.label,
+					optionLabelBefore: currentItem?.label,
+					optionLabelAfter: item.label,
 					isPII: !!schema.enumDynamic,
 				});
 
@@ -1288,7 +1316,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 						? localize('agentHostSessionConfig.itemAriaLabelWithDescription', "{0}, {1}", groupLabel, item.ariaDescription)
 						: groupLabel;
 				},
-				getWidgetAriaLabel: () => localize('agentHostSessionConfig.ariaLabel', "{0} Picker", schema.title),
+				getWidgetAriaLabel: () => localize('agentHostSessionConfig.ariaLabel', "{0} Picker", withRepositoryName(schema.title, this._getScopedRepositoryName(sessionId, presentation))),
 			},
 			isBranchPicker
 				// Count the branches rather than the items, which add the default branch's remote only for worktrees.
@@ -1332,6 +1360,16 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		await this._viewsService.openView(CHANGES_VIEW_ID, true);
 	}
 
+	/**
+	 * The name of the repository the `presentation` picker of `sessionId` is scoped to, when the session has several Git
+	 * repositories: the base branch is that of the default folder's repository.
+	 */
+	protected _getScopedRepositoryName(sessionId: string, presentation: string): string | undefined {
+		return presentation === SessionConfigKey.Branch && this._session.get()?.sessionId === sessionId
+			? this._defaultRepositoryName.get()
+			: undefined;
+	}
+
 	protected _getRepositoryBranchState(sessionId: string): { branchName: string | undefined; upstreamBranchName: string | undefined; defaultBranchName: string | undefined; defaultRemoteBranchName: string | undefined; uncommittedChanges: number | undefined } {
 		const session = this._session.get();
 		const repository = session?.sessionId === sessionId
@@ -1356,7 +1394,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			const worktreeDisabled = !this._isDevContainerWorktreeEnabled() && provider.isDevContainerEnabled?.(sessionId) === true;
 			return [schema.enum?.includes('workspace') ? 'workspace' : 'folder', 'worktree'].filter(value => schema.enum?.includes(value)).map((value): IConfigPickerItem => ({
 				value,
-				label: this._getDefaultFolderWorktreeLabel(sessionId, property, schema, value) ?? this._getLabel(sessionId, property, schema, value),
+				label: this._getLabel(sessionId, property, schema, value),
 				description: value === 'worktree'
 					? worktreeDisabled
 						? localize('agentHostSessionConfig.isolation.devContainerDisabled', "New Worktree cannot be combined with Dev Container execution.")
@@ -1389,13 +1427,13 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		return (schema.enum ?? []).map((value, index): IConfigPickerItem => value === 'worktree' && worktreeDisabled
 			? {
 				value,
-				label: this._getDefaultFolderWorktreeLabel(sessionId, property, schema, value) ?? schema.enumLabels?.[index] ?? value,
+				label: schema.enumLabels?.[index] ?? value,
 				description: localize('agentHostSessionConfig.isolation.devContainerDisabled', "New Worktree cannot be combined with Dev Container execution."),
 				disabled: true,
 			}
 			: {
 				value: String(value),
-				label: this._getDefaultFolderWorktreeLabel(sessionId, property, schema, value) ?? schema.enumLabels?.[index] ?? String(value),
+				label: schema.enumLabels?.[index] ?? String(value),
 				description: (isolationChoice ? this._getSeveralRepositoriesIsolationDescription(provider, sessionId, String(value)) : undefined) ?? schema.enumDescriptions?.[index],
 			}).concat(this._getWorktreeForAllFoldersItems(provider, sessionId, property, schema, worktreeDisabled));
 	}
@@ -1409,8 +1447,12 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			return undefined;
 		}
 		switch (value) {
-			case 'worktree':
-				return localize('agentHostSessionConfig.isolation.worktreeFirstFolderDescription', "Creates a separate copy of the first folder; uses the other folders as they are");
+			case 'worktree': {
+				const repositoryName = this._defaultRepositoryName.get();
+				return repositoryName
+					? localize({ key: 'agentHostSessionConfig.isolation.worktreeRepositoryDescription', comment: ['{0} is the name of the repository of the default folder of the session'] }, "Creates a separate copy of {0}; uses the other folders as they are", repositoryName)
+					: localize('agentHostSessionConfig.isolation.worktreeFirstFolderDescription', "Creates a separate copy of the first folder; uses the other folders as they are");
+			}
 			case 'folder':
 			case 'workspace':
 				return localize('agentHostSessionConfig.isolation.branchFoldersDescription', "Works in the existing folders");
@@ -1544,20 +1586,6 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			return index >= 0 ? schema.enumLabels?.[index] ?? value : value;
 		}
 		return schema.title;
-	}
-
-	/**
-	 * The label of New Worktree when the new session also offers New Worktree for All Folders: it names the default
-	 * folder, the only one New Worktree then isolates; `undefined` otherwise. Unlike {@link _getLabel}, it can name a
-	 * folder, so telemetry reports the option's ID instead.
-	 */
-	private _getDefaultFolderWorktreeLabel(sessionId: string, property: string, schema: SessionConfigPropertySchema, value: unknown): string | undefined {
-		const session = this._session.get();
-		const provider = session?.sessionId === sessionId ? this._getProvider(session.providerId, sessionId) : undefined;
-		const folder = value === 'worktree' && provider && this._isNewSessionIsolationChoice(sessionId, property, schema) && this._offersWorktreeForAllFolders(provider, sessionId)
-			? session?.workspace.get()?.folders[0]
-			: undefined;
-		return folder && localize('agentHostSessionConfig.isolation.worktreeForFolder', "New Worktree for \"{0}\"", folder.name);
 	}
 
 	/**
@@ -1751,7 +1779,7 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 			});
 		});
 
-		const branchSectionTitle = branchSchema?.title ?? localize('mobileAgentHostSessionConfig.repoSheet.branchSection', "Base Branch");
+		const branchSectionTitle = withRepositoryName(branchSchema?.title ?? localize('mobileAgentHostSessionConfig.repoSheet.branchSection', "Base Branch"), this._getScopedRepositoryName(sessionId, SessionConfigKey.Branch));
 		if (!branchSchema?.enumDynamic) {
 			branchItems.forEach((item, index) => {
 				const uncommittedChanges = getBranchUncommittedChanges(item.value, repositoryState.branchName, repositoryState.uncommittedChanges);
@@ -1831,8 +1859,7 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 							optionIdBefore: typeof beforeValue === 'string' ? beforeValue : undefined,
 							optionIdAfter: selection.value,
 							optionLabelBefore: undefined,
-							// The isolation labels can name the default folder, so telemetry reports the option IDs in their place
-							optionLabelAfter: selection.property === isolationProperty ? selection.value : selection.label,
+							optionLabelAfter: selection.label,
 							isPII: selection.isPII,
 						});
 						this._setSessionConfigValue(provider, sessionId, selection.property, selection.value).catch(onUnexpectedError);
