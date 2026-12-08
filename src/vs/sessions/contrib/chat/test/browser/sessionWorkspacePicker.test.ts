@@ -887,6 +887,91 @@ suite('WorkspacePicker - Workspaces group', () => {
 			['sessions.workspaces.remove', '/ws/product.code-workspace'],
 		]);
 	});
+
+	test('offers Open Workspace from File... right under Open Folder..., only while workspaces are on', () => {
+		const labels = (enabled: boolean) => setupPicker(enabled).picker.getItems().map(item => item.kind === ActionListItemKind.Separator ? '---' : item.label);
+		assert.deepStrictEqual({ on: labels(true), off: labels(false) }, {
+			on: ['Workspaces', 'Product', 'Gone', '---', '---', 'Open Folder...', 'Open Workspace from File...'],
+			off: ['Open Folder...'],
+		});
+	});
+
+	suite('Open Workspace from File...', () => {
+		const platform: IRecentSessionWorkspace = { uri: URI.file('/ws/platform.code-workspace'), name: 'Platform', folders: [docs, app], owned: false };
+
+		async function openWorkspaceFile(picked: URI | undefined, open: (file: URI) => IRecentSessionWorkspace) {
+			const catalog = observableValue<readonly IRecentSessionWorkspace[]>('catalog', [product]);
+			const dialogs: IOpenDialogOptions[] = [];
+			const opened: string[] = [];
+			const actions: object[] = [];
+			const notificationService = new RecordingNotificationService();
+			const providersService = store.add(new MockSessionsProvidersService());
+			providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+			const picker = createTestPicker(store, providersService, undefined, notificationService, DispatchingWorkspacePicker, { showOpenDialog: async dialog => { dialogs.push(dialog); return picked && [picked]; } }, undefined, undefined, {
+				restoreFromSessions: false,
+				configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+				telemetryService: new class extends mock<ITelemetryService>() {
+					override publicLog2(name: string, data?: object): void {
+						if (name === 'agents/sessionWorkspaceAction') {
+							const { outcome, source, folderCount } = data as Record<string, unknown>;
+							actions.push({ outcome, source, folderCount });
+						}
+					}
+				}(),
+				sessionWorkspacesService: {
+					workspaces: catalog,
+					getWorkspace: uri => catalog.get().find(workspace => extUri.isEqual(workspace.uri, uri)),
+					touchWorkspace: () => { },
+					openWorkspace: async file => {
+						opened.push(file.path);
+						const workspace = open(file);
+						catalog.set([workspace, ...catalog.get()], undefined);
+						return workspace;
+					},
+				},
+			});
+			assert.ok(picker instanceof DispatchingWorkspacePicker);
+			const item = picker.getItems().find(entry => entry.label === 'Open Workspace from File...')?.item;
+			assert.ok(item);
+			const selected = await picker.dispatchItem(item);
+			const dialog = dialogs[0];
+			return {
+				selected,
+				dialog: dialog && { files: dialog.canSelectFiles, folders: dialog.canSelectFolders, many: dialog.canSelectMany, extensions: dialog.filters?.flatMap(filter => filter.extensions), fileSystems: dialog.availableFileSystems },
+				opened,
+				folder: picker.selectedFolderUri?.path,
+				workspace: picker.selectedSessionWorkspace?.name,
+				config: picker.selectedWorkspaceConfig?.folders.map(folder => folder.path),
+				errors: notificationService.errors.map(error => String(error)),
+				actions,
+			};
+		}
+
+		test('adds the picked workspace file and selects it in its default folder, as picking its row does', async () => {
+			assert.deepStrictEqual(await openWorkspaceFile(platform.uri, () => platform), {
+				selected: true,
+				dialog: { files: true, folders: false, many: false, extensions: ['code-workspace'], fileSystems: ['file'] },
+				opened: ['/ws/platform.code-workspace'],
+				folder: '/work/docs',
+				workspace: 'Platform',
+				config: ['/work/docs', '/work/app'],
+				errors: [],
+				actions: [{ outcome: 'done', source: 'picker', folderCount: 2 }],
+			});
+		});
+
+		test('selects nothing when the user cancels or the file cannot be opened, and says why it could not', async () => {
+			const nothing = { selected: false, folder: undefined, workspace: undefined, config: undefined };
+			const pick = ({ selected, folder, workspace, config, opened, errors, actions }: Awaited<ReturnType<typeof openWorkspaceFile>>) => ({ selected, folder, workspace, config, opened, errors, actions });
+			assert.deepStrictEqual({
+				cancelled: pick(await openWorkspaceFile(undefined, () => platform)),
+				failed: pick(await openWorkspaceFile(platform.uri, () => { throw new Error('The workspace file has no folders.'); })),
+			}, {
+				cancelled: { ...nothing, opened: [], errors: [], actions: [{ outcome: 'cancelled', source: 'picker', folderCount: 0 }] },
+				failed: { ...nothing, opened: ['/ws/platform.code-workspace'], errors: ['Could not open the workspace file \'platform.code-workspace\': The workspace file has no folders.'], actions: [{ outcome: 'failed', source: 'picker', folderCount: 0 }] },
+			});
+		});
+	});
 });
 
 suite('WorkspacePicker - session folders', () => {
@@ -1726,7 +1811,7 @@ suite('WorkspacePicker - selection kind telemetry', () => {
 			{ uri: URI.file('/ws/product.code-workspace'), name: 'Product', folders: [URI.file('/agent-host/app')], owned: true },
 			{ uri: URI.file('/ws/gone.code-workspace'), name: 'Gone', folders: [URI.file('/agent-host/docs')], owned: true, missing: true },
 		];
-		const picker = createTestPicker(store, providersService, undefined, undefined, DispatchingWorkspacePicker, undefined, undefined, undefined, {
+		const picker = createTestPicker(store, providersService, undefined, undefined, DispatchingWorkspacePicker, { showOpenDialog: async () => undefined }, undefined, undefined, {
 			restoreFromSessions: false,
 			getNoWorkspaceOption: () => ({ description: 'No workspace', isSelected: false, select: () => { } }),
 			telemetryService,
@@ -1750,6 +1835,7 @@ suite('WorkspacePicker - selection kind telemetry', () => {
 		await pick(item => item.id === 'workspacePicker.chat');
 		await pick((item, label) => item.browseActionIndex !== undefined && label === 'Repository');
 		await pick((item, label) => item.browseActionIndex !== undefined && label === 'Issue');
+		await pick(item => item.opensWorkspaceFile === true);
 
 		const closed = (selectionKind: string) => ({
 			name: 'newChatPickerClosed',
@@ -1771,6 +1857,7 @@ suite('WorkspacePicker - selection kind telemetry', () => {
 			closed('noWorkspace'),
 			closed('browse'),
 			closed('browseAsContext'),
+			closed('openWorkspaceFile'),
 		]);
 	});
 });
@@ -1812,6 +1899,7 @@ suite('WorkspacePicker - Environment', () => {
 			assert.ok(picker instanceof DispatchingWorkspacePicker);
 			assert.deepStrictEqual(picker.getItems().map(item => item.kind === ActionListItemKind.Separator ? 'separator' : item.label), [
 				'Open Folder...',
+				'Open Workspace from File...',
 				'Work in Repository',
 				'separator',
 				'Dev Container Folders',
@@ -1821,6 +1909,7 @@ suite('WorkspacePicker - Environment', () => {
 				enabled.set(false, undefined);
 				assert.deepStrictEqual(picker.getItems().map(item => item.kind === ActionListItemKind.Separator ? 'separator' : item.label), [
 					'Open Folder...',
+					'Open Workspace from File...',
 					'Dev Container Folders',
 					'Work in Repository',
 					'Dev Container Sample',
@@ -1893,6 +1982,8 @@ suite('WorkspacePicker - Environment', () => {
 					{ label: remote ? 'remote/project' : 'agent-host/project', icon: 'folder' },
 					'separator',
 					{ label: 'Open Folder...', icon: 'folder' },
+					// A workspace file is opened only on this computer
+					...(remote ? [] : [{ label: 'Open Workspace from File...', icon: 'project' }]),
 					{ label: 'Work in Repository', icon: 'folder' },
 				],
 				calls: ['folder', 'repository'],
@@ -6637,7 +6728,7 @@ suite('WorkspacePicker - Category Triggers', () => {
 			expanded: [folder, github, more].map(trigger => trigger.getAttribute('aria-expanded')),
 			visible: actionWidgetService.isVisible,
 		}, {
-			shownLabels: [['Open Folder...'], ['Select GitHub target'], ['Open Folder...', 'Select GitHub target']],
+			shownLabels: [['Open Folder...', 'Open Workspace from File...'], ['Select GitHub target'], ['Open Folder...', 'Open Workspace from File...', 'Select GitHub target']],
 			expanded: ['false', 'false', 'false'],
 			visible: false,
 		});
