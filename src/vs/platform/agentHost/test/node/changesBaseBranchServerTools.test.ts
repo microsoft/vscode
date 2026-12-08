@@ -4,15 +4,29 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { URI } from '../../../../base/common/uri.js';
+import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
+import { IAgentHostChangesetService } from '../../common/agentHostChangesetService.js';
+import { BaseBranch, Branch, GitRefType, IAgentHostGitService } from '../../common/agentHostGitService.js';
+import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
+import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
+import { buildBranchChangesetUri, buildUncommittedChangesetUri } from '../../common/changesetUri.js';
 import { createBaseBranchCandidatesResult, LIST_BASE_BRANCHES_OPERATION_ID, readSetBaseBranchMeta } from '../../common/meta/agentBaseBranchOperationMeta.js';
 import { ChangesetServerToolName } from '../../common/serverToolNames.js';
-import { buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
-import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
+import { buildChatUri, buildDefaultChatUri, ISessionGitState, SessionStatus } from '../../common/state/sessionState.js';
+import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
+import { AgentHostBaseBranchOperationContribution } from '../../node/agentHostBaseBranchOperationProvider.js';
+import { resolveBranchChangesetScopeForSource } from '../../node/agentHostBranchChangesetScope.js';
+import { AgentHostChangesetOperationService } from '../../node/agentHostChangesetOperationService.js';
+import { AgentHostChangesetSubscriptionService } from '../../node/agentHostChangesetSubscriptionService.js';
+import { AgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
+import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { AgentServerToolHost } from '../../node/shared/agentServerToolHost.js';
-import { createChangesBaseBranchServerToolGroup } from '../../node/shared/changesBaseBranchServerTools.js';
+import { createChangesBaseBranchServerToolGroup, createChangesBaseBranchToolAccessor } from '../../node/shared/changesBaseBranchServerTools.js';
 import { getServerToolDisplay } from '../../node/shared/serverToolGroups.js';
+import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 
 suite('Changes Base Branch Server Tools', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -103,6 +117,133 @@ suite('Changes Base Branch Server Tools', () => {
 		await assert.rejects(() => harness.execute({ ref: 'main', force: true }), /takes an optional 'ref'/);
 		await assert.rejects(() => createHarness({ available: false }).execute({ ref: 'main' }), /cannot be changed: it works in several folders/);
 		assert.deepStrictEqual(harness.setRefs, []);
+	});
+
+	const repository = URI.file('/repo').toString();
+	const otherRepository = URI.file('/other').toString();
+	const branches: Branch[] = [
+		{ kind: GitRefType.Head, ref: 'refs/heads/feature-b', name: 'feature-b' },
+		{ kind: GitRefType.Head, ref: 'refs/heads/feature-a', name: 'feature-a' },
+		{ kind: GitRefType.RemoteHead, ref: 'refs/remotes/origin/main', name: 'origin/main', remote: 'origin' },
+	];
+
+	/** The tool on the host's own accessor, operation service and base branch operations, over a fake repository. */
+	function createHostHarness(options: { readonly gitStateKnown?: boolean } = {}) {
+		// Only the chat's Branch and Uncommitted Changes fit, so any other changeset evicts one.
+		const stateManager = store.add(new AgentHostStateManager(new NullLogService(), { changesetStateRetention: { softLimit: 2 } }));
+		stateManager.createSession({
+			resource: sessionUri,
+			provider: 'copilot',
+			title: 'Stack',
+			status: SessionStatus.Idle,
+			createdAt: new Date(0).toISOString(),
+			modifiedAt: new Date(0).toISOString(),
+			workingDirectories: [repository],
+			defaultChat: chatUri,
+		});
+		const chatOwnership = createTestChatOwnershipService(stateManager);
+		const gitService = new class extends mock<IAgentHostGitService>() {
+			override async getRepositoryRoot(workingDirectory: URI): Promise<URI | undefined> {
+				return workingDirectory;
+			}
+			override async getBranches(): Promise<Branch[]> {
+				return branches;
+			}
+			override async getBranch(_workingDirectory: URI, name: string): Promise<Branch | undefined> {
+				return branches.find(branch => branch.ref === name);
+			}
+			override async getDefaultBranch2(): Promise<Branch | undefined> {
+				return branches[2];
+			}
+		}();
+		let baseBranchRef = 'refs/remotes/origin/main';
+		const gitStateService = new class extends mock<IAgentHostGitStateService>() {
+			override getSessionGitState = (): ISessionGitState | undefined => options.gitStateKnown === false ? undefined : { branchName: 'feature-b', baseBranchRef };
+			override async refreshSessionGitState(): Promise<void> { }
+			override async setSessionBaseBranch(_sessionKey: string, baseBranch: BaseBranch): Promise<void> {
+				baseBranchRef = baseBranch.ref;
+			}
+		}();
+		const writes: Readonly<Record<string, string | null>>[] = [];
+		const sessionStateStore = new class extends mock<IAgentHostSessionStateStore>() {
+			override async writeMetadata(_session: URI, _resource: URI, values: Readonly<Record<string, string | null>>): Promise<void> {
+				writes.push(values);
+			}
+		}();
+		const registrations: string[] = [];
+		const changesets = new class extends mock<IAgentHostChangesetService>() {
+			// Registers a chat's static changesets as `AgentHostChangesetService` does.
+			override registerStaticChangesets(chat: string): void {
+				registrations.push(chat);
+				stateManager.registerChangeset(buildBranchChangesetUri(resolveBranchChangesetScopeForSource(stateManager, chat).ownerUri));
+				stateManager.registerChangeset(buildUncommittedChangesetUri(chat));
+			}
+			override refreshBranchChangeset(): void { }
+		}();
+		const configurationService = new class extends mock<IAgentConfigurationService>() {
+			override getEffectiveWorkingDirectories(): string[] | undefined {
+				return [repository];
+			}
+		}();
+		const changesetOperations = store.add(new AgentHostChangesetOperationService(
+			stateManager,
+			gitStateService,
+			store.add(new AgentHostChangesetSubscriptionService()),
+			configurationService,
+			chatOwnership,
+			store.add(new AgentHostFileEditCoordinator()),
+			new NullLogService(),
+		));
+		store.add(changesetOperations.registerContribution(store.add(new AgentHostBaseBranchOperationContribution(stateManager, chatOwnership, gitService, gitStateService, sessionStateStore, changesets, new NullLogService()))));
+		const host = new AgentServerToolHost(stateManager, [createChangesBaseBranchServerToolGroup(createChangesBaseBranchToolAccessor(stateManager, chatOwnership, changesets, changesetOperations, gitStateService))]);
+		return {
+			stateManager,
+			writes,
+			registrations,
+			execute: async (chat: string, args?: unknown) => host.executeTool(chat, ChangesetServerToolName.SetChangesBaseBranch, args),
+		};
+	}
+
+	test('lists and sets the base of Branch Changes that nothing observes, also after their state was evicted', async () => {
+		const h = createHostHarness();
+		const channel = buildBranchChangesetUri(resolveBranchChangesetScopeForSource(h.stateManager, chatUri).ownerUri);
+
+		const listed = JSON.parse(await h.execute(chatUri));
+		h.stateManager.registerChangeset(buildUncommittedChangesetUri(buildChatUri(sessionUri, 'other-1')));
+		h.stateManager.registerChangeset(buildUncommittedChangesetUri(buildChatUri(sessionUri, 'other-2')));
+		const evicted = h.stateManager.getChangesetState(channel) === undefined;
+		const set = await h.execute(chatUri, { ref: 'feature-a' });
+
+		assert.deepStrictEqual({ listed, evicted, set, registrations: h.registrations, writes: h.writes }, {
+			listed: {
+				baseBranch: 'refs/remotes/origin/main',
+				defaultBaseBranch: 'refs/remotes/origin/main',
+				branches: branches.map(branch => branch.ref),
+			},
+			evicted: true,
+			set: 'Branch Changes now compare against refs/heads/feature-a instead of refs/remotes/origin/main.',
+			registrations: [chatUri, chatUri],
+			writes: [{ 'agentHost.diffBaseBranch': 'refs/heads/feature-a' }],
+		});
+	});
+
+	test('changes nothing in a chat of several folders or whose Git state is not known', async () => {
+		const h = createHostHarness();
+		const multiRootChat = buildChatUri(sessionUri, 'multi-root');
+		h.stateManager.addChat(sessionUri, multiRootChat, creationTimeChatStorageResource(sessionUri, multiRootChat, chatUri), { workingDirectories: [repository, otherRepository] });
+		const unknownGitState = createHostHarness({ gitStateKnown: false });
+		const outcome = (promise: Promise<string>) => promise.then(result => result, (error: Error) => error.message);
+		const unavailable = 'The base branch of this chat\'s Branch Changes cannot be changed: it works in several folders, in no Git repository, or in a folder whose Git state is not known yet. Nothing changed.';
+
+		assert.deepStrictEqual({
+			multiRoot: await outcome(h.execute(multiRootChat, { ref: 'feature-a' })),
+			unknownGitState: await outcome(unknownGitState.execute(chatUri, { ref: 'feature-a' })),
+			writes: [...h.writes, ...unknownGitState.writes],
+		}, {
+			multiRoot: unavailable,
+			unknownGitState: unavailable,
+			writes: [],
+		});
 	});
 
 	test('displays the branch name, also under a transport prefix', () => {
