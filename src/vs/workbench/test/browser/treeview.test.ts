@@ -86,6 +86,29 @@ suite('TreeView', function () {
 		assert.strictEqual(container.querySelectorAll('.monaco-list-row').length, 10);
 	});
 
+	test('issue #307375 - an empty tree that is visible before its drag and drop controller is registered can be dropped into', async () => {
+		const container = mainWindow.document.body.appendChild($('.monaco-workbench'));
+		disposables.add(toDisposable(() => container.remove()));
+
+		// Mirror an extension that activates on its view: the view is shown, and shows the "no data provider" message,
+		// before the extension registers its tree with a drag and drop controller and no items.
+		const dropTreeView = disposables.add(instantiationService.createInstance(TreeView, 'dropTree', 'Test Title'));
+		dropTreeView.setVisibility(true);
+		dropTreeView.show(container);
+		dropTreeView.layout(220, 300);
+		await timeout(0); // the empty tree without a data provider hides itself behind its message
+		dropTreeView.dragAndDropController = {
+			dropMimeTypes: ['text/uri-list'],
+			dragMimeTypes: [],
+			handleDrag: async () => undefined,
+			handleDrop: async () => { }
+		};
+		dropTreeView.dataProvider = { getChildren: async () => [] };
+		await dropTreeView.refresh();
+
+		assert.strictEqual(container.querySelector('.customview-tree')?.classList.contains('hide'), false);
+	});
+
 	test('issue #347994 - a refresh served from the cache keeps the children of every expanded node', async () => {
 		const childrenByHandle = new Map<string, ITreeItem[]>();
 		const item = (handle: string, children: ITreeItem[] = []): ITreeItem => {

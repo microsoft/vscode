@@ -979,6 +979,11 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 	}
 
 	private hideMessage(): void {
+		if (isRenderedMessageValue(this._messageValue)) {
+			this._messageValue.disposables.dispose();
+		}
+		// Forget the message, or the empty tree stays hidden behind a message that is no longer shown
+		this._messageValue = undefined;
 		this.resetMessageElement();
 		this.messageElement?.classList.add('hide');
 		this.layout(this._height, this._width);
