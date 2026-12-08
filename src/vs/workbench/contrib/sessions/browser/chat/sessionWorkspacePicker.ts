@@ -909,42 +909,7 @@ export class WorkspacePicker extends Disposable {
 				workspaceFolders.set(this._selectedSessionWorkspaceUri, previousFolders);
 			}
 			if (initialized) {
-				this._forgetAddedFoldersOfSelectedWorkspace();
-				this._resolvePendingRestoredSessionWorkspace();
-				const workspaceUri = this._selectedSessionWorkspaceUri;
-				const folders = workspaceUri && workspaceFolders.get(workspaceUri);
-				// A renamed workspace is followed into its new file also with the same folders
-				const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && (renamed || !this._isSameFolderList(previousFolders, folders));
-				// The selection following its workspace's folders below tells their change once
-				if (!followsWorkspaceFolders) {
-					this._reannounceRestoredSessionWorkspace(historyLoadState !== 'loading');
-				}
-				this._updateTriggerLabel();
-				if (followsWorkspaceFolders && workspaceUri && folders) {
-					if (folders.length && !this.uriIdentityService.extUri.isEqual(folders[0], this._selectedFolderUri)) {
-						// The workspace starts with another folder now: it stays selected, in that folder, where a composer can work in it.
-						// Its file changed, not the user's pick. A selection the recent workspaces remember moves there too, so that a
-						// restart restores it there, with the folders the user added.
-						const source = this._preselectionSource === NewSessionWorkspacePreselectionSource.User ? NewSessionWorkspacePreselectionSource.ProvidedWorkspace : this._preselectionSource;
-						const selectionGeneration = this._selectionGeneration;
-						// A restored selection that follows its workspace keeps following it
-						const restoredSessionWorkspaceFolders = this._restoredSessionWorkspaceFolders;
-						this._selectFolder(folders[0], false, this._selectedResolved?.providerId, this._selectionPersisted, source, this._selectionOrigin, workspaceUri, this._addedSessionFolders);
-						if (this.uriIdentityService.extUri.isEqual(this._selectedSessionWorkspaceUri, workspaceUri)) {
-							this._restoredSessionWorkspaceFolders = restoredSessionWorkspaceFolders;
-						}
-						if (this.uriIdentityService.extUri.isEqual(this._selectedFolderUri, folders[0])) {
-							// The same selection, which followed its workspace. Its generation still changes, for what checked its former folder.
-							this._workspaceFollowingSelections += this._selectionGeneration - selectionGeneration;
-						}
-					} else {
-						this._onDidChangeSelection.fire();
-					}
-					this._onDidChangeSelectedWorkspaceFolders.fire(workspaceUri);
-					if (this._restoredSessionWorkspaceFolders !== undefined) {
-						this._restoredSessionWorkspaceFolders = this._getSelectedSessionWorkspaceFolders();
-					}
-				}
+				this._reconcileSelectedWorkspace(workspaceFolders, previousFolders, renamed, historyLoadState !== 'loading');
 			}
 			initialized = true;
 		}));
@@ -2066,6 +2031,62 @@ export class WorkspacePicker extends Disposable {
 
 	protected _shouldPersistSelection(): boolean {
 		return true;
+	}
+
+	/**
+	 * The one transition of the selection as the Workspaces group changes, such as when the selected workspace's file is
+	 * edited, renamed, read again or loaded. In this order:
+	 * 1. Folders the user added that the selected workspace lists now become its own.
+	 * 2. A restored workspace that was not known yet is selected once it is ({@link _resolvePendingRestoredSessionWorkspace}).
+	 * 3. When the selected workspace was renamed or its folders changed, the selection follows it: into the folder it starts
+	 *    with now, as the same selection ({@link selectionId}), or in place. It fires {@link onDidChangeSelection} and then
+	 *    {@link onDidChangeSelectedWorkspaceFolders} once.
+	 * 4. Otherwise a restored workspace that resolves to other folders than it was announced with is announced again
+	 *    ({@link _reannounceRestoredSessionWorkspace}).
+	 *
+	 * @param workspaceFolders The folders of each listed workspace, and those last read of the selected one while it is not listed.
+	 * @param previousFolders The folders of the selected workspace before the change.
+	 * @param renamed Whether the selected workspace was renamed, which {@link _followRenamedSessionWorkspace} followed.
+	 * @param historyLoaded Whether VS Code's recent workspace history has loaded.
+	 */
+	private _reconcileSelectedWorkspace(workspaceFolders: ResourceMap<readonly URI[]>, previousFolders: readonly URI[] | undefined, renamed: boolean, historyLoaded: boolean): void {
+		this._forgetAddedFoldersOfSelectedWorkspace();
+		this._resolvePendingRestoredSessionWorkspace();
+		const workspaceUri = this._selectedSessionWorkspaceUri;
+		const folders = workspaceUri && workspaceFolders.get(workspaceUri);
+		// A renamed workspace is followed into its new file also with the same folders
+		const followsWorkspaceFolders = !!previousFolders && !!workspaceUri && !!folders && !!this._selectedFolderUri && (renamed || !this._isSameFolderList(previousFolders, folders));
+		// The selection following its workspace's folders below tells their change once
+		if (!followsWorkspaceFolders) {
+			this._reannounceRestoredSessionWorkspace(historyLoaded);
+		}
+		this._updateTriggerLabel();
+		if (!followsWorkspaceFolders || !workspaceUri || !folders) {
+			return;
+		}
+		if (folders.length && !this.uriIdentityService.extUri.isEqual(folders[0], this._selectedFolderUri)) {
+			// The workspace starts with another folder now: it stays selected, in that folder, where a composer can work in it.
+			// Its file changed, not the user's pick. A selection the recent workspaces remember moves there too, so that a
+			// restart restores it there, with the folders the user added.
+			const source = this._preselectionSource === NewSessionWorkspacePreselectionSource.User ? NewSessionWorkspacePreselectionSource.ProvidedWorkspace : this._preselectionSource;
+			const selectionGeneration = this._selectionGeneration;
+			// A restored selection that follows its workspace keeps following it
+			const restoredSessionWorkspaceFolders = this._restoredSessionWorkspaceFolders;
+			this._selectFolder(folders[0], false, this._selectedResolved?.providerId, this._selectionPersisted, source, this._selectionOrigin, workspaceUri, this._addedSessionFolders);
+			if (this.uriIdentityService.extUri.isEqual(this._selectedSessionWorkspaceUri, workspaceUri)) {
+				this._restoredSessionWorkspaceFolders = restoredSessionWorkspaceFolders;
+			}
+			if (this.uriIdentityService.extUri.isEqual(this._selectedFolderUri, folders[0])) {
+				// The same selection, which followed its workspace. Its generation still changes, for what checked its former folder.
+				this._workspaceFollowingSelections += this._selectionGeneration - selectionGeneration;
+			}
+		} else {
+			this._onDidChangeSelection.fire();
+		}
+		this._onDidChangeSelectedWorkspaceFolders.fire(workspaceUri);
+		if (this._restoredSessionWorkspaceFolders !== undefined) {
+			this._restoredSessionWorkspaceFolders = this._getSelectedSessionWorkspaceFolders();
+		}
 	}
 
 	/**
