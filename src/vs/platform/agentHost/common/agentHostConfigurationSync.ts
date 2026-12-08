@@ -209,7 +209,7 @@ export function resolveAgentHostConfigurationSyncPatch(configurationService: ICo
 		// `configuredOnly` setting this window doesn't set, since another window on
 		// the same host may have set it. A change in this window still clears it.
 		if (value !== undefined && !(entry.sync.configuredOnly && (value as IAgentHostConfiguredValue<unknown>).value === undefined)) {
-			addAgentHostConfigurationSyncValue(patch, entry, value);
+			addAgentHostConfigurationSyncValue(configurationService, patch, entry, value);
 		}
 	}
 	return patch;
@@ -219,14 +219,17 @@ export function resolveAgentHostConfigurationSyncPatch(configurationService: ICo
  * Writes a mirrored `value` for `entry` into `patch`, including any
  * {@link IAgentHostConfigurationSync.derivedKeys}. Returns the keys written.
  */
-export function addAgentHostConfigurationSyncValue(patch: Record<string, unknown>, entry: IAgentHostConfigurationSyncEntry, value: unknown): string[] {
+export function addAgentHostConfigurationSyncValue(configurationService: IConfigurationService, patch: Record<string, unknown>, entry: IAgentHostConfigurationSyncEntry, value: unknown): string[] {
 	patch[entry.sync.key] = value;
 	const keys = [entry.sync.key];
-	for (const [key, derive] of Object.entries(entry.sync.derivedKeys ?? {})) {
-		const derived = derive(value);
-		if (derived !== undefined) {
-			patch[key] = derived;
-			keys.push(key);
+	if (entry.sync.derivedKeys) {
+		const { policyValue } = configurationService.inspect(entry.settingId);
+		for (const [key, derive] of Object.entries(entry.sync.derivedKeys)) {
+			const derived = derive(value, policyValue);
+			if (derived !== undefined) {
+				patch[key] = derived;
+				keys.push(key);
+			}
 		}
 	}
 	return keys;

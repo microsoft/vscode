@@ -671,14 +671,14 @@ A user can create a session, start a peer chat in a selected folder, and leave t
 
 ### Forked peer chats do not retain their source folder in host state
 
-A user can fork a peer chat that uses one folder of a multi-root session. The fork should keep that source folder, rather than inherit every folder from the session. The new chat instead has no explicit folder selection in host state, so its advertised workspace can disagree with the provider's actual working directory.
+A user can fork a peer chat that uses one folder of a multi-root session. The fork should keep that source folder, rather than inherit every folder from the session. With Copilot and Codex, the new chat instead has no explicit folder selection in host state, so its advertised workspace can disagree with the provider's actual working directory.
 
 - Test: `workspace lifecycle: a fork retains the source chat folder instead of the requested override`.
-- Scope: observed on macOS with Copilot and Codex; gated for all providers and platforms pending a fix.
+- Scope: observed on macOS with Copilot and Codex; gated for Copilot and Codex on all platforms pending a fix. Claude passed a live recording on Windows and runs the test.
 - Expected: the fork retains the source peer's folder, ignores the requested override as specified by `createChat`, and executes relative file operations in that folder.
 - Observed: Codex executes in the source folder but returns no `workingDirectories` in the fork's chat state; Copilot does not create the expected file in the source folder.
-- Gate: `context.runKnownIssueTests` and the existing `supportsChatForkE2E` capability.
-- Reproduce: `AGENT_HOST_RUN_KNOWN_ISSUES=1 AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --runGlob '**/e2e/providers/*AgentHostE2E.integrationTest.js' --grep 'workspace lifecycle: a fork retains'`.
+- Gate: `supportsChatForkSourceWorkingDirectoriesE2E`, declared `true` in the Claude E2E configuration and `false` in the Copilot and Codex ones. A provider without the capability requires `context.runKnownIssueTests`. The existing `supportsChatForkE2E` capability is required as well.
+- Reproduce: `AGENT_HOST_RUN_KNOWN_ISSUES=1 AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --runGlob '**/e2e/providers/{copilot,codex}AgentHostE2E.integrationTest.js' --grep 'workspace lifecycle: a fork retains'`.
 
 ### Restored Copilot peer tools run in the session's primary folder
 
@@ -778,21 +778,6 @@ A client can request arbitrary file bytes from the Agent Host in base64 so binar
   ./scripts/test-integration.sh --run \
     src/vs/platform/agentHost/test/node/e2e/conformance/agentHostConformance.integrationTest.ts \
     --grep "per-turn changeset reports a file created"
-  ```
-
-### `create_session` resolves a Claude model to the Copilot provider
-
-- Test: `server tool: create_session materializes a selected-model child session and starts its prompt`.
-- Scope: Claude.
-- Expected: passing a model advertised by the calling agent creates a child session for that model's provider.
-- Observed: Claude creates the child session with provider `copilotcli`. The selected model id is present in more than one provider's global model list, and the session tool does not carry a provider-qualified model selection.
-- Gate: `supportsProviderModelSessionCreation` in `serverToolsSuite.ts`.
-- Reproduce:
-
-  ```bash
-  AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --run \
-    src/vs/platform/agentHost/test/node/e2e/providers/claudeAgentHostE2E.integrationTest.ts \
-    --grep "server tool: create_session materializes"
   ```
 
 ### Claude current-session creation turns do not complete

@@ -12,17 +12,20 @@ import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
-import { cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl, ICloudSandboxApiService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IMenuItem, isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ContextKeyValue, IContext } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IRemoteTunnelService, TunnelStates, TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { IAgentSession, IMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
 import { IChatResponseViewModel } from '../../../chat/common/model/chatViewModel.js';
-import { getLocalSessionWebLink, OPEN_SESSION_ON_MOBILE_COMMAND_ID, OPEN_SESSION_ON_WEB_COMMAND_ID, resolveOpenOnTarget } from '../../browser/openOn/sessionOpenOn.contribution.js';
+import { getAgentHostSessionTaskWebUrl, getAgentHostSessionWebLink, OPEN_SESSION_ON_MOBILE_COMMAND_ID, OPEN_SESSION_ON_WEB_COMMAND_ID, resolveOpenOnTarget } from '../../browser/openOn/sessionOpenOn.contribution.js';
 import { Menus, SessionHeaderMenus } from '../../browser/menus.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { getAgentsWebLink, parseAgentsWebLink } from '../../common/agentsWebLink.js';
@@ -32,38 +35,106 @@ suite('Continue on', () => {
 
 	const taskResource = cloudSandboxTaskResource('task-1');
 
-	test('offers Web and Mobile on every menu that shows a cloud session or, while this computer can be shared, a local one, and under the last response of its chat, while the setting is on', () => {
-		const placements = [Menus.SessionItemContextMenu, ...SessionHeaderMenus, MenuId.AgentSessionsContext, MenuId.EditorTitle].map(menu => {
-			const item = MenuRegistry.getMenuItems(menu).filter(isISubmenuItem).find(item => item.submenu === Menus.SessionOpenOn);
-			const title = typeof item?.title === 'string' ? item.title : item?.title.value;
-			return `${menu.id} ${title} ${item?.group} ${item?.order} ${item?.when?.serialize()}`;
-		});
-		const describe = (item: IMenuItem) => `${typeof item.command.title === 'string' ? item.command.title : item.command.title.value} ${item.group} ${item.order} ${item.when?.serialize()}`;
-		const items = MenuRegistry.getMenuItems(Menus.SessionOpenOn).filter(isIMenuItem).map(describe);
-		const footer = MenuRegistry.getMenuItems(MenuId.ChatMessageFooter).filter(isIMenuItem)
-			.filter(item => item.command.id === OPEN_SESSION_ON_WEB_COMMAND_ID || item.command.id === OPEN_SESSION_ON_MOBILE_COMMAND_ID)
-			.map(item => `${describe(item)} ${ThemeIcon.isThemeIcon(item.command.icon) ? item.command.icon.id : undefined}`);
+	const localResource = URI.parse('agent-host-copilotcli:/session-1');
+	// The addresses this computer connects to other computers through.
+	const remoteAddresses: Record<string, string> = {
+		'remote-cloudsandbox__env-2-copilotcli': 'cloudsandbox:env-2',
+		'remote-tunnel__tunnel-2-copilotcli': 'tunnel:tunnel-2',
+		'remote-my-host-copilotcli': 'my-host:8080',
+	};
+	const connectionsService = upcastPartial<IAgentHostConnectionsService>({
+		resolveSessionResourceIdentity: candidate => {
+			const backendSession = URI.from({ scheme: 'ahp-session', path: candidate.path });
+			if (candidate.scheme.startsWith('agent-host-')) {
+				return { connectionAuthority: AMBIENT_AGENT_HOST_AUTHORITY, backendSession };
+			}
+			const connectionAddress = remoteAddresses[candidate.scheme];
+			return connectionAddress !== undefined ? { connectionAuthority: agentHostAuthority(connectionAddress), connectionAddress, backendSession } : undefined;
+		},
+	});
 
-		const enabled = 'chatIsEnabled && config.chat.agentHost.openOnWebAndMobile.enabled';
-		// Whether the window is a web page is a constant of the platform, and a web page has no local sessions.
-		const local = (more: string, session: string) => isWeb ? '' : ` || chatIsEnabled && config.chat.agentHost.githubEnvironments.enabled && config.chat.agentHost.openOnWebAndMobile.enabled && config.chat.remoteAgentHostsEnabled && githubEnvironmentsAvailable${more} && remoteName == '' && ${session}`;
-		const localSession = `sessionProviderId == 'local-agent-host'`;
-		const lastResponse = (more: string) => `chatIsEnabled && chatResponse && config.chat.agentHost.openOnWebAndMobile.enabled${more} && chatSessionType == 'cloud-sandbox-task' && chatItemId in 'chatLastCompleteResponseId'${isWeb ? '' : ` || chatIsEnabled && chatResponse && config.chat.agentHost.githubEnvironments.enabled && config.chat.agentHost.openOnWebAndMobile.enabled && config.chat.remoteAgentHostsEnabled && githubEnvironmentsAvailable${more} && remoteName == '' && chatSessionType =~ /^agent-host-./ && chatItemId in 'chatLastCompleteResponseId'`}`;
-		assert.deepStrictEqual({ placements, items, footer }, {
-			placements: [
-				`SessionItemContextMenu Continue on navigation 2 ${enabled} && sessionHasWebUrl${local('', localSession)}`,
-				`SessionsSessionHeaderContext Continue on secondary/4_pin 15 ${enabled} && sessionHasWebUrl && sessionIsCreated${local(' && sessionIsCreated', localSession)}`,
-				`SessionsSessionBarToolbar Continue on secondary/4_pin 15 ${enabled} && sessionHasWebUrl && sessionIsCreated${local(' && sessionIsCreated', localSession)}`,
-				`AgentSessionsContext Continue on navigation 4 ${enabled} && !agentSessionHasMultipleSelected && chatSessionType == 'cloud-sandbox-task'${local(' && !agentSessionHasMultipleSelected', 'chatSessionType =~ /^agent-host-./')}`,
-				`EditorTitle Continue on 3_open 5 ${enabled} && activeEditor == 'workbench.editor.chatSession' && resourceScheme == 'cloud-sandbox-task'${local(` && activeEditor == 'workbench.editor.chatSession'`, 'resourceScheme =~ /^agent-host-./')}`,
-			],
+	test('offers Continue on for cloud sessions, sessions of computers shared as GitHub environments and, while this computer can be shared, its local sessions, and Continue on Web for sessions of computers shared through dev tunnels, while the setting is on', () => {
+		const menus = [Menus.SessionItemContextMenu, ...SessionHeaderMenus, MenuId.AgentSessionsContext, MenuId.EditorTitle, MenuId.ChatMessageFooterShare];
+		const shown = (values: Record<string, ContextKeyValue>) => {
+			const context: IContext = { getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined };
+			return menus.flatMap(menu => MenuRegistry.getMenuItems(menu)
+				.filter(item => isISubmenuItem(item) ? item.submenu === Menus.SessionOpenOn : item.command.id === OPEN_SESSION_ON_WEB_COMMAND_ID || item.command.id === OPEN_SESSION_ON_MOBILE_COMMAND_ID)
+				.filter(item => item.when?.evaluate(context) ?? true)
+				.map(item => {
+					const title = isISubmenuItem(item) ? item.title : item.command.title;
+					const icon = isIMenuItem(item) && ThemeIcon.isThemeIcon(item.command.icon) ? ` ${item.command.icon.id}` : '';
+					return `${menu.id} ${typeof title === 'string' ? title : title.value} ${item.group} ${item.order}${icon}`;
+				}));
+		};
+		const describe = (item: IMenuItem) => `${typeof item.command.title === 'string' ? item.command.title : item.command.title.value} ${item.group} ${item.order} ${item.when?.serialize()}`;
+
+		// A row, header, chat or editor of the session, and its last response.
+		const available: Record<string, ContextKeyValue> = {
+			chatIsEnabled: true,
+			'config.chat.agentHost.openOnWebAndMobile.enabled': true,
+			'config.chat.agentHost.githubEnvironments.enabled': true,
+			'config.chat.remoteAgentHostsEnabled': true,
+			githubEnvironmentsAvailable: true,
+			remoteName: '',
+			sessionIsCreated: true,
+			activeEditor: 'workbench.editor.chatSession',
+			chatResponse: true,
+			chatItemId: 'response-2',
+			chatLastCompleteResponseId: ['response-2'],
+		};
+		// A session that isn't created yet, a multi-selection, another editor, and an earlier response.
+		const elsewhere: Record<string, ContextKeyValue> = { sessionIsCreated: false, agentSessionHasMultipleSelected: true, activeEditor: 'other', chatItemId: 'response-1' };
+		const session = (providerId: string, scheme: string, more?: Record<string, ContextKeyValue>) => shown({ ...available, sessionProviderId: providerId, chatSessionType: scheme, resourceScheme: scheme, ...more });
+		const cloud = (more?: Record<string, ContextKeyValue>) => session('agenthost-cloud-tasks', 'cloud-sandbox-task', { sessionHasWebUrl: true, ...more });
+		const tunnel = (more?: Record<string, ContextKeyValue>) => session('agenthost-tunnel__my-desktop', 'remote-tunnel__my-desktop-copilotcli', more);
+
+		// Whether the window is a web page is a constant of the platform. The web app already shows the session, and has no local sessions.
+		// The last response's toolbar shows them in its Share menu, after Copy.
+		const footerWeb = isWeb ? [] : ['ChatMessageFooterShare Continue on Web 2_continueOn 1 globe'];
+		const everywhere = [
+			'SessionItemContextMenu Continue on navigation 2',
+			'SessionsSessionHeaderContext Continue on secondary/4_pin 15',
+			'SessionsSessionBarToolbar Continue on secondary/4_pin 15',
+			'AgentSessionsContext Continue on navigation 4',
+			'EditorTitle Continue on 3_open 5',
+			...footerWeb,
+			'ChatMessageFooterShare Continue on Mobile 2_continueOn 2 device-mobile',
+		];
+		const webOnly = isWeb ? [] : [
+			'SessionItemContextMenu Continue on Web navigation 2',
+			'SessionsSessionHeaderContext Continue on Web secondary/4_pin 15',
+			'SessionsSessionBarToolbar Continue on Web secondary/4_pin 15',
+			'AgentSessionsContext Continue on Web navigation 4',
+			'EditorTitle Continue on Web 3_open 5',
+			...footerWeb,
+		];
+		assert.deepStrictEqual({
+			cloud: cloud(),
+			local: session('local-agent-host', 'agent-host-copilotcli'),
+			localNotShareable: session('local-agent-host', 'agent-host-copilotcli', { githubEnvironmentsAvailable: false }),
+			environment: session('agenthost-cloudsandbox__env-1', 'remote-cloudsandbox__env-1-copilotcli'),
+			tunnel: tunnel(),
+			otherComputer: session('agenthost-my-host', 'remote-my-host-copilotcli'),
+			cloudElsewhere: cloud(elsewhere),
+			tunnelElsewhere: tunnel(elsewhere),
+			cloudSettingOff: cloud({ 'config.chat.agentHost.openOnWebAndMobile.enabled': false }),
+			tunnelSettingOff: tunnel({ 'config.chat.agentHost.openOnWebAndMobile.enabled': false }),
+			items: MenuRegistry.getMenuItems(Menus.SessionOpenOn).filter(isIMenuItem).map(describe),
+		}, {
+			cloud: everywhere,
+			local: isWeb ? [] : everywhere,
+			localNotShareable: [],
+			environment: everywhere,
+			tunnel: webOnly,
+			otherComputer: [],
+			// A row of the sessions list shows any session.
+			cloudElsewhere: everywhere.slice(0, 1),
+			tunnelElsewhere: webOnly.slice(0, 1),
+			cloudSettingOff: [],
+			tunnelSettingOff: [],
 			items: [
 				`Web navigation 1 ${!isWeb}`,
 				'Mobile navigation 2 !sessionsIsPhoneLayout',
-			],
-			footer: [
-				`Web navigation 5 ${isWeb ? 'false' : lastResponse('')} globe`,
-				`Mobile navigation 6 ${lastResponse(' && !sessionsIsPhoneLayout')} device-mobile`,
 			],
 		});
 	});
@@ -71,8 +142,14 @@ suite('Continue on', () => {
 	test('targets the session that each menu passes, if it can be continued elsewhere', () => {
 		const webUrl = cloudSandboxTaskWebUrl('task-1');
 		const localResource = URI.parse('agent-host-copilotcli:/local');
+		const environmentResource = URI.parse('remote-cloudsandbox__env-1-copilotcli:/environment');
+		const tunnelResource = URI.parse('remote-tunnel__my-desktop-copilotcli:/tunnel');
+		const otherComputerResource = URI.parse('remote-my-host-copilotcli:/other');
 		const session = upcastPartial<ISession>({ sessionId: 'cloud', resource: taskResource, webUrl: constObservable(webUrl) });
 		const localSession = upcastPartial<ISession>({ sessionId: 'local', providerId: LOCAL_AGENT_HOST_PROVIDER_ID, resource: localResource });
+		const environmentSession = upcastPartial<ISession>({ sessionId: 'environment', providerId: 'agenthost-cloudsandbox__env-1', resource: environmentResource });
+		const tunnelSession = upcastPartial<ISession>({ sessionId: 'tunnel', providerId: 'agenthost-tunnel__my-desktop', resource: tunnelResource });
+		const otherComputerSession = upcastPartial<ISession>({ sessionId: 'other', providerId: 'agenthost-my-host', resource: otherComputerResource });
 		const otherProviderSession = upcastPartial<ISession>({ sessionId: 'other', providerId: 'other', resource: localResource });
 		const item = upcastPartial<IAgentSession>({ resource: taskResource });
 		const agentSessionsItem: IMarshalledAgentSessionContext = { $mid: MarshalledId.AgentSessionContext, session: item, sessions: [item] };
@@ -94,6 +171,12 @@ suite('Continue on', () => {
 			localSession: describe(localSession),
 			localResponse: describe(response(localResource)),
 			localChatEditor: describe(localResource.with({ fragment: 'chat' })),
+			environmentSession: describe(environmentSession),
+			environmentResponse: describe(response(environmentResource)),
+			tunnelSession: describe(tunnelSession),
+			tunnelChatEditor: describe(tunnelResource),
+			otherComputerSession: describe(otherComputerSession),
+			otherComputerResponse: describe(response(otherComputerResource)),
 			otherProviderSession: describe(otherProviderSession),
 			otherResponse: describe(response(URI.parse('vscode-chat-editor:/1'))),
 			otherResource: describe(URI.parse('vscode-chat-editor:/1')),
@@ -108,6 +191,12 @@ suite('Continue on', () => {
 			localSession: 'local agent-host-copilotcli:/local',
 			localResponse: 'local agent-host-copilotcli:/local',
 			localChatEditor: 'local agent-host-copilotcli:/local',
+			environmentSession: 'remote remote-cloudsandbox__env-1-copilotcli:/environment',
+			environmentResponse: 'remote remote-cloudsandbox__env-1-copilotcli:/environment',
+			tunnelSession: 'remote remote-tunnel__my-desktop-copilotcli:/tunnel',
+			tunnelChatEditor: 'remote remote-tunnel__my-desktop-copilotcli:/tunnel',
+			otherComputerSession: undefined,
+			otherComputerResponse: undefined,
 			otherProviderSession: undefined,
 			otherResponse: undefined,
 			otherResource: undefined,
@@ -166,14 +255,11 @@ suite('Continue on', () => {
 		});
 	});
 
-	test('links a session of this computer through its GitHub environment or, while it is shared through a dev tunnel instead, that tunnel', async () => {
-		const localResource = URI.parse('agent-host-copilotcli:/session-1');
+	test('links a session of this computer through its GitHub environment or, while it is shared through a dev tunnel instead, that tunnel, and a session of another computer through the GitHub environment or dev tunnel it is shared through', async () => {
 		const link = async (sharing: 'disabled' | 'enabled', tunnel: TunnelStatus, resource = localResource) => {
 			const log: string[] = [];
 			const instantiationService = disposables.add(new TestInstantiationService());
-			instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({
-				resolveSessionResourceIdentity: candidate => candidate.scheme.startsWith('agent-host-') ? { connectionAuthority: AMBIENT_AGENT_HOST_AUTHORITY, backendSession: URI.from({ scheme: 'ahp-session', path: candidate.path }) } : undefined,
-			}));
+			instantiationService.stub(IAgentHostConnectionsService, connectionsService);
 			instantiationService.stub(IMissionControlSharingService, upcastPartial<IMissionControlSharingService>({ state: constObservable(sharing) }));
 			instantiationService.stub(IRemoteTunnelService, upcastPartial<IRemoteTunnelService>({ getTunnelStatus: async () => tunnel }));
 			instantiationService.stub(IAgentHostService, upcastPartial<IAgentHostService>({ getMissionControlEnvironmentId: async () => 'env-1' }));
@@ -183,7 +269,7 @@ suite('Continue on', () => {
 					return false as R;
 				},
 			}));
-			const target = await instantiationService.invokeFunction(accessor => getLocalSessionWebLink(accessor, resource));
+			const target = await instantiationService.invokeFunction(accessor => getAgentHostSessionWebLink(accessor, resource));
 			return [...log, target && getAgentsWebLink(target, 'stable')];
 		};
 		const hostedTunnel = TunnelStates.connected({ tunnelName: 'my-desktop', isAttached: false }, false);
@@ -195,13 +281,64 @@ suite('Continue on', () => {
 			tunnel: await link('disabled', hostedTunnelWithId),
 			tunnelWithoutId: await link('disabled', hostedTunnel),
 			notShared: await link('disabled', TunnelStates.disconnected()),
-			remoteSession: await link('enabled', hostedTunnel, URI.parse('remote-host-copilotcli:/session-1')),
+			// Sessions of other computers don't depend on how this computer is shared.
+			environmentSession: await link('disabled', TunnelStates.disconnected(), URI.parse('remote-cloudsandbox__env-2-copilotcli:/session-2')),
+			tunnelSession: await link('disabled', TunnelStates.disconnected(), URI.parse('remote-tunnel__tunnel-2-copilotcli:/session-2')),
+			otherComputerSession: await link('enabled', hostedTunnel, URI.parse('remote-my-host-copilotcli:/session-2')),
+			disconnectedSession: await link('enabled', hostedTunnel, URI.parse('remote-host-copilotcli:/session-1')),
 		}, {
 			environment: ['https://vscode.dev/agents/env/env-1/session-1'],
 			tunnel: ['https://vscode.dev/agents/tunnel/tunnel-1/session-1'],
 			tunnelWithoutId: ['https://vscode.dev/agents/tunnel/my-desktop/session-1'],
 			notShared: ['run sessions.shareThisComputerAsGitHubEnvironment', undefined],
-			remoteSession: [undefined],
+			environmentSession: ['https://vscode.dev/agents/env/env-2/session-2'],
+			tunnelSession: ['https://vscode.dev/agents/tunnel/tunnel-2/session-2'],
+			otherComputerSession: [undefined],
+			disconnectedSession: [undefined],
+		});
+	});
+
+	test('finds the GitHub task of a session of this computer in its GitHub environment, after asking to share it, and of a session of another computer in the GitHub environment it is shared as, but not of one shared through a dev tunnel', async () => {
+		const task = { taskId: 'task-1', sessionId: 'mission-control-session-1' };
+		const findTask = async (sharing: 'disabled' | 'enabled', resource: URI, onGitHub = true) => {
+			const log: string[] = [];
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(IAgentHostConnectionsService, connectionsService);
+			instantiationService.stub(IMissionControlSharingService, upcastPartial<IMissionControlSharingService>({ state: constObservable(sharing) }));
+			instantiationService.stub(IAgentHostService, upcastPartial<IAgentHostService>({ getMissionControlEnvironmentId: async () => 'env-1' }));
+			instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+				executeCommand: async <R>(id: string) => {
+					log.push(`run ${id}`);
+					return false as R;
+				},
+			}));
+			instantiationService.stub(ICloudSandboxApiService, upcastPartial<ICloudSandboxApiService>({
+				findEnvironmentSessionTask: async (environmentId, backendSession) => {
+					log.push(`find ${backendSession} in ${environmentId}`);
+					return onGitHub ? task : undefined;
+				},
+			}));
+			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => log.push(`info ${message}`) }));
+			const webUrl = await instantiationService.invokeFunction(accessor => getAgentHostSessionTaskWebUrl(accessor, resource));
+			return [...log, webUrl?.toString()];
+		};
+		const taskWebUrl = environmentSessionTaskWebUrl(task).toString();
+
+		assert.deepStrictEqual({
+			environment: await findTask('enabled', localResource),
+			notShared: await findTask('disabled', localResource),
+			// Sessions of other computers don't depend on how this computer is shared.
+			environmentSession: await findTask('disabled', URI.parse('remote-cloudsandbox__env-2-copilotcli:/session-2')),
+			environmentSessionNotOnGitHub: await findTask('enabled', URI.parse('remote-cloudsandbox__env-2-copilotcli:/session-2'), false),
+			tunnelSession: await findTask('enabled', URI.parse('remote-tunnel__tunnel-2-copilotcli:/session-2')),
+			otherComputerSession: await findTask('enabled', URI.parse('remote-my-host-copilotcli:/session-2')),
+		}, {
+			environment: ['find ahp-session:/session-1 in env-1', taskWebUrl],
+			notShared: ['run sessions.shareThisComputerAsGitHubEnvironment', undefined],
+			environmentSession: ['find ahp-session:/session-2 in env-2', taskWebUrl],
+			environmentSessionNotOnGitHub: ['find ahp-session:/session-2 in env-2', 'info This session isn\'t on GitHub yet. Try again after its next message.', undefined],
+			tunnelSession: [undefined],
+			otherComputerSession: [undefined],
 		});
 	});
 });

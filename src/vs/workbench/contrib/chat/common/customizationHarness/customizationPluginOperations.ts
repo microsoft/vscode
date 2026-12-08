@@ -30,6 +30,46 @@ export interface ICustomizationPlugin {
 	/** Assigned by the user's GitHub team. Provenance only: the user's enablement choices still apply. */
 	readonly teamProvided?: boolean;
 	readonly updateAvailable?: boolean;
+	/** What the plugin contains. `undefined` while the harness hasn't read it, or when it can't read the plugin's content. */
+	readonly contents?: ICustomizationPluginContents;
+}
+
+/**
+ * A customization that a plugin contains.
+ */
+export interface ICustomizationPluginContent {
+	readonly name: string;
+	readonly description?: string;
+	/** The file that defines it, in the client's URI space. */
+	readonly uri?: URI;
+}
+
+/**
+ * A hook that a plugin contains: an event it handles, or a hook file when the harness doesn't report events.
+ */
+export interface ICustomizationPluginHook extends ICustomizationPluginContent {
+	/** How many commands the plugin runs for the event, when the harness reports it. */
+	readonly commandCount?: number;
+}
+
+/**
+ * The customizations a plugin contains, as its harness read them from the plugin's content.
+ */
+export interface ICustomizationPluginContents {
+	readonly agents: readonly ICustomizationPluginContent[];
+	readonly skills: readonly ICustomizationPluginContent[];
+	readonly commands: readonly ICustomizationPluginContent[];
+	readonly instructions: readonly ICustomizationPluginContent[];
+	readonly hooks: readonly ICustomizationPluginHook[];
+	readonly mcpServers: readonly ICustomizationPluginContent[];
+	readonly automations: readonly ICustomizationPluginContent[];
+}
+
+/**
+ * Keeps only what {@link ICustomizationPluginContent} describes of a resource a harness read from a plugin.
+ */
+export function toCustomizationPluginContent({ name, description, uri }: { readonly name: string; readonly description?: string; readonly uri?: URI }): ICustomizationPluginContent {
+	return { name, ...(description ? { description } : {}), ...(uri ? { uri } : {}) };
 }
 
 /**
@@ -55,9 +95,19 @@ export interface ICustomizationPluginOperations {
 	 * the user declines. The new plugin appears in {@link plugins}.
 	 */
 	install(source: CustomizationPluginInstallSource, token: CancellationToken): Promise<void>;
-	/** Updates one plugin, or every plugin with an update when no ID is given. Absent when the harness cannot update plugins. */
-	update?(pluginId?: string): Promise<void>;
+	/**
+	 * Updates one plugin, or every plugin with an update when no ID is given, and resolves with the labels of the
+	 * plugins that changed. Absent when the harness cannot update plugins.
+	 */
+	update?(pluginId?: string): Promise<readonly string[]>;
 	uninstall(pluginId: string): Promise<void>;
 	/** Sets enablement at one level. `null` removes the override so the level inherits; `global` requires a boolean. */
 	setEnabled(pluginId: string, scope: CustomizationEnablementScope, enabled: boolean | null): Promise<void>;
+	/**
+	 * Reads the hooks and automations of a plugin for its detail page, when {@link ICustomizationPlugin.contents}
+	 * leaves out hook events or automations. They replace those of {@link ICustomizationPlugin.contents}. Resolves
+	 * with `undefined` when the plugin's content can't be read.
+	 */
+	// TODO@aeschli Remove once Agent Hosts publish hook events and automations (microsoft/agent-host-protocol#753).
+	resolveContentDetails?(pluginId: string, token: CancellationToken): Promise<Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined>;
 }

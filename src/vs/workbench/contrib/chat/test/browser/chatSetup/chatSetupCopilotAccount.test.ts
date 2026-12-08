@@ -67,6 +67,8 @@ suite('Microsoft Copilot resource setup UI', () => {
 		const available = observableValue('connectionAvailable', true);
 		let root: RootState | Error = { agents: [] };
 		const calls: string[] = [];
+		/** The results of `commandCenter.chatInstall`, each with its provider. */
+		const installs: string[] = [];
 		const events: string[] = [];
 		const deliveries: AuthenticateParams[] = [];
 		const account = { id: 'opaque-account', label: 'Microsoft Account' };
@@ -168,7 +170,15 @@ suite('Microsoft Copilot resource setup UI', () => {
 		const instantiation = store.add(new TestInstantiationService());
 		instantiation.stub(IAgentHostService, host);
 		instantiation.stub(IConfigurationService, configuration);
-		instantiation.stub(ITelemetryService, NullTelemetryService);
+		instantiation.stub(ITelemetryService, {
+			...NullTelemetryService,
+			publicLog2: (name: string, data?: object) => {
+				const event: Partial<Record<'installResult' | 'provider', string>> = { ...data };
+				if (name === 'commandCenter.chatInstall') {
+					installs.push(`${event.installResult} ${event.provider}`);
+				}
+			},
+		});
 		instantiation.stub(ILogService, new NullLogService());
 		instantiation.stub(IProductService, { quality: 'stable' });
 		instantiation.stub(IActivityService, { showViewContainerActivity: () => Disposable.None });
@@ -259,7 +269,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 		const runner = instantiation.createInstance(ChatSetup, context, new Lazy(() => controller));
 		const run = (cancellationToken?: CancellationTokenSource['token'], options?: Pick<IChatSetupRunOptions, 'returnCopilotServices' | 'copilotService'>) => runner.run({ setupStrategy: ChatSetupStrategy.SetupWithMicrosoftProvider, disableChatViewReveal: true, cancellationToken, ...options });
 		return {
-			host, publish, events, failRootState: () => { root = new Error('The agent host state is unavailable.'); }, available, state, calls, deliveries, context, configuration, controller, requests, instantiation, run, account, credential, signInStarted, discoveryDelivered, activationStarted, notifications, retryShown, promptShown, challengeAnswered, consentFailed, rememberStarted,
+			host, publish, events, failRootState: () => { root = new Error('The agent host state is unavailable.'); }, available, state, calls, installs, deliveries, context, configuration, controller, requests, instantiation, run, account, credential, signInStarted, discoveryDelivered, activationStarted, notifications, retryShown, promptShown, challengeAnswered, consentFailed, rememberStarted,
 			disconnect: () => { available.set(false, undefined); exited.fire(0); }
 		};
 	}
@@ -900,6 +910,34 @@ suite('Microsoft Copilot resource setup UI', () => {
 			{ condition: 'no state', result: true, delivered: [], beforeInstall: 0, started: 0 },
 			{ condition: 'no connection', result: true, delivered: [], beforeInstall: 0, started: 0 },
 			{ condition: 'window on Microsoft', result: true, delivered: [], beforeInstall: 0, started: 0 },
+		]);
+	});
+
+	test('a setup that signs in with no provider signs up for Copilot Free only an account that has a GitHub account', async () => {
+		const microsoft: IDefaultAccount = { authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false }, sessionId: 'microsoft-session', accountName: 'Microsoft', enterprise: false };
+		const gitHub: IDefaultAccount = { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, sessionId: 'github-session', accountName: 'GitHub', enterprise: false };
+		const outcomes = [];
+		for (const [window, account, hasGitHubSession, chosen] of [
+			['on a Microsoft account without a GitHub account', microsoft, false, false],
+			['on a Microsoft account with its linked GitHub account', { ...microsoft, linkedGitHubAccount: gitHub }, true, false],
+			['on a GitHub account whose session is gone', gitHub, false, false],
+			['on a Microsoft account, with GitHub chosen in the sign-in dialog', microsoft, true, true],
+		] as const) {
+			const f = fixture();
+			f.state.defaultAccount = account;
+			// Signed in, not yet resolved: neither signed up nor known to be ineligible.
+			await f.context.update({ entitlement: ChatEntitlement.Unresolved, organisations: undefined, isStaff: undefined, sku: undefined, copilotTrackingId: undefined });
+			let signUps = 0;
+			f.requests.signUpFree = async () => { signUps++; return hasGitHubSession ? true : undefined; };
+			f.requests.signIn = async () => { f.calls.push('signIn'); return { defaultAccount: gitHub, entitlements: { entitlement: ChatEntitlement.Unresolved } }; };
+			const result = chosen ? await f.controller.setupWithProvider({}) : await f.controller.setup({});
+			outcomes.push({ window, result, signUps, calls: f.calls, installs: f.installs });
+		}
+		assert.deepStrictEqual(outcomes, [
+			{ window: 'on a Microsoft account without a GitHub account', result: true, signUps: 0, calls: ['install'], installs: ['installed microsoft'] },
+			{ window: 'on a Microsoft account with its linked GitHub account', result: true, signUps: 1, calls: ['install'], installs: ['installed microsoft'] },
+			{ window: 'on a GitHub account whose session is gone', result: false, signUps: 1, calls: [], installs: ['failedNoSession github'] },
+			{ window: 'on a Microsoft account, with GitHub chosen in the sign-in dialog', result: true, signUps: 1, calls: ['signIn', 'install'], installs: ['installed github'] },
 		]);
 	});
 

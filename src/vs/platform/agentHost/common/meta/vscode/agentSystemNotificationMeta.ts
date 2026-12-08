@@ -69,6 +69,31 @@ export interface IAgentSystemNotificationHookMeta {
 	readonly message?: string;
 }
 
+/** What a model router did with a turn. */
+export type ModelRouterDecisionAction = 'picked' | 'usedFirst' | 'stayed' | 'moved';
+const modelRouterDecisionActions: ReadonlySet<string> = new Set<ModelRouterDecisionAction>(['picked', 'usedFirst', 'stayed', 'moved']);
+
+/**
+ * Why a model router did what it did with a turn. `carriedOn` and `wentBack` go by the earlier turn the
+ * message carries on with, and `noAnswer` by nothing, so the routes' wording decided none of the three.
+ */
+export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable';
+const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable']);
+
+/** Marks a {@link AgentSystemNotificationKind.ModelRouterDecisionDetail} notification as a decision, so a client can act on it. */
+export interface IAgentModelRouterDecisionMeta {
+	/** The model id the turn selected, `model-router:<key>`, which a client finds the router by. */
+	readonly router: string;
+	readonly action: ModelRouterDecisionAction;
+	readonly reason: ModelRouterDecisionReason;
+	/** The route the turn ran on, as the decision names it: its name, or its model's id when it has none. */
+	readonly route: string;
+	/** The route's name, when it has one. */
+	readonly routeName?: string;
+	/** The entry of the route's `model` that matched, when it is not the model's id. */
+	readonly routeReference?: string;
+}
+
 export const enum AgentSystemNotificationWorkspaceKind {
 	Folder = 'folder',
 	Worktree = 'worktree',
@@ -84,6 +109,7 @@ export type AgentFusionProgressStatus = 'selected' | 'completed' | 'failed' | 'c
 const fusionStatuses: ReadonlySet<string> = new Set(['selected', 'completed', 'failed', 'cancelled', 'degraded']);
 const VSCODE_FUSION_MODEL_META_KEY = 'vscode.chat.fusionModel';
 const VSCODE_FUSION_FALLBACK_MODEL_META_KEY = 'vscode.chat.fusionFallbackModel';
+const VSCODE_MODEL_ROUTER_DECISION_META_KEY = 'vscode.chat.modelRouterDecision';
 
 const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.FusionProgress,
@@ -123,6 +149,8 @@ export interface IAgentSystemNotificationMeta {
 	readonly fusionFallbackModel?: string;
 	/** The hook a {@link AgentSystemNotificationKind.Hook} notification reports. */
 	readonly hook?: IAgentSystemNotificationHookMeta;
+	/** The decision a {@link AgentSystemNotificationKind.ModelRouterDecisionDetail} notification is the details of. */
+	readonly modelRouterDecision?: IAgentModelRouterDecisionMeta;
 }
 
 export interface IAgentWorkspaceTransitionRecord {
@@ -143,6 +171,7 @@ export function readAgentSystemNotificationMeta(source: IHasSystemNotificationMe
 	const fusionModel = meta[VSCODE_FUSION_MODEL_META_KEY];
 	const fusionFallbackModel = meta[VSCODE_FUSION_FALLBACK_MODEL_META_KEY];
 	const hook = readHookMeta(meta.hook);
+	const modelRouterDecision = readModelRouterDecisionMeta(meta[VSCODE_MODEL_ROUTER_DECISION_META_KEY]);
 	return {
 		kind: typeof kind === 'string' && knownKinds.has(kind) ? kind as AgentSystemNotificationKind : undefined,
 		severity: meta.severity === AgentSystemNotificationSeverity.Warning || meta.severity === AgentSystemNotificationSeverity.Error ? meta.severity : undefined,
@@ -152,6 +181,25 @@ export function readAgentSystemNotificationMeta(source: IHasSystemNotificationMe
 		...(typeof fusionModel === 'string' && fusionModel ? { fusionModel } : {}),
 		...(typeof fusionFallbackModel === 'string' && fusionFallbackModel ? { fusionFallbackModel } : {}),
 		...(hook ? { hook } : {}),
+		...(modelRouterDecision ? { modelRouterDecision } : {}),
+	};
+}
+
+function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionMeta | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return undefined;
+	}
+	const { router, action, reason, route, routeName, routeReference } = value as Record<string, unknown>;
+	if (typeof router !== 'string' || !router || typeof route !== 'string' || !route || typeof action !== 'string' || !modelRouterDecisionActions.has(action) || typeof reason !== 'string' || !modelRouterDecisionReasons.has(reason)) {
+		return undefined;
+	}
+	return {
+		router,
+		action: action as ModelRouterDecisionAction,
+		reason: reason as ModelRouterDecisionReason,
+		route,
+		...(typeof routeName === 'string' && routeName ? { routeName } : {}),
+		...(typeof routeReference === 'string' && routeReference ? { routeReference } : {}),
 	};
 }
 
@@ -173,11 +221,12 @@ function readHookMeta(value: unknown): IAgentSystemNotificationHookMeta | undefi
 
 /** Serializes Agent Host system-notification metadata for the open protocol bag. */
 export function toAgentSystemNotificationMeta(meta: IAgentSystemNotificationMeta): Record<string, unknown> {
-	const { fusionModel, fusionFallbackModel, ...rest } = meta;
+	const { fusionModel, fusionFallbackModel, modelRouterDecision, ...rest } = meta;
 	return {
 		...rest,
 		...(fusionModel !== undefined ? { [VSCODE_FUSION_MODEL_META_KEY]: fusionModel } : {}),
 		...(fusionFallbackModel !== undefined ? { [VSCODE_FUSION_FALLBACK_MODEL_META_KEY]: fusionFallbackModel } : {}),
+		...(modelRouterDecision !== undefined ? { [VSCODE_MODEL_ROUTER_DECISION_META_KEY]: modelRouterDecision } : {}),
 	};
 }
 
