@@ -221,6 +221,11 @@
 	flex-shrink: 0;
 }
 
+.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping:not(.has-add-tab) .tabs-container > .tab.sizing-fit.last-tab:where(:not(.sticky-compact, .sticky-shrink)) {
+	min-width: min(120px, var(--tab-sizing-fit-available-width, 120px), max(0px, calc(100% - var(--last-tab-margin-right, 0px))));
+	max-width: min(var(--tab-sizing-fit-max-width), var(--tab-sizing-fit-available-width, 100%), max(0px, calc(100% - var(--last-tab-margin-right, 0px))));
+}
+
 .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fixed {
 	min-width: var(--tab-sizing-current-width, var(--tab-sizing-fixed-min-width, 50px));
 	max-width: var(--tab-sizing-current-width, var(--tab-sizing-fixed-max-width, 160px));

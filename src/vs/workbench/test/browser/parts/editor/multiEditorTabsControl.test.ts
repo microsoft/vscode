@@ -1662,6 +1662,47 @@ suite('MultiEditorTabsControl', () => {
 		]);
 	});
 
+	test('wrapped Legacy fit tabs reserve editor actions across repeated layouts', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		openNamedEditors(['short.ts', `long-${'filename-'.repeat(30)}.ts`]);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: true, editorActionsLocation: 'default' };
+		control.updateOptions(oldOptions, partOptions);
+		const bar = container.querySelector<HTMLElement>('.tabs-and-actions-container')!;
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const toolbar = container.querySelector<HTMLElement>('.editor-toolbars')!;
+		const results = [];
+		for (const direction of ['ltr', 'rtl']) {
+			root.dir = direction;
+			for (const width of [300, 160, 480]) {
+				for (let pass = 0; pass < 4; pass++) {
+					const toolbarWidth = pass === 2 ? 80 : 56;
+					toolbar.style.width = `${toolbarWidth}px`;
+					await layoutConnectedGroup(group, width);
+					const last = tabs.querySelector<HTMLElement>('.tab.last-tab')!;
+					const tabBounds = last.getBoundingClientRect();
+					const toolbarBounds = toolbar.getBoundingClientRect();
+					const close = last.querySelector<HTMLElement>('.tab-actions .action-label')!;
+					close.focus();
+					const closeBounds = close.getBoundingClientRect();
+					const target = mainWindow.document.elementFromPoint(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
+					results.push({
+						direction, width, pass,
+						toolbarMatches: toolbar.offsetWidth === toolbarWidth,
+						wrapped: bar.classList.contains('wrapping'),
+						contained: tabBounds.width + toolbar.offsetWidth <= tabs.clientWidth + 1,
+						clearOfToolbar: direction === 'rtl' ? tabBounds.left >= toolbarBounds.right - 1 : tabBounds.right <= toolbarBounds.left + 1,
+						closeClickable: !!target && (target === close || close.contains(target)),
+					});
+					close.blur();
+				}
+			}
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, toolbarMatches: true, wrapped: true, contained: true, clearOfToolbar: true, closeClickable: true })));
+	});
+
 	test('wrapped Legacy fit tabs grow to fill their row beyond the unwrapped cap', async () => {
 		const group = connectedGroup();
 		const root = group.closest<HTMLElement>('.monaco-workbench')!;
