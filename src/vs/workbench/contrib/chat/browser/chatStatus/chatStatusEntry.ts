@@ -21,7 +21,7 @@ import { IInlineCompletionsService } from '../../../../../editor/browser/service
 import { ChatStatusDashboard } from './chatStatusDashboard.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { $ as h, disposableWindowInterval, getWindow } from '../../../../../base/browser/dom.js';
-import { isNewUser, SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from './chatStatus.js';
+import { getCopilotHomeMode, isNewUser, OPEN_COPILOT_HOME_COMMAND_ID, SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from './chatStatus.js';
 import product from '../../../../../platform/product/common/product.js';
 import { isCompletionsEnabled } from '../../../../../editor/common/services/completionsEnablement.js';
 import { CHAT_SETUP_ACTION_ID } from '../actions/chatActions.js';
@@ -34,7 +34,7 @@ import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/brow
 import { ChatStatusPromo } from './chatStatusPromo.js';
 import { ILifecycleService, LifecyclePhase } from '../../../../services/lifecycle/common/lifecycle.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
-import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 
 /**
@@ -188,14 +188,14 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		this.update();
 
 		this.registerListeners();
-		this._register(CommandsRegistry.registerCommand(SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID, () => this.showDashboard()));
+		this._register(CommandsRegistry.registerCommand(SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID, accessor => this.showDashboard(accessor.get(ICommandService))));
 
 		this.initializeQuotaResumeState();
 	}
 
 	private update(): void {
 		const sentiment = this.chatEntitlementService.sentiment;
-		if (!sentiment.hidden) {
+		if (!sentiment.hidden && getCopilotHomeMode(this.configurationService) === 'off') {
 			const props = this.getEntryProps();
 			if (this.entry) {
 				this.entry.update(props);
@@ -208,7 +208,12 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		}
 	}
 
-	private showDashboard(): boolean {
+	private async showDashboard(commandService: ICommandService): Promise<boolean> {
+		// While the setting moves Copilot's plan and usage to Copilot's home, they show there
+		if (getCopilotHomeMode(this.configurationService) !== 'off') {
+			return !!CommandsRegistry.getCommand(OPEN_COPILOT_HOME_COMMAND_ID) && await commandService.executeCommand<boolean>(OPEN_COPILOT_HOME_COMMAND_ID) === true;
+		}
+
 		// The entry renders the anchor, so its parent is the entry, which the hover belongs to
 		const element = this.entryAnchor.parentElement;
 		if (!this.entry || !element || !this.statusbarService.isEntryVisible('chat.statusBarEntry') || !this.layoutService.isVisible(Parts.STATUSBAR_PART, getWindow(element))) {
@@ -234,7 +239,10 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		this._register(this.editorService.onDidActiveEditorChange(() => this.onDidActiveEditorChange()));
 
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(product.defaultChatAgent?.completionsEnablementSetting) || e.affectsConfiguration(ChatConfiguration.TitleBarSignInEnabled)) {
+			if (e.affectsConfiguration(ChatConfiguration.CopilotHome)) {
+				this.evaluateQuotaResumeState();
+			}
+			if (e.affectsConfiguration(product.defaultChatAgent?.completionsEnablementSetting) || e.affectsConfiguration(ChatConfiguration.TitleBarSignInEnabled) || e.affectsConfiguration(ChatConfiguration.CopilotHome)) {
 				this.update();
 			}
 		}));
@@ -262,7 +270,12 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 	}
 
 	private evaluateQuotaResumeState(): void {
-		const next = computeQuotaResumeState(this.quotaResumeState, this.chatEntitlementService.entitlement, this.chatEntitlementService.quotas);
+		let next = computeQuotaResumeState(this.quotaResumeState, this.chatEntitlementService.entitlement, this.chatEntitlementService.quotas);
+
+		// Only this entry says that Copilot resumed, so the news goes stale while the entry is not there
+		if (next === 'resumed' && getCopilotHomeMode(this.configurationService) !== 'off') {
+			next = 'none';
+		}
 		this.setQuotaResumeState(next);
 
 		// While blocked, schedule a refresh for when the limit is expected to reset.

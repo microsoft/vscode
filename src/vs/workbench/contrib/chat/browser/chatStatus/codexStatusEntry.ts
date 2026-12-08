@@ -15,6 +15,8 @@ import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/cha
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { hasSignedInCodexChatGPTAccount, ICodexAccountService, shouldShowCodexAccount } from '../../../../services/agentHost/browser/codexAccountService.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, ShowTooltipCommand, StatusbarAlignment, StatusbarEntryKind } from '../../../../services/statusbar/browser/statusbar.js';
+import { ChatConfiguration } from '../../common/constants.js';
+import { getCopilotHomeMode, INLINE_SUGGESTIONS_STATUS_BAR_ENTRY_ID } from './chatStatus.js';
 import { CodexStatusDashboard, getCodexRateLimits } from './codexStatusDashboard.js';
 
 export const CODEX_STATUS_BAR_ENTRY_ID = 'codex.statusBarEntry';
@@ -56,9 +58,13 @@ export class CodexStatusBarEntry extends Disposable implements IWorkbenchContrib
 		this.update();
 		this._register(this.codexAccountService.onDidChangeAccount(() => this.update()));
 		this._register(this.configurationService.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration(ChatConfiguration.CopilotHome)) {
+				this.entry.clear(); // its location follows the item it sits next to
+			}
 			if (event.affectsConfiguration(AgentHostCodexAgentEnabledSettingId)
 				|| event.affectsConfiguration(CodexPreferAgentHostEditorSettingId)
-				|| event.affectsConfiguration(ChatAIDisabledSettingId)) {
+				|| event.affectsConfiguration(ChatAIDisabledSettingId)
+				|| event.affectsConfiguration(ChatConfiguration.CopilotHome)) {
 				this.update();
 			}
 		}));
@@ -76,8 +82,10 @@ export class CodexStatusBarEntry extends Disposable implements IWorkbenchContrib
 		if (this.entry.value) {
 			this.entry.value.update(properties);
 		} else {
+			// Next to Copilot, or to inline suggestions while Copilot's plan lives elsewhere
+			const anchorId = getCopilotHomeMode(this.configurationService) === 'off' ? 'chat.statusBarEntry' : INLINE_SUGGESTIONS_STATUS_BAR_ENTRY_ID;
 			this.entry.value = this.statusbarService.addEntry(properties, CODEX_STATUS_BAR_ENTRY_ID, StatusbarAlignment.RIGHT, {
-				location: { id: 'chat.statusBarEntry', priority: 100.1 },
+				location: { id: anchorId, priority: 100.1 },
 				alignment: StatusbarAlignment.RIGHT,
 			});
 		}

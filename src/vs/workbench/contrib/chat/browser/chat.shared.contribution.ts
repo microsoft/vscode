@@ -258,6 +258,8 @@ import { BtwSlashCommandContribution } from './btwSlashCommand.js';
 import { EditorSideChatProviderContribution } from './chatSideChatProvider.js';
 import { AskSelectionInSideChatAction, EditorResponseSelectionSideChatContribution } from './responseSelectionSideChatController.js';
 import { ChatStatusBarEntry } from './chatStatus/chatStatusEntry.js';
+import { CopilotHomeContribution } from './chatStatus/copilotHome.js';
+import { InlineSuggestionsStatusBarEntry } from './chatStatus/inlineSuggestionsStatusEntry.js';
 import { CodexStatusBarEntry } from './chatStatus/codexStatusEntry.js';
 import { ChatTipService, IChatTipService } from './chatTipService.js';
 import { ChatWindowNotifier } from './chatWindowNotifier.js';
@@ -2481,6 +2483,17 @@ configurationRegistry.registerConfiguration({
 				},
 			}
 		},
+		[ChatConfiguration.CopilotHome]: {
+			type: 'string',
+			enum: ['off', 'activityBar'],
+			enumDescriptions: [
+				nls.localize('chat.experimental.copilotHome.off', "Show Copilot's plan and usage in the Copilot status bar item, together with the inline suggestion settings."),
+				nls.localize('chat.experimental.copilotHome.activityBar', "Show Copilot's plan and usage from an item in the activity bar, between Accounts and Manage. Inline suggestions, Session Sync and the Codebase Semantic Index get a status bar item of their own."),
+			],
+			default: 'off',
+			tags: ['experimental'],
+			description: nls.localize('chat.experimental.copilotHome', "Controls where Copilot's plan and usage live, apart from the inline suggestion settings."),
+		},
 		[ChatConfiguration.TitleBarSignInEnabled]: {
 			type: 'boolean',
 			description: nls.localize('chat.titleBar.signIn.enabled', "Controls whether the Copilot Sign In button is shown in the title bar when signed out. When disabled, the Sign In affordance falls back to the status bar."),
@@ -3465,6 +3478,8 @@ registerWorkbenchContribution2(ChatExpNotificationContribution.ID, ChatExpNotifi
 registerWorkbenchContribution2(HasByokModelsContribution.ID, HasByokModelsContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(ChatTeardownContribution.ID, ChatTeardownContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(ChatStatusBarEntry.ID, ChatStatusBarEntry, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(CopilotHomeContribution.ID, CopilotHomeContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(InlineSuggestionsStatusBarEntry.ID, InlineSuggestionsStatusBarEntry, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(CodexStatusBarEntry.ID, CodexStatusBarEntry, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(BuiltinToolsContribution.ID, BuiltinToolsContribution, WorkbenchPhase.Eventually);
 registerWorkbenchContribution2(ClientToolSetsContribution.ID, ClientToolSetsContribution, WorkbenchPhase.Eventually);

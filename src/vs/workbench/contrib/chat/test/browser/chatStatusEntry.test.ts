@@ -8,8 +8,10 @@ import { restore, stub } from 'sinon';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { isWeb } from '../../../../../base/common/platform.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IInlineCompletionsService } from '../../../../../editor/browser/services/inlineCompletionsService.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -24,11 +26,13 @@ import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, ToggleTool
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
 import { InEditorZenModeContext } from '../../../../common/contextkeys.js';
+import { OPEN_COPILOT_HOME_COMMAND_ID, SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from '../../browser/chatStatus/chatStatus.js';
 import { ChatQuotaResumeState, ChatStatusBarEntry, computeQuotaResumeState } from '../../browser/chatStatus/chatStatusEntry.js';
 import { IChatStatusItemService } from '../../browser/chatStatus/chatStatusItemService.js';
 import { ChatStatusPromo } from '../../browser/chatStatus/chatStatusPromo.js';
 import { UpdateTitleBarChatInProgressContext, UpdateTitleBarContext, UpdateTitleBarEditorVisibleContext } from '../../../update/common/update.js';
 import { CHAT_SETUP_ACTION_ID } from '../../browser/actions/chatActions.js';
+import { ChatConfiguration } from '../../common/constants.js';
 
 type Quotas = IChatEntitlementService['quotas'];
 
@@ -140,14 +144,17 @@ suite('ChatStatusBarEntry', () => {
 		};
 	}
 
-	function createEntry(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; persisted?: ChatQuotaResumeState; updateTitleBar?: boolean; updateTitleBarChatInProgress?: boolean; inDebugMode?: boolean; inZenMode?: boolean; sentiment?: IChatSentiment; snoozed?: boolean; promo?: boolean; completionsEnablement?: Record<string, boolean>; languageId?: string }) {
+	function createEntry(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; persisted?: ChatQuotaResumeState; updateTitleBar?: boolean; updateTitleBarChatInProgress?: boolean; inDebugMode?: boolean; inZenMode?: boolean; sentiment?: IChatSentiment; snoozed?: boolean; promo?: boolean; completionsEnablement?: Record<string, boolean>; languageId?: string; copilotHome?: string }) {
 		const instantiationService = workbenchInstantiationService({
 			contextKeyService: () => new TestContextKeyService(),
 		}, store);
-		if (opts.completionsEnablement) {
+		if (opts.completionsEnablement || opts.copilotHome) {
 			const setting = product.defaultChatAgent?.completionsEnablementSetting;
 			assert.ok(setting);
-			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [setting]: opts.completionsEnablement }));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({
+				...opts.completionsEnablement ? { [setting]: opts.completionsEnablement } : {},
+				...opts.copilotHome ? { [ChatConfiguration.CopilotHome]: opts.copilotHome } : {},
+			}));
 		}
 		if (opts.languageId) {
 			instantiationService.stub(IEditorService, {
@@ -215,6 +222,7 @@ suite('ChatStatusBarEntry', () => {
 		const entry = store.add(instantiationService.createInstance(ChatStatusBarEntry));
 		return {
 			entry,
+			instantiationService,
 			svc,
 			statusbar,
 			storageService,
@@ -246,6 +254,36 @@ suite('ChatStatusBarEntry', () => {
 			ariaLabel: 'Inline suggestions disabled',
 			command: ToggleTooltipCommand,
 		})));
+	});
+
+	test('leaves the status bar while Copilot\'s plan and usage live in the activity bar', () => {
+		const signedIn = { entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available } };
+
+		assert.deepStrictEqual({
+			off: createEntry({ ...signedIn, copilotHome: 'off' }).statusbar.current?.text,
+			activityBar: createEntry({ ...signedIn, copilotHome: 'activityBar' }).statusbar.current,
+			signedOut: createEntry({ entitlement: ChatEntitlement.Unknown, copilotHome: 'activityBar' }).statusbar.current,
+		}, {
+			off: '$(copilot)',
+			activityBar: undefined,
+			signedOut: undefined,
+		});
+	});
+
+	test('shows Copilot\'s home for the plan and usage while they live in the activity bar', async () => {
+		const executed: string[] = [];
+		store.add(CommandsRegistry.registerCommand(OPEN_COPILOT_HOME_COMMAND_ID, () => true));
+		const { instantiationService } = createEntry({ entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available }, copilotHome: 'activityBar' });
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(id: string): Promise<R | undefined> {
+				executed.push(id);
+				return true as R;
+			}
+		}());
+
+		const shown = await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID)?.handler(accessor));
+
+		assert.deepStrictEqual({ shown, executed }, { shown: true, executed: [OPEN_COPILOT_HOME_COMMAND_ID] });
 	});
 
 	test('keeps the unavailable icon when Copilot is disabled or untrusted', () => {
@@ -431,6 +469,14 @@ suite('ChatStatusBarEntry', () => {
 
 		assert.strictEqual(statusbar.current?.text, '$(copilot)');
 		assert.strictEqual(persistedState(storageService), undefined);
+	});
+
+	test('forgets that Copilot resumed while its plan and usage live in the activity bar', async () => {
+		const { statusbar, storageService } = createEntry({ entitlement: ChatEntitlement.Free, quotas: { premiumChat: available }, persisted: 'blocked', copilotHome: 'activityBar' });
+
+		await flushTimers();
+
+		assert.deepStrictEqual({ entry: statusbar.current, persisted: persistedState(storageService) }, { entry: undefined, persisted: undefined });
 	});
 
 	test('resumed is overridden when the user becomes blocked again', () => {

@@ -15,6 +15,7 @@ import { Sequencer } from '../../../../../base/common/async.js';
 import { CancellationToken, cancelOnDispose } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../../base/common/date.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { MutableDisposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { parseLinkedText } from '../../../../../base/common/linkedText.js';
@@ -30,6 +31,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../pla
 import { localize } from '../../../../../nls.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, getConfigValueInTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IHoverService, nativeHoverDelegate } from '../../../../../platform/hover/browser/hover.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -105,6 +107,47 @@ export interface IChatStatusDashboardOptions {
 	 * in compact mode to place action buttons in the host header.
 	 */
 	ctaButtonsContainer?: HTMLElement;
+
+	/** When true, leaves out the plan header, the usage and what the plan includes. */
+	disableUsage?: boolean;
+	/** When true, leaves out the section that asks to sign in to or enable Copilot. */
+	disableSetup?: boolean;
+	/** When provided, a title at the top of a dashboard that has no plan header. */
+	title?: string;
+	/** When provided, actions that replace Manage Copilot Settings in the plan header. */
+	headerActions?: readonly IChatStatusDashboardHeaderAction[];
+	/** When provided, which contributed entries to show, such as the Codebase Semantic Index. All by default. */
+	contributedEntryFilter?: (entry: ChatStatusEntry) => boolean;
+}
+
+/** An action in the plan header of the dashboard, which runs a command and closes the dashboard. */
+export interface IChatStatusDashboardHeaderAction {
+	readonly commandId: string;
+	readonly label: string;
+	readonly icon: ThemeIcon;
+	/** When provided, the action shows only while this holds, like the precondition of its command. */
+	readonly precondition?: ContextKeyExpression;
+}
+
+/** Whether the dashboard has a plan and its usage to show, which takes quotas or an anonymous user. */
+export function hasChatStatusUsage(chatEntitlementService: IChatEntitlementService): boolean {
+	const { chat, premiumChat } = chatEntitlementService.quotas;
+	return !!(chat || premiumChat) || (chatEntitlementService.anonymous && !!chatEntitlementService.sentiment.completed);
+}
+
+function hasChatPlan(entitlement: ChatEntitlement): boolean {
+	switch (entitlement) {
+		case ChatEntitlement.Free:
+		case ChatEntitlement.EDU:
+		case ChatEntitlement.Pro:
+		case ChatEntitlement.ProPlus:
+		case ChatEntitlement.Max:
+		case ChatEntitlement.Business:
+		case ChatEntitlement.Enterprise:
+			return true;
+		default:
+			return false;
+	}
 }
 
 export class ChatStatusDashboard extends DomWidget {
@@ -138,6 +181,7 @@ export class ChatStatusDashboard extends DomWidget {
 		@IStorageService private readonly storageService: IStorageService,
 		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 	) {
 		super();
 
@@ -148,21 +192,37 @@ export class ChatStatusDashboard extends DomWidget {
 		const token = cancelOnDispose(this._store);
 
 		const { chat, premiumChat, completions } = this.chatEntitlementService.quotas;
-		const hasQuotas = !!(chat || premiumChat);
+		const showUsage = !this.options?.disableUsage;
 		const isAnonymousWithSentiment = this.chatEntitlementService.anonymous && this.chatEntitlementService.sentiment.completed;
 		const isPooledQuotaDepleted = premiumChat?.unlimited && premiumChat.hasQuota === false;
-		const hasUsageSection = hasQuotas || isAnonymousWithSentiment;
-		const hasVisibleUsageContent = chat?.unlimited === false ||
+		const hasUsageSection = showUsage && hasChatStatusUsage(this.chatEntitlementService);
+		const hasVisibleUsageContent = showUsage && (chat?.unlimited === false ||
 			premiumChat?.unlimited === false ||
 			(!this.options?.compactQuotaLayout && completions?.unlimited === false) ||
 			isAnonymousWithSentiment ||
-			isPooledQuotaDepleted;
-		const contributedEntries = [...this.chatStatusItemService.getEntries()];
+			isPooledQuotaDepleted);
+		const contributedEntries = [...this.chatStatusItemService.getEntries()].filter(entry => this.options?.contributedEntryFilter?.(entry) ?? true);
 		const hasQuickSettingsContent =
 			!this.options?.disableInlineSuggestionsSettings ||
 			!this.options?.disableModelSelection ||
 			!this.options?.disableProviderOptions ||
 			!this.options?.disableCompletionsSnooze;
+		const showsSetup = !this.options?.disableSetup && this.needsSetup();
+
+		if (!hasUsageSection) {
+			// Copilot's home keeps its actions while its usage is unknown, for example offline
+			if (showUsage && this.options?.headerActions && !showsSetup) {
+				const entitlement = this.chatEntitlementService.entitlement;
+				const title = hasChatPlan(entitlement) ? getChatPlanName(entitlement) : localize('copilotTitle', "Copilot");
+				this.renderHeader(this.element, this._store, title, this.toHeaderActions(this.options.headerActions));
+				this.element.appendChild($('div.description', undefined, localize('usageUnavailable', "Usage details are not available right now.")));
+			}
+
+			// Title of a dashboard without a plan header
+			else if (this.options?.title) {
+				this.renderHeader(this.element, this._store, this.options.title, []);
+			}
+		}
 
 		// Title header with plan name, CTA buttons, and manage action
 		let headerAdditionalSpendButton: Button | undefined;
@@ -170,13 +230,15 @@ export class ChatStatusDashboard extends DomWidget {
 		if (hasUsageSection && !this.options?.compactQuotaLayout) {
 			const planName = getChatPlanName(this.chatEntitlementService.entitlement);
 			const headerHost = this.options?.titleHeaderContainer ?? this.element;
-			const header = this.renderHeader(headerHost, this._store, planName, toAction({
-				id: 'workbench.action.manageCopilot',
-				label: localize('quotaLabel', "Manage Copilot Settings"),
-				tooltip: localize('quotaTooltip', "Manage Copilot Settings"),
-				class: ThemeIcon.asClassName(Codicon.settings),
-				run: () => this.runCommandAndClose(() => this.openGitHubUrl(GitHubPaths.copilotSettings)),
-			}));
+			const header = this.renderHeader(headerHost, this._store, planName, this.options?.headerActions
+				? this.toHeaderActions(this.options.headerActions)
+				: [toAction({
+					id: 'workbench.action.manageCopilot',
+					label: localize('quotaLabel', "Manage Copilot Settings"),
+					tooltip: localize('quotaTooltip', "Manage Copilot Settings"),
+					class: ThemeIcon.asClassName(Codicon.settings),
+					run: () => this.runCommandAndClose(() => this.openGitHubUrl(GitHubPaths.copilotSettings)),
+				})]);
 
 			// Add Additional Spend / Upgrade buttons to the header
 			const canConfigureAdditionalSpend = this.chatEntitlementService.entitlement === ChatEntitlement.EDU || this.chatEntitlementService.entitlement === ChatEntitlement.Pro || this.chatEntitlementService.entitlement === ChatEntitlement.ProPlus || this.chatEntitlementService.entitlement === ChatEntitlement.Max;
@@ -236,7 +298,7 @@ export class ChatStatusDashboard extends DomWidget {
 		}
 
 		// Always trigger a fresh quota fetch when the dashboard opens
-		const updatePromise = this.chatEntitlementService.update(token);
+		const updatePromise = showUsage ? this.chatEntitlementService.update(token) : Promise.resolve();
 
 		// Usage section — always shown inline
 		if (hasVisibleUsageContent) {
@@ -244,8 +306,8 @@ export class ChatStatusDashboard extends DomWidget {
 		}
 
 		// Premium chat included indicator (shown when premium chat is unlimited)
-		const hasPremiumUnlimited = !!premiumChat?.unlimited;
-		const premiumChatUsage = getQuotaUsage(premiumChat);
+		const hasPremiumUnlimited = showUsage && !!premiumChat?.unlimited;
+		const premiumChatUsage = showUsage ? getQuotaUsage(premiumChat) : undefined;
 		if (premiumChatUsage?.kind === QuotaUsageKind.CreditsUsed) {
 			this.createCreditsUsedIndicator(this.element, premiumChatUsage.creditsUsed, this.formatQuotaResetLabel(premiumChat));
 		} else if (hasPremiumUnlimited) {
@@ -290,7 +352,9 @@ export class ChatStatusDashboard extends DomWidget {
 		}
 
 		// New to Chat / Signed out
-		this.renderSetupSection();
+		if (showsSetup) {
+			this.renderSetupSection();
+		}
 	}
 
 	private renderUsageContent(container: HTMLElement, token: CancellationToken, headerAdditionalSpendButton: Button | undefined, headerUpgradeButton: Button | undefined, updatePromise: Promise<void>): void {
@@ -579,19 +643,25 @@ export class ChatStatusDashboard extends DomWidget {
 		}
 	}
 
+	private needsSetup(): boolean {
+		const newUser = isNewUser(this.chatEntitlementService) && !this.chatEntitlementService.hasByokModels;
+		const disabled = this.chatEntitlementService.sentiment.disabled || this.chatEntitlementService.sentiment.untrusted;
+		// Keep the Sign-in entry visible even when BYOK models are present so air-gapped
+		// users can still authenticate to unlock the full Copilot experience.
+		const signedOut = this.chatEntitlementService.entitlement === ChatEntitlement.Unknown;
+		return newUser || signedOut || !!disabled;
+	}
+
 	private renderSetupSection(): void {
 		const hasByokModels = this.chatEntitlementService.hasByokModels;
 		const newUser = isNewUser(this.chatEntitlementService) && !hasByokModels;
 		const anonymousUser = this.chatEntitlementService.anonymous;
 		const disabled = this.chatEntitlementService.sentiment.disabled || this.chatEntitlementService.sentiment.untrusted;
-		// Keep the Sign-in entry visible even when BYOK models are present so air-gapped
-		// users can still authenticate to unlock the full Copilot experience.
-		const signedOut = this.chatEntitlementService.entitlement === ChatEntitlement.Unknown;
-		if (!(newUser || signedOut || disabled)) {
-			return;
-		}
 
-		this.element.appendChild($('hr'));
+		// A dashboard with only this section starts with it
+		if (this.element.childElementCount > 0) {
+			this.element.appendChild($('hr'));
+		}
 
 		let descriptionText: string | MarkdownString;
 		let descriptionClass = '.description';
@@ -724,13 +794,13 @@ export class ChatStatusDashboard extends DomWidget {
 		return true;
 	}
 
-	private renderHeader(container: HTMLElement, disposables: DisposableStore, label: string, action?: IAction): HTMLElement {
+	private renderHeader(container: HTMLElement, disposables: DisposableStore, label: string, actions: readonly IAction[]): HTMLElement {
 		const header = container.appendChild($('div.header'));
 		header.appendChild($('span.header-label', undefined, label));
 
-		if (action) {
+		if (actions.length) {
 			const toolbar = disposables.add(new ActionBar(header, { hoverDelegate: nativeHoverDelegate }));
-			toolbar.push([action], { icon: true, label: false });
+			toolbar.push(actions, { icon: true, label: false });
 		}
 
 		return header;
@@ -754,6 +824,25 @@ export class ChatStatusDashboard extends DomWidget {
 			return;
 		}
 		this.openerService.open(URI.parse(url));
+	}
+
+	private toHeaderActions(actions: readonly IChatStatusDashboardHeaderAction[]): IAction[] {
+		return actions.filter(action => !action.precondition || this.contextKeyService.contextMatchesRules(action.precondition)).map(action => toAction({
+			id: action.commandId,
+			label: action.label,
+			tooltip: action.label,
+			class: ThemeIcon.asClassName(action.icon),
+			run: () => this.runCommandAndClose(() => this.runHeaderAction(action.commandId)),
+		}));
+	}
+
+	private runHeaderAction(commandId: string): void {
+		this.telemetryService.publicLog2<WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification>('workbenchActionExecuted', { id: commandId, from: 'chat-status' });
+		this.commandService.executeCommand(commandId).catch(error => {
+			if (!isCancellationError(error)) {
+				this.notificationService.error(error);
+			}
+		});
 	}
 
 	private runCommandAndClose(commandOrFn: string | ((...args: unknown[]) => void), ...args: unknown[]): void {
