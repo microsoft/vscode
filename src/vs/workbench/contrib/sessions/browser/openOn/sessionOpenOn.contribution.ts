@@ -284,23 +284,14 @@ registerAction2(class OpenSessionOnWebAction extends Action2 {
 		super({
 			id: OPEN_SESSION_ON_WEB_COMMAND_ID,
 			title: localize2('openSessionOnWeb', "Web"),
-			// A response's toolbar shows the icon, with the tooltip as its hover and ARIA label.
-			icon: Codicon.globe,
-			tooltip: localize2('openSessionOnWeb.tooltip', "Continue on Web"),
 			precondition: singleSessionPrecondition,
-			menu: [{
+			menu: {
 				id: Menus.SessionOpenOn,
 				group: 'navigation',
 				order: 1,
 				// The web app already shows the session.
 				when: IsWebContext.negate(),
-			}, {
-				// After the thumbs.
-				id: MenuId.ChatMessageFooter,
-				group: 'navigation',
-				order: 5,
-				when: ContextKeyExpr.and(IsWebContext.negate(), LastResponseContext, ContextKeyExpr.or(ContinuableChatSessionTypeContext, TunnelChatSessionTypeContext)),
-			}],
+			},
 		});
 	}
 
@@ -325,21 +316,14 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 		super({
 			id: OPEN_SESSION_ON_MOBILE_COMMAND_ID,
 			title: localize2('openSessionOnMobile', "Mobile"),
-			icon: Codicon.deviceMobile,
-			tooltip: localize2('openSessionOnMobile.tooltip', "Continue on Mobile"),
 			precondition: singleSessionPrecondition,
-			menu: [{
+			menu: {
 				id: Menus.SessionOpenOn,
 				group: 'navigation',
 				order: 2,
 				// A phone continues the session where it is.
 				when: IsPhoneLayoutContext.negate(),
-			}, {
-				id: MenuId.ChatMessageFooter,
-				group: 'navigation',
-				order: 6,
-				when: ContextKeyExpr.and(IsPhoneLayoutContext.negate(), LastResponseContext, ContinuableChatSessionTypeContext),
-			}],
+			},
 		});
 	}
 
@@ -362,13 +346,33 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 	}
 });
 
-// Keep the toolbar of the last response visible while it offers Web or Mobile.
-registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_WEB_COMMAND_ID);
-registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_MOBILE_COMMAND_ID);
-
 const continueOnTitle = localize2('continueOn', "Continue on");
 /** Sessions of dev tunnels continue only on the web, so their menus offer that directly instead of a submenu. */
 const continueOnWebCommand: ICommandAction = { id: OPEN_SESSION_ON_WEB_COMMAND_ID, title: localize2('continueOnWeb', "Continue on Web"), precondition: singleSessionPrecondition };
+const continueOnMobileCommand: ICommandAction = { id: OPEN_SESSION_ON_MOBILE_COMMAND_ID, title: localize2('continueOnMobile', "Continue on Mobile"), precondition: singleSessionPrecondition };
+
+// In the Share menu of the last response's toolbar, after Copy. A single action shows as its own button, with its icon.
+MenuRegistry.appendMenuItems([{
+	id: MenuId.ChatMessageFooterShare,
+	item: {
+		command: { ...continueOnWebCommand, icon: Codicon.globe },
+		group: '2_continueOn',
+		order: 1,
+		when: ContextKeyExpr.and(IsWebContext.negate(), LastResponseContext, ContextKeyExpr.or(ContinuableChatSessionTypeContext, TunnelChatSessionTypeContext)),
+	},
+}, {
+	id: MenuId.ChatMessageFooterShare,
+	item: {
+		command: { ...continueOnMobileCommand, icon: Codicon.deviceMobile },
+		group: '2_continueOn',
+		order: 2,
+		when: ContextKeyExpr.and(IsPhoneLayoutContext.negate(), LastResponseContext, ContinuableChatSessionTypeContext),
+	},
+}]);
+
+// Keep the toolbar of the last response visible while it offers Web or Mobile.
+registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_WEB_COMMAND_ID);
+registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_MOBILE_COMMAND_ID);
 
 /**
  * Continue on in the menu `id`, where `when` holds: a submenu for the sessions that `sessions` matches, and Web for
