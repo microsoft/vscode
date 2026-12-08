@@ -18,6 +18,7 @@ import { equals } from '../../../../../base/common/arrays.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { equalSets } from '../../../../../base/common/collections.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
 import { getErrorMessage, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -1002,6 +1003,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 	private providerPlugins: readonly IInstalledDiscoveryItem[] = [];
 	private catalogItems: readonly ICustomizationMarketplaceResource[] = [];
 	private linkedSearchItems: readonly ICustomizationMarketplaceResource[] = [];
+	private linkedSearchIds: ReadonlySet<string> | undefined;
 	private connectorIndex: {
 		readonly connectors: readonly ICopilotConnector[];
 		readonly cacheToken: CancellationToken;
@@ -1223,6 +1225,12 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		this._register(this.installService.onDidChange(() => {
 			if (!this.resultListContainer.hidden || [...this.browseInstallStates].some(([resource, state]) => !installationStatesEqual(state, this.getInstallState(resource)))) {
 				this.render();
+			}
+			if (this.loaded && !this.loading && !this.errorMessage && !this.query.isEmpty() && this.shouldQueryCatalog()) {
+				const linkedIds = this.getLinkedSearchIds();
+				if (!this.linkedSearchIds || !equalSets(this.linkedSearchIds, linkedIds) || this.connectorIndex?.cacheToken.isCancellationRequested) {
+					void this.loadLinkedSearchItems(this.requestSequence, true, linkedIds);
+				}
 			}
 		}));
 		this._register(this.themeService.onDidColorThemeChange(() => this.render(false)));
@@ -2270,21 +2278,28 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		this.linkedSearchRequest.value?.cancel();
 		this.linkedSearchRequest.clear();
 		this.linkedSearchItems = [];
+		this.linkedSearchIds = undefined;
+	}
+
+	private getLinkedSearchIds(): ReadonlySet<string> {
+		return new Set(this.getSearchMarketplaceCandidates(this.installService.installations.get())
+			.filter(item => !isCopilotConnectorResource(item))
+			.flatMap(item => (item.connectorIds ?? []).map(normalizedName)));
 	}
 
 	/** Resolve Connectors for returned alternatives without issuing additional marketplace searches. */
-	private async loadLinkedSearchItems(sequence: number, replace: boolean): Promise<void> {
+	private async loadLinkedSearchItems(sequence: number, replace: boolean, linkedIds = this.getLinkedSearchIds()): Promise<void> {
+		this.linkedSearchRequest.value?.cancel();
+		this.linkedSearchRequest.clear();
+		this.linkedSearchIds = linkedIds;
 		const connectorSourceId = CustomizationMarketplaceSources.CopilotConnectors.id;
 		const sourceIds = this.getEnabledCatalogSourceIds();
 		const mediaType = getCatalogMediaType(this.query.types);
-		const linkedIds = new Set(this.catalogItems
-			.filter(item => !isCopilotConnectorResource(item))
-			.flatMap(item => (item.connectorIds ?? []).map(normalizedName)));
 		if (!this.query.text || this.selectedSourceId || this.isCanvasOnlyQuery() || !sourceIds.includes(connectorSourceId) ||
 			this.catalogPage?.sourceErrors?.some(error => error.sourceId === connectorSourceId) ||
 			(mediaType !== undefined && mediaType !== CustomizationMarketplaceMediaType.McpServer) || !linkedIds.size) {
 			if (replace && this.linkedSearchItems.length) {
-				this.clearLinkedSearchItems();
+				this.linkedSearchItems = [];
 				this.render();
 			}
 			return;
@@ -2295,6 +2310,9 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		try {
 			const { connectors, cacheToken } = await this.connectorsService.getConnectorsSnapshot(token);
 			if (sequence !== this.requestSequence || token.isCancellationRequested || cacheToken.isCancellationRequested || this.connectorsService.authorizationRequired) {
+				if (this.linkedSearchRequest.value === request && cacheToken.isCancellationRequested) {
+					this.linkedSearchIds = undefined;
+				}
 				return;
 			}
 			if (!this.connectorIndex || this.connectorIndex.connectors !== connectors || this.connectorIndex.cacheToken !== cacheToken) {
@@ -2319,6 +2337,9 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			this.render();
 		} catch (error) {
 			if (!isCancellationError(error) && !token.isCancellationRequested) {
+				if (this.linkedSearchRequest.value === request) {
+					this.linkedSearchIds = undefined;
+				}
 				this.logService.warn('Failed to resolve linked Copilot Connectors', error);
 			}
 		} finally {
@@ -2354,27 +2375,31 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 		return result;
 	}
 
-	private getSearchMarketplaceResources(): readonly IPrioritizedMarketplaceResource[] {
-		const resources = new Map(this.withLinkedSearchItems(this.catalogItems).map(resource => [getCustomizationMarketplaceResourceKey(resource), resource]));
-		const installations = this.installService.installations.get();
+	private getSearchMarketplaceCandidates(installations: ICustomizationMarketplaceInstallationSnapshot): readonly ICustomizationMarketplaceResource[] {
+		const candidates = [...this.catalogItems];
 		if (!this.selectedSourceId || this.query.installed) {
 			for (const { resource } of installations.installations) {
-				const key = getCustomizationMarketplaceResourceKey(resource);
-				if (!resources.has(key)) {
-					resources.set(key, resource);
-				}
+				candidates.push(resource);
 			}
 		}
-		const query = this.query.text;
-		const candidates = [...resources.values()].filter(resource => {
+		return candidates.filter(resource => {
 			const type = getCatalogType(resource);
 			return !!type
 				&& this.matchesMarketplaceResource(resource)
 				&& (!this.selectedSourceId || resource.sourceId === this.selectedSourceId);
 		});
-		// Record text matches before deduplication so that a retained alias keeps a match from any of its aliases.
+	}
+
+	private getSearchMarketplaceResources(): readonly IPrioritizedMarketplaceResource[] {
+		const installations = this.installService.installations.get();
+		const candidates = this.getSearchMarketplaceCandidates(installations);
+		const candidateKeys = new Set(candidates.map(getCustomizationMarketplaceResourceKey));
+		const matching = this.withLinkedSearchItems(this.deduplicateMarketplaceResources(candidates))
+			.filter(resource => this.matchesMarketplaceResource(resource));
+		const query = this.query.text;
+		// Match every alias so deduplication cannot discard a text match.
 		const textMatches = new Set<string | IRecordedCustomizationMarketplaceResource>();
-		for (const resource of candidates) {
+		for (const resource of [...candidates, ...matching.filter(resource => !candidateKeys.has(getCustomizationMarketplaceResourceKey(resource)))]) {
 			if (customizationSearchMatchesAny(query, [resource.displayName, resource.description, getTypeLabel(getCatalogType(resource)!), this.getMarketplaceSourceLabel(resource.sourceId)])) {
 				textMatches.add(getCustomizationMarketplaceResourceKey(resource));
 				const identity = this.getMarketplaceRecordIdentity(resource, installations);
@@ -2390,7 +2415,6 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 			const identity = this.getMarketplaceRecordIdentity(resource, installations);
 			return identity !== undefined && textMatches.has(identity);
 		};
-		const matching = this.deduplicateMarketplaceResources(candidates);
 		const catalogKeys = new Set(this.catalogItems.map(getCustomizationMarketplaceResourceKey));
 		const supplementalConnectorKeys = new Set(this.linkedSearchItems
 			.map(getCustomizationMarketplaceResourceKey)
@@ -2420,21 +2444,22 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 
 	private deduplicateMarketplaceResources(resources: readonly ICustomizationMarketplaceResource[]): readonly ICustomizationMarketplaceResource[] {
 		const installations = this.installService.installations.get();
-		const seen = new Map<string | IRecordedCustomizationMarketplaceResource, number>();
+		const seenInstallations = new Map<string | IRecordedCustomizationMarketplaceResource, number>();
+		const seenResources = new Map<string, number>();
 		const result: ICustomizationMarketplaceResource[] = [];
 		for (const resource of resources) {
+			const key = getCustomizationMarketplaceResourceKey(resource);
 			const identity = this.getMarketplaceRecordIdentity(resource, installations);
-			const index = identity === undefined ? undefined : seen.get(identity);
-			if (index !== undefined) {
-				if (resource.connectorIds?.length) {
-					const retained = result[index];
-					result[index] = { ...retained, connectorIds: [...new Set([...(retained.connectorIds ?? []), ...resource.connectorIds])] };
-				}
-			} else {
-				if (identity !== undefined) {
-					seen.set(identity, result.length);
-				}
+			const index = seenResources.get(key) ?? (identity === undefined ? undefined : seenInstallations.get(identity)) ?? result.length;
+			if (index === result.length) {
 				result.push(resource);
+			} else if (resource.connectorIds?.length) {
+				const retained = result[index];
+				result[index] = { ...retained, connectorIds: [...new Set([...(retained.connectorIds ?? []), ...resource.connectorIds])] };
+			}
+			seenResources.set(key, index);
+			if (identity !== undefined) {
+				seenInstallations.set(identity, index);
 			}
 		}
 		return result;

@@ -2326,6 +2326,125 @@ suite('AICustomizationDiscoveryPage', () => {
 		}, { content: ['Calendar Connector', '1 alternative customization', 'Mail server'], requests: 1 });
 	});
 
+	test('keeps a supplemental Connector at the first deduplicated alias position', async () => {
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken: CancellationToken.None }; }
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		const first = resource('agenda-first');
+		const alias = resource('agenda-alias', { connectorIds: ['calendar'] });
+		const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'shared-agenda-server' } };
+		fixture.setInstallState(first, state);
+		fixture.setInstallState(alias, state);
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [first, resource('agenda-middle'), alias] });
+		await timeout(0);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			content: fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|agenda-(?:first|middle|alias)|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+		}, {
+			content: ['Calendar Connector', '1 alternative customization', 'agenda-first', 'agenda-middle'],
+			requests: 1,
+		});
+	});
+
+	for (const sameKey of [false, true]) {
+		test(`resolves Connector IDs from a recorded installation ${sameKey ? 'with the same key' : 'alias absent from the returned page'}`, async () => {
+			const connectors: readonly ICopilotConnector[] = [{
+				name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+				connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+			}];
+			let snapshotCalls = 0;
+			const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+				override async getConnectorsSnapshot() {
+					snapshotCalls++;
+					return { connectors, cacheToken: CancellationToken.None };
+				}
+			}();
+			const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+			const first = resource('agenda-result', { displayName: 'Agenda result' });
+			const recorded = resource(sameKey ? 'agenda-result' : 'saved-alias', { displayName: 'Saved metadata', connectorIds: ['calendar'] });
+			const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'shared-agenda-server' } };
+			fixture.setInstallState(first, state, false);
+			fixture.setInstallState(recorded, state);
+			fixture.notifyInstallChange();
+			fixture.page.setSearchQuery('agenda');
+			fixture.page.setVisible(true);
+			await fixture.requests[0].result.complete({ items: [first] });
+			await timeout(0);
+			fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+			await timeout(0);
+			assert.deepStrictEqual({
+				content: fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|Agenda result|Saved metadata|\d alternative customizations?)$/gm),
+				requests: fixture.requests.length,
+				snapshotCalls,
+			}, { content: ['Calendar Connector', '1 alternative customization', 'Agenda result'], requests: 1, snapshotCalls: 1 });
+		});
+	}
+
+	test('refreshes recorded alias Connector links and cancels stale lookups', async () => {
+		const snapshot = new DeferredPromise<{ connectors: readonly ICopilotConnector[]; cacheToken: CancellationToken }>();
+		const snapshotTokens: CancellationToken[] = [];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override getConnectorsSnapshot(token: CancellationToken) {
+				snapshotTokens.push(token);
+				return snapshot.p;
+			}
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		const first = resource('agenda-result', { displayName: 'Agenda result' });
+		const alias = resource('saved-alias', { connectorIds: ['calendar'] });
+		const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'shared-agenda-server' } };
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [first] });
+		await timeout(0);
+		fixture.setInstallState(first, state, false);
+		fixture.setInstallState(alias, state);
+		fixture.notifyInstallChange();
+		await timeout(0);
+		fixture.notifyInstallChange();
+		await timeout(0);
+		const unchanged = { calls: snapshotTokens.length, cancelled: snapshotTokens[0]?.isCancellationRequested };
+		fixture.setInstallState(alias, { kind: 'available' });
+		fixture.notifyInstallChange();
+		await snapshot.complete({
+			connectors: [{
+				name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+				connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+			}],
+			cacheToken: CancellationToken.None,
+		});
+		await timeout(0);
+		const staleVisible = fixture.page.getAccessibilityContent().includes('Calendar Connector');
+		fixture.setInstallState(alias, state);
+		fixture.notifyInstallChange();
+		await timeout(0);
+		assert.deepStrictEqual({
+			unchanged,
+			cancelled: snapshotTokens[0]?.isCancellationRequested,
+			staleVisible,
+			refreshed: fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|Agenda result|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+			snapshotCalls: snapshotTokens.length,
+		}, {
+			unchanged: { calls: 1, cancelled: false },
+			cancelled: true,
+			staleVisible: false,
+			refreshed: ['Calendar Connector', '1 alternative customization'],
+			requests: 1,
+			snapshotCalls: 2,
+		});
+	});
+
 	test('resolves all matching Connector IDs from a large snapshot without promoting their groups', async () => {
 		const connectors: readonly ICopilotConnector[] = Array.from({ length: 510 }, (_, index) => ({
 			name: `connector-${index}`, displayName: `Connector ${index}`, description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
