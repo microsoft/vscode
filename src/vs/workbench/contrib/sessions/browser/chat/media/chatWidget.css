@@ -714,6 +714,23 @@
 	margin-left: var(--vscode-spacing-size60);
 }
 
+/* The repository a branch picker is of, in a session of several: [repo] name, then the branch. */
+.sessions-chat-repository-segment {
+	display: flex;
+	align-items: center;
+	flex-shrink: 0;
+	margin-right: var(--vscode-spacing-size80);
+}
+
+.sessions-chat-repository-name {
+	margin-left: var(--vscode-spacing-size60);
+	white-space: nowrap;
+}
+
+.new-chat-widget-container .compact-picker .sessions-chat-repository-segment {
+	display: none;
+}
+
 .sessions-chat-picker-slot {
 	display: flex;
 	align-items: center;

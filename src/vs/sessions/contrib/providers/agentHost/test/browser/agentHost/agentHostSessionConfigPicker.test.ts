@@ -847,6 +847,7 @@ suite('Agent Host Session Config Picker', () => {
 			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
 			await timeout(0);
 			chips.push({
+				repository: branchSlot(container)!.querySelector('.sessions-chat-repository-name')?.textContent,
 				label: branchLabel(container),
 				ariaLabel: trigger.getAttribute('aria-label'),
 				hover: typeof hover === 'function' ? hover() : hover,
@@ -854,9 +855,9 @@ suite('Agent Host Session Config Picker', () => {
 			});
 		}
 		assert.deepStrictEqual(chips, [
-			{ label: 'repo: main', ariaLabel: 'Base Branch: repo (default): main, other: main', hover: 'repo (default): main\nother: main', worktreeDescription: 'Creates a separate copy of repo; uses the other folders as they are' },
-			{ label: 'other: main', ariaLabel: 'Base Branch: other (default): main, repo: main', hover: 'other (default): main\nrepo: main', worktreeDescription: 'Creates a separate copy of other; uses the other folders as they are' },
-			{ label: 'main', ariaLabel: 'Base Branch: main', hover: 'The branch to start from', worktreeDescription: 'Creates a separate copy for this session' },
+			{ repository: 'repo', label: 'main', ariaLabel: 'Base Branch (repo): main', hover: 'The branch to start from (repo)', worktreeDescription: 'Creates a separate copy of repo; uses the other folders as they are' },
+			{ repository: 'other', label: 'main', ariaLabel: 'Base Branch (other): main', hover: 'The branch to start from (other)', worktreeDescription: 'Creates a separate copy of other; uses the other folders as they are' },
+			{ repository: undefined, label: 'main', ariaLabel: 'Base Branch: main', hover: 'The branch to start from', worktreeDescription: 'Creates a separate copy for this session' },
 		]);
 	});
 
@@ -865,7 +866,8 @@ suite('Agent Host Session Config Picker', () => {
 		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
 		const workspace = makeMultiFolderWorkspace(['/repo', '/other']);
 		services.workspaceObs.set({ ...workspace, repositories: workspace.repositories!.map((repository, index) => ({ ...repository, gitRepository: { ...workspace.folders[index].gitRepository!, branchName: index === 0 ? 'main' : 'dev' } })) }, undefined);
-		services.provider.config = makeWorktreeFoldersConfig('worktree');
+		// Branch: the session works in every repository as it is, so each one's branch is picked
+		services.provider.config = makeWorktreeFoldersConfig('folder');
 		services.provider.completions = [{ value: 'dev', label: 'dev' }, { value: 'feature', label: 'feature' }];
 		const checkouts: { root: string; operationId: string; meta: Record<string, unknown> | undefined }[] = [];
 		const otherUncommitted = new class extends mock<ISessionChangeset>() {
@@ -907,6 +909,19 @@ suite('Agent Host Session Config Picker', () => {
 			writes: [],
 		});
 	});
+
+	for (const { worktreeFolders, listsRepositories } of [{ worktreeFolders: 'primary', listsRepositories: false }, { worktreeFolders: 'all', listsRepositories: true }] as const) {
+		test(`PROTOTYPE: with New Worktree for ${worktreeFolders === 'all' ? 'all folders' : 'the default folder'}, the base branch picker ${listsRepositories ? 'lists the repositories' : 'opens the default repository\'s branches'}`, async () => {
+			const services = setupServices(store);
+			await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+			services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+			services.provider.config = makeWorktreeFoldersConfig('worktree', worktreeFolders);
+			const { container } = renderPicker(store, services);
+			branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+			await timeout(0);
+			assert.deepStrictEqual(services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => item.label), listsRepositories ? ['repo', 'other'] : ['main', 'dev']);
+		});
+	}
 
 	test('offers New Worktree for All Folders as folders are added and the host finds their repositories', async () => {
 		const services = setupServices(store);

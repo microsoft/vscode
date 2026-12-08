@@ -282,31 +282,6 @@ interface IRepositoryBranch {
 	readonly isDefault: boolean;
 }
 
-/** PROTOTYPE: how the base branch chip of a session of several repositories reads; see `sessions.prototype.repositoryBranchLabel`. */
-type RepositoryBranchLabelVariant = 'prefix' | 'prefixCount' | 'branches' | 'count' | 'summary' | 'all';
-const REPOSITORY_BRANCH_LABEL_SETTING = 'sessions.prototype.repositoryBranchLabel';
-
-function formatRepositoryBranchLabel(variant: RepositoryBranchLabelVariant, repositories: readonly IRepositoryBranch[], defaultLabel: string): { label: string; badge?: string } {
-	const branchOf = (repository: IRepositoryBranch) => repository.isDefault ? defaultLabel : repository.branchName ?? '?';
-	const defaultRepository = repositories.find(repository => repository.isDefault) ?? repositories[0];
-	switch (variant) {
-		case 'prefixCount':
-			return { label: `${defaultRepository.name}: ${defaultLabel}`, badge: `+${repositories.length - 1}` };
-		case 'branches':
-			return { label: repositories.map(branchOf).join(', ') };
-		case 'count':
-			return { label: localize('agentHostSessionConfig.prototype.repositories', "{0} Repositories", repositories.length) };
-		case 'summary': {
-			const branches = new Set(repositories.map(branchOf));
-			return { label: branches.size === 1 ? defaultLabel : localize('agentHostSessionConfig.prototype.branches', "{0} Branches", branches.size), badge: branches.size === 1 ? `×${repositories.length}` : undefined };
-		}
-		case 'all':
-			return { label: repositories.map(repository => `${repository.name}: ${branchOf(repository)}`).join(' · ') };
-		default:
-			return { label: `${defaultRepository.name}: ${defaultLabel}` };
-	}
-}
-
 function isSelectedValue(currentValue: unknown | undefined, itemValue: string): boolean {
 	if (typeof currentValue === 'boolean') {
 		return currentValue === (itemValue === 'true');
@@ -671,7 +646,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		}));
 		this._watchProviders(this._sessionsProvidersService.getProviders({ includeSessionBackends: true }));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(DevContainerWorktreeEnabledSettingId) || e.affectsConfiguration(REPOSITORY_BRANCH_LABEL_SETTING)) {
+			if (e.affectsConfiguration(DevContainerWorktreeEnabledSettingId)) {
 				this._renderConfigPickers();
 			}
 		}));
@@ -1070,6 +1045,13 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		dom.clearNode(trigger);
 
 		const presentation = this._presentationProperty(sessionId, property);
+		// In a session of several repositories, the chip names the repository its branch is of: [repo] name [branch] branch
+		const repositoryName = this._getScopedRepositoryName(sessionId, presentation);
+		if (repositoryName) {
+			const segment = dom.append(trigger, dom.$('span.sessions-chat-repository-segment', { 'aria-hidden': 'true' }));
+			dom.append(segment, renderIcon(Codicon.repo));
+			dom.append(segment, dom.$('span.sessions-chat-repository-name', undefined, repositoryName));
+		}
 		const icon = getConfigIcon(presentation, value);
 		const iconElement = icon
 			? dom.append(trigger, renderIcon(icon))
@@ -1077,29 +1059,19 @@ export class AgentHostSessionConfigPicker extends Disposable {
 
 		const labelSpan = dom.append(trigger, dom.$('span.sessions-chat-dropdown-label'));
 		const label = this._getDefaultFolderWorktreeLabel(sessionId, property, schema, value) ?? this._getLabel(sessionId, property, schema, value);
-		const repositoryName = this._getScopedRepositoryName(sessionId, presentation);
-		const repositories = repositoryName ? this._repositoryBranches.get() : [];
+		labelSpan.textContent = label;
 		let title = withRepositoryName(schema.title, repositoryName);
 		let ariaValue = label;
 		let description = withRepositoryName(schema.description ?? schema.title, repositoryName);
+		const repositories = repositoryName && this._listsRepositories(sessionId) ? this._repositoryBranches.get() : [];
 		if (repositories.length > 1) {
-			// PROTOTYPE: the chip of a session of several repositories, which opens the repository list
-			const variant = this._configurationService.getValue<RepositoryBranchLabelVariant>(REPOSITORY_BRANCH_LABEL_SETTING) ?? 'prefix';
-			const { label: chipLabel, badge } = formatRepositoryBranchLabel(variant, repositories, label);
-			labelSpan.textContent = chipLabel;
-			if (badge) {
-				dom.append(trigger, dom.$('span.sessions-chat-repository-count', { 'aria-hidden': 'true', style: 'margin-left:4px;padding:0 5px;border-radius:8px;font-size:10px;background:var(--vscode-badge-background);color:var(--vscode-badge-foreground)' }, badge));
-			}
+			// The chip opens the list of repositories, so it tells the branch of each
 			const branches = repositories.map(repository => repository.isDefault
 				? localize({ key: 'agentHostSessionConfig.prototype.defaultRepositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0} (default): {1}", repository.name, label)
 				: localize({ key: 'agentHostSessionConfig.prototype.repositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0}: {1}", repository.name, repository.branchName ?? '?'));
 			title = schema.title;
 			ariaValue = branches.join(', ');
 			description = branches.join('\n');
-		} else {
-			labelSpan.textContent = repositoryName
-				? localize({ key: 'agentHostSessionConfig.labelWithRepository', comment: ['{0} is the name of a repository, {1} the value picked for it, such as a branch'] }, "{0}: {1}", repositoryName, label)
-				: label;
 		}
 		trigger.setAttribute('aria-label', triggerAriaLabel(title, ariaValue, isReadOnly, false));
 
@@ -1266,9 +1238,9 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			}
 			return;
 		}
-		const repositories = presentation === SessionConfigKey.Branch && provider.getCreateSessionConfig(sessionId) !== undefined ? this._repositoryBranches.get() : [];
-		if (repositories.length > 1 && !showDefaultRepositoryBranches) {
-			this._showRepositoryList(provider, sessionId, property, schema, trigger, repositories);
+		const listsRepositories = presentation === SessionConfigKey.Branch && this._listsRepositories(sessionId);
+		if (listsRepositories && !showDefaultRepositoryBranches) {
+			this._showRepositoryList(provider, sessionId, property, schema, trigger, this._repositoryBranches.get());
 			return;
 		}
 		const branchCompletions = presentation === SessionConfigKey.Branch && schema.enumDynamic
@@ -1305,7 +1277,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			return;
 		}
 		const actionItems = isolationRecommendation?.appendItems(optionItems) ?? optionItems;
-		if (repositories.length > 1) {
+		if (listsRepositories) {
 			actionItems.unshift(...this._repositoryListBackItems(provider, sessionId, property, schema, trigger));
 		}
 		const filterItems = async (query: string) => {
@@ -1426,6 +1398,22 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		if (focusId !== undefined && actionItems.some(item => item.item?.id === focusId && !item.disabled)) {
 			this._actionWidgetService.focusItemById(focusId);
 		}
+	}
+
+	/**
+	 * Whether the base branch picker of the new session `sessionId` lists its repositories first, to pick the branch of
+	 * each: with several repositories, unless a worktree isolates the default folder only, whose branch is the only one
+	 * the session starts from.
+	 */
+	private _listsRepositories(sessionId: string): boolean {
+		const session = this._session.get();
+		const provider = session?.sessionId === sessionId ? this._getProvider(session.providerId, sessionId) : undefined;
+		if (!provider || provider.getCreateSessionConfig(sessionId) === undefined || this._repositoryBranches.get().length < 2) {
+			return false;
+		}
+		const config = this._getSessionConfig(provider, sessionId);
+		const isolation = config && getSessionWorkspaceProperties(config.schema).isolation;
+		return !isolation || this._getPickerValue(provider, sessionId, isolation.key, isolation.schema, config.values[isolation.key] ?? isolation.schema.default) !== 'worktree';
 	}
 
 	/** The first step of the base branch picker of a session of several repositories: its repositories, with their branches. */
