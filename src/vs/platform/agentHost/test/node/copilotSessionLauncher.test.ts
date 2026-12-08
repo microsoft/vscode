@@ -1181,7 +1181,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 
 		test(`${kind} sends default-off and explicitly configured Next Action Prediction options`, async () => {
 			const sent = [];
-			for (const enabled of [undefined, {}, { value: false }, { value: true }]) {
+			for (const enabled of [undefined, false, true]) {
 				const fixture = setup(kind);
 				if (enabled !== undefined) {
 					fixture.configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: enabled });
@@ -1189,11 +1189,11 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 				const wrapper = store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 				sent.push({ opened: fixture.captured?.execution, updated: fixture.nextActionPrediction, launched: wrapper.launchNextActionPrediction });
 			}
+			const off = { enabled: false, workIq: false, answerQuestions: false, applySteers: false };
 			assert.deepStrictEqual(sent, [
-				{ opened: undefined, updated: [{ enabled: false }], launched: { enabled: false } },
-				{ opened: undefined, updated: [{ enabled: false }], launched: { enabled: false } },
-				{ opened: undefined, updated: [{ enabled: false }], launched: { enabled: false } },
-				{ opened: undefined, updated: [{ enabled: true }], launched: { enabled: true } },
+				{ opened: undefined, updated: [off], launched: off },
+				{ opened: undefined, updated: [off], launched: off },
+				{ opened: undefined, updated: [{ ...off, enabled: true }], launched: { ...off, enabled: true } },
 			]);
 		});
 
@@ -4023,7 +4023,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 
 		const wrapper = await launcher.launch(plan, testRuntime);
 		try {
-			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }, { execution: { nextActionPrediction: { enabled: false } } }]);
+			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }, { execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false } } }]);
 		} finally {
 			wrapper.dispose();
 			await launcher.disposeByokProxyHandle();
@@ -4090,7 +4090,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 				assert.deepStrictEqual(updates, [
 					{ permissions: { sandbox: { enabled: false } } },
 					{ inference: { verbosity: 'medium' } },
-					{ execution: { nextActionPrediction: { enabled: false } } },
+					{ execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false } } },
 				]);
 			} finally {
 				wrapper.dispose();
