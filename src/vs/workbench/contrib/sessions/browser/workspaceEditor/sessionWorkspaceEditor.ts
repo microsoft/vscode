@@ -423,13 +423,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			}
 		}));
 
-		// Another workspace with the same folders, which the user may still create or keep on purpose: saying so avoids
-		// duplicates that are hard to tell apart in the sessions list and the workspace picker
-		const duplicateNotice = this.duplicateNotice = DOM.append(body, DOM.$('.session-workspace-editor-duplicate'));
-		duplicateNotice.hidden = true;
-		DOM.append(duplicateNotice, renderIcon(Codicon.warning)).setAttribute('aria-hidden', 'true');
-		this.duplicateMessage = DOM.append(duplicateNotice, DOM.$('span.session-workspace-editor-duplicate-message', { id: 'session-workspace-editor-duplicate-message' }));
-
 		// Name, which a new and an existing workspace or group need alike: Create and Save stay disabled, with no error shown,
 		// until it has one
 		const { row: nameRow } = this.renderRow(body, localize('workspaceEditor.name', "Name"));
@@ -438,7 +431,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			placeholder: this.isGroup ? localize('workspaceEditor.groupNamePlaceholder', "Group name") : localize('workspaceEditor.namePlaceholder', "Workspace name"),
 			ariaLabel: this.withHelpHint(this.isGroup ? localize('workspaceEditor.groupNameRequiredAria', "Group Name, required") : localize('workspaceEditor.nameRequiredAria', "Workspace Name, required")),
 		}));
-		this.nameInput.inputElement.setAttribute('aria-describedby', `${this.missingMessage.id} ${this.duplicateMessage.id}`);
+		this.nameInput.inputElement.setAttribute('aria-describedby', `${this.missingMessage.id} session-workspace-editor-duplicate-message`);
 		this.nameInput.value = this.model.name;
 		this._register(this.nameInput.onDidChange(value => {
 			if (value !== this.model.name) {
@@ -567,6 +560,13 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const probe = this._register(new ActionBar(this.folderActionsProbe));
 		probe.push(this._register(new Action(SET_DEFAULT_FOLDER_ACTION_ID, localize('workspaceEditor.setDefault', "Set as Default"), ThemeIcon.asClassName(Codicon.target))), { icon: true, label: false });
 		probe.push(this._register(new Action(REMOVE_FOLDER_ACTION_ID, localize('workspaceEditor.removeFolder', "Remove Folder"), ThemeIcon.asClassName(Codicon.closeSmall))), { icon: true, label: false });
+
+		// Another workspace with the same folders, under the folders and above the buttons, which the user may still create
+		// or keep on purpose: saying so avoids duplicates that are hard to tell apart in the sessions list and the workspace picker
+		const duplicateNotice = this.duplicateNotice = DOM.append(body, DOM.$('.session-workspace-editor-duplicate'));
+		duplicateNotice.hidden = true;
+		DOM.append(duplicateNotice, renderIcon(Codicon.warning)).setAttribute('aria-hidden', 'true');
+		this.duplicateMessage = DOM.append(duplicateNotice, DOM.$('span.session-workspace-editor-duplicate-message', { id: 'session-workspace-editor-duplicate-message' }));
 
 		// Cancel, and Create for a new workspace or group or Save for an existing one, in the order the platform's dialogs have
 		// their buttons. Nothing is saved before the user chooses Create or Save

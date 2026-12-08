@@ -1043,13 +1043,16 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('an existing workspace is no duplicate of itself, but says which other workspace has its folders', () => {
+	test('an existing workspace is no duplicate of itself, but says which other workspace has its folders, between the folders and the buttons', () => {
 		const edited = createWidget({ kind: 'edit', workspace: agents });
 		const itself = duplicateNotice(edited.container);
 		edited.setOtherWorkspaces([{ ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents Copy.code-workspace'), name: 'Agents Copy', folders: [docs, vscode] }]);
 		const copied = duplicateNotice(edited.container);
+		// Between the folders and the buttons
+		const [before, after] = Array.from(edited.container.querySelectorAll('.session-workspace-editor-folders-table, .session-workspace-editor-duplicate, .session-workspace-editor-footer'), element => element.className.split(' ')[0]).filter((_, index, all) => all[index - 1] === 'session-workspace-editor-duplicate' || all[index + 1] === 'session-workspace-editor-duplicate');
 
-		assert.deepStrictEqual({ itself, copied }, {
+		assert.deepStrictEqual({ itself, copied, placement: { before, after } }, {
+			placement: { before: 'session-workspace-editor-folders-table', after: 'session-workspace-editor-footer' },
 			itself: { notice: undefined, describedBy: [], submit: 'Save' },
 			copied: {
 				notice: 'A workspace with these folders already exists: Agents Copy',
