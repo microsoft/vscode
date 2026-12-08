@@ -24,7 +24,7 @@ import { isEditorOpenError } from '../../../common/editor.js';
 import { getResourceToLoad } from '../../../contrib/webview/browser/resourceLoading.js';
 import { IOverlayWebview, WebviewContentOptions, WebviewExtensionDescription } from '../../../contrib/webview/browser/webview.js';
 import { WebviewInput } from '../../../contrib/webviewPanel/browser/webviewEditorInput.js';
-import { IWebviewWorkbenchService } from '../../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
+import { IWebviewWorkbenchService, LazilyResolvedWebviewEditorInput } from '../../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { TestEditorGroupsService, TestEditorService } from '../../../test/browser/workbenchTestServices.js';
 import { MainThreadWebviewPanels } from '../../browser/mainThreadWebviewPanels.js';
@@ -182,17 +182,22 @@ suite('MainThreadWebviewPanels', () => {
 	});
 
 	test('fails restoring a webview whose extension is not available instead of waiting forever (#352554)', async () => {
-		const input = store.add(new WebviewInput({
-			viewType: 'mainThreadWebview-test',
-			providedId: 'test',
-			name: 'Test',
-			iconPath: undefined,
-		}, new class extends mock<IOverlayWebview>() {
+		const resolvers: Parameters<IWebviewWorkbenchService['registerResolver']>[0][] = [];
+		const webviewWorkbenchService = new class extends mock<IWebviewWorkbenchService>() {
+			override onDidChangeActiveWebviewEditor = Event.None;
+			override registerResolver(resolver: Parameters<IWebviewWorkbenchService['registerResolver']>[0]) {
+				resolvers.push(resolver);
+				return Disposable.None;
+			}
+		};
+		const createWebview = () => new class extends mock<IOverlayWebview>() {
 			override extension = { id: extensionId, location: oldLocation };
 			override onDidDispose = Event.None;
 			override dispose() { }
-		}, new TestThemeService()));
-		const resolvers: Parameters<IWebviewWorkbenchService['registerResolver']>[0][] = [];
+		};
+		const init = { viewType: 'mainThreadWebview-test', providedId: 'test', name: 'Test', iconPath: undefined };
+		const restored = store.add(new LazilyResolvedWebviewEditorInput(init, createWebview(), new TestThemeService(), webviewWorkbenchService));
+		const live = store.add(new WebviewInput(init, createWebview(), new TestThemeService()));
 		const extensions: IExtensionDescription[] = [];
 		const installedExtensionsRegistered = Promise.resolve(true);
 		store.add(new MainThreadWebviewPanels(
@@ -207,26 +212,23 @@ suite('MainThreadWebviewPanels', () => {
 				override whenInstalledExtensionsRegistered() { return installedExtensionsRegistered; }
 			},
 			store.add(new InMemoryStorageService()),
-			new class extends mock<IWebviewWorkbenchService>() {
-				override onDidChangeActiveWebviewEditor = Event.None;
-				override registerResolver(resolver: Parameters<IWebviewWorkbenchService['registerResolver']>[0]) {
-					resolvers.push(resolver);
-					return Disposable.None;
-				}
-			},
+			webviewWorkbenchService,
 			store.add(new UriIdentityService(store.add(new FileService(new NullLogService())))),
 		));
 		await installedExtensionsRegistered;
 
-		const unavailable = resolvers.find(resolver => resolver.canResolve(input));
-		const error = await unavailable?.resolveWebview(input, CancellationToken.None).then(() => undefined, (e: Error) => e);
+		const unavailable = resolvers.find(resolver => resolver.canResolve(restored));
+		const error = await unavailable?.resolveWebview(restored, CancellationToken.None).then(() => undefined, (e: Error) => e);
+		const claimsLiveWebview = resolvers.some(resolver => resolver.canResolve(live));
 		extensions.push({ identifier: extensionId, extensionLocation: oldLocation } as IExtensionDescription);
 
 		assert.deepStrictEqual({
 			error: error && { message: error.message, severity: isEditorOpenError(error) ? error.forceSeverity : undefined },
-			canResolveOnceAvailable: resolvers.some(resolver => resolver.canResolve(input)),
+			claimsLiveWebview,
+			canResolveOnceAvailable: resolvers.some(resolver => resolver.canResolve(restored)),
 		}, {
 			error: { message: `This view can't be restored because the extension that created it ('${extensionId.value}') is not installed or enabled.`, severity: Severity.Info },
+			claimsLiveWebview: false,
 			canResolveOnceAvailable: false,
 		});
 	});

@@ -19,7 +19,7 @@ import { DiffEditorInput } from '../../common/editor/diffEditorInput.js';
 import { EditorInput } from '../../common/editor/editorInput.js';
 import { ExtensionKeyedWebviewOriginStore, WebviewOptions } from '../../contrib/webview/browser/webview.js';
 import { WebviewIconPath, WebviewInput } from '../../contrib/webviewPanel/browser/webviewEditorInput.js';
-import { IWebViewShowOptions, IWebviewWorkbenchService } from '../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
+import { IWebViewShowOptions, IWebviewWorkbenchService, LazilyResolvedWebviewEditorInput } from '../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
 import { editorGroupToColumn } from '../../services/editor/common/editorGroupColumn.js';
 import { GroupLocation, GroupsOrder, IEditorGroup, IEditorGroupsService, preferredSideBySideGroupDirection } from '../../services/editor/common/editorGroupsService.js';
 import { ACTIVE_GROUP, IEditorService, PreferredGroup, SIDE_GROUP } from '../../services/editor/common/editorService.js';
@@ -154,6 +154,10 @@ export class MainThreadWebviewPanels extends Disposable implements extHostProtoc
 	}
 
 	private getUnavailableExtension(webview: WebviewInput): ExtensionIdentifier | undefined {
+		// Only claim restored webviews: `canResolve` also decides whether open webviews are persisted
+		if (!(webview instanceof LazilyResolvedWebviewEditorInput)) {
+			return undefined;
+		}
 		const viewType = this.webviewPanelViewType.toExternal(webview.viewType);
 		const extensionId = webview.extension?.id;
 		if (typeof viewType !== 'string' || !extensionId || this._revivers.has(viewType)) {
