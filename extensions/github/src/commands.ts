@@ -26,7 +26,7 @@ async function copyVscodeDevLink(gitAPI: GitAPI, useSelection: boolean, context:
 
 async function openVscodeDevLink(gitAPI: GitAPI): Promise<vscode.Uri | undefined> {
 	try {
-		const headlink = await getLink(gitAPI, true, false, getVscodeDevHost(), 'headlink');
+		const headlink = await getLink(gitAPI, true, false, getVscodeDevHost(), 'headlink', undefined, undefined, true);
 		return headlink ? vscode.Uri.parse(headlink) : undefined;
 	} catch (err) {
 		if (!(err instanceof vscode.CancellationError)) {

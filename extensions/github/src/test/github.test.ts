@@ -7,7 +7,7 @@ import 'mocha';
 import * as assert from 'assert';
 import * as os from 'os';
 import * as path from 'path';
-import { workspace, extensions, Uri, commands } from 'vscode';
+import { workspace, extensions, Uri, commands, window } from 'vscode';
 import { findPullRequestTemplates, pickPullRequestTemplate } from '../pushErrorHandler.js';
 import { getLink } from '../links.js';
 import type { API, Repository } from '../typings/git.d.ts';
@@ -114,6 +114,32 @@ suite('github smoke test', function () {
 			const link = await getLink(gitAPI, true, true, 'https://vscode.dev/github', 'headlink', Uri.file('/repo/src/a.ts'));
 
 			assert.strictEqual(link, 'https://vscode.dev/github/microsoft/vscode/blob/main/src/a.ts');
+		});
+
+		test('returns a link to the file of a git resource', async () => {
+			const { gitAPI } = createGitAPI();
+			const query = JSON.stringify({ path: '/repo/src/a.ts', ref: 'HEAD' });
+			const links = [];
+			// The HEAD side of a staged change, and the original of a quick diff, whose path ends in .git
+			for (const uri of [Uri.from({ scheme: 'git', path: '/repo/src/a.ts', query }), Uri.from({ scheme: 'git', path: '/repo/src/a.ts.git', query })]) {
+				links.push(await getLink(gitAPI, true, true, 'https://vscode.dev/github', 'headlink', uri));
+			}
+
+			assert.deepStrictEqual(links, ['https://vscode.dev/github/microsoft/vscode/blob/main/src/a.ts', 'https://vscode.dev/github/microsoft/vscode/blob/main/src/a.ts']);
+		});
+
+		test('returns no link without a resource when the active editor is not a file in a repository', async () => {
+			const { gitAPI } = createGitAPI();
+			const document = await workspace.openTextDocument({ content: 'untitled' });
+			await window.showTextDocument(document);
+			try {
+				const link = await getLink(gitAPI, true, true, 'https://vscode.dev/github', 'headlink');
+				const repositoryLink = await getLink(gitAPI, true, false, 'https://vscode.dev/github', 'headlink', undefined, undefined, true);
+
+				assert.deepStrictEqual({ link, repositoryLink }, { link: undefined, repositoryLink: 'https://vscode.dev/github/microsoft/vscode/blob/main' });
+			} finally {
+				await commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+			}
 		});
 	});
 });

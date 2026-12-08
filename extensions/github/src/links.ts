@@ -14,14 +14,34 @@ export function isFileInRepo(repository: Repository, file: vscode.Uri): boolean 
 			file.path.substring(repository.rootUri.path.length).startsWith('/'));
 }
 
-const SUPPORTED_LINK_SCHEMES: ReadonlySet<string> = new Set(['file', 'vscode-remote', 'vscode-notebook-cell']);
+const SUPPORTED_LINK_SCHEMES: ReadonlySet<string> = new Set(['file', 'vscode-remote', 'vscode-notebook-cell', 'git']);
+
+/**
+ * The file in a repository that a resource shows, or `undefined` when the resource is not a file in a repository.
+ * A `git:` resource, such as the HEAD side of a diff, carries the path of its file in its query: its own path can have a suffix, such as `.git`.
+ */
+function getLinkFileUri(uri: vscode.Uri): vscode.Uri | undefined {
+	if (!SUPPORTED_LINK_SCHEMES.has(uri.scheme)) {
+		return undefined;
+	}
+	if (uri.scheme !== 'git') {
+		return uri;
+	}
+	try {
+		const params: unknown = JSON.parse(uri.query);
+		const path = params && typeof params === 'object' ? (params as { path?: unknown }).path : undefined;
+		return typeof path === 'string' ? vscode.Uri.file(path) : undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 /**
  * Whether a link to GitHub or vscode.dev can be built for the resource.
  * Other resources, such as untitled files or chat editors, are not files in a repository.
  */
 export function isSupportedLinkResource(uri: vscode.Uri): boolean {
-	return SUPPORTED_LINK_SCHEMES.has(uri.scheme);
+	return getLinkFileUri(uri) !== undefined;
 }
 
 export function getRepositoryForFile(gitAPI: GitAPI, file: vscode.Uri): Repository | undefined {
@@ -141,7 +161,12 @@ export function encodeURIComponentExceptSlashes(path: string) {
 	return path.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 }
 
-export async function getLink(gitAPI: GitAPI, useSelection: boolean, shouldEnsurePublished: boolean, hostPrefix?: string, linkType: 'permalink' | 'headlink' = 'permalink', context?: LinkContext, useRange?: boolean): Promise<string | undefined> {
+/**
+ * Gets the link to the resource of `context`, or else of the active editor.
+ * Returns `undefined` when that resource is not a file in a repository, unless `repositoryFallback` is set
+ * and the resource is the active editor's: then it links to the repository, as it does when no editor is active.
+ */
+export async function getLink(gitAPI: GitAPI, useSelection: boolean, shouldEnsurePublished: boolean, hostPrefix?: string, linkType: 'permalink' | 'headlink' = 'permalink', context?: LinkContext, useRange?: boolean, repositoryFallback = false): Promise<string | undefined> {
 	hostPrefix = hostPrefix ?? 'https://github.com';
 	const contextUri = extractContext(context).fileUri;
 	if (contextUri && !isSupportedLinkResource(contextUri)) {
@@ -149,17 +174,22 @@ export async function getLink(gitAPI: GitAPI, useSelection: boolean, shouldEnsur
 	}
 
 	const fileAndPosition = getFileAndPosition(context);
+	if (!fileAndPosition && !repositoryFallback && vscode.window.activeTextEditor) {
+		// The active editor shows a resource that is not a file in a repository.
+		return undefined;
+	}
 	const fileUri = fileAndPosition?.uri;
+	const linkFileUri = fileUri && (getLinkFileUri(fileUri) ?? fileUri);
 
 	// Use the first repo if we cannot determine a repo from the uri.
 	const githubRepository = gitAPI.repositories.find(repo => repositoryHasGitHubRemote(repo));
-	const gitRepo = (fileUri ? getRepositoryForFile(gitAPI, fileUri) : githubRepository) ?? githubRepository;
+	const gitRepo = (linkFileUri ? getRepositoryForFile(gitAPI, linkFileUri) : githubRepository) ?? githubRepository;
 	if (!gitRepo) {
 		return;
 	}
 
-	if (shouldEnsurePublished && fileUri) {
-		await ensurePublished(gitRepo, fileUri);
+	if (shouldEnsurePublished && linkFileUri) {
+		await ensurePublished(gitRepo, linkFileUri);
 	}
 
 	let repo: { owner: string; repo: string } | undefined;
@@ -181,11 +211,11 @@ export async function getLink(gitAPI: GitAPI, useSelection: boolean, shouldEnsur
 
 	const blobSegment = gitRepo.state.HEAD ? (`/blob/${linkType === 'headlink' && gitRepo.state.HEAD.name ? encodeURIComponentExceptSlashes(gitRepo.state.HEAD.name) : gitRepo.state.HEAD?.commit}`) : '';
 	const uriWithoutFileSegments = `${hostPrefix}/${repo.owner}/${repo.repo}${blobSegment}`;
-	if (!fileUri) {
+	if (!linkFileUri) {
 		return uriWithoutFileSegments;
 	}
 
-	const encodedFilePath = encodeURIComponentExceptSlashes(fileUri.path.substring(gitRepo.rootUri.path.length));
+	const encodedFilePath = encodeURIComponentExceptSlashes(linkFileUri.path.substring(gitRepo.rootUri.path.length));
 	const fileSegments = fileAndPosition.type === LinkType.File
 		? (useSelection ? `${encodedFilePath}${useRange ? rangeString(fileAndPosition.range) : ''}` : '')
 		: (useSelection ? `${encodedFilePath}${useRange ? notebookCellRangeString(fileAndPosition.cellIndex, fileAndPosition.range) : ''}` : '');
