@@ -327,6 +327,10 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		this._protocolClient?.unsubscribe(resource);
 	}
 
+	subscribeCustomChannel(channel: string) {
+		return this._requireClient().subscribeCustomChannel(channel);
+	}
+
 	get onMcpNotification(): Event<IMcpNotification> {
 		return this._protocolClient?.onMcpNotification ?? Event.None;
 	}
