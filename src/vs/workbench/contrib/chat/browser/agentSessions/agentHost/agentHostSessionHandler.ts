@@ -109,7 +109,8 @@ import { IEditorService } from '../../../../../services/editor/common/editorServ
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { isVirtualResource } from '../../../../../../platform/workspace/common/virtualWorkspace.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
-import { isSessionWorkspaceFileTrustRequired } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionFoldersTrustMessages, isSessionWorkspaceFileTrustRequired } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { ITerminalChatService, type IChatTerminalOutputSource, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
@@ -1618,6 +1619,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
 		@IWorkspaceTrustRequestService private readonly _workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 		@IModelService private readonly _modelService: IModelService,
 		@IWorkingCopyService private readonly _workingCopyService: IWorkingCopyService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
@@ -8494,6 +8496,20 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const isWorkspaceFileUntrusted = !!localWorkspaceFile && !trustInfos[localFolders.length].trusted;
 		if (untrustedFolders.length === 0 && !isWorkspaceFileUntrusted) {
 			return true;
+		}
+
+		// In Agents mode the chat is an agent session: its folders are asked for by name, all in one dialog, as a new
+		// session asks for them, also those of the window's workspace. Those are trusted with the saved workspace file the
+		// window shows them in, as trusting the workspace would trust them.
+		if (this._agentsModeService.isActive) {
+			const shownWorkspaceFile = this._workspaceContextService.getWorkspace().configuration;
+			const sessionWorkspaceFile = localWorkspaceFile ?? (shownWorkspaceFile?.scheme === Schemas.file && isSessionWorkspaceFileTrustRequired(shownWorkspaceFile, this._environmentService)
+				&& untrustedFolders.some(folder => this._workspaceContextService.getWorkspaceFolder(folder)) ? shownWorkspaceFile : undefined);
+			const uri = untrustedFolders[0] ?? sessionWorkspaceFile;
+			if (uri) {
+				onInteractionRequired();
+				return !!await this._workspaceTrustRequestService.requestResourcesTrust({ uri, uris: untrustedFolders, workspaceFile: sessionWorkspaceFile, ...getSessionFoldersTrustMessages() });
+			}
 		}
 
 		// A folder in the open workspace is gated via whole-workspace trust (matching

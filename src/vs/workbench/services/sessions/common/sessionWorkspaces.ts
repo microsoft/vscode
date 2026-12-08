@@ -10,6 +10,7 @@ import type { URI } from '../../../../base/common/uri.js';
 import type { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import { localize } from '../../../../nls.js';
 import type { ISessionWorkspace } from './session.js';
 
 /** The folder of the workspace files that the Agents window owns, next to the folder of VS Code's untitled workspaces. */
@@ -30,6 +31,14 @@ function isOwnedSessionWorkspaceFile(uri: URI, environmentService: IEnvironmentS
  */
 export function isSessionWorkspaceFileTrustRequired(workspaceFile: URI, environmentService: IEnvironmentService): boolean {
 	return isSavedWorkspace(workspaceFile, environmentService) && !isOwnedSessionWorkspaceFile(workspaceFile, environmentService);
+}
+
+/** What a dialog that asks to trust the folders of an agent session says, for one folder and for several. */
+export function getSessionFoldersTrustMessages(): { readonly message: string; readonly pluralMessage: string } {
+	return {
+		message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
+		pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
+	};
 }
 
 /**
