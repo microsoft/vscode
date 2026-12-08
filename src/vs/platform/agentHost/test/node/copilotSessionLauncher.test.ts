@@ -1230,35 +1230,42 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			assert.deepStrictEqual({ calls, requested, unresolved: Object.hasOwn(fixture.captured ?? {}, 'permissionMode') }, { calls: ['policy', 'mode'], requested: 'assisted', unresolved: false });
 		});
 
-		test(`${kind} waits for slow managed settings before applying policy and starting the SDK session`, async () => {
-			const fixture = setup(kind);
-			const rpc = fixture.plan.client.rpc.managedSettings;
-			const result = await rpc.resolve({ clientName: 'vscode-agent-host' });
-			const gate = new DeferredPromise<typeof result>();
-			const started = new DeferredPromise<void>();
-			rpc.resolve = () => { started.complete(); return gate.p; };
-			const resolver = store.add(new CopilotManagedSettingsResolver(new NullLogService()));
-			const policies: typeof result.resolved[] = [];
-			const activity: (string | undefined)[] = [];
-			const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-			try {
-				const launch = fixture.launcher.launch({ ...fixture.plan, managedSettingsResolver: resolver }, {
-					...testRuntime,
-					setApprovalPolicy: resolved => policies.push(resolved),
-					reportManagedSettingsActivity: value => activity.push(value),
-				});
-				await started.p;
-				await clock.tickAsync(4000);
-				assert.deepStrictEqual({ captured: fixture.captured, policies, activity }, { captured: undefined, policies: [], activity: ['Loading your organization\'s managed settings'] });
-				const restricted = { ...result.resolved, settings: { permissions: { deny: ['Shell'] } } };
-				gate.complete({ ...result, resolved: restricted });
-				store.add(await launch);
-				assert.deepStrictEqual({ created: !!fixture.captured, policies, activity }, { created: true, policies: [restricted], activity: ['Loading your organization\'s managed settings', undefined] });
-			} finally {
-				gate.complete(result);
-				clock.restore();
-			}
-		});
+		for (const shared of [true, false]) {
+			test(`${kind} waits for policy beyond the maximum helper timeout with the ${shared ? 'shared' : 'direct'} resolver`, async () => {
+				const fixture = setup(kind);
+				const rpc = fixture.plan.client.rpc.managedSettings;
+				const result = await rpc.resolve({ clientName: 'vscode-agent-host' });
+				const gate = new DeferredPromise<typeof result>();
+				const started = new DeferredPromise<void>();
+				rpc.resolve = () => { started.complete(); return gate.p; };
+				const resolver = shared ? store.add(new CopilotManagedSettingsResolver(new NullLogService())) : undefined;
+				const policies: typeof result.resolved[] = [];
+				const activity: (string | undefined)[] = [];
+				const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+				try {
+					const launch = fixture.launcher.launch({ ...fixture.plan, managedSettingsResolver: resolver }, {
+						...testRuntime,
+						setApprovalPolicy: resolved => policies.push(resolved),
+						reportManagedSettingsActivity: value => activity.push(value),
+					}).then(wrapper => ({ kind: 'resolved' as const, wrapper }), error => ({ kind: 'rejected' as const, error }));
+					await started.p;
+					await clock.tickAsync(30_000);
+					assert.deepStrictEqual({ captured: fixture.captured, policies, activity }, { captured: undefined, policies: [], activity: shared ? ['Loading your organization\'s managed settings'] : [] });
+					await clock.tickAsync(1000);
+					const restricted = { ...result.resolved, settings: { permissions: { deny: ['Shell'] } } };
+					gate.complete({ ...result, resolved: restricted });
+					const outcome = await launch;
+					if (outcome.kind === 'rejected') {
+						throw outcome.error;
+					}
+					store.add(outcome.wrapper);
+					assert.deepStrictEqual({ created: !!fixture.captured, policies, activity }, { created: true, policies: [restricted], activity: shared ? ['Loading your organization\'s managed settings', undefined] : [] });
+				} finally {
+					gate.complete(result);
+					clock.restore();
+				}
+			});
+		}
 
 		test(`${kind} sends sandbox environment credentials to the SDK and clears them on reset`, async () => {
 			const fixture = setup(kind);
@@ -2704,7 +2711,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 		const client = {
 			createSession: async (config: CreateSessionOptions) => { configs.push(config); reportManagedSettings(config); return session; },
 			resumeSession: async (_id: string, config: ResumeSessionOptions) => { configs.push(config); reportManagedSettings(config); return session; },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		} as unknown as CopilotClient;
 		const permissions: IAgentHostManagedSettingsPermissions = { disableBypassPermissionsMode: 'disable', deny: ['Shell'] };
 		const launcher = createTestLauncher(permissions, { [AgentHostMcpConnectorsEnabledConfigKey]: true, [AgentHostByokModelsEnabledConfigKey]: true, [AgentHostWorkspaceTrustConfigKey]: { enabled: false, trustedUris: [] } });
@@ -2833,7 +2840,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				return session;
 			},
 			deleteSession: async () => { assert.fail('Unexpected deletion'); },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		};
 		const managedSettingsPermissions: IAgentHostManagedSettingsPermissions = {
 			disableBypassPermissionsMode: 'disable',
@@ -3240,7 +3247,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 					mcp: { discover: async () => ({ servers: [], errors: [] }) },
 					managedSettings: createUnmanagedCopilotSettings(),
 					account: new class extends mock<CopilotClient['rpc']['account']>() { },
-					sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) },
+					sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } },
 				},
 			};
 			const launcher = createTestLauncher(
@@ -3490,7 +3497,7 @@ suite('CopilotSessionLauncher canvas config', () => {
 				return session;
 			},
 			resumeSession: async () => { throw new Error('Unexpected resume'); },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		} as unknown as CopilotClient;
 		const launcher = createTestLauncher(undefined, { [AgentHostCanvasesEnabledConfigKey]: true });
 		const plan: CopilotSessionLaunchPlan = {
@@ -3537,7 +3544,7 @@ suite('CopilotSessionLauncher canvas config', () => {
 				return session;
 			},
 			resumeSession: async () => { throw new Error('Unexpected resume'); },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		} as unknown as CopilotClient;
 		const launcher = createTestLauncher();
 		const plan: CopilotSessionLaunchPlan = {
@@ -3601,7 +3608,7 @@ suite('CopilotSessionLauncher resume fallback', () => {
 				throw new TestSdkError(message, code);
 			},
 			deleteSession: async () => { assert.fail('Unexpected deletion'); },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		};
 		return {
 			launcher: createTestLauncher(undefined, {}, logService, sessionOpenTelemetry),
@@ -4515,7 +4522,7 @@ suite('CopilotSessionLauncher resume config', () => {
 		snapshot: CopilotSessionLaunchPlan['snapshot'] = { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
 		createClientSdkTools: ICopilotSessionRuntime['createClientSdkTools'] = () => [],
 		runtimeOverrides: Partial<ICopilotSessionRuntime> = {},
-		planOverrides: Pick<CopilotSessionLaunchPlan, 'isEphemeral' | 'additionalDirectories' | 'availableModels' | 'modelCatalogIsAuthoritative'> = {},
+		planOverrides: Pick<CopilotSessionLaunchPlan, 'isEphemeral' | 'additionalDirectories'> = {},
 	): Promise<ResumeSessionOptions> {
 		const plan = {
 			kind: 'resume',
@@ -4547,38 +4554,6 @@ suite('CopilotSessionLauncher resume config', () => {
 			availableTools: disabledWorkflowTools,
 			excludedTools: ['mcp:*', ...defaultDisabledTools, `builtin:${SEMANTIC_SEARCH_TOOL_NAME}`],
 		});
-	});
-
-	test('filters custom-agent models only when the Copilot model catalog is authoritative', async () => {
-		const store = disposables.add(new DisposableStore());
-		const uri = URI.file('/workspace/.github/agents/local-model.md');
-		const snapshot: CopilotSessionLaunchPlan['snapshot'] = {
-			discoveredAgents: [toParsedAgent({ uri, name: 'local-model' })],
-			additionalRootInstructions: [],
-			tools: [],
-			plugins: [],
-			mcpServers: {},
-		};
-		const launcher = createLauncher(store, {}, [
-			'---',
-			'name: local-model',
-			'model: vscode-local-model',
-			'---',
-			'Body.',
-		].join('\n'));
-		const configs = await Promise.all([false, true].map(modelCatalogIsAuthoritative => buildResumeConfig(
-			launcher,
-			undefined,
-			snapshot,
-			undefined,
-			{},
-			{
-				availableModels: () => [],
-				modelCatalogIsAuthoritative: () => modelCatalogIsAuthoritative,
-			},
-		)));
-
-		assert.deepStrictEqual(configs.map(config => config.agents?.definitions?.find(agent => agent.displayName === 'local-model')?.model), ['vscode-local-model', undefined]);
 	});
 
 	test('live client tools retain host tools and launch-time description overrides', async () => {
@@ -5410,7 +5385,7 @@ suite('CopilotSessionLauncher auto tier', () => {
 			},
 		} as unknown as CopilotSession;
 		const client: CopilotSessionLaunchPlan['client'] = {
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 			createSession: async config => {
 				capiCalls.push(config.github?.capi);
 				return session;
@@ -5569,7 +5544,7 @@ suite('CopilotSessionLauncher working directory trust', () => {
 			},
 		} as unknown as CopilotSession;
 		const client: CopilotSessionLaunchPlan['client'] = {
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 			createSession: async config => {
 				record(config);
 				return session;

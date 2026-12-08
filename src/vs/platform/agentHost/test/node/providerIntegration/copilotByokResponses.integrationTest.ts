@@ -186,7 +186,8 @@ suite('Agent Host Provider Integration - Copilot BYOK Responses', function () {
 				replayedReasoning: {
 					type: 'reasoning',
 					id: 'rs_provider',
-					summary: ['considered options'],
+					// The runtime replays the encrypted state but drops the reasoning summary text.
+					summary: [],
 					encryptedContent: 'opaque',
 				},
 			});
