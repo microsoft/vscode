@@ -198,8 +198,8 @@ importers:
         specifier: ^0.1.1
         version: 0.1.5
       '@vscode/diff':
-        specifier: 0.0.2-154
-        version: 0.0.2-154
+        specifier: 0.0.2-175
+        version: 0.0.2-175
       '@vscode/fs-copyfile':
         specifier: 2.0.0
         version: 2.0.0
@@ -282,7 +282,7 @@ importers:
         specifier: 3.1.4
         version: 3.1.4
       katex:
-        specifier: ^0.16.22
+        specifier: ^0.16.47
         version: 0.16.47
       kerberos:
         specifier: 2.1.1
@@ -297,8 +297,8 @@ importers:
         specifier: ^1.2.0-beta.19
         version: 1.2.0-beta.19
       tar:
-        specifier: ^7.5.20
-        version: 7.5.22
+        specifier: ^7.5.24
+        version: 7.5.24
       tas-client:
         specifier: 0.4.6
         version: 0.4.6
@@ -312,8 +312,8 @@ importers:
         specifier: ^9.4.1
         version: 9.4.1
       ws:
-        specifier: ^8.19.0
-        version: 8.21.0
+        specifier: ^8.23.1
+        version: 8.23.1
       yauzl:
         specifier: ^3.3.1
         version: 3.3.1
@@ -321,8 +321,8 @@ importers:
         specifier: ^2.4.3
         version: 2.4.3
       zod:
-        specifier: ^4.4.3
-        version: 4.4.3
+        specifier: ^4.6.7
+        version: 4.6.7
 
   web:
     dependencies:
@@ -333,8 +333,8 @@ importers:
         specifier: ^3.2.13
         version: 3.2.13
       '@vscode/diff':
-        specifier: 0.0.2-154
-        version: 0.0.2-154
+        specifier: 0.0.2-175
+        version: 0.0.2-175
       '@vscode/iconv-lite-umd':
         specifier: 0.7.1
         version: 0.7.1
@@ -375,7 +375,7 @@ importers:
         specifier: 3.1.4
         version: 3.1.4
       katex:
-        specifier: ^0.16.22
+        specifier: ^0.16.47
         version: 0.16.47
       tas-client:
         specifier: 0.4.6
@@ -578,8 +578,8 @@ packages:
   '@vscode/deviceid@0.1.5':
     resolution: {integrity: sha512-D0be67wWo7WyyBqHnRkL2bK7lp7CDH/EMN4kMV6INoKc7kxRL3nsTtngt9JZrOcZdnW59gquGRk+6KFIDyD3QA==}
 
-  '@vscode/diff@0.0.2-154':
-    resolution: {integrity: sha512-jP325CWXSEbXOT9PLZ546xamxw7/SDj+a+pwCBE5xCrP35tjkXsPHYp/WMT8q9XEsvohVM6zV2+RMKIWOCS8qg==}
+  '@vscode/diff@0.0.2-175':
+    resolution: {integrity: sha512-+xoGa66rvn6WQ3VHkOyvBx4g3ltdW0h/mkYvsLVOAIHdozO7BGO6+hvlOIBSC8uBAB6yBPkqvn0IlLcaxhzUFg==}
 
   '@vscode/fs-copyfile@2.0.0':
     resolution: {integrity: sha512-ARb4+9rN905WjJtQ2mSBG/q4pjJkSRun/MkfCeRkk7h/5J8w4vd18NCePFJ/ZucIwXx/7mr9T6nz9Vtt1tk7hg==}
@@ -937,8 +937,8 @@ packages:
     resolution: {integrity: sha512-ujeqbceABgwMZxEJnk2HDY2DlnUZ+9oEcb1KzTVfYHio0UE6dG71n60d8D2I4qNvleWrrXpmjpt7vZeF1LnMZQ==}
     engines: {node: '>=6'}
 
-  tar@7.5.22:
-    resolution: {integrity: sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA==}
+  tar@7.5.24:
+    resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
   tas-client@0.4.6:
@@ -948,8 +948,8 @@ packages:
   tunnel-agent@0.6.0:
     resolution: {integrity: sha512-McnNiV1l8RYeY8tBgEpuodCC1mLUdbSN+CYBL7kJsJNInOP8UjDDEwdk6Mw60vdLLrr5NHKZhMAOSrR2NZuQ+w==}
 
-  undici@7.29.1:
-    resolution: {integrity: sha512-RYONW2MeafgYlkVOKYKkA/Ag7BmXqgIWCa8t1m0JcxrQg9pI9lEqRhAOruOBCbAohOa/gkCF+iPi9hrgvTzu6Q==}
+  undici@7.30.2:
+    resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
     engines: {node: '>=20.18.1'}
 
   universalify@2.0.1:
@@ -980,8 +980,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.21.0:
-    resolution: {integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -1005,9 +1005,6 @@ packages:
 
   zod@3.25.76:
     resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
-
-  zod@4.4.3:
-    resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
 
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
@@ -1166,7 +1163,7 @@ snapshots:
       fs-extra: 11.2.0
       uuid: 14.0.0
 
-  '@vscode/diff@0.0.2-154': {}
+  '@vscode/diff@0.0.2-175': {}
 
   '@vscode/fs-copyfile@2.0.0':
     dependencies:
@@ -1184,7 +1181,7 @@ snapshots:
       http-proxy-agent: 7.0.0
       https-proxy-agent: 7.0.2
       socks-proxy-agent: 8.0.4
-      undici: 7.29.1
+      undici: 7.30.2
     optionalDependencies:
       '@vscode/windows-ca-certs': 0.3.4
     transitivePeerDependencies:
@@ -1208,7 +1205,7 @@ snapshots:
   '@vscode/sqlite3@5.1.12-vscode':
     dependencies:
       node-addon-api: 8.7.0
-      tar: 7.5.22
+      tar: 7.5.24
 
   '@vscode/tree-sitter-wasm@0.3.1': {}
 
@@ -1532,7 +1529,7 @@ snapshots:
       inherits: 2.0.4
       readable-stream: 3.6.0
 
-  tar@7.5.22:
+  tar@7.5.24:
     dependencies:
       '@isaacs/fs-minipass': 4.0.1
       chownr: 3.0.0
@@ -1546,7 +1543,7 @@ snapshots:
     dependencies:
       safe-buffer: 5.2.1
 
-  undici@7.29.1: {}
+  undici@7.30.2: {}
 
   universalify@2.0.1: {}
 
@@ -1564,7 +1561,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.21.0: {}
+  ws@8.23.1: {}
 
   yallist@5.0.0: {}
 
@@ -1578,7 +1575,5 @@ snapshots:
       buffer-crc32: 0.2.13
 
   zod@3.25.76: {}
-
-  zod@4.4.3: {}
 
   zod@4.6.7: {}

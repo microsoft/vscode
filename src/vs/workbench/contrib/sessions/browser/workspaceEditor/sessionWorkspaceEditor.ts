@@ -36,7 +36,7 @@ import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
-import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { ConfirmResult, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -66,7 +66,7 @@ import { getSessionWorkspaceColors, getSessionWorkspaceCssColor, getSessionWorks
 import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { AppearanceEditorWidget } from '../../../../browser/appearanceCustomization/appearanceEditorWidget.js';
 import { ISessionWorkspaceDraft, SessionWorkspaceDraftModel } from './sessionWorkspaceDraft.js';
-import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
+import { ISessionWorkspaceEditorChanges, SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
 import { REMOVE_SESSION_WORKSPACE_COMMAND_ID } from './sessionWorkspaceEditorCommands.js';
 import { ISessionWorkspaceChanges, logSessionWorkspaceAction, SessionWorkspaceActionError, SessionWorkspaceActionOutcome, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -252,7 +252,8 @@ class FolderActionsColumnRenderer implements ITableRenderer<IFolderRow, IFolderA
 /**
  * The Workspace editor's contents, as the Profiles editor shows a profile: the workspace's Name, with its Icon and Color
  * at the start of the Name field, and Folders. Nothing is saved until the user chooses Create, for a new workspace, or
- * Save, for an existing one, once it is valid: it has a name and a folder. Cancel, Close and Escape discard the changes.
+ * Save, for an existing one, once it is valid: it has a name and a folder. Cancel discards the changes; closing the editor
+ * any other way, such as with Close or Escape, first asks whether to save them.
  */
 export class SessionWorkspaceEditorWidget extends Disposable {
 
@@ -273,6 +274,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	readonly onDidApplyGroup = this._onDidApplyGroup.event;
 
 	private readonly model: SessionWorkspaceDraftModel;
+	/** The workspace or group as the editor opened it, which a new one's changes are compared with until it is created. */
+	private readonly initial: ISessionWorkspaceDraft;
+	/** Whether the name was the user's when the editor opened, rather than following a new workspace's default folder. */
+	private readonly initialNameEdited: boolean;
+	/** Whether the user chose Cancel, which discards their changes without asking. */
+	private discarding = false;
 	/** The custom color that the system's color panel previews until the user picks it. */
 	private previewColor: string | undefined;
 	/** The workspace as last saved, `undefined` until a new workspace is created. */
@@ -383,6 +390,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 					? { name: this.defaultGroupName(), folders: [] }
 					: { name: '', folders: [] };
 		this.model = new SessionWorkspaceDraftModel(initial, target.kind !== 'new', isEqual);
+		this.initial = this.model.draft;
+		this.initialNameEdited = this.model.nameEdited;
 		if (target.kind === 'edit') {
 			this.workspace = target.workspace;
 			this.applied = this.model.draft;
@@ -647,6 +656,57 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}
 	}
 
+	/**
+	 * Whether the user changed what the editor edits since it opened, or since they saved it last, which closing the editor
+	 * asks about first; not once they chose Cancel, nor while Create or Save writes, which closing waits for.
+	 */
+	get hasUnsavedChanges(): boolean {
+		return !this.discarding && !this.submitting && this.model.hasChanges(this.applied ?? this.initial);
+	}
+
+	/**
+	 * Asks whether to save the changes before the editor closes, as any editor with unsaved changes asks. Save creates or
+	 * saves them, as Create and Save do, and the editor closes once saved; without what it needs, a name or a folder, the
+	 * editor stays open with the keyboard on that field. Don't Save discards the changes, and Cancel keeps the editor open.
+	 * @param untitledName what the question calls a new workspace or group, which has no name of its own until created
+	 */
+	async confirmClose(untitledName: string): Promise<ConfirmResult> {
+		this.hideColors();
+		const result = await this.fileDialogService.showSaveConfirm([this.applied?.name ?? untitledName]);
+		if (result !== ConfirmResult.SAVE) {
+			return result;
+		}
+		if (!this.isValid) {
+			this.focusMissingField();
+			return ConfirmResult.CANCEL;
+		}
+		return await this.submit(false) ? ConfirmResult.SAVE : ConfirmResult.CANCEL;
+	}
+
+	/**
+	 * Discards the changes that the user has not saved, as Don't Save does: the fields show what the editor opened with, or
+	 * saved last, so that closing it asks nothing more, and a change made after, such as when the close was cancelled, asks again.
+	 */
+	revert(): void {
+		if (this.submitting || this._store.isDisposed) {
+			return;
+		}
+		this.hideColors();
+		this.previewColor = undefined;
+		this.model.reset(this.applied ?? this.initial, this.applied ? true : this.initialNameEdited);
+		this.renderDraft();
+	}
+
+	/** Moves the keyboard to the field that the workspace or group still needs, its name or a folder, and says what it needs. */
+	private focusMissingField(): void {
+		if (!this.model.name.trim()) {
+			this.nameInput.focus();
+		} else {
+			this.addFolderBar.focus(0);
+		}
+		status(this.submitReason.textContent ?? '');
+	}
+
 	/** Logs how Create or Save, or closing the editor without either, ended. */
 	private logAction(action: 'create' | 'edit', outcome: SessionWorkspaceActionOutcome, folderCount: number, changes?: ISessionWorkspaceChanges, errorCode?: SessionWorkspaceActionError): void {
 		if (outcome === 'done') {
@@ -713,12 +773,14 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	}
 
 	/**
-	 * Creates the new workspace or group, or saves what the user changed, once it has what it needs, and closes the editor:
-	 * one write of the fields as they are, which stay disabled meanwhile, so that nothing the user changes is left unsaved.
+	 * Creates the new workspace or group, or saves what the user changed, once it has what it needs, and closes the editor
+	 * unless it is closing already: one write of the fields as they are, which stay disabled meanwhile, so that nothing the
+	 * user changes is left unsaved.
+	 * @returns whether it saved
 	 */
-	private async submit(): Promise<void> {
+	private async submit(closeOnSave = true): Promise<boolean> {
 		if (this.submitting || !this.isValid || this._store.isDisposed) {
-			return;
+			return false;
 		}
 		this.hideColors();
 		this.setSubmitting(true);
@@ -730,13 +792,16 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				if (saved) {
 					// The fields and the buttons stay disabled as the editor closes
 					this.submitButton.label = this.submitLabel;
-					this._onDidRequestClose.fire();
+					if (closeOnSave) {
+						this._onDidRequestClose.fire();
+					}
 				} else {
 					// Saving failed, which the user was told: the fields keep what they changed, to fix and save again
 					this.setSubmitting(false);
 				}
 			}
 		}
+		return saved;
 	}
 
 	/**
@@ -952,6 +1017,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Closes the editor without saving, from either Cancel button: the footer's, or the inline appearance form's. */
 	private cancel(): void {
 		if (!this.submitting) {
+			this.discarding = true;
 			this._onDidRequestClose.fire();
 		}
 	}
@@ -1546,6 +1612,18 @@ export class SessionWorkspaceEditor extends EditorPane {
 		bindings.add(widget.onDidApplyGroup(group => input.didApplyGroup(group)));
 		bindings.add(widget.onDidRequestClose(() => void this.group.closeEditor(input)));
 		bindings.add(widget.onDidChangeContentHeight(() => this.measure()));
+		// Closing the editor, other than with its Cancel, first asks whether to save the changes the user made
+		const changesCloseHandler: ISessionWorkspaceEditorChanges = {
+			showConfirm: () => widget.hasUnsavedChanges,
+			confirm: () => widget.confirmClose(input.getName()),
+			revert: () => widget.revert(),
+		};
+		input.changesCloseHandler = changesCloseHandler;
+		bindings.add(toDisposable(() => {
+			if (input.changesCloseHandler === changesCloseHandler) {
+				input.changesCloseHandler = undefined;
+			}
+		}));
 		this.current = { widget, input, bindings };
 		if (this.dimension) {
 			widget.layout(this.dimension);

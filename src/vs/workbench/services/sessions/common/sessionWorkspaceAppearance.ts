@@ -85,7 +85,10 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 	return readable ? color : fallback;
 }
 
-/** The icon of a workspace: the registered icon it keeps, otherwise a folder. */
+/** The icon of a workspace without an icon of its own: not a folder's, so that a workspace does not look like a folder on disk. */
+export const DEFAULT_SESSION_WORKSPACE_ICON: ThemeIcon = Codicon.project;
+
+/** The icon of a workspace: the registered icon it keeps, otherwise {@link DEFAULT_SESSION_WORKSPACE_ICON}. */
 export function getSessionWorkspaceIcon(icon: string | undefined): ThemeIcon {
-	return icon && getIconRegistry().getIcon(icon) ? ThemeIcon.fromId(icon) : Codicon.folder;
+	return icon && getIconRegistry().getIcon(icon) ? ThemeIcon.fromId(icon) : DEFAULT_SESSION_WORKSPACE_ICON;
 }

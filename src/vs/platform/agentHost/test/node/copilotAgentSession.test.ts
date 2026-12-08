@@ -14681,7 +14681,7 @@ suite('CopilotAgentSession', () => {
 
 	suite('permission handling', () => {
 
-		test('attributes manual approval, rejection and host-policy responses without changing their results', async () => {
+		test('attributes manual approval, rejection and host-policy responses, and does not say the user made a host-policy rejection', async () => {
 			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
 			const results = [];
 			for (const source of ['human_response', 'host_policy', undefined] as const) {
@@ -14699,7 +14699,7 @@ suite('CopilotAgentSession', () => {
 				{ kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'human_response', surface: 'sdk', outcome: 'prompted_user', responseCapability: 'interactive' } },
 				{ kind: 'attributed', result: { kind: 'reject', feedback: 'The user denied permission.' }, decisionContext: { source: 'human_response', surface: 'sdk', outcome: 'prompted_user', responseCapability: 'interactive' } },
 				{ kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'host_policy', surface: 'sdk', outcome: 'auto_approved' } },
-				{ kind: 'attributed', result: { kind: 'reject', feedback: 'The user denied permission.' }, decisionContext: { source: 'host_policy', surface: 'sdk', outcome: 'autopilot_denied' } },
+				{ kind: 'attributed', result: { kind: 'reject', feedback: 'This request was denied automatically. The user did not answer a permission prompt for it.' }, decisionContext: { source: 'host_policy', surface: 'sdk', outcome: 'autopilot_denied' } },
 				{ kind: 'approve-once' },
 				{ kind: 'reject', feedback: 'The user denied permission.' },
 			]);
@@ -36298,6 +36298,8 @@ Use the attached image as context.
 			requiresConfirmation(_sessionUri: string, toolName: string): boolean { return this.sessionConfirmationToolNames.has(toolName); }
 			confirmationDisplay: IServerToolConfirmationDisplay | undefined;
 			getConfirmationDisplay(): IServerToolConfirmationDisplay | undefined { return this.confirmationDisplay; }
+			skippedResult: string | undefined;
+			getSkippedResult(): string | undefined { return this.skippedResult; }
 
 			executeTool(sessionUri: string, toolName: string, rawArgs: unknown): string {
 				this.executions.push({ sessionUri, toolName, rawArgs });
@@ -36693,6 +36695,40 @@ Use the attached image as context.
 
 			assert.deepStrictEqual(await permission, { kind: 'reject', feedback: 'The user denied permission.' });
 		});
+
+		const skipCases: readonly { readonly name: string; readonly context: IAgentPermissionResponseContext; readonly skipped: boolean }[] = [
+			{ name: 'Skip', context: { decisionSource: 'human_response', selectedOptionId: 'skip' }, skipped: true },
+			{ name: 'Skip All', context: { decisionSource: 'human_response' }, skipped: true },
+			{ name: 'an automatic denial', context: { decisionSource: 'unattended_fallback' }, skipped: false },
+		];
+		for (const { name, context, skipped } of skipCases) {
+			test(`${name} of a server tool with a skip result ${skipped ? 'completes the call with that result' : 'stays a denial'}`, async () => {
+				const serverToolHost = new FakeServerToolHost();
+				const toolName = serverToolHost.toolNames[0];
+				serverToolHost.confirmationToolNames.add(toolName);
+				serverToolHost.sessionConfirmationToolNames.add(toolName);
+				serverToolHost.skippedResult = 'Nothing was moved. Continue the task in place.';
+				const { session, runtime, waitForSignal } = await createAgentSession(disposables, { serverToolHost });
+
+				const permission = runtime.handlePermissionRequest({ kind: 'custom-tool', toolCallId: 'tc-skip', toolName, args: { folders: ['/work/backend'] } });
+				await waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.state.toolCallId === 'tc-skip');
+				session.respondToPermissionRequest('tc-skip', false, context);
+				const result = await permission;
+				const toolResult = result.kind === 'approve-once'
+					? await invokeClientToolHandler(runtime.createServerSdkTools()[0], 'tc-skip', { folders: ['/work/backend'] })
+					: undefined;
+
+				assert.deepStrictEqual({ result, toolResult, executions: serverToolHost.executions }, skipped ? {
+					result: { kind: 'approve-once' },
+					toolResult: { textResultForLlm: 'Nothing was moved. Continue the task in place.', resultType: 'success' },
+					executions: [],
+				} : {
+					result: { kind: 'reject', feedback: 'This request was denied automatically. The user did not answer a permission prompt for it.' },
+					toolResult: undefined,
+					executions: [],
+				});
+			});
+		}
 
 		test('shows the confirmation the host builds for a server tool', async () => {
 			const serverToolHost = new FakeServerToolHost();

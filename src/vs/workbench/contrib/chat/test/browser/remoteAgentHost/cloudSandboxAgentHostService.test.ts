@@ -364,9 +364,9 @@ suite('CloudSandboxAgentHostService', () => {
 		fixture.setIdentityResult(async () => { throw new CloudSandboxRequestError(401, 'sign in required'); });
 		await assert.rejects(options.resolveInitialAuthentication(), InitialAuthenticationError);
 		fixture.setIdentityResult(async () => ({ token: 'identity-only-token' }));
-		const token = await options.sealAuthenticationToken({ ...identity, key, challenge: 'a'.repeat(32) });
+		const token = await options.sealAuthenticationToken({ resource: identity.resource, token: identity.token, key, challenge: 'a'.repeat(32) });
 		fixture.setEnvironmentKeys([key]);
-		await assert.rejects(options.sealAuthenticationToken({ ...identity, key: { ...key, public_key: 'substituted' } }), /does not match/);
+		await assert.rejects(options.sealAuthenticationToken({ resource: identity.resource, token: identity.token, key: { ...key, public_key: 'substituted' } }), /does not match/);
 		const renewed = await fixture.service.resolveUserLocalAuthentication('native', identity.resource, true);
 		assert.deepStrictEqual({
 			identity, renewed, sealed: token.startsWith('copilot-sealed.v1.GpLyOFLckI0.'),
