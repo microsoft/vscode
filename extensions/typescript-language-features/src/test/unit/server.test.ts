@@ -4,7 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import * as fs from 'fs';
 import 'mocha';
+import * as path from 'path';
 import * as stream from 'stream';
 import { Logger } from '../../logging/logger';
 import { TelemetryReporter } from '../../logging/telemetry';
@@ -76,6 +78,33 @@ suite.skip('Server', () => {
 		const onWrite2 = process.onWrite();
 		server.executeImpl('geterr', {}, { isAsync: false, token: nulToken, expectsResult: true });
 		assert.strictEqual((await onWrite2).seq, 1);
+	});
+});
+
+suite('NodeRequestCanceller', () => {
+	test('creates cancellation markers without truncating existing files', () => {
+		const canceller = new NodeRequestCanceller('semantic', new Tracer(new Logger()));
+		const existing = canceller.cancellationPipeName + '0';
+		const created = canceller.cancellationPipeName + '1';
+		try {
+			fs.writeFileSync(existing, 'content');
+
+			canceller.tryCancelOngoingRequest(0);
+			canceller.tryCancelOngoingRequest(1);
+
+			assert.deepStrictEqual({
+				existing: fs.readFileSync(existing, 'utf8'),
+				created: fs.existsSync(created),
+				tempDirMode: process.platform === 'win32' ? undefined : fs.statSync(path.dirname(existing)).mode & 0o777,
+			}, {
+				existing: 'content',
+				created: true,
+				tempDirMode: process.platform === 'win32' ? undefined : 0o700,
+			});
+		} finally {
+			fs.rmSync(existing, { force: true });
+			fs.rmSync(created, { force: true });
+		}
 	});
 });
 
