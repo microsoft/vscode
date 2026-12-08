@@ -798,7 +798,7 @@ suite('ChatListWidget', () => {
 	test('updates a suggested draft and its divider when their contents change', async () => {
 		const { model, viewModel, container, widget, disposables } = createWidget();
 		const changed = disposables.add(new Emitter<URI>());
-		let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before text', label: 'Before label', detail: 'Before detail', warning: 'Before warning', createdAt: 0 }];
+		let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before text', label: 'Before label', warning: 'Before warning', createdAt: 0 }];
 		viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: changed.event });
 		widget.layout(300, 500);
 		widget.refresh();
@@ -806,13 +806,12 @@ suite('ChatListWidget', () => {
 		assert.ok(container.textContent?.includes('Before text'));
 		assert.strictEqual(container.querySelector('.pending-divider-label')?.textContent, 'Before label');
 
-		drafts = [{ ...drafts[0], text: 'After text', label: 'After label', detail: 'After detail', warning: 'After warning' }];
+		drafts = [{ ...drafts[0], text: 'After text', label: 'After label', warning: 'After warning' }];
 		changed.fire(model.sessionResource);
 		widget.refresh();
 		await waitForStableLayout(widget);
 		assert.ok(container.textContent?.includes('After text'));
 		assert.strictEqual(container.querySelector('.pending-divider-label')?.textContent, 'After label');
-		assert.strictEqual(container.querySelector('.pending-divider-detail')?.textContent, 'After detail');
 		assert.strictEqual(container.querySelector('.pending-divider-warning')?.getAttribute('aria-label'), 'After warning');
 	});
 
