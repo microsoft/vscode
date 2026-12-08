@@ -539,9 +539,7 @@ export class MissionControlHost extends Disposable {
 				try {
 					publisher.enqueue(envelope, session.resource);
 					sdk.observeSession(session.resource);
-					if (isSessionStatusArchived(session.status)) {
-						archiveSync.observeArchivedPublication(session.resource, envelope.serverSeq);
-					}
+					archiveSync.observePublication(session.resource, envelope.serverSeq, isSessionStatusArchived(session.status));
 				} catch (error) {
 					this._logService.error('[AgentHost] Mission Control mirror admission failed', error);
 				}

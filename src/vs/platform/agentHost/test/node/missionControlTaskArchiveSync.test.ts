@@ -156,7 +156,7 @@ suite('MissionControlTaskArchiveSync', () => {
 
 		// Archiving emits the session's envelope, which isn't published while sharing is disabled.
 		setArchived('ahp-session:/a', true);
-		sync.observeArchivedPublication('ahp-session:/a', 1);
+		sync.observePublication('ahp-session:/a', 1, true);
 		sync.observeAcknowledgement('ahp-session:/a', 1);
 		await clock.tickAsync(200_000);
 		const whileDisabled = [...requests];
@@ -165,7 +165,7 @@ suite('MissionControlTaskArchiveSync', () => {
 		await clock.tickAsync(2_100);
 		// The session's first publication since sharing resumed unarchives its task.
 		tasks.get('t1')!.archived = false;
-		sync.observeArchivedPublication('ahp-session:/a', 2);
+		sync.observePublication('ahp-session:/a', 2, true);
 		sync.observeAcknowledgement('ahp-session:/a', 2);
 		await clock.tickAsync(2_100);
 
@@ -200,13 +200,13 @@ suite('MissionControlTaskArchiveSync', () => {
 	test('archives a published archived session\'s task once Mission Control acknowledges ingesting the publication, only once', async () => {
 		const { sync, requests } = fixture({ local: [{ resource: 'ahp-session:/a', status: SessionStatus.Idle | SessionStatus.IsArchived }], listed: new Map([['ahp-session:/a', 't1']]), tasks: new Map([['t1', { archived: false, sessionCount: 1 }]]) });
 
-		sync.observeArchivedPublication('ahp-session:/a', 5);
+		sync.observePublication('ahp-session:/a', 5, true);
 		sync.observeAcknowledgement('ahp-session:/a', 4);
 		await clock.tickAsync(2_100);
 		const beforeIngest = [...requests];
 		sync.observeAcknowledgement('ahp-session:/a', 5);
 		await clock.tickAsync(2_100);
-		sync.observeArchivedPublication('ahp-session:/a', 6);
+		sync.observePublication('ahp-session:/a', 6, true);
 		sync.observeAcknowledgement('ahp-session:/a', 6);
 		await clock.tickAsync(2_100);
 
@@ -216,12 +216,39 @@ suite('MissionControlTaskArchiveSync', () => {
 		});
 	});
 
+	test('archives the task again once Mission Control ingests the archived publication that follows a publication of an unannounced unarchive', async () => {
+		const tasks = new Map([['t1', { archived: false, sessionCount: 1 }]]);
+		const { sync, requests, setArchived } = fixture({ local: [{ resource: 'ahp-session:/a', status: SessionStatus.Idle | SessionStatus.IsArchived }], listed: new Map([['ahp-session:/a', 't1']]), tasks });
+
+		sync.observePublication('ahp-session:/a', 1, true);
+		sync.observeAcknowledgement('ahp-session:/a', 1);
+		await clock.tickAsync(2_100);
+		// Unarchiving and archiving again within the summary debounce publishes both changes and announces neither.
+		setArchived('ahp-session:/a', false);
+		sync.observePublication('ahp-session:/a', 2, false);
+		setArchived('ahp-session:/a', true);
+		sync.observePublication('ahp-session:/a', 3, true);
+		sync.observeAcknowledgement('ahp-session:/a', 2);
+		await clock.tickAsync(2_100);
+		const beforeIngest = [...requests];
+		// Ingesting the unarchive reactivates the task.
+		tasks.get('t1')!.archived = false;
+		sync.observeAcknowledgement('ahp-session:/a', 3);
+		await clock.tickAsync(2_100);
+
+		assert.deepStrictEqual({ beforeIngest, requests, archived: tasks.get('t1')!.archived }, {
+			beforeIngest: [list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			requests: [list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			archived: true,
+		});
+	});
+
 	test('does not archive a published session that was unarchived before its archive was announced', async () => {
 		const { sync, requests, setArchived } = fixture({ local: [{ resource: 'ahp-session:/a', status: SessionStatus.Idle }], listed: new Map([['ahp-session:/a', 't1']]), tasks: new Map([['t1', { archived: false, sessionCount: 1 }]]) });
 
 		// Archiving publishes the session right away, and unarchiving it within the summary debounce announces no change.
 		setArchived('ahp-session:/a', true);
-		sync.observeArchivedPublication('ahp-session:/a', 1);
+		sync.observePublication('ahp-session:/a', 1, true);
 		sync.observeAcknowledgement('ahp-session:/a', 1);
 		setArchived('ahp-session:/a', false);
 		await clock.tickAsync(200_000);
@@ -237,7 +264,7 @@ suite('MissionControlTaskArchiveSync', () => {
 		setArchived('ahp-session:/a', true);
 		await clock.tickAsync(200_000);
 		listed.set('ahp-session:/a', 't1');
-		sync.observeArchivedPublication('ahp-session:/a', 1);
+		sync.observePublication('ahp-session:/a', 1, true);
 		sync.observeAcknowledgement('ahp-session:/a', 1);
 		await clock.tickAsync(2_100);
 

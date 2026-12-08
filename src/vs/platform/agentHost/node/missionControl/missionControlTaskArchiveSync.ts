@@ -115,20 +115,24 @@ export class MissionControlTaskArchiveSync extends Disposable {
 	}
 
 	/**
-	 * Records that an envelope of an archived session was published, so that its task is archived once Mission Control
-	 * acknowledges ingesting the envelope, since ingesting it can create or reactivate the task. Only the first
-	 * publication after the session is archived is tracked. A publication observed while sharing is disabled is ignored.
+	 * Takes the `serverSeq` of a published envelope and whether its session was archived. The task of an archived
+	 * session is archived once Mission Control acknowledges ingesting the first publication since the session was last
+	 * published unarchived, since ingesting it can create or reactivate the task. A publication of an unarchived
+	 * session, such as one of an unarchive undone before it was announced, starts over. A publication of an archived
+	 * session observed while sharing is disabled is ignored.
 	 */
-	observeArchivedPublication(resource: string, serverSeq: number): void {
-		if (this._isActive() && !this._repaired.has(resource) && !this._publications.has(resource)) {
+	observePublication(resource: string, serverSeq: number, archived: boolean): void {
+		if (!archived) {
+			this._forgetRepair(resource);
+		} else if (this._isActive() && !this._repaired.has(resource) && !this._publications.has(resource)) {
 			this._publications.set(resource, serverSeq);
 		}
 	}
 
 	/**
 	 * Takes the `serverSeq` of a session's latest envelope Mission Control acknowledged ingesting, and archives the
-	 * session's task if that covers the publication recorded by {@link observeArchivedPublication}. An acknowledgement
-	 * of earlier envelopes leaves the publication tracked.
+	 * session's task if that covers the publication recorded by {@link observePublication}. An acknowledgement of
+	 * earlier envelopes leaves the publication tracked.
 	 */
 	observeAcknowledgement(resource: string, serverSeq: number): void {
 		const publication = this._publications.get(resource);
