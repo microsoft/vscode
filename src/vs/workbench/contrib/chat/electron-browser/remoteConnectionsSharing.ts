@@ -90,7 +90,7 @@ export function getRemoteConnectionsToggleFailure(error: unknown, fallbackReason
 
 const remoteConnectionsFailureReasons: Record<RemoteConnectionsFailureReason, true> = {
 	unavailable: true, nonGitHubAccount: true, accountUnavailable: true, signInRequired: true, multipleAccounts: true, accountMismatch: true, signInFailed: true,
-	fileSystemRoot: true, projectFolder: true, ownerMismatch: true, connection: true, canceled: true, settingsUpdate: true, stopDevTunnel: true, devTunnel: true, unknown: true,
+	fileSystemRoot: true, projectFolder: true, ownerMismatch: true, policyDisabled: true, connection: true, canceled: true, settingsUpdate: true, stopDevTunnel: true, devTunnel: true, unknown: true,
 };
 const fileSystemProviderErrorCodes = new Set<unknown>(Object.values(FileSystemProviderErrorCode));
 

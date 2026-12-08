@@ -45,10 +45,17 @@ export class MissionControlClientRegistration extends Disposable implements IPro
 	private _registering = false;
 
 	constructor(
-		private readonly _environment: Pick<MissionControlEnvironment, 'configure' | 'environmentId' | 'environmentName' | 'isEnabled'>,
+		private readonly _environment: Pick<MissionControlEnvironment, 'configure' | 'environmentId' | 'environmentName' | 'isEnabled' | 'onDidWithdrawForPolicy'>,
 		private readonly _options: IMissionControlClientRegistrationOptions,
 	) {
 		super();
+		this._register(_environment.onDidWithdrawForPolicy(() => {
+			if (this._registration) {
+				this._setRegistration(undefined);
+			} else {
+				this._onDidChangeStatus.fire(this.status);
+			}
+		}));
 	}
 
 	get isRegistered(): boolean {

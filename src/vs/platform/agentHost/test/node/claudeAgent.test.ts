@@ -49,7 +49,7 @@ import { IFileService } from '../../../files/common/files.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { INativeEnvironmentService } from '../../../environment/common/environment.js';
-import { AgentPermissionKind, AgentChatMigrationDeferred, IActiveClient, IAgent, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCreateSessionConfig, IAgentCreateSessionResult, IAgentMaterializeChatEvent, IAgentSpawnChatEvent, AgentSession, AgentSignal, GITHUB_COPILOT_PROTECTED_RESOURCE, fixedChatOwnerRef } from '../../common/agent.js';
+import { AgentPermissionKind, AgentChatMigrationDeferred, IActiveClient, IAgent, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCreateSessionConfig, IAgentCreateSessionResult, IAgentMaterializeChatEvent, IAgentPermissionResponseContext, IAgentSpawnChatEvent, AgentSession, AgentSignal, GITHUB_COPILOT_PROTECTED_RESOURCE, fixedChatOwnerRef } from '../../common/agent.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGitHubMcpServerEnabledConfigKey } from '../../common/agentHostSchema.js';
 import { agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
@@ -7466,12 +7466,14 @@ suite('ClaudeAgent (Phase 7 §3.4 — _handleCanUseTool)', () => {
 		}];
 		readonly toolNames = this.definitions.map(definition => definition.name);
 		confirmationRequiredForSession = false;
+		skippedResult: string | undefined;
 
 		advertise(): void { }
 		getDefinitionsForSession(): readonly ToolDefinition[] { return this.definitions; }
 		canRequireConfirmation(): boolean { return true; }
 		requiresConfirmation(): boolean { return this.confirmationRequiredForSession; }
 		getConfirmationDisplay(): undefined { return undefined; }
+		getSkippedResult(): string | undefined { return this.skippedResult; }
 		executeTool(): string { return 'ok'; }
 	}
 
@@ -7614,6 +7616,36 @@ suite('ClaudeAgent (Phase 7 §3.4 — _handleCanUseTool)', () => {
 			},
 		});
 	});
+
+	const skipCases: readonly { readonly name: string; readonly context: IAgentPermissionResponseContext; readonly skipped: boolean }[] = [
+		{ name: 'Skip', context: { decisionSource: 'human_response', selectedOptionId: 'skip' }, skipped: true },
+		{ name: 'Skip All', context: { decisionSource: 'human_response' }, skipped: true },
+		{ name: 'an automatic denial', context: { decisionSource: 'unattended_fallback' }, skipped: false },
+	];
+	for (const { name, context, skipped } of skipCases) {
+		test(`${name} of a server tool with a skip result ${skipped ? 'completes the call with that result' : 'stays a denial'}`, async () => {
+			const host = new FakeServerToolHost();
+			host.confirmationRequiredForSession = true;
+			host.skippedResult = 'Nothing was moved. Continue the task in place.';
+			const { ctx, canUseTool } = await materialize(undefined, host);
+
+			const input = { workspaceFolder: '/workspace/app', isolation: true };
+			const resultPromise = canUseTool('mcp__host__set_workspace', input, makeOptions('tu_skip'));
+			await tick();
+			ctx.agent.respondToPermissionRequest('tu_skip', false, context);
+			const result = await resultPromise;
+			const handler = ctx.sdk.toolHandlers.get('set_workspace');
+			const toolResult = result?.behavior === 'allow' ? await handler?.(input, { _meta: { 'claudecode/toolUseId': 'tu_skip' } }) : undefined;
+
+			assert.deepStrictEqual({ result, toolResult }, skipped ? {
+				result: { behavior: 'allow', updatedInput: input },
+				toolResult: { content: [{ type: 'text', text: 'Nothing was moved. Continue the task in place.' }] },
+			} : {
+				result: { behavior: 'deny', message: 'User declined' },
+				toolResult: undefined,
+			});
+		});
+	}
 
 	test('move_session is kept out of the auto-approve allow-list and asks through canUseTool', async () => {
 		// The production confirmation policy over the real move_session definition, next to a tool that never confirms.

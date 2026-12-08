@@ -8,6 +8,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { extUriIgnorePathCase } from '../../../../base/common/resources.js';
+import Severity from '../../../../base/common/severity.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -19,10 +20,11 @@ import { InMemoryStorageService } from '../../../../platform/storage/common/stor
 import { TestThemeService } from '../../../../platform/theme/test/common/testThemeService.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentityService.js';
+import { isEditorOpenError } from '../../../common/editor.js';
 import { getResourceToLoad } from '../../../contrib/webview/browser/resourceLoading.js';
 import { IOverlayWebview, WebviewContentOptions, WebviewExtensionDescription } from '../../../contrib/webview/browser/webview.js';
 import { WebviewInput } from '../../../contrib/webviewPanel/browser/webviewEditorInput.js';
-import { IWebviewWorkbenchService } from '../../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
+import { IWebviewWorkbenchService, LazilyResolvedWebviewEditorInput } from '../../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { TestEditorGroupsService, TestEditorService } from '../../../test/browser/workbenchTestServices.js';
 import { MainThreadWebviewPanels } from '../../browser/mainThreadWebviewPanels.js';
@@ -70,7 +72,9 @@ suite('MainThreadWebviewPanels', () => {
 			new TestEditorGroupsService(),
 			store.add(new TestEditorService()),
 			new class extends mock<IExtensionService>() {
+				override extensions = [];
 				override async activateByEvent() { }
+				override async whenInstalledExtensionsRegistered() { return true; }
 				override async getExtension(id: string) {
 					assert.strictEqual(id, extensionId.value);
 					return currentLocation ? { identifier: extensionId, extensionLocation: currentLocation } as IExtensionDescription : undefined;
@@ -175,6 +179,58 @@ suite('MainThreadWebviewPanels', () => {
 		const roots = [URI.joinPath(oldLocation, 'dist')];
 		const { webview } = await restore(roots, null);
 		assert.strictEqual(webview.contentOptions.localResourceRoots, roots);
+	});
+
+	test('fails restoring a webview whose extension is not available instead of waiting forever (#352554)', async () => {
+		const resolvers: Parameters<IWebviewWorkbenchService['registerResolver']>[0][] = [];
+		const webviewWorkbenchService = new class extends mock<IWebviewWorkbenchService>() {
+			override onDidChangeActiveWebviewEditor = Event.None;
+			override registerResolver(resolver: Parameters<IWebviewWorkbenchService['registerResolver']>[0]) {
+				resolvers.push(resolver);
+				return Disposable.None;
+			}
+		};
+		const createWebview = () => new class extends mock<IOverlayWebview>() {
+			override extension = { id: extensionId, location: oldLocation };
+			override onDidDispose = Event.None;
+			override dispose() { }
+		};
+		const init = { viewType: 'mainThreadWebview-test', providedId: 'test', name: 'Test', iconPath: undefined };
+		const restored = store.add(new LazilyResolvedWebviewEditorInput(init, createWebview(), new TestThemeService(), webviewWorkbenchService));
+		const live = store.add(new WebviewInput(init, createWebview(), new TestThemeService()));
+		const extensions: IExtensionDescription[] = [];
+		const installedExtensionsRegistered = Promise.resolve(true);
+		store.add(new MainThreadWebviewPanels(
+			SingleProxyRPCProtocol(new class extends mock<ExtHostWebviewPanelsShape>() { }),
+			new class extends mock<MainThreadWebviews>() { },
+			new TestConfigurationService(),
+			new TestEditorGroupsService(),
+			store.add(new TestEditorService()),
+			new class extends mock<IExtensionService>() {
+				override extensions = extensions;
+				override async activateByEvent() { }
+				override whenInstalledExtensionsRegistered() { return installedExtensionsRegistered; }
+			},
+			store.add(new InMemoryStorageService()),
+			webviewWorkbenchService,
+			store.add(new UriIdentityService(store.add(new FileService(new NullLogService())))),
+		));
+		await installedExtensionsRegistered;
+
+		const unavailable = resolvers.find(resolver => resolver.canResolve(restored));
+		const error = await unavailable?.resolveWebview(restored, CancellationToken.None).then(() => undefined, (e: Error) => e);
+		const claimsLiveWebview = resolvers.some(resolver => resolver.canResolve(live));
+		extensions.push({ identifier: extensionId, extensionLocation: oldLocation } as IExtensionDescription);
+
+		assert.deepStrictEqual({
+			error: error && { message: error.message, severity: isEditorOpenError(error) ? error.forceSeverity : undefined },
+			claimsLiveWebview,
+			canResolveOnceAvailable: resolvers.some(resolver => resolver.canResolve(restored)),
+		}, {
+			error: { message: `This view can't be restored because the extension that created it ('${extensionId.value}') is not installed or enabled.`, severity: Severity.Info },
+			claimsLiveWebview: false,
+			canResolveOnceAvailable: false,
+		});
 	});
 
 	test('leaves roots unchanged when the saved extension location is unknown', async () => {

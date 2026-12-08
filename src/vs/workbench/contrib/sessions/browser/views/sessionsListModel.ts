@@ -5,7 +5,7 @@
 
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
 import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionPlaceholder, ISessionSection, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
-import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
+import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isSessionWorkspaceFolder, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
 import { compareSessionEnvironments, getWorktreeFilterKeys } from './sessionsListFilters.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
 import { distinct } from '../../../../../base/common/arrays.js';
@@ -86,10 +86,11 @@ function getInboxPrioritiesHint(sectionId: string): ISessionPlaceholder {
 		placeholder: true,
 		sectionId,
 		id: 'inboxPrioritiesHint',
-		label: localize('inboxPrioritiesHint', "Tell Inbox what matters to you"),
-		hover: localize('inboxPrioritiesHintHover', "Write your priorities in ~/.copilot/inbox.md, and Inbox lists the sessions that match them first."),
-		command: EDIT_INBOX_PRIORITIES_COMMAND_ID,
-		dismissCommand: { id: HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID, label: localize('hideInboxPrioritiesHint', "Hide") },
+		label: localize('inboxPrioritiesNotification', "Tell Inbox what matters to you. Write your priorities in ~/.copilot/inbox.md, and Inbox lists the sessions that match them first."),
+		notification: {
+			action: { id: EDIT_INBOX_PRIORITIES_COMMAND_ID, label: localize('editInboxPrioritiesHint', "Edit Priorities") },
+			dismiss: { id: HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID, label: localize('hideInboxPrioritiesHint', "Hide Inbox Priorities Hint") },
+		},
 	};
 }
 
@@ -313,6 +314,8 @@ export interface ISessionsListModelInput {
 	readonly inboxDecisions?: ReadonlyMap<string, ISessionInboxDecision>;
 	/** Whether Inbox starts with a row that invites the user to write their priorities. */
 	readonly inboxPrioritiesHint?: boolean;
+	/** When set in Inbox mode, renders only this category's children, without its heading. */
+	readonly inboxSection?: typeof sessionInboxSections[number];
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
 	readonly highPrioritySessionIds?: ReadonlySet<string>;
@@ -700,11 +703,13 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				? comparisonSessions.map(session => sessionWorkspaceLabel(session, labelWorkspaces)).find(label => label !== localize('unknown', "Unknown"))
 				?? getWorkspaceLabel(comparison.workspace)
 				: localize('chatsSection', "Chats");
-			// Under the separate Workspaces header, a comparison lists in the row of its sessions' workspace, as they would
+			// Under the separate Workspaces header, a comparison lists in the row of its sessions' workspace, as they would;
+			// without them, in the row of its folder
+			const workspaceRowSession = listWorkspaces && comparison.workspace ? comparisonSessions.find(session => getSessionWorkspaceUri(session)) : undefined;
 			const workspaceRowUri = listWorkspaces && comparison.workspace
-				? comparisonSessions.map(getSessionWorkspaceUri).find(isDefined) ?? comparison.workspace
+				? (workspaceRowSession && getSessionWorkspaceUri(workspaceRowSession)) ?? comparison.workspace
 				: undefined;
-			const workspaceRow = listWorkspaces && workspaceRowUri ? createWorkspaceRow(workspaceRowUri, listWorkspaces) : undefined;
+			const workspaceRow = listWorkspaces && workspaceRowUri ? createWorkspaceRow(workspaceRowUri, listWorkspaces, !workspaceRowSession || isSessionWorkspaceFolder(workspaceRowSession)) : undefined;
 			const workspaceRowId = workspaceRow?.id;
 			const groupingSectionId = inbox
 				? sessionInboxSections.find(id => comparisonSessions.some(session => getInboxSection(session) === id)) ?? (comparisonSessions.length === 0 ? SessionInboxSection.Working : undefined)
@@ -1242,13 +1247,16 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 
 	if (inbox) {
 		for (const id of sessionInboxSections) {
+			if (input.inboxSection !== undefined && input.inboxSection !== id) {
+				continue;
+			}
 			const sourceSection = sections.find(section => section.id === id);
 			const section = sourceSection && hasFindPattern && matchesSearch
 				? { ...sourceSection, sessions: sourceSection.sessions.filter(session => matchesSearch(session, searchContext)) }
 				: sourceSection;
-			if (section && (section.sessions.length > 0 || id === SessionInboxSection.ReadyForYou)) {
+			if (section && (section.sessions.length > 0 || id === SessionInboxSection.ReadyForYou || input.inboxSection === id)) {
 				let rendered = renderWorkspaceSection(section);
-				if (id === SessionInboxSection.ReadyForYou && section.sessions.length === 0) {
+				if ((id === SessionInboxSection.ReadyForYou || input.inboxSection === id) && section.sessions.length === 0 && (input.inboxSection === undefined || ![...rendered.children ?? []].length)) {
 					rendered = {
 						...rendered,
 						collapsed: false,
@@ -1256,7 +1264,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 							element: {
 								placeholder: true as const,
 								sectionId: id,
-								label: appliesScopeBarPick && hasInboxScope ? localize('inboxScopeEmpty', "No Inbox activity matches this scope.") : localize('inboxEmpty', "Your inbox is clear"),
+								label: id !== SessionInboxSection.ReadyForYou ? localize('inboxCategoryEmpty', "No sessions in this category") : appliesScopeBarPick && hasInboxScope ? localize('inboxScopeEmpty', "No Inbox activity matches this scope.") : localize('inboxEmpty', "Your inbox is clear"),
 							},
 						}],
 					};
@@ -1264,7 +1272,11 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				if (id === SessionInboxSection.ReadyForYou && input.inboxPrioritiesHint && !hasFindPattern) {
 					rendered = { ...rendered, children: [{ element: getInboxPrioritiesHint(id) }, ...(rendered.children ?? [])] };
 				}
-				children.push(rendered);
+				if (input.inboxSection !== undefined) {
+					children.push(...rendered.children ?? []);
+				} else {
+					children.push(rendered);
+				}
 			}
 		}
 	} else if (grouping === SessionsGrouping.Date) {

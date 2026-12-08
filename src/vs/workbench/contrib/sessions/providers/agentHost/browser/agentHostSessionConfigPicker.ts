@@ -89,6 +89,7 @@ import { getPermissionLevelBadge } from '../../../../chat/browser/agentSessions/
 import { ensureSelectedBranchPickerItem, filterBranchPickerItems, getBranchPickerListOptions, IPinnedBranchGroup, takePinnedBranchItems } from '../../../../chat/browser/agentSessions/agentHost/agentHostBranchPicker.js';
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
 import { type IChat, type ISessionChangeset, UNCOMMITTED_CHANGES_CHANGESET_ID, ISession, SessionRepositoryKind } from '../../../../../services/sessions/common/session.js';
+import { getSessionRepositoryName } from '../../../common/changesRepositories.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { IChatViewFactory } from '../../../browser/chatViewFactory.js';
 import type { IConfigPickerItem, ISessionIsolationPickerPresentation } from '../../../browser/newSessionInputPresentation.js';
@@ -410,6 +411,13 @@ function triggerAriaLabel(title: string, label: string, isReadOnly: boolean, has
 		: localize('agentHostSessionConfig.triggerAria', "{0}: {1}", title, label);
 }
 
+/** `text`, a picker's title or description, naming the repository the picker is scoped to, if any. */
+function withRepositoryName(text: string, repositoryName: string | undefined): string {
+	return repositoryName && text
+		? localize({ key: 'agentHostSessionConfig.withRepository', comment: ['{0} is the title or description of a picker, {1} the name of the repository it applies to'] }, "{0} ({1})", text, repositoryName)
+		: text;
+}
+
 class ConfigCheckboxControl extends Disposable {
 	readonly slot: HTMLElement;
 	readonly checkbox: Checkbox;
@@ -526,6 +534,11 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	private readonly _workspacesEnabled: IObservable<boolean>;
 	/** Whether the session's folders are in at least two Git repositories, as the host finds them. */
 	private readonly _hasSeveralGitRepositories: IObservable<boolean>;
+	/**
+	 * The name of the repository of the session's default folder, which the pickers scoped to it show, when the folders are
+	 * in several Git repositories; `undefined` otherwise.
+	 */
+	private readonly _defaultRepositoryName: IObservable<string | undefined>;
 
 	constructor(
 		source: ISessionChatSource,
@@ -566,11 +579,25 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			}
 			return roots.size > 1;
 		});
+		this._defaultRepositoryName = derived(this, reader => {
+			if (!this._hasSeveralGitRepositories.read(reader)) {
+				return undefined;
+			}
+			const workspace = this._session.read(reader)?.workspace.read(reader);
+			const folder = workspace?.folders[0];
+			if (!folder) {
+				return undefined;
+			}
+			const extUri = this._uriIdentityService.extUri;
+			const repository = workspace.repositories?.find(candidate => candidate.kind === SessionRepositoryKind.Folder && extUri.isEqual(candidate.folder, folder.workingDirectory));
+			return repository ? getSessionRepositoryName(repository, folder, extUri) : folder.name;
+		});
 
 		this._register(autorun(reader => {
 			this._session.read(reader);
 			this._workspacesEnabled.read(reader);
 			this._hasSeveralGitRepositories.read(reader);
+			this._defaultRepositoryName.read(reader);
 			for (const changeset of this._chat.read(reader)?.changesets.read(reader) ?? []) {
 				changeset.operations?.read(reader);
 			}
@@ -992,11 +1019,15 @@ export class AgentHostSessionConfigPicker extends Disposable {
 
 		const labelSpan = dom.append(trigger, dom.$('span.sessions-chat-dropdown-label'));
 		const label = this._getLabel(sessionId, property, schema, value);
-		labelSpan.textContent = label;
-		trigger.setAttribute('aria-label', triggerAriaLabel(schema.title, label, isReadOnly, false));
+		const repositoryName = this._getScopedRepositoryName(sessionId, presentation);
+		labelSpan.textContent = repositoryName
+			? localize({ key: 'agentHostSessionConfig.labelWithRepository', comment: ['{0} is the name of a repository, {1} the value picked for it, such as a branch'] }, "{0}: {1}", repositoryName, label)
+			: label;
+		const title = withRepositoryName(schema.title, repositoryName);
+		trigger.setAttribute('aria-label', triggerAriaLabel(title, label, isReadOnly, false));
 
 		if (presentation === SessionConfigKey.Branch && icon && iconElement) {
-			this._trackBranchRepositoryState(trigger, iconElement, icon, schema, label, value, isReadOnly);
+			this._trackBranchRepositoryState(trigger, iconElement, icon, title, withRepositoryName(schema.description ?? schema.title, repositoryName), label, value, isReadOnly);
 		} else if (property === SessionConfigKey.AutoApprove) {
 			trigger.classList.toggle('warning', value === 'autopilot' || value === 'assisted');
 			trigger.classList.toggle('info', value === 'autoApprove');
@@ -1015,7 +1046,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	 * re-probes git whenever it observes a file change, so a flip while the
 	 * user has the branch dropdown open would otherwise destroy its anchor.
 	 */
-	private _trackBranchRepositoryState(trigger: HTMLElement, iconElement: HTMLElement, icon: ThemeIcon, schema: SessionConfigPropertySchema, label: string, value: unknown | undefined, isReadOnly: boolean): void {
+	private _trackBranchRepositoryState(trigger: HTMLElement, iconElement: HTMLElement, icon: ThemeIcon, title: string, description: string, label: string, value: unknown | undefined, isReadOnly: boolean): void {
 		let appliedHoverContent: string | undefined;
 		const hover = this._renderDisposables.add(new MutableDisposable<IDisposable>());
 
@@ -1034,14 +1065,13 @@ export class AgentHostSessionConfigPicker extends Disposable {
 
 			iconElement.className = '';
 			iconElement.classList.add(...ThemeIcon.asClassNameArray(hasUncommittedChanges ? Codicon.gitBranchChanges : icon));
-			trigger.setAttribute('aria-label', triggerAriaLabel(schema.title, label, isReadOnly, hasUncommittedChanges));
+			trigger.setAttribute('aria-label', triggerAriaLabel(title, label, isReadOnly, hasUncommittedChanges));
 
-			const branchName = schema.description ?? schema.title;
 			const content = !hasUncommittedChanges
-				? branchName
+				? description
 				: uncommittedChanges === 1
-					? localize('agentHostSessionConfig.branchHoverUncommittedChangeWithDescription', "{0}, {1} uncommitted file", branchName, uncommittedChanges)
-					: localize('agentHostSessionConfig.branchHoverUncommittedChangesWithDescription', "{0}, {1} uncommitted files", branchName, uncommittedChanges);
+					? localize('agentHostSessionConfig.branchHoverUncommittedChangeWithDescription', "{0}, {1} uncommitted file", description, uncommittedChanges)
+					: localize('agentHostSessionConfig.branchHoverUncommittedChangesWithDescription', "{0}, {1} uncommitted files", description, uncommittedChanges);
 
 			// This autorun re-runs for any workspace change, not just an
 			// uncommitted-changes flip, so only touch the hover when the text
@@ -1286,7 +1316,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 						? localize('agentHostSessionConfig.itemAriaLabelWithDescription', "{0}, {1}", groupLabel, item.ariaDescription)
 						: groupLabel;
 				},
-				getWidgetAriaLabel: () => localize('agentHostSessionConfig.ariaLabel', "{0} Picker", schema.title),
+				getWidgetAriaLabel: () => localize('agentHostSessionConfig.ariaLabel', "{0} Picker", withRepositoryName(schema.title, this._getScopedRepositoryName(sessionId, presentation))),
 			},
 			isBranchPicker
 				// Count the branches rather than the items, which add the default branch's remote only for worktrees.
@@ -1328,6 +1358,16 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			}
 		}
 		await this._viewsService.openView(CHANGES_VIEW_ID, true);
+	}
+
+	/**
+	 * The name of the repository the `presentation` picker of `sessionId` is scoped to, when the session has several Git
+	 * repositories: the base branch is that of the default folder's repository.
+	 */
+	protected _getScopedRepositoryName(sessionId: string, presentation: string): string | undefined {
+		return presentation === SessionConfigKey.Branch && this._session.get()?.sessionId === sessionId
+			? this._defaultRepositoryName.get()
+			: undefined;
 	}
 
 	protected _getRepositoryBranchState(sessionId: string): { branchName: string | undefined; upstreamBranchName: string | undefined; defaultBranchName: string | undefined; defaultRemoteBranchName: string | undefined; uncommittedChanges: number | undefined } {
@@ -1407,8 +1447,12 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			return undefined;
 		}
 		switch (value) {
-			case 'worktree':
-				return localize('agentHostSessionConfig.isolation.worktreeFirstFolderDescription', "Creates a separate copy of the first folder; uses the other folders as they are");
+			case 'worktree': {
+				const repositoryName = this._defaultRepositoryName.get();
+				return repositoryName
+					? localize({ key: 'agentHostSessionConfig.isolation.worktreeRepositoryDescription', comment: ['{0} is the name of the repository of the default folder of the session'] }, "Creates a separate copy of {0}; uses the other folders as they are", repositoryName)
+					: localize('agentHostSessionConfig.isolation.worktreeFirstFolderDescription', "Creates a separate copy of the first folder; uses the other folders as they are");
+			}
 			case 'folder':
 			case 'workspace':
 				return localize('agentHostSessionConfig.isolation.branchFoldersDescription', "Works in the existing folders");
@@ -1735,7 +1779,7 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 			});
 		});
 
-		const branchSectionTitle = branchSchema?.title ?? localize('mobileAgentHostSessionConfig.repoSheet.branchSection', "Base Branch");
+		const branchSectionTitle = withRepositoryName(branchSchema?.title ?? localize('mobileAgentHostSessionConfig.repoSheet.branchSection', "Base Branch"), this._getScopedRepositoryName(sessionId, SessionConfigKey.Branch));
 		if (!branchSchema?.enumDynamic) {
 			branchItems.forEach((item, index) => {
 				const uncommittedChanges = getBranchUncommittedChanges(item.value, repositoryState.branchName, repositoryState.uncommittedChanges);

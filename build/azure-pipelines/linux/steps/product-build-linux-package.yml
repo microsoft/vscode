@@ -55,8 +55,6 @@ steps:
       tar -czf $ARCHIVE_PATH -C .. VSCode-linux-$(VSCODE_ARCH)
       echo "##vso[task.setvariable variable=CLIENT_PATH]$ARCHIVE_PATH"
       echo "##vso[task.setvariable variable=CLIENT_ARCHIVE_NAME]$(basename $ARCHIVE_PATH)"
-    env:
-      GITHUB_TOKEN: "$(github-token-code-oss)"
     displayName: Archive client
 
   - ${{ if ne(parameters.VSCODE_ARCH, 'armhf') }}:
