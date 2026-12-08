@@ -7,6 +7,7 @@ import assert from 'assert';
 import { IIndexTreeModelSpliceOptions, IIndexTreeNode, IndexTreeModel } from '../../../../browser/ui/tree/indexTreeModel.js';
 import { ITreeElement, ITreeFilter, ITreeNode, TreeVisibility } from '../../../../browser/ui/tree/tree.js';
 import { timeout } from '../../../../common/async.js';
+import { Iterable } from '../../../../common/iterator.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 import { DisposableStore, IDisposable } from '../../../../common/lifecycle.js';
 
@@ -961,6 +962,55 @@ suite('IndexTreeModel', () => {
 		assert.deepStrictEqual(model.getListIndex([0, 0]), -1);
 		assert.deepStrictEqual(model.getListIndex([1]), 0);
 		assert.deepStrictEqual(model.getListIndex([1, 0]), 1);
+
+		disposable.dispose();
+	});
+	test('deeply nested elements do not overflow the call stack (#233056)', () => {
+		const depth = 20000;
+		const deepChain = (level: number): ITreeElement<number> => ({
+			element: level,
+			collapsed: false,
+			children: level < depth - 1 ? Iterable.map([level + 1], deepChain) : []
+		});
+
+		const list: ITreeNode<number>[] = [];
+		const model = new IndexTreeModel<number>('test', -1, { filter: { filter: () => TreeVisibility.Visible } });
+		const disposable = bindListToModel(list, model);
+		const deepest = Array.from({ length: depth }, () => 0);
+		const counts = () => ({ rendered: list.length, last: list.at(-1)?.element, lastDepth: list.at(-1)?.depth });
+		const result: Record<string, unknown> = {};
+
+		model.splice([0], 0, [deepChain(0)]);
+		result.insert = counts();
+
+		model.setCollapsed([0], true);
+		result.collapse = counts();
+
+		model.setCollapsed([0], false);
+		result.expand = counts();
+
+		model.refilter();
+		result.refilter = counts();
+
+		model.setCollapsed([0], true, true);
+		result.collapseRecursively = { ...counts(), deepestCollapsed: model.isCollapsed(deepest) };
+
+		model.setCollapsed([0], false, true);
+		result.expandRecursively = { ...counts(), lastElementAncestor: model.getLastElementAncestor(), listIndex: model.getListIndex(deepest) };
+
+		const deleted: number[] = [];
+		model.splice([0], 1, [], { onDidDeleteNode: node => deleted.push(node.element) });
+		result.delete = { ...counts(), deleted: deleted.length };
+
+		assert.deepStrictEqual(result, {
+			insert: { rendered: depth, last: depth - 1, lastDepth: depth },
+			collapse: { rendered: 1, last: 0, lastDepth: 1 },
+			expand: { rendered: depth, last: depth - 1, lastDepth: depth },
+			refilter: { rendered: depth, last: depth - 1, lastDepth: depth },
+			collapseRecursively: { rendered: 1, last: 0, lastDepth: 1, deepestCollapsed: true },
+			expandRecursively: { rendered: depth, last: depth - 1, lastDepth: depth, lastElementAncestor: depth - 1, listIndex: depth - 1 },
+			delete: { rendered: 0, last: undefined, lastDepth: undefined, deleted: depth },
+		});
 
 		disposable.dispose();
 	});
