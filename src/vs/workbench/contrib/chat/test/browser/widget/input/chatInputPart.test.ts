@@ -1004,6 +1004,7 @@ suite('ChatInputPart', () => {
 		return {
 			inputPart,
 			container,
+			configurationService,
 			sessionResource,
 			model,
 			legacyCollapsed,
@@ -1126,6 +1127,40 @@ suite('ChatInputPart', () => {
 			diffsOpened: 0,
 			revealed: [true],
 			keptChangesCreated: false,
+		});
+	});
+
+	test('opens a diff editor for modified working set entries when reviewInDiffEditor is enabled', async () => {
+		const { inputPart, container, configurationService, sessionResource, opened } = createWorkingSetInput(false, LocalChatSessionUri.forSession('local'));
+		await configurationService.setUserConfiguration(ChatConfiguration.ReviewInDiffEditor, true);
+		const original = URI.parse('snapshot:/before/pending.ts');
+		const modified = URI.file('/repo/pending.ts');
+		const revealed: boolean[] = [];
+		const pending = new class extends mock<IModifiedFileEntry>() {
+			override readonly modifiedURI = modified;
+			override readonly originalURI = original;
+			override readonly state = constObservable(ModifiedFileEntryState.Modified);
+			override getEditorIntegration() {
+				return upcastPartial<IModifiedFileEntryEditorIntegration>({ reveal: first => { revealed.push(first); } });
+			}
+		}();
+		const editingSession = new class extends mock<IChatEditingSession>() {
+			override readonly chatSessionResource = sessionResource;
+			override readonly entries = constObservable([pending]);
+			override getEntry() { return pending; }
+		}();
+		inputPart.renderChatEditingSessionState(editingSession);
+		inputPart.setWorkingSetCollapsed(false);
+		container.querySelector('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		await Promise.resolve();
+		assert.deepStrictEqual({
+			opened: opened.map(input => isResourceDiffEditorInput(input)
+				? { original: input.original.resource?.toString(), modified: input.modified.resource?.toString() }
+				: undefined),
+			revealed,
+		}, {
+			opened: [{ original: original.toString(), modified: modified.toString() }],
+			revealed: [true],
 		});
 	});
 
