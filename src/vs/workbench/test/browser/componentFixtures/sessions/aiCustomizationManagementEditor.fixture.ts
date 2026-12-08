@@ -2454,21 +2454,23 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 		assert(!cardIcon || cardIcon.offsetWidth === 40 && cardIcon.offsetHeight === 40, 'Discover cards must retain the existing compact marketplace icon size.');
 		if (options.curatedFeedsEnabled) {
 			const renderedSections = [...ctx.container.querySelectorAll<HTMLElement>('.customization-discovery-section')];
-			const curatedRenderedSections = renderedSections.slice(0, curatedMarketplaceSections.length);
+			const connectorSectionCount = options.copilotConnectorsEnabled ? 1 : 0;
+			const curatedRenderedSections = renderedSections.slice(connectorSectionCount, connectorSectionCount + curatedMarketplaceSections.length);
 			const actualOrder = curatedRenderedSections.flatMap(section => [
 				section.querySelector('.customization-discovery-section-title')?.textContent ?? '',
 				...[...section.querySelectorAll<HTMLElement>('.customization-discovery-card-name')].map(element => element.textContent ?? ''),
 			]);
 			const expectedOrder = curatedMarketplaceSections.flatMap(section => [section.title, ...section.items.map(item => item.displayName)]);
 			assert(actualOrder.join('\n') === expectedOrder.join('\n'), 'Discover must preserve the saved feed section and item order.');
-			assert(renderedSections[0]?.classList.contains('featured') && renderedSections.slice(1).every(section => !section.classList.contains('featured')), 'Curated feeds must retain the existing Browse card styling.');
+			assert(renderedSections[0]?.classList.contains('featured') && renderedSections.slice(1).every(section => !section.classList.contains('featured')), 'Only the first Browse section must be featured.');
 			if (options.copilotConnectorsEnabled) {
-				const connectorSection = renderedSections[curatedMarketplaceSections.length];
+				const connectorSection = renderedSections[0];
 				assert(
 					connectorSection?.querySelector('.customization-discovery-section-title')?.textContent === 'Copilot Connectors'
 					&& connectorSection.querySelector('.customization-discovery-card-name')?.textContent === 'Work IQ Mail'
+					&& connectorSection.querySelectorAll('.customization-discovery-card').length <= 4
 					&& connectorSection.querySelector<HTMLButtonElement>('.customization-discovery-show-all')?.ariaLabel === 'View all customizations from Copilot Connectors',
-					'Curated Browse must append the Copilot Connectors source shelf with its View All action.',
+					'Curated Browse must lead with the Copilot Connectors source shelf with up to four items and its View All action.',
 				);
 			}
 		}
@@ -4860,7 +4862,7 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 	BrowseCuratedFeeds: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: false },
 		expectedVisualDescriptions: [
-			'Browse leads with the three GitHub editorial sections in feed order, followed by a Copilot Connectors shelf with four or fewer items and a View All action. Editor\'s picks retains the existing featured-section treatment, and the remaining sections use the existing two-column card grid.',
+			'Browse leads with a featured Copilot Connectors shelf containing up to four items and a View All action, followed by the three GitHub editorial sections in feed order using the existing two-column card grid.',
 		],
 		render: ctx => renderEditor(ctx, {
 			sessionResource: agentHostCopilotSessionResource,
