@@ -10,7 +10,7 @@ import assert from 'assert';
 import { DeferredPromise, disposableTimeout, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { constObservable, derived, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
@@ -463,6 +463,35 @@ suite('SessionInboxDecisionsService', () => {
 			},
 		};
 	}
+
+	test('keeps answers when the current profile changes without changing its id', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profile = upcastPartial<IUserDataProfile>({ id: 'profile-a', name: 'A' });
+		const renamed = upcastPartial<IUserDataProfile>({ id: 'profile-a', name: 'Renamed' });
+		let currentProfile = profile;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: false, profileService });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+		const sizes: number[] = [];
+		store.add(autorun(reader => { sizes.push(fixture.service.decisions.read(reader).size); }));
+		currentProfile = renamed;
+		profileChanged.fire({ previous: profile, profile: renamed, join: () => { } });
+		await timeout(10);
+
+		assert.deepStrictEqual({ sizes, asks: fixture.requests.get().length }, { sizes: [1], asks: 1 });
+	}));
+
+	test('does not write shared answers for a profile that has none to migrate', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const storage = store.add(new InMemoryStorageService());
+		createFixture([], undefined, async () => ({ model: 'm', answers: [] }), { needsYou: true, priorities: false, storage });
+		await timeout(10);
+
+		assert.deepStrictEqual(storage.keys(StorageScope.APPLICATION_SHARED).filter(key => key.startsWith('sessions.inboxDecisions.')), []);
+	}));
 
 	test('retries removing an expired claim after storage fails', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const claimsKey = 'sessions.inboxDecisions.claims.default';

@@ -158,7 +158,11 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				}
 			}
 		}));
-		this._register(this.userDataProfileService.onDidChangeCurrentProfile(() => {
+		this._register(this.userDataProfileService.onDidChangeCurrentProfile(e => {
+			// Renaming the profile or changing its settings keeps its id, and so its answers and claims.
+			if (e.previous.id === e.profile.id) {
+				return;
+			}
 			this._answersReady.set(false, undefined);
 			this._answerSyncPending.set(false, undefined);
 			this._answersReadId++;
@@ -619,8 +623,9 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			if (this._store.isDisposed || key !== this.getAnswersStorageKey()) {
 				return;
 			}
-			if (stored === undefined && migrateLegacy) {
-				const legacyAnswers = this.loadAnswers();
+			// Without answers to migrate, the key is first written with an answer, so a profile that never asks adds none.
+			const legacyAnswers = stored === undefined && migrateLegacy ? this.loadAnswers() : undefined;
+			if (legacyAnswers?.size) {
 				const serialized = JSON.stringify([...legacyAnswers]);
 				const result = await this.storageService.compareAndSwapApplicationSharedValue(key, undefined, serialized);
 				stored = result.currentValue ?? serialized;
