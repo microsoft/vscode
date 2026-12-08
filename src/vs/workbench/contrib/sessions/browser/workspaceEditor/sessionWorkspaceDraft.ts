@@ -6,7 +6,7 @@
 import { Schemas } from '../../../../../base/common/network.js';
 import { basename, IExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { isSameSessionWorkspaceFolders, ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionWorkspaceChanges } from '../../common/sessionsTelemetry.js';
 
 /** A workspace as the Workspace editor edits it. */
@@ -96,7 +96,7 @@ export class SessionWorkspaceDraftModel {
 	getUpdate(applied: ISessionWorkspaceDraft): ISessionWorkspaceUpdate | undefined {
 		const draft = this.draft;
 		const { name: nameChanged, icon: iconChanged, color: colorChanged } = this.getChanges(applied);
-		const foldersChanged = !this.isSameFolders(draft.folders, applied.folders);
+		const foldersChanged = !isSameSessionWorkspaceFolders(draft.folders, applied.folders, { isEqual: this.isEqual });
 		if (!nameChanged && !foldersChanged && !iconChanged && !colorChanged) {
 			return undefined;
 		}
@@ -141,7 +141,7 @@ export class SessionWorkspaceDraftModel {
 	 */
 	hasChanges(baseline: ISessionWorkspaceDraft): boolean {
 		const draft = this.draft;
-		return draft.name !== baseline.name || draft.icon !== baseline.icon || draft.color !== baseline.color || !this.isSameFolders(draft.folders, baseline.folders);
+		return draft.name !== baseline.name || draft.icon !== baseline.icon || draft.color !== baseline.color || !isSameSessionWorkspaceFolders(draft.folders, baseline.folders, { isEqual: this.isEqual });
 	}
 
 	/**
@@ -159,7 +159,7 @@ export class SessionWorkspaceDraftModel {
 			this._nameEdited = true;
 			changed = true;
 		}
-		if (changedElsewhere(workspace => workspace.folders, (a, b) => this.isSameFolders(a, b))) {
+		if (changedElsewhere(workspace => workspace.folders, (a, b) => isSameSessionWorkspaceFolders(a, b, { isEqual: this.isEqual }))) {
 			this._folders = [...current.folders];
 			changed = true;
 		}
@@ -172,10 +172,6 @@ export class SessionWorkspaceDraftModel {
 			changed = true;
 		}
 		return changed;
-	}
-
-	private isSameFolders(a: readonly URI[], b: readonly URI[]): boolean {
-		return a.length === b.length && a.every((folder, index) => this.isEqual(folder, b[index]));
 	}
 }
 

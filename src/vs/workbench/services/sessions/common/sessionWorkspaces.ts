@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { equals } from '../../../../base/common/arrays.js';
 import { ErrorNoTelemetry } from '../../../../base/common/errors.js';
 import type { IObservable } from '../../../../base/common/observable.js';
 import { dirname, extUriBiasedIgnorePathCase, IExtUri, joinPath } from '../../../../base/common/resources.js';
@@ -94,6 +95,11 @@ export function getSessionWorkspaceUris(workspace: IRecentSessionWorkspace): rea
 /** Whether `uri` is the workspace's file, now or before a rename. */
 export function isSessionWorkspaceUri(workspace: IRecentSessionWorkspace, uri: URI, extUri: IExtUri): boolean {
 	return getSessionWorkspaceUris(workspace).some(candidate => extUri.isEqual(candidate, uri));
+}
+
+/** Whether two lists of a workspace's folders have the same folders in the same order: the same default folder first. */
+export function isSameSessionWorkspaceFolders(a: readonly URI[], b: readonly URI[], extUri: Pick<IExtUri, 'isEqual'>): boolean {
+	return equals(a, b, (folder, other) => extUri.isEqual(folder, other));
 }
 
 /** A workspace file as it is read now. */

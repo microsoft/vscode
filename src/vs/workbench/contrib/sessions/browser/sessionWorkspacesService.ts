@@ -26,7 +26,7 @@ import { hasWorkspaceFileExtension } from '../../../../platform/workspace/common
 import { isRecentWorkspace, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { observableSessionWorkspacesEnabled } from '../common/sessionConfig.js';
 import { ISessionWorkspaceFileContent, ISessionWorkspaceFileEdit, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
-import { getOwnedSessionWorkspacesHome, getSessionWorkspaceUris, IRecentSessionWorkspace, isOwnedSessionWorkspaceFile, isSessionWorkspaceUri, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getOwnedSessionWorkspacesHome, getSessionWorkspaceUris, IRecentSessionWorkspace, isOwnedSessionWorkspaceFile, isSameSessionWorkspaceFolders, isSessionWorkspaceUri, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsRecentWorkspacesService } from './sessionsRecentWorkspacesService.js';
 
 const STORAGE_KEY_WORKSPACES = 'sessions.workspaces';
@@ -432,9 +432,8 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	}
 
 	private _isSameWorkspace(a: IRecentSessionWorkspace, b: IRecentSessionWorkspace): boolean {
-		const extUri = this.uriIdentityService.extUri;
 		return a.name === b.name && a.icon === b.icon && a.color === b.color && !!a.missing === !!b.missing && !!a.unreadable === !!b.unreadable
-			&& a.folders.length === b.folders.length && a.folders.every((folder, index) => extUri.isEqual(folder, b.folders[index]));
+			&& isSameSessionWorkspaceFolders(a.folders, b.folders, this.uriIdentityService.extUri);
 	}
 
 	private _getManagedWorkspace(uri: URI): IRecentSessionWorkspace | undefined {
