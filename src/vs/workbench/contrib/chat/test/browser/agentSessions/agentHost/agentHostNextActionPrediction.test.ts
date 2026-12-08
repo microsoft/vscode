@@ -16,7 +16,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../ba
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import type { ITextModel } from '../../../../../../../editor/common/model.js';
 import { NextActionPredictionActionType, NextActionPredictionChannelScheme, nextActionPredictionChannel, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
-import { AgentHostCustomChannelsMetaKey, type IAgentHostCustomChannelAction, type IAgentHostCustomChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostCustomChannel.js';
+import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostCustomChannel.js';
+import { AgentHostCustomChannelsMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentHostCustomChannelsMeta.js';
 import type { IAgentSessionMetadata } from '../../../../../../../platform/agentHost/common/agent.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { vArray, vBoolean, vEnum, vLiteral, vNumber, vObj, vOptionalProp, vString, type ValidatorType } from '../../../base/common/validation.js';
-import { servesAgentHostCustomChannel } from './agentHostCustomChannel.js';
+import { servesAgentHostCustomChannel } from './meta/agentHostCustomChannelsMeta.js';
 
 const answerFieldValidator = vObj({
 	field: vOptionalProp(vString()),

@@ -129,7 +129,8 @@ import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsServ
 import { AgentHostStateManager } from './agentHostStateManager.js';
 import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
-import { AgentHostCustomChannelsMetaKey, getCustomChannelScheme, type IAgentHostCustomChannel, type IAgentHostCustomChannelAction, type IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
+import { getCustomChannelScheme, type IAgentHostCustomChannel, type IAgentHostCustomChannelAction, type IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
+import { AgentHostCustomChannelsMetaKey } from '../common/meta/agentHostCustomChannelsMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {
 	buildOtlpLogsChannelUri,

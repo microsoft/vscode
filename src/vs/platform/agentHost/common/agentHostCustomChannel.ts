@@ -50,15 +50,7 @@ export interface IAgentHostCustomChannelSubscription extends IDisposable {
 	dispatch(action: IAgentHostCustomChannelAction): void;
 }
 
-/** `InitializeResult._meta` key listing the custom channel schemes a host serves to the client. */
-export const AgentHostCustomChannelsMetaKey = 'vscode.customChannels';
-
 export function getCustomChannelScheme(channel: string): string | undefined {
 	const colon = channel.indexOf(':');
 	return colon > 0 ? channel.slice(0, colon) : undefined;
-}
-
-export function servesAgentHostCustomChannel(result: { readonly _meta?: Readonly<Record<string, unknown>> } | undefined, scheme: string): boolean {
-	const schemes = result?._meta?.[AgentHostCustomChannelsMetaKey];
-	return Array.isArray(schemes) && schemes.includes(scheme);
 }
