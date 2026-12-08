@@ -383,13 +383,18 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			}
 		};
 		let claimed = false;
+		let claimExpiresAt = 0;
 		try {
 			try {
-				claimed = await this.tryAcquireClaim(session.sessionId, claimStorageKey);
+				const expiresAt = await this.tryAcquireClaim(session.sessionId, claimStorageKey);
+				claimed = expiresAt !== undefined;
+				claimExpiresAt = expiresAt ?? 0;
 			} catch (error) {
 				this.logService.error(`[SessionInboxDecisions] Failed to acquire claim for ${session.sessionId}`, error);
-				this._paused.set(true, undefined);
-				this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), DEFAULT_RETRY_MS);
+				if (claimStorageKey === this.getClaimsStorageKey()) {
+					this._paused.set(true, undefined);
+					this._resume.value = disposableTimeout(() => this._paused.set(false, undefined), DEFAULT_RETRY_MS);
+				}
 				return;
 			}
 			if (!claimed) {
@@ -445,6 +450,11 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			const request = buildInboxDecisionsRequest({ title, lastMessage: lastMessage ?? '' }, { needsYou: questions.needsYou && !!lastMessage, areas: questions.areas });
 			if (!request) {
 				await record(false, undefined);
+				return;
+			}
+			// Another window may claim the session once the claim expires, so ask only if the answer can be stored before then.
+			if (Date.now() + DECISIONS_TIMEOUT_MS >= claimExpiresAt) {
+				this.logService.trace(`[SessionInboxDecisions] Claim for ${session.sessionId} expires too soon to ask; claiming it again`);
 				return;
 			}
 			const result = readInboxDecision(await this.runWithTimeout(token => this.agentHostService.askDecisions!(request, token), DECISIONS_TIMEOUT_MS, 'deciding'), questions.areas);
@@ -698,29 +708,31 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		return `${CLAIM_STORAGE_KEY_PREFIX}${this.userDataProfileService.currentProfile.id}`;
 	}
 
-	private async tryAcquireClaim(sessionId: string, claimsStorageKey: string): Promise<boolean> {
+	/** Claims {@link sessionId} for this window, returning when the claim expires, or `undefined` while another window asks. */
+	private async tryAcquireClaim(sessionId: string, claimsStorageKey: string): Promise<number | undefined> {
 		while (!this._store.isDisposed) {
 			const stored = await this.storageService.readApplicationSharedValue(claimsStorageKey);
 			const claims = new Map(parseStoredClaims(stored));
 			const now = Date.now();
 			if (Array.from(claims.values()).some(claim => claim.expiresAt > now)) {
 				this.publishClaims(claimsStorageKey, claims);
-				return false;
+				return undefined;
 			}
 			for (const [id, claim] of claims) {
 				if (claim.expiresAt <= now) {
 					claims.delete(id);
 				}
 			}
-			claims.set(sessionId, { windowId: this._windowId, expiresAt: Date.now() + CLAIM_TIMEOUT_MS });
+			const expiresAt = Date.now() + CLAIM_TIMEOUT_MS;
+			claims.set(sessionId, { windowId: this._windowId, expiresAt });
 			const result = await this.storageService.compareAndSwapApplicationSharedValue(claimsStorageKey, stored, JSON.stringify([...claims]));
 			if (result.swapped) {
 				this.publishClaims(claimsStorageKey, claims);
-				return true;
+				return expiresAt;
 			}
 			this.publishClaims(claimsStorageKey, parseStoredClaims(result.currentValue));
 		}
-		return false;
+		return undefined;
 	}
 
 	private async releaseClaim(sessionId: string, claimsStorageKey: string): Promise<void> {

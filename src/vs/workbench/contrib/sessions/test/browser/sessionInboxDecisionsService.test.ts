@@ -493,6 +493,67 @@ suite('SessionInboxDecisionsService', () => {
 		assert.deepStrictEqual(storage.keys(StorageScope.APPLICATION_SHARED).filter(key => key.startsWith('sessions.inboxDecisions.')), []);
 	}));
 
+	test('asks only while the claim outlasts the request', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const answersKey = 'sessions.inboxDecisions.answers.default';
+		const claimsKey = 'sessions.inboxDecisions.claims.default';
+		class SlowAnswersStorageService extends InMemoryStorageService {
+			slow = false;
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (key === answersKey && this.slow) {
+					this.slow = false;
+					await timeout(40_000);
+				}
+				return super.readApplicationSharedValue(key);
+			}
+		}
+		const storage = store.add(new SlowAnswersStorageService());
+		const remainingAtAsk: number[] = [];
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => {
+			const claim = new Map<string, { expiresAt: number }>(JSON.parse(storage.get(claimsKey, StorageScope.APPLICATION_SHARED, '[]'))).get('a');
+			remainingAtAsk.push((claim?.expiresAt ?? 0) - Date.now());
+			return { model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
+		}, { needsYou: true, priorities: false, storage, ready: false });
+		await timeout(10);
+		storage.slow = true;
+		fixture.ready.set(true, undefined);
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ asks: remainingAtAsk.length, outlastsRequest: remainingAtAsk.every(remaining => remaining > 60_000) }, { asks: 1, outlastsRequest: true });
+	}));
+
+	test('does not pause the new profile when claiming fails for the previous one', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const readStarted = new DeferredPromise<void>();
+		const releaseRead = new DeferredPromise<void>();
+		class FailingClaimsStorageService extends InMemoryStorageService {
+			private failed = false;
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (key === 'sessions.inboxDecisions.claims.profile-a' && !this.failed) {
+					this.failed = true;
+					readStarted.complete();
+					await releaseRead.p;
+					throw new Error('profile A storage unavailable');
+				}
+				return super.readApplicationSharedValue(key);
+			}
+		}
+		const storage = store.add(new FailingClaimsStorageService());
+		const profiles = createSwitchableProfiles();
+		const askedProfiles: string[] = [];
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => {
+			askedProfiles.push(profiles.currentId);
+			return { model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
+		}, { needsYou: true, priorities: false, storage, profileService: profiles.profileService });
+		await readStarted.p;
+		profiles.switchToB();
+		await timeout(10);
+		releaseRead.complete();
+		await timeout(10);
+
+		assert.deepStrictEqual({ askedProfiles, decided: fixture.service.decisions.get().has('a') }, { askedProfiles: ['profile-b'], decided: true });
+	}));
+
 	test('retries removing an expired claim after storage fails', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const claimsKey = 'sessions.inboxDecisions.claims.default';
 		const expiresAt = Date.now() + 1_000;
