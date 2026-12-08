@@ -7,8 +7,8 @@ import * as dom from '../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
-import { autorun } from '../../../../base/common/observable.js';
+import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { autorun, constObservable, derived, IObservable } from '../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
@@ -24,13 +24,14 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { ISessionHost } from '../../../services/sessions/browser/sessionHost.js';
+import { ISessionChangesSummary } from '../../../services/sessions/common/session.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { CHAT_CATEGORY } from '../../chat/browser/actions/chatActions.js';
 import { Menus } from '../../sessions/browser/menus.js';
 import { IChangesRepository } from '../../sessions/common/changesRepositories.js';
 import { SessionChangesEditorDrawsHeaderContext } from '../../sessions/common/contextkeys.js';
 import { getActiveSessionChanges, IChangesEditorScope, IChangesSessionObservables, IChangesSessionScope, IChangesViewService, isChangesetOfOneRepository } from '../../sessions/common/changesViewService.js';
-import { createChangesSessionScope, desktopChangesEditorHeader } from './changesView.js';
+import { ChangesPickerSummary, createChangesSessionScope, desktopChangesEditorHeader, getChangesSummaryLabel } from './changesView.js';
 import { ChangesHasRepositoriesContext } from './changesViewService.js';
 import './media/changesView.css';
 
@@ -80,6 +81,10 @@ export class ChangesRepositoryPickerAction extends Action2 {
 export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActionViewItem {
 
 	private readonly _changes: IChangesSessionObservables;
+	/** The stats of the changes shown, after the repository name, in a Changes editor's header. */
+	private readonly _summary: ChangesPickerSummary | undefined;
+	private readonly _summaryObs: IObservable<ISessionChangesSummary | undefined> | undefined;
+	private readonly _summaryLease = this._register(new MutableDisposable());
 	private _iconElement: HTMLElement | undefined;
 	private _nameElement: HTMLElement | undefined;
 
@@ -95,6 +100,8 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IUriIdentityService uriIdentityService: IUriIdentityService,
 		@ILabelService labelService: ILabelService,
+		@IChangesEditorScope editorScope: IChangesEditorScope,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		// Without an explicit scope the picker follows the active session
 		const changes = scope?.changes ?? getActiveSessionChanges(changesViewService);
@@ -153,9 +160,16 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		super(action, { actionProvider, listOptions: { detailItemHeight: 44 }, reporter: { id: 'ChangesRepositoryPicker', name: 'ChangesRepositoryPicker', includeOptions: false } }, actionWidgetService, keybindingService, contextKeyService, telemetryService);
 		this._changes = changes;
 		this._register(onDidChangeActions);
+		if (_filled) {
+			// The stats follow the repository they are of rather than the branch; the changeset picker beside it shows none
+			const changesPendingObs = editorScope.changesPendingObs ?? constObservable(false);
+			const summaryObs = this._summaryObs = derived(reader => changesPendingObs.read(reader) ? undefined : changes.changesSummaryObs.read(reader));
+			this._summary = this._register(instantiationService.createInstance(ChangesPickerSummary, summaryObs));
+		}
 		this._register(autorun(reader => {
 			changes.repositoriesObs.read(reader);
 			changes.repositoryObs.read(reader);
+			this._summaryObs?.read(reader);
 			// A repository's row shows why its changes could not be loaded
 			changes.changesetObs.read(reader)?.folderFailures?.read(reader);
 			onDidChangeActions.fire();
@@ -174,6 +188,12 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		this._iconElement = dom.append(element, dom.$('span.changes-repository-picker-icon'));
 		this._iconElement.setAttribute('aria-hidden', 'true');
 		this._nameElement = dom.append(element, dom.$('span.changes-repository-picker-name'));
+		this._summaryLease.clear();
+		if (this._summary) {
+			const lease = this._summary.acquire();
+			this._summaryLease.value = lease;
+			dom.append(element, ...lease.elements);
+		}
 		const chevron = dom.append(element, renderIcon(Codicon.chevronDownCompact));
 		chevron.setAttribute('aria-hidden', 'true');
 		this._updateLabel();
@@ -193,15 +213,21 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 
 	protected override getTooltip(): string {
 		const repository = this._changes?.repositoryObs.get();
-		return repository
+		const tooltip = repository
 			? localize('changesRepositoryPicker.tooltip', "Showing the changes of {0}", repository.description ?? repository.name)
 			: localize('changesRepositoryPicker.tooltipAll', "Showing the changes of all repositories");
+		const summary = this._summaryObs?.get();
+		return summary ? localize('changesRepositoryPicker.tooltipWithSummary', "{0}, {1}", tooltip, getChangesSummaryLabel(summary)) : tooltip;
 	}
 
 	protected override setAriaLabelAttributes(element: HTMLElement): void {
 		super.setAriaLabelAttributes(element);
 		const repository = this._changes?.repositoryObs.get();
-		element.ariaLabel = localize('changesRepositoryPicker.ariaLabel', "Repository: {0}", repository ? repository.description ?? repository.name : localize('changesRepositoryPicker.all', "All Repositories"));
+		const name = repository ? repository.description ?? repository.name : localize('changesRepositoryPicker.all', "All Repositories");
+		const summary = this._summaryObs?.get();
+		element.ariaLabel = summary
+			? localize({ key: 'changesRepositoryPicker.ariaLabelWithSummary', comment: ['{0} is the name of a repository, or All Repositories. {1} describes the changes shown, such as 1 file, 1 additions, 0 deletions'] }, "Repository: {0}, {1}", name, getChangesSummaryLabel(summary))
+			: localize('changesRepositoryPicker.ariaLabel', "Repository: {0}", name);
 	}
 
 	/** The icon of a repository, or of a folder in none. */

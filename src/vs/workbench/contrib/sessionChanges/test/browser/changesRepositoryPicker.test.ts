@@ -14,17 +14,21 @@ import { MenuId, MenuItemAction } from '../../../../../platform/actions/common/a
 import { ActionListItemKind, IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { IActionWidgetDropdownAction } from '../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
+import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ISession, ISessionChangeset, ISessionGitRepository, SessionRepositoryKind } from '../../../../services/sessions/common/session.js';
 import { IChangesRepository } from '../../../sessions/common/changesRepositories.js';
-import { IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../../sessions/common/changesViewService.js';
+import { IChangesEditorScope, IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../../sessions/common/changesViewService.js';
 import { ActiveEditorContext } from '../../../../common/contextkeys.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { TEXT_FILE_EDITOR_ID } from '../../../files/common/files.js';
@@ -33,7 +37,7 @@ import { Menus } from '../../../sessions/browser/menus.js';
 import { ActiveSessionContextKeys } from '../../../sessions/common/changes.js';
 import { DesktopLayoutContext, SessionChangesEditorDrawsHeaderContext } from '../../../sessions/common/contextkeys.js';
 import { ChangesRepositoryPickerAction, ChangesRepositoryPickerActionItem } from '../../browser/changesRepositoryPicker.js';
-import { VersionsPickerAction } from '../../browser/changesView.js';
+import { ChangesPickerActionItem, ChangesPickerSummary, VersionsPickerAction } from '../../browser/changesView.js';
 import { ChangesHasRepositoriesContext } from '../../browser/changesViewService.js';
 import { SessionChangesEditorInput } from '../../browser/sessionChangesEditorInput.js';
 
@@ -166,5 +170,59 @@ suite('ChangesRepositoryPicker', () => {
 			data: { id: 'ChangesRepositoryPicker', name: 'ChangesRepositoryPicker', selectionChanged, optionIdBefore: undefined, optionIdAfter: undefined, optionLabelBefore: undefined, optionLabelAfter: undefined },
 		});
 		assert.deepStrictEqual(events, [closed(true), closed(false)]);
+	});
+
+	test('in a Changes editor\'s header, the stats of the changes follow the repository name of a session of several repositories, rather than its branch', () => {
+		const instantiationService = disposables.add(new TestInstantiationService());
+		const contextKeyService = disposables.add(new MockContextKeyService());
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		instantiationService.stub(IKeybindingService, new class extends mock<IKeybindingService>() { override lookupKeybinding() { return undefined; } }());
+		instantiationService.stub(ITelemetryService, new class extends mock<ITelemetryService>() { }());
+		instantiationService.stub(IChangesViewService, new class extends mock<IChangesViewService>() { }());
+		instantiationService.stub(IUriIdentityService, new class extends mock<IUriIdentityService>() { override readonly extUri = new ExtUri(() => false); }());
+		instantiationService.stub(ILabelService, new class extends mock<ILabelService>() { }());
+		instantiationService.stub(IActionWidgetService, new class extends mock<IActionWidgetService>() { }());
+		instantiationService.stub(IAccessibilityService, new TestAccessibilityService());
+		instantiationService.stub(INotificationService, new TestNotificationService());
+		instantiationService.stub(IChangesEditorScope, { _serviceBrand: undefined, scope: undefined });
+
+		/** The parts of the label of each picker of the header, in order, and the picker's aria label. */
+		const headerOf = (repositories: readonly IChangesRepository[]) => {
+			const changes = new class extends mock<IChangesSessionObservables>() {
+				override readonly repositoriesObs = constObservable(repositories);
+				override readonly repositoryObs = constObservable<IChangesRepository | undefined>(repositories[0]);
+				override readonly changesetObs = constObservable(undefined);
+				override readonly changesetsObs = constObservable([]);
+				override readonly changesetsLoadingObs = constObservable(false);
+				override readonly changesSummaryObs = constObservable({ files: 1, additions: 2, deletions: 0 });
+			}();
+			const scope: IChangesSessionScope = { session: constObservable(new class extends mock<ISession>() { }()), chat: constObservable(undefined), changes, isMainWindow: false };
+			const action = (id: string) => new MenuItemAction({ id, title: id }, undefined, undefined, undefined, undefined, contextKeyService, new class extends mock<ICommandService>() { }());
+			// The Repository picker is in the header only for several repositories
+			const repositoryPicker = repositories.length > 1 ? disposables.add(instantiationService.createInstance(ChangesRepositoryPickerActionItem, action('repositories'), scope, true)) : undefined;
+			const summary = disposables.add(instantiationService.createInstance(ChangesPickerSummary, changes.changesSummaryObs));
+			const changesetPicker = disposables.add(instantiationService.createInstance(ChangesPickerActionItem, action('changesets'), summary, constObservable({ label: 'Branch → main', isNonDefault: false }), scope));
+			return [repositoryPicker, changesetPicker].filter(picker => !!picker).map(picker => {
+				const container = document.createElement('div');
+				picker.render(container);
+				const label = container.querySelector<HTMLElement>('a.action-label')!;
+				// The stylesheet hides the stats of a picker whose Repository picker shows them
+				const statsHidden = container.classList.contains('changes-summary-on-repository');
+				return {
+					parts: [...label.children].filter(part => !(statsHidden && part.matches('.changes-picker-separator, .changes-picker-summary'))).map(part => part.textContent || [...part.classList].find(name => name.startsWith('codicon-')) || part.querySelector('.codicon')?.className),
+					ariaLabel: label.ariaLabel,
+				};
+			});
+		};
+
+		assert.deepStrictEqual({ several: headerOf([repository('/work/api'), repository('/work/web')]), one: headerOf([repository('/work/api')]) }, {
+			several: [
+				{ parts: ['codicon codicon-repo', 'api', '\u00b7', '1 File+2-0', 'codicon-chevron-down-compact'], ariaLabel: 'Repository: api, 1 file, 2 additions, 0 deletions' },
+				{ parts: ['Branch → main', 'codicon-chevron-down-compact'], ariaLabel: 'Branch → main' },
+			],
+			one: [
+				{ parts: ['Branch → main', '\u00b7', '1 File+2-0', 'codicon-chevron-down-compact'], ariaLabel: 'Branch → main, 1 file, 2 additions, 0 deletions' },
+			],
+		});
 	});
 });

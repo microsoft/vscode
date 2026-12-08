@@ -2529,6 +2529,8 @@ export class ChangesPickerActionItem extends ActionWidgetDropdownActionViewItem 
 	private readonly _summaryObs: IObservable<ISessionChangesSummary | undefined> | undefined;
 	/** Whether the Changes editor of this picker does not show the changes its summary is of yet. */
 	private readonly _changesPendingObs: IObservable<boolean>;
+	/** Whether the Repository picker beside it shows the stats instead, as the changes are in several repositories. */
+	private readonly _summaryOnRepositoryObs: IObservable<boolean>;
 	private readonly _pickerEnabledObs: IObservable<boolean>;
 	private readonly _summaryLease = this._register(new MutableDisposable());
 	private readonly _changes: IChangesSessionObservables;
@@ -2609,15 +2611,19 @@ export class ChangesPickerActionItem extends ActionWidgetDropdownActionViewItem 
 		});
 
 		const changesPendingObs = this._changesPendingObs = editorScope.changesPendingObs ?? constObservable(false);
+		// With several repositories, the Repository picker beside it shows the stats after the repository they are of, so
+		// that they do not read as the uncommitted changes of the branch
+		const summaryOnRepositoryObs = this._summaryOnRepositoryObs = derived(reader => changes.repositoriesObs.read(reader).length > 1);
 		// Stats of other changes must not show over the editor's diffs, nor be announced, while it does not show these.
 		this._summaryObs = this._summary
-			? derived(reader => changesPendingObs.read(reader) ? undefined : changes.changesSummaryObs.read(reader))
+			? derived(reader => changesPendingObs.read(reader) || summaryOnRepositoryObs.read(reader) ? undefined : changes.changesSummaryObs.read(reader))
 			: undefined;
 		this._register(autorun(reader => {
 			this._labelObs.read(reader);
 			this._summaryObs?.read(reader);
 			const pickerEnabled = this._pickerEnabledObs.read(reader);
 			this._container?.classList.toggle('changes-pending', changesPendingObs.read(reader));
+			this._container?.classList.toggle('changes-summary-on-repository', summaryOnRepositoryObs.read(reader));
 
 			if (this.element) {
 				this.updatePickerLabel();
@@ -2640,6 +2646,7 @@ export class ChangesPickerActionItem extends ActionWidgetDropdownActionViewItem 
 		// Only the pickers of a Changes editor's header have a summary
 		container.classList.toggle('changes-picker-action-filled', !!this._summary);
 		container.classList.toggle('changes-pending', this._changesPendingObs.get());
+		container.classList.toggle('changes-summary-on-repository', this._summaryOnRepositoryObs.get());
 		this.updateAvailability(this._pickerEnabledObs.get());
 	}
 
@@ -2801,7 +2808,7 @@ function getChangesSummaryFilesLabel(files: number): string {
 		: localize('changesView.diffStats.files', "{0} files", files);
 }
 
-function getChangesSummaryLabel({ files, additions, deletions }: ISessionChangesSummary): string {
+export function getChangesSummaryLabel({ files, additions, deletions }: ISessionChangesSummary): string {
 	return localize('changesView.diffStats.accessibleLabel', "{0}, {1} additions, {2} deletions", getChangesSummaryFilesLabel(files), additions, deletions);
 }
 
