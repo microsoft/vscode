@@ -82,7 +82,8 @@ suite('NativeWorkspaceEditingService - extension host recovery', () => {
 		instantiationService.stub(IAgentsModeService, {
 			get isActive() { return inAgentsMode; },
 			onDidChange: agentsModeChanged.event,
-			setActive: async (active: boolean, workspaceId?: string) => { calls.push(workspaceId ? `agentsMode:${active}:${workspaceId}` : `agentsMode:${active}`); inAgentsMode = active; agentsModeChanged.fire(active); },
+			setActive: async (active: boolean) => { calls.push(`agentsMode:${active}`); inAgentsMode = active; agentsModeChanged.fire(active); },
+			reenter: async () => { calls.push('agentsMode:reenter'); inAgentsMode = true; agentsModeChanged.fire(true); },
 		});
 		const contextService = instantiationService.get(IWorkspaceContextService) as TestContextService;
 		contextService.setWorkspace(testWorkspace(URI.file('/old')));
@@ -165,22 +166,21 @@ suite('NativeWorkspaceEditingService - extension host recovery', () => {
 	test('leaves Agents mode after stopping hosts and before entering the workspace, and goes back into it when the workspace is not entered', async () => {
 		const { service, calls } = setupServices(undefined, true, undefined, true);
 		await service.enterWorkspace(URI.file('/new.code-workspace'));
-		assert.deepStrictEqual({ calls, entered: service.entered }, { calls: ['stop', 'agentsMode:false', 'restoreHistory', `agentsMode:true:${testWorkspace(URI.file('/old')).id}`, 'start'], entered: true });
+		assert.deepStrictEqual({ calls, entered: service.entered }, { calls: ['stop', 'agentsMode:false', 'restoreHistory', 'agentsMode:reenter', 'start'], entered: true });
 	});
 
-	test('goes back into Agents mode with the left workspace\'s id when the configuration was already initialized with the new workspace', async () => {
+	test('goes back into Agents mode, which shows the left workspace again, when the configuration was already initialized with the new workspace', async () => {
 		const { service, calls, contextService } = setupServices(undefined, true, undefined, true);
-		const oldId = contextService.getWorkspace().id;
 		service.onEnter = () => contextService.setWorkspace(testWorkspace(URI.file('/new')));
 		await service.enterWorkspace(URI.file('/new.code-workspace'));
-		assert.deepStrictEqual(calls, ['stop', 'agentsMode:false', 'restoreHistory', `agentsMode:true:${oldId}`, 'start']);
+		assert.deepStrictEqual(calls, ['stop', 'agentsMode:false', 'restoreHistory', 'agentsMode:reenter', 'start']);
 	});
 
 	test('goes back into Agents mode when entering the workspace fails', async () => {
 		const { service, calls } = setupServices(undefined, true, undefined, true);
 		const failure = service.failure = new Error('entry failed');
 		await assert.rejects(service.enterWorkspace(URI.file('/new.code-workspace')), error => error === failure);
-		assert.deepStrictEqual(calls, ['stop', 'agentsMode:false', 'restoreHistory', `agentsMode:true:${testWorkspace(URI.file('/old')).id}`, 'start']);
+		assert.deepStrictEqual(calls, ['stop', 'agentsMode:false', 'restoreHistory', 'agentsMode:reenter', 'start']);
 	});
 
 	test('stays out of Agents mode when the workspace was entered and a later step fails', async () => {

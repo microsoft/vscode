@@ -12,7 +12,6 @@ import { ProductQualityContext } from '../../../../../platform/contextkey/common
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ChatPartEnabledContext } from '../../../../common/contextkeys.js';
 import { CHAT_CATEGORY } from '../../../chat/browser/actions/chatActions.js';
-import { AgentsModeActive } from '../../../chat/browser/agentSessions/agentsModeActions.js';
 import { ChatViewId } from '../../../chat/browser/chat.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../chat/common/constants.js';
@@ -25,8 +24,6 @@ export function registerChatViewShowChatInActions(): IDisposable {
 		AgentsViewAvailable,
 		ProductQualityContext.notEqualsTo('stable'),
 		ChatPartEnabledContext,
-		AgentsModeActive.negate(),
-		ChatContextKeys.agentsViewActive.negate(),
 	);
 	const locationSetting = ChatConfiguration.ChatViewSessionsOpenChatIn;
 	const orientationSetting = ChatConfiguration.ChatViewSessionsOrientation;

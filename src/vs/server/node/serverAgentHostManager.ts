@@ -12,10 +12,11 @@ import { Disposable, DisposableStore, MutableDisposable } from '../../base/commo
 import { ProxyChannel } from '../../base/parts/ipc/common/ipc.js';
 import { GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, IAgentHostConnection, IAgentHostStarter } from '../../platform/agentHost/common/agent.js';
 import { reportAgentHostProcessError } from '../../platform/agentHost/common/agentHostProcessTelemetry.js';
-import type { IAgentHostProcessExitEvent } from '../../platform/agentHost/common/agentHostProcessExit.js';
+import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } from '../../platform/agentHost/common/agentHostProcessExit.js';
 import { AgentHostLaunchKind } from '../../platform/agentHost/common/agentHostTelemetry.js';
 import { AgentHostIpcChannels, IAgentService, IAgentHostManagementService, IMissionControlOptions } from '../../platform/agentHost/common/agentService.js';
 import { reviveConnectionDiagnosticError } from '../../platform/agentHost/common/connectionDiagnostics.js';
+import { MissionControlPolicyDisabledErrorCode } from '../../platform/agentHost/common/missionControlEnvironment.js';
 import { createDecorator } from '../../platform/instantiation/common/instantiation.js';
 import { ILogService, ILoggerService } from '../../platform/log/common/log.js';
 import { RemoteLoggerChannelClient } from '../../platform/log/common/logIpc.js';
@@ -45,6 +46,8 @@ export interface IServerAgentHostManagerOptions {
 	readonly startMode?: 'eager' | 'lazy';
 	readonly githubEnvironment?: IServerGithubEnvironmentOptions;
 	readonly onGithubEnvironmentReady?: (environmentId: string) => void;
+	/** Enterprise policy prohibits the GitHub environment; restarting the agent host cannot help. */
+	readonly onGithubEnvironmentPolicyDisabled?: (reason: string) => void;
 	readonly onRestartLimitReached?: () => void;
 }
 
@@ -117,6 +120,7 @@ export function readGithubEnvironmentOptions(env: NodeJS.ProcessEnv): IServerGit
 interface IConnectionTrackerService {
 	readonly onDidChangeConnectionCount: Event<number>;
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
+	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
 	waitForConfiguredWebSocketServer(): Promise<void>;
 }
 
@@ -198,6 +202,11 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			} catch (error) {
 				if (this._store.isDisposed) {
 					return;
+				}
+				if (this._options.githubEnvironment && error instanceof Error && (error as { code?: unknown }).code === MissionControlPolicyDisabledErrorCode) {
+					this._logService.error(`ServerAgentHostManager: ${error.message}`);
+					this._options.onGithubEnvironmentPolicyDisabled?.(error.message);
+					throw error;
 				}
 
 				const willRestart = this._restartCount < Constants.MaxRestarts;
@@ -301,6 +310,15 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		this._githubEnvironmentRegistered = false;
 		this._lifetimeToken.clear();
 
+		if (e.code === AgentHostRestartRequestedExitCode) {
+			this._logService.info('ServerAgentHostManager: agent host exited to restart at a client\'s request; starting it again');
+			this._connection = undefined;
+			this._connectionStore.clear();
+			this._startPromise = undefined;
+			void this.ensureStarted().catch(() => undefined);
+			return;
+		}
+
 		const willRestart = this._restartCount < Constants.MaxRestarts;
 		reportAgentHostProcessError(this._telemetryService, {
 			hostLaunchKind: AgentHostLaunchKind.VSCodeCLI,
@@ -378,6 +396,12 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			this._githubEnvironmentRegistered = registered;
 			this._updateLifetimeToken();
 		}));
+		if (this._options.githubEnvironment) {
+			connection.store.add(connectionTracker.onDidWithdrawGitHubEnvironmentForPolicy(reason => {
+				this._logService.error(`ServerAgentHostManager: ${reason}`);
+				this._options.onGithubEnvironmentPolicyDisabled?.(reason);
+			}));
+		}
 		await connectionTracker.waitForConfiguredWebSocketServer();
 	}
 

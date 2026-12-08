@@ -148,6 +148,13 @@ export interface Environment {
 	readonly encryption_keys?: readonly AdvertisedEncryptionKey[];
 }
 
+/** A private URL serving a forwarded port on an environment. */
+export interface ForwardedPort {
+	readonly port: number;
+	readonly url: string;
+	readonly visibility: 'private';
+}
+
 /** Filters for the authenticated account's environment inventory. */
 export type ListEnvironmentsOptions = ApiQueryOptions<{
 	/** Filter by the class of compute backing the environment. */
@@ -253,6 +260,20 @@ export interface IEnvironmentsClient {
 
 	/** DELETE /agents/environments/{environment_id}: delete an owned environment; missing environments reject with HTTP 404. */
 	delete(environmentId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void>;
+
+	/**
+	 * GET /agents/environments/{environment_id}/ports: read the current forwarded ports without caching.
+	 *
+	 * TODO: The Mission Control live feed (`CloudSandboxSessionFeed`) doesn't advertise port changes yet. Read
+	 * when a session opens and on demand, never on a timer. Once the feed advertises port changes, read again when it does.
+	 */
+	listPorts(environmentId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<readonly ForwardedPort[]>;
+
+	/** PUT /agents/environments/{environment_id}/ports/{port}: forward a private port, or return its existing forwarding. */
+	forwardPort(environmentId: string, port: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<ForwardedPort>;
+
+	/** DELETE /agents/environments/{environment_id}/ports/{port}: stop forwarding a port without stopping its server. */
+	stopForwardingPort(environmentId: string, port: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void>;
 
 	/** POST /agents/environments/{environment_id}/seal-token: seal a credential through the approved credential gateway without replay or caching. */
 	sealToken(environmentId: string, request: SealEnvironmentTokenRequest, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<SealedEnvironmentToken>;

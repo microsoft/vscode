@@ -21,6 +21,7 @@ import { AgentsModeActive } from '../../../../chat/browser/agentSessions/agentsM
 import { ChatViewId } from '../../../../chat/browser/chat.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../../chat/common/constants.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import '../../../browser/chatView/chatViewOpenInChatPart.contribution.js';
 
 suite('Show Chat In', () => {
@@ -28,7 +29,7 @@ suite('Show Chat In', () => {
 	const locationSetting = ChatConfiguration.ChatViewSessionsOpenChatIn;
 	const orientationSetting = ChatConfiguration.ChatViewSessionsOrientation;
 
-	function setup(location?: ChatViewSessionsOpenChatIn, orientation = 'sideBySide', workspaceKeys: readonly ChatConfiguration[] = []) {
+	function setup(location?: ChatViewSessionsOpenChatIn, orientation = 'sideBySide', workspaceKeys: readonly ChatConfiguration[] = [], agentsMode = false) {
 		const updates: { key: string; value: unknown; target: ConfigurationTarget | undefined }[] = [];
 		const configuration = new class extends TestConfigurationService {
 			override async updateValue(key: string, value: unknown, target?: ConfigurationTarget | IConfigurationOverrides | IConfigurationUpdateOverrides): Promise<void> {
@@ -47,10 +48,13 @@ suite('Show Chat In', () => {
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const instantiation = store.add(new TestInstantiationService());
 		instantiation.stub(IConfigurationService, configuration);
+		instantiation.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: agentsMode }));
+		const context = store.add(new ContextKeyService(configuration));
+		AgentsModeActive.bindTo(context).set(agentsMode);
 		return {
 			configuration,
 			updates,
-			context: store.add(new ContextKeyService(configuration)),
+			context,
 			pick: async (target: ChatViewSessionsOpenChatIn) => {
 				const command = CommandsRegistry.getCommand(`workbench.action.chat.showChatIn.${target}`);
 				assert.ok(command);
@@ -67,7 +71,6 @@ suite('Show Chat In', () => {
 		const enabled = ChatContextKeys.enabled.bindTo(context);
 		const chatPart = ChatPartEnabledContext.bindTo(context);
 		const agentsMode = AgentsModeActive.bindTo(context);
-		const agentsView = ChatContextKeys.agentsViewActive.bindTo(context);
 		quality.set('insider');
 		enabled.set(true);
 		chatPart.set(true);
@@ -96,9 +99,6 @@ suite('Show Chat In', () => {
 		agentsMode.set(true);
 		const inAgentsMode = gates();
 		agentsMode.set(false);
-		agentsView.set(true);
-		const inAgentsView = gates();
-		agentsView.set(false);
 		await configuration.setUserConfiguration(ChatConfiguration.AgentEnabled, false);
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
 			affectedKeys: new Set([ChatConfiguration.AgentEnabled]),
@@ -111,7 +111,7 @@ suite('Show Chat In', () => {
 			submenu: [typeof submenu.title === 'string' ? submenu.title : submenu.title.value, submenu.group, submenu.order],
 			choices: choices.map(item => [typeof item.command.title === 'string' ? item.command.title : item.command.title.value, item.group, item.order]),
 			palette: palette.map(item => typeof item.command.title === 'string' ? item.command.title : item.command.title.value),
-			insiders, otherView, stable, aiOff, noChatPart, inAgentsMode, inAgentsView, agentsOff,
+			insiders, otherView, stable, aiOff, noChatPart, inAgentsMode, agentsOff,
 		}, {
 			submenu: ['Show Chat In', '3_configure', 13],
 			choices: ['Chat Panel', 'Chat Area', 'Editor Area'].map((title, order) => [title, 'navigation', order]),
@@ -121,8 +121,7 @@ suite('Show Chat In', () => {
 			stable: all(false),
 			aiOff: all(false),
 			noChatPart: all(false),
-			inAgentsMode: all(false),
-			inAgentsView: all(false),
+			inAgentsMode: all(true),
 			agentsOff: all(false),
 		});
 	});
@@ -184,6 +183,33 @@ suite('Show Chat In', () => {
 			restored: [unselected, selected, unselected],
 			updates: [],
 		});
+	});
+
+	test('in Agents mode, a stacked orientation applies as outside it: Chat Area is unavailable and picking it keeps the Chat Panel', async () => {
+		const choices = MenuRegistry.getMenuItems(MenuId.ChatViewShowChatIn).filter(isIMenuItem);
+		const run = async (agentsMode: boolean) => {
+			const state = (location: ChatViewSessionsOpenChatIn) => {
+				const { context } = setup(location, 'stacked', [], agentsMode);
+				RemoteNameContext.bindTo(context).set('');
+				ProductQualityContext.bindTo(context).set('insider');
+				ChatContextKeys.enabled.bindTo(context).set(true);
+				ChatPartEnabledContext.bindTo(context).set(true);
+				return choices.map(item => {
+					const toggled = item.command.toggled;
+					return {
+						checked: context.contextMatchesRules(isICommandActionToggleInfo(toggled) ? toggled.condition : toggled),
+						enabled: context.contextMatchesRules(item.command.precondition),
+					};
+				});
+			};
+			const chatAreaPicked = setup(ChatViewSessionsOpenChatIn.ChatPanel, 'stacked', [], agentsMode);
+			await chatAreaPicked.pick(ChatViewSessionsOpenChatIn.ChatArea);
+			return { chatArea: state(ChatViewSessionsOpenChatIn.ChatArea), chatPanel: state(ChatViewSessionsOpenChatIn.ChatPanel), chatAreaPicked: chatAreaPicked.updates };
+		};
+
+		const inMode = await run(true);
+		assert.deepStrictEqual(inMode, await run(false));
+		assert.deepStrictEqual(inMode.chatArea, [{ checked: true, enabled: true }, { checked: false, enabled: false }, { checked: false, enabled: true }]);
 	});
 
 	test('writes only changed preferences at their effective targets without changing layout', async () => {

@@ -55,6 +55,7 @@ export const enum AccessibilityVerbositySettingId {
 	CustomizationMigrations = 'accessibility.verbosity.customizationMigrations',
 	McpServerConfiguration = 'accessibility.verbosity.mcpServerConfiguration',
 	CustomizationDiscovery = 'accessibility.verbosity.customizationDiscovery',
+	AppearanceCustomization = 'accessibility.verbosity.appearanceCustomization',
 	Remotes = 'accessibility.verbosity.remotes',
 	InlineChat = 'accessibility.verbosity.inlineChat',
 	TerminalInlineChat = 'accessibility.verbosity.terminalChat',
@@ -89,6 +90,7 @@ export const enum AccessibilityVerbositySettingId {
 	Automations = 'accessibility.verbosity.automations',
 	AgentsWindowExtensions = 'accessibility.verbosity.agentsWindowExtensions',
 	ConnectionDiagnostics = 'accessibility.verbosity.connectionDiagnostics',
+	SessionPorts = 'accessibility.verbosity.sessionPorts',
 	BrowserElementCommenting = 'accessibility.verbosity.browserElementCommenting',
 	ScreenshotTool = 'accessibility.verbosity.screenshotTool',
 	ChatPetAchievements = 'accessibility.verbosity.chatPetAchievements',
@@ -180,6 +182,10 @@ const configuration: IConfigurationNode = {
 		},
 		[AccessibilityVerbositySettingId.CustomizationDiscovery]: {
 			description: localize('verbosity.customizationDiscovery.description', "Provide information about how to access accessibility help when discovering customizations."),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.AppearanceCustomization]: {
+			description: localize('verbosity.appearanceCustomization.description', "Provide information about how to access accessibility help when the appearance customization flyout is focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.Remotes]: {
@@ -313,6 +319,10 @@ const configuration: IConfigurationNode = {
 		},
 		[AccessibilityVerbositySettingId.ConnectionDiagnostics]: {
 			description: localize('verbosity.connectionDiagnostics', "Provide information about how to access connection diagnostics accessibility help when the report is focused."),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.SessionPorts]: {
+			description: localize('verbosity.sessionPorts', "Provide information about how to access the accessibility help of the forwarded ports of a session when they are focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.BrowserElementCommenting]: {

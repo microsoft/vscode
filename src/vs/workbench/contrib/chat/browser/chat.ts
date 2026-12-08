@@ -161,6 +161,12 @@ export interface IChatWidgetService {
 
 	getWidgetBySessionResource(sessionResource: URI, options?: { readonly preferInputRequests?: boolean }): IChatWidget | undefined;
 
+	/**
+	 * Shows a request of a chat with {@link IChatWidget.revealRequest}, once a widget shows the chat: a chat that
+	 * was just opened may not be bound to its widget yet. Another call replaces the one that is waiting.
+	 */
+	revealRequest(sessionResource: URI, requestId: string): void;
+
 	getWidgetsByLocations(location: ChatAgentLocation): ReadonlyArray<IChatWidget>;
 
 	/**
@@ -412,6 +418,8 @@ export interface IChatWidgetViewOptions {
 	 * has not created yet. Without it, such a session belongs to no chat input.
 	 */
 	ownsDraftVoiceSession?: IObservable<boolean>;
+	/** Select a host-owned Voice Mode target instead of the widget's backing model. Undefined refuses capture. */
+	resolveVoiceTarget?: () => URI | undefined;
 	/**
 	 * Submitting that a host sending through {@link submitHandler} takes part in;
 	 * see {@link IChatInputHostSubmit}. The host, not the widget's chat model,
@@ -552,6 +560,8 @@ export interface IChatWidget {
 	readonly location: ChatAgentLocation;
 	readonly viewContext: IChatWidgetViewContext;
 	readonly viewModel: IChatViewModel | undefined;
+	/** Resolve this input's live Voice Mode destination, selecting its host-owned draft when applicable. */
+	resolveVoiceTarget(): URI | undefined;
 	readonly inputEditor: ICodeEditor;
 	readonly supportsFileReferences: boolean;
 	/** Whether this widget can host question and confirmation controls. Defaults to true. */
@@ -576,6 +586,11 @@ export interface IChatWidget {
 
 	getContrib<T extends IChatWidgetContrib>(id: string): T | undefined;
 	reveal(item: ChatTreeItem): void;
+	/**
+	 * Shows a request of the chat at the top of the transcript once the chat has it, reading earlier pages of its
+	 * history for it. Another call replaces the one that is waiting.
+	 */
+	revealRequest(requestId: string): void;
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;

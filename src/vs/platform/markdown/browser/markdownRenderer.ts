@@ -65,8 +65,8 @@ export class MarkdownRendererService implements IMarkdownRendererService {
 		const resolvedOptions = { ...options };
 
 		if (!resolvedOptions.actionHandler) {
-			resolvedOptions.actionHandler = (link, mdStr) => {
-				return openLinkFromMarkdown(this._openerService, link, mdStr.isTrusted);
+			resolvedOptions.actionHandler = (link, mdStr, event) => {
+				return openLinkFromMarkdown(this._openerService, link, mdStr.isTrusted, undefined, event?.altKey);
 			};
 		}
 
@@ -86,13 +86,14 @@ export class MarkdownRendererService implements IMarkdownRendererService {
 	}
 }
 
-export async function openLinkFromMarkdown(openerService: IOpenerService, link: string, isTrusted: boolean | MarkdownStringTrustedOptions | undefined, skipValidation?: boolean): Promise<boolean> {
+export async function openLinkFromMarkdown(openerService: IOpenerService, link: string, isTrusted: boolean | MarkdownStringTrustedOptions | undefined, skipValidation?: boolean, openToSide?: boolean): Promise<boolean> {
 	try {
 		return await openerService.open(link, {
 			fromUserGesture: true,
 			allowContributedOpeners: true,
 			allowCommands: toAllowCommandsOption(isTrusted),
-			skipValidation
+			skipValidation,
+			...(openToSide ? { openToSide: true } : undefined),
 		});
 	} catch (e) {
 		onUnexpectedError(e);

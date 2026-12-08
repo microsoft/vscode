@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TestDataTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
-import { CopilotMcpUsageTelemetry } from '../../node/copilot/copilotMcpUsageTelemetry.js';
+import { CopilotMcpUsageTelemetry, reportCopilotMcpRoutingFailure } from '../../node/copilot/copilotMcpUsageTelemetry.js';
 
 suite('Copilot MCP usage telemetry', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -84,6 +84,39 @@ suite('Copilot MCP usage telemetry', () => {
 					routingToolCalls: 5, routingToolErrors: 1, routingToolCancellations: 3,
 				},
 			},
+		]);
+	});
+
+	test('MCP routing failure telemetry only names permitted Connectors', () => {
+		const telemetry = new TestDataTelemetryService();
+		const correlation = { agentSessionId: 'session', chatSessionId: 'chat', sdkSessionId: 'sdk', turnId: 'turn', toolCallId: 'call', category: 'serverError' as const };
+		for (const connector of [
+			{ connectorName: 'workiqmcp', displayName: 'private-display' },
+			{ connectorName: 'slack', displayName: 'private-display' },
+			{ connectorName: 'githubcopilotairtablemcp', displayName: 'Airtable' },
+			{ connectorName: 'kusto', displayName: 'Azure Data Explorer' },
+			{ connectorName: 'microsoftlearndocsmcpserver', displayName: 'Microsoft Learn Docs' },
+			{ connectorName: 'githubcopilotsentrymcp', displayName: 'Sentry' },
+			{ connectorName: 'githubcopilotslackmcp', displayName: 'Slack' },
+			{ connectorName: 'githubcopilotfuturemcp', displayName: 'private-display' },
+			{ connectorName: 'private-connector', displayName: 'githubcopilotfuturemcp' },
+			{ connectorName: 'private-githubcopilotsentrymcp', displayName: 'private-display' },
+			undefined,
+		]) {
+			reportCopilotMcpRoutingFailure(telemetry, correlation, connector);
+		}
+		assert.deepStrictEqual(telemetry.events, [
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'workiqmcp' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'slack' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'githubcopilotairtablemcp' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'kusto' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'microsoftlearndocsmcpserver' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'githubcopilotsentrymcp' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'githubcopilotslackmcp' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'githubcopilotfuturemcp' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'other' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'connector', server: 'other' } },
+			{ name: 'agentHost.mcpRoutingFailure', data: { ...correlation, serverKind: 'other', server: 'other' } },
 		]);
 	});
 });

@@ -78,7 +78,7 @@ the reverse.
   wrote script shims. When a build from source doesn't ship the shim, it uses
   the development deployment described below instead. A production build that
   doesn't ship the shim never does; it removes that folder and terminals run
-  `copilot` from `PATH`.
+  `copilot` from `PATH`. For a terminal whose only process runs the shim, it also sets `VSCODE_COPILOT_SHIM_WAIT_ON_ERROR` (see [Waiting after a failure](#waiting-after-a-failure)).
 
 ### Development integrated-terminal deployment
 
@@ -913,7 +913,7 @@ The final process MUST:
   including the accepted Windows PowerShell 5.1 compatibility exception;
 - inherit stdin, stdout, and stderr;
 - inherit the current working directory; and
-- receive the current environment without adding a recursion-guard variable.
+- receive the current environment without adding a recursion-guard variable, and without `VSCODE_COPILOT_SHIM_WAIT_ON_ERROR`.
 
 On Windows the shim MUST wait for the real CLI and report its result according
 to the outcome table. On Unix the shim replaces itself with the real CLI
@@ -924,7 +924,7 @@ directly; a tool that ends `copilot` by its process ID ends the CLI.
 
 | Outcome | Required shim result |
 |---|---|
-| Real CLI exits with a numeric code | Exit with the same code. |
+| Real CLI exits with a numeric code | Exit with the same code. When VS Code asks the shim to wait after a failure, a nonzero code other than `130` is first reported and waited on (see [Waiting after a failure](#waiting-after-a-failure)). |
 | Real CLI terminates from a Unix signal | The shim was replaced by the CLI, so the caller sees the signal. |
 | Real CLI or required interpreter cannot start | Print the failing program and OS error; exit `1`. |
 | Current executable cannot be identified | Print a message; exit `1`. |
@@ -948,13 +948,24 @@ Shim output on stderr is either a message or a diagnostic:
   CLI, in one line, and is always printed. Every outcome above that ends the
   command with a nonzero exit prints one, except a malformed `--vscode-shim`
   option: only VS Code passes those options, and VS Code setup reads the
-  result files instead.
+  result files instead. When VS Code asks the shim to wait after a failure, a message also names the Copilot CLI that exited with an error.
 - A **diagnostic** is detail for troubleshooting, printed only in verbose mode:
   discovery errors, skipped candidates and interpreters, PowerShell probes,
   each installer attempt's result, and option errors.
 
 Prompts, installer progress, installer subprocess output, and the Copilot CLI's
 own output are neither, and are always visible.
+
+### Waiting after a failure
+
+New Copilot CLI Session and the GitHub Copilot CLI terminal profile open a terminal whose only process runs the shim, and VS Code closes such a terminal as soon as the shim exits, so a failure would leave only its exit code. For those terminals VS Code sets `VSCODE_COPILOT_SHIM_WAIT_ON_ERROR=1`. When it is set to a value other than empty or `0`:
+
+- The shim MUST read it and remove it from its environment before it starts any process, so the Copilot CLI, installers, and a `copilot` that they run don't inherit it.
+- When the real CLI exits with a nonzero code other than `130`, the shim MUST print the message `GitHub Copilot CLI at <path> exited with code <n>.`. Without the variable, this line is a diagnostic.
+- When a launch ends with a nonzero exit code, the shim MUST show `Press Enter to close this terminal.` on stderr and wait for input before it exits with that code. It MUST NOT wait after exit `130`, after Ctrl+C, or when it can't prompt (see [Prompts without a terminal](#prompts-without-a-terminal)). Setup commands never wait.
+- On Unix the shim replaces itself with the Copilot CLI, so only failures before that wait.
+
+VS Code uses an environment variable rather than a `--vscode-shim` option because an older shim ignores the variable but rejects an unknown option with exit `2`.
 
 ## Enterprise policy
 
@@ -1321,6 +1332,7 @@ fixtures.
 - Spawn and interpreter failures print a message without verbose mode.
 - Final CLI/installers receive no shim-owned recursion-guard variable, so
   legitimate descendant invocations of the shim are not blocked.
+- With `VSCODE_COPILOT_SHIM_WAIT_ON_ERROR`, a failed launch names the Copilot CLI and waits; it doesn't wait after success, Ctrl+C, or without a terminal, and the variable is removed before any process starts. Without it, the name is only a diagnostic.
 
 ### Build and artifact behavior
 

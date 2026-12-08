@@ -97,6 +97,14 @@ const editorConfiguration: IConfigurationNode = {
 			default: 20_000,
 			description: nls.localize('maxTokenizationLineLength', "Lines above this length will not be tokenized for performance reasons")
 		},
+		'editor.textMateWebAssembly': {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.WINDOW,
+			description: nls.localize('editor.textMateWebAssembly', "Controls whether TextMate grammars are tokenized by the WebAssembly build of the Rust port of vscode-textmate instead of its JavaScript implementation. Requires a window reload."),
+			tags: ['experimental'],
+			experiment: { mode: 'startup' },
+		},
 		'editor.experimental.asyncTokenization': {
 			type: 'boolean',
 			default: true,
@@ -181,6 +189,20 @@ const editorConfiguration: IConfigurationNode = {
 			experiment: {
 				mode: 'auto'
 			}
+		},
+		'editor.dirtyDiff.useDiffPackage': {
+			type: 'boolean',
+			default: false,
+			description: nls.localize('editor.dirtyDiff.useDiffPackage', "Controls whether Format Modified Lines finds the modified lines with the @vscode/diff package instead of the legacy diff algorithm."),
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
+		},
+		'editor.minimalEdits.useDiffPackage': {
+			type: 'boolean',
+			default: false,
+			description: nls.localize('editor.minimalEdits.useDiffPackage', "Controls whether formatting and other edits are reduced to minimal changes with the @vscode/diff package instead of the legacy character diff."),
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
 		},
 		'editor.language.brackets': {
 			type: ['array', 'null'],

@@ -329,6 +329,8 @@ export interface IChatSystemNotificationPart {
 	workspaceName?: string;
 	/** Complete accessible description for non-visual presentation and announcements. */
 	accessibilityLabel?: string;
+	/** The model the notification names. Its name is part of the content, where the logo of its provider can lead it. */
+	model?: { readonly id: string; readonly name: string };
 }
 
 export interface IChatTask extends IChatTaskDto {
@@ -429,6 +431,8 @@ export interface IChatCommandButton {
 	command: Command;
 	kind: 'command';
 	additionalCommands?: Command[]; // rendered as secondary buttons
+	/** Draws the command's own button as a secondary one too, where no action leads. */
+	secondary?: boolean;
 }
 
 export interface IChatMoveMessage {
@@ -685,6 +689,8 @@ export interface IChatAutoModeResolutionPart {
 	fusion?: boolean;
 	/** The chat that holds a host-side model router's decisions, when the host published one. The resolved row opens it. */
 	decisionChat?: string;
+	/** The request of {@link decisionChat} that holds this turn's decision. */
+	decisionRequestId?: string;
 }
 
 /**
@@ -943,7 +949,7 @@ export interface IChatToolInvocationOtherClientData {
 
 export interface IChatToolInvocation {
 	readonly presentation: IPreparedToolInvocation['presentation'];
-	readonly toolSpecificData?: IChatTerminalToolInvocationData | ILegacyChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatPullRequestContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatToolResourcesInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData;
+	readonly toolSpecificData?: IChatTerminalToolInvocationData | ILegacyChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatPullRequestContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatToolResourcesInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData | IChatConnectorSuggestionData;
 	/** Active-only metadata that is omitted when the invocation is serialized. */
 	readonly otherClientToolCall?: IChatToolInvocationOtherClientData;
 	/**
@@ -1440,6 +1446,22 @@ export interface IChatAutomationConfigurationData {
 	readonly kind: 'automationConfiguration';
 	readonly expectedAutomationId: string;
 	readonly expectedEditableState: string;
+}
+
+/**
+ * Active-only confirmation data for the connector suggestion tool. The confirmation shows the
+ * suggested connector with its icon and description, and the agent's reason for suggesting it.
+ * It is omitted when the invocation is serialized.
+ */
+export interface IChatConnectorSuggestionData {
+	readonly kind: 'connectorSuggestion';
+	/** Catalog name of the offered connector, which the user's choice applies to. */
+	readonly name: string;
+	readonly displayName: string;
+	readonly description: string;
+	readonly icon?: UriComponents;
+	/** Written by the agent, so it is rendered as plain text. */
+	readonly reason: string;
 }
 
 export interface IChatModifiedFilesConfirmationData {
@@ -2169,6 +2191,13 @@ export interface IChatRequestAcceptedEvent {
 	readonly agentHostMessageOrigin?: MessageOrigin;
 }
 
+/** A request that is creating its session or in progress. */
+export interface IChatInFlightRequest {
+	readonly sessionType: string;
+	/** The request in progress, or `undefined` while it is still creating its session. */
+	readonly requestId: string | undefined;
+}
+
 export const IChatService = createDecorator<IChatService>('IChatService');
 
 export interface IChatService {
@@ -2311,6 +2340,11 @@ export interface IChatService {
 	 * Returns the contributed session types with a request that is materializing or in progress.
 	 */
 	getPendingRequestSessionTypes(): readonly string[];
+
+	/**
+	 * Returns the requests that are materializing or in progress.
+	 */
+	getInFlightRequests(): readonly IChatInFlightRequest[];
 
 	/**
 	 * For tests only!

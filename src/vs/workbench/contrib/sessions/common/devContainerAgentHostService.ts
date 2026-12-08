@@ -14,7 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IProtocolTransport } from '../../../../platform/agentHost/common/state/sessionTransport.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { findDevContainerSample, IDevContainerRepository } from '../../../../platform/agentHost/common/devContainerSamples.js';
-import type { DevContainerEngine, IDevContainerHostFolderContainer } from '../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { DevContainerEngine, getDevContainerEngines, IDevContainerAgentHostMainService, IDevContainerHostFolderContainer } from '../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 
@@ -45,6 +45,27 @@ export const DevContainerDiscoveryEnabledSettingId = 'chat.agentHost.devContaine
 
 /** Experimental setting that selects the container engine of new Dev Containers: `docker`, `wslc` (WSL containers), or `ask`. */
 export const DevContainerEngineSettingId = 'chat.agentHost.devContainer.containerEngine';
+
+/** Experiment-controlled setting that lets new Dev Containers use WSL containers (`wslc`), so they can be held back without a release. */
+export const DevContainerWslcEnabledSettingId = 'chat.agentHost.devContainer.wslc.enabled';
+
+/**
+ * Whether new Dev Containers can use WSL containers. Read on the client rather than on hosts, so it also applies to
+ * older hosts. Existing containers and environments keep their engine.
+ */
+export function isDevContainerWslcEnabled(configurationService: IConfigurationService): boolean {
+	return configurationService.getValue<boolean>(DevContainerWslcEnabledSettingId) !== false;
+}
+
+/** The engines of a host that new Dev Containers can use: WSLc only while {@link isDevContainerWslcEnabled}. */
+export function getNewDevContainerEngines(available: readonly DevContainerEngine[], configurationService: IConfigurationService): readonly DevContainerEngine[] {
+	return isDevContainerWslcEnabled(configurationService) ? available : available.filter(engine => engine !== 'wslc');
+}
+
+/** Whether a host has a container engine that new Dev Containers can use, see {@link getNewDevContainerEngines}. */
+export async function isNewDevContainerEngineAvailable(service: IDevContainerAgentHostMainService, configurationService: IConfigurationService): Promise<boolean> {
+	return getNewDevContainerEngines((await getDevContainerEngines(service)).available, configurationService).length > 0;
+}
 
 /** {@link IDevContainerEnvironment.sourceAddress} of Dev Container environments on this computer. No SSH, Tunnel, or WSL host address equals it. */
 export const LocalDevContainerEnvironmentHost = 'local';
@@ -124,6 +145,12 @@ export interface IDevContainerAgentHostConnectionOptions extends IDevContainerEn
 	 * without user action. Failing that check neither reveals the log nor counts as a failed connection.
 	 */
 	readonly requireRunning?: boolean;
+	/**
+	 * Whether the connection is made without user action, e.g., to a running folder container that discovery found, to an
+	 * environment whose host connected, to rebuild a connection, or to restore one after stopping its container failed.
+	 * Only telemetry reports it.
+	 */
+	readonly automatic?: boolean;
 }
 
 /** How the container engine of a new Dev Container is chosen. An existing container keeps its engine. */
@@ -142,7 +169,7 @@ export interface IDevContainerAgentHostConnector {
 	readonly onDidChangeSandboxSupport?: Event<{ readonly workspaceUri: URI; readonly supported: boolean }>;
 	/** Whether the workspace has a supported configuration and a container engine is available on its host. */
 	isAvailable(workspaceUri: URI): Promise<boolean>;
-	/** Whether a container engine, Docker or WSLc, is available on this computer, regardless of settings. */
+	/** Whether this computer has a container engine for new Dev Containers, see {@link getNewDevContainerEngines}. */
 	isLocalContainerEngineAvailable?(): Promise<boolean>;
 	/** The folder Dev Containers on this computer's container engines, Docker and WSLc, regardless of settings. */
 	listLocalFolderContainers?(): Promise<readonly IDevContainerHostFolderContainer[]>;
@@ -178,6 +205,16 @@ export interface ICreatedDevContainerEnvironment extends IDevContainerEnvironmen
 	readonly workspaceUri: URI | undefined;
 	/** The container engine that runs the container, if the connector reported it. */
 	readonly engine?: DevContainerEngine;
+}
+
+/** What requested creating a Dev Container environment: Remote Environments, or the agent tool that creates one. */
+export type DevContainerEnvironmentOrigin = 'remoteEnvironments' | 'agentTool';
+
+/** Options for {@link IDevContainerAgentHostService.createEnvironment}. */
+export interface IDevContainerEnvironmentCreateOptions extends IDevContainerEngineOptions {
+	readonly origin: DevContainerEnvironmentOrigin;
+	/** Receives the environment once it is listed, before its container starts, e.g. to show its log. */
+	readonly onWillConnect?: (environment: IDevContainerEnvironment) => void;
 }
 
 /**
@@ -222,15 +259,13 @@ export interface IDevContainerAgentHostService {
 	readonly environments: IObservable<readonly IDevContainerEnvironment[]>;
 	/**
 	 * {@link LocalDevContainerEnvironmentHost} while a container engine is available on this computer, and the addresses of
-	 * connected SSH, Tunnel, and WSL hosts that support Dev Container environments and have a container engine. Computed while
+	 * connected SSH, Tunnel, and WSL hosts that support Dev Container environments and have a container engine, in both cases
+	 * one that new Dev Containers can use (see {@link getNewDevContainerEngines}). Computed while
 	 * {@link canUseDevContainerEnvironments} is true, regardless of the experiment-controlled setting.
 	 */
 	readonly environmentHosts: IObservable<ReadonlySet<string>>;
-	/**
-	 * Creates a Dev Container environment on a host from {@link environmentHosts} and connects to it.
-	 * `onWillConnect` receives the environment once it is listed, before its container starts, e.g. to show its log.
-	 */
-	createEnvironment(sourceAddress: string, options?: IDevContainerEngineOptions & { readonly onWillConnect?: (environment: IDevContainerEnvironment) => void }): Promise<ICreatedDevContainerEnvironment>;
+	/** Creates a Dev Container environment on a host from {@link environmentHosts} and connects to it. */
+	createEnvironment(sourceAddress: string, options: IDevContainerEnvironmentCreateOptions): Promise<ICreatedDevContainerEnvironment>;
 	/** Removes an environment's container and workspace volume, or only forgets it when its host is no longer configured. */
 	deleteEnvironment(address: string): Promise<void>;
 

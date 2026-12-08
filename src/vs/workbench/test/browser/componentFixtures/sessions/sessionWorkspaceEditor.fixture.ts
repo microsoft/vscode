@@ -14,15 +14,21 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { constObservable } from '../../../../../base/common/observable.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { Event } from '../../../../../base/common/event.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../contrib/sessions/common/sessionWorkspaces.js';
+import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { ContextViewService } from '../../../../../platform/contextview/browser/contextViewService.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { SESSION_WORKSPACE_EDITOR_WIDTH, SessionWorkspaceEditorWidget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.js';
-import { SessionWorkspaceEditorTarget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorInput.js';
+import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { registerColors } from '../../../../contrib/terminal/common/terminalColorRegistry.js';
@@ -49,7 +55,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusFolderRow' | 'remotePathHover' | 'newTried' | 'newReady';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -63,11 +69,6 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'new' }),
 	}),
-	// Enter in the empty name tries Create: what the workspace still needs
-	NewTried: defineComponentFixture({
-		labels: { kind: 'screenshot' },
-		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'newTried'),
-	}),
 	// Two folders added, which name the workspace: Create is enabled
 	NewReady: defineComponentFixture({
 		labels: { kind: 'screenshot' },
@@ -77,6 +78,29 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }),
+	}),
+	// The keyboard in the Name field: its focus border
+	EditNameFocused: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'focusName'),
+	}),
+	// The keyboard on the icon button: its own focus indicator
+	EditIconFocused: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'focusIcon'),
+	}),
+	// The colors, open under the color button in the Name field, with the keyboard on the selected one
+	EditColorsOpen: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'openColors'),
+	}),
+	EditAppearanceColorsEnabled: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'enableAppearanceColors'),
 	}),
 	// The keyboard on the second folder row: its focus outline, and its actions, Set as Default and Remove Folder
 	EditFolderRowFocused: defineComponentFixture({
@@ -94,22 +118,43 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: { ...AGENTS, folders: [vscode, docs, remote, ...['vscode-python', 'vscode-js-debug', 'vscode-pull-request-github'].map(name => URI.file(`/Users/me/work/${name}`))] } }),
 	}),
-	// A custom color: one more swatch, selected, and the icon in it
+	// A custom color: the icon and the color button in it, and in the open colors one more swatch, selected
 	EditCustomColor: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
-		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: { ...AGENTS, color: '#ff8800' } }),
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: { ...AGENTS, color: '#ff8800' } }, 'openColors'),
 	}),
 	// A theme color chosen: the custom swatch keeps the last custom color picked, which one click chooses again
 	EditCustomColorOtherChosen: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'rest', '#ff8800'),
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'openColors', '#ff8800'),
+	}),
+	// The name cleared: no error, and Save disabled, as Create is for a new workspace without a name
+	EditEmptyName: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'clearName'),
+	}),
+	// A workspace whose file is missing: what is wrong, and how to repair it
+	EditMissingFile: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: { ...AGENTS, missing: true } }),
+	}),
+	// A new custom group, as New Group... and New Subgroup... in the sessions list create it, also from sessions
+	NewGroup: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderWorkspaceEditor(context, { kind: 'newGroup', sessionIds: ['session'] }),
 	}),
 	// A custom group, which has a name, an icon and a color, and no folders
 	EditGroup: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: 'terminal.ansiMagenta' } }),
+	}),
+	EditGroupEmoji: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: '\u{1F680}', color: 'terminal.ansiMagenta' } }),
 	}),
 	// Remove Workspace... on a workspace file the user made: deleting it says that it is theirs, and where it is
 	RemoveUsersFile: defineComponentFixture({
@@ -215,12 +260,16 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			}());
 			registration.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
 				declare readonly _serviceBrand: undefined;
+				override readonly workspaces = constObservable(target.kind === 'edit' ? [target.workspace] : []);
+				override getWorkspace(): IRecentSessionWorkspace | undefined { return target.kind === 'edit' ? target.workspace : undefined; }
 				override async updateWorkspace(): Promise<IRecentSessionWorkspace> { return target.kind === 'edit' ? target.workspace : AGENTS; }
 				override async createWorkspace(): Promise<IRecentSessionWorkspace> { return AGENTS; }
 			}());
 			registration.define(IListService, ListService);
 			// The icon picker is a quick pick, which the fixtures do not open
 			registration.definePartialInstance(IQuickInputService, {});
+			// The colors open in a context view under the color button
+			registration.define(IContextViewService, ContextViewService);
 			registration.defineInstance(IUriIdentityService, new class extends mock<IUriIdentityService>() {
 				declare readonly _serviceBrand: undefined;
 				override readonly extUri = extUri;
@@ -232,16 +281,19 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 		},
 	});
 	const widget = disposableStore.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, editorHost, target));
-	titleLabel.textContent = target.kind === 'edit' ? target.workspace.name : target.kind === 'group' ? target.group.name : 'New Workspace';
-	disposableStore.add(widget.onDidChangeName(name => titleLabel.textContent = name || 'New Workspace'));
+	// Titled by its input, as the modal is
+	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri));
+	titleLabel.textContent = input.getName();
 	if (interaction === 'newReady') {
-		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .monaco-button')?.click();
+		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')?.click();
 		await new Promise(resolve => setTimeout(resolve, 0));
 		await widget.flush();
-	} else if (interaction === 'newTried') {
-		const enter = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
-		Object.defineProperty(enter, 'keyCode', { get: () => 13 });
-		editorHost.querySelector('.monaco-inputbox input')?.dispatchEvent(enter);
+	} else if (interaction === 'clearName') {
+		const name = editorHost.querySelector<HTMLInputElement>('.monaco-inputbox input');
+		if (name) {
+			name.value = '';
+			name.dispatchEvent(new InputEvent('input'));
+		}
 	}
 
 	// As the modal part fits a modal to its content, within the window, centered
@@ -269,7 +321,33 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 		return;
 	}
 
-	if (interaction !== 'rest' && interaction !== 'newTried' && interaction !== 'newReady') {
+	if (interaction === 'openColors' || interaction === 'enableAppearanceColors') {
+		const colorButton = editorHost.querySelector<HTMLElement>('.session-workspace-editor-color-button');
+		if (!colorButton) {
+			throw new Error('Expected the color button in the Name field.');
+		}
+		colorButton.click();
+		if (interaction === 'enableAppearanceColors') {
+			const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			await configuration.setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
+			configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+				override affectsConfiguration(key: string): boolean { return key === AppearanceCustomizationSettings.ENABLED; }
+			}());
+		}
+		return;
+	}
+
+	if (interaction === 'focusName' || interaction === 'focusIcon') {
+		const target = editorHost.querySelector<HTMLElement>(interaction === 'focusName' ? '.monaco-inputbox input' : '.session-workspace-editor-icon');
+		if (!target) {
+			throw new Error('Expected the Name field and the icon button to render.');
+		}
+		target.focus();
+		target.dispatchEvent(new FocusEvent('focus')); // a headless window may have no OS focus to fire it
+		return;
+	}
+
+	if (interaction === 'focusFolderRow') {
 		const list = editorHost.querySelector<HTMLElement>('.session-workspace-editor-folders-table .monaco-list');
 		if (!list) {
 			throw new Error('Expected the folders table to render.');

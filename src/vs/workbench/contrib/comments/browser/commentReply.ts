@@ -238,9 +238,19 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	}
 
 	public getPendingComment(): languages.PendingComment | undefined {
+		// The editor of a disposed reply has no model either, but nothing is being written in it anymore, such as when
+		// its thread is discarded while it is still listed.
+		if (this._store.isDisposed) {
+			return undefined;
+		}
 		const model = this.commentEditor.getModel();
+		if (!model) {
+			// The editor gets its model once the reply is initialized. Until then, what is being written is the comment that
+			// the reply is to show, such as one restored after switching away from the file, which is lost if not reported.
+			return this._pendingComment?.body ? this._pendingComment : undefined;
+		}
 
-		if (model && model.getValueLength() > 0) { // checking length is cheap
+		if (model.getValueLength() > 0) { // checking length is cheap
 			return { body: model.getValue(), cursor: this.commentEditor.getPosition() ?? new Position(1, 1) };
 		}
 

@@ -186,11 +186,11 @@ suite('LocalGitService', () => {
 			return stdout.trim();
 		}
 
-		async function commit(content: string): Promise<string> {
-			await fs.writeFile(join(remotePath, 'payload.txt'), content);
-			await runGit(remotePath, 'add', 'payload.txt');
-			await runGit(remotePath, '-c', 'user.name=VS Code Test', '-c', 'user.email=vscode-test@example.com', 'commit', '-m', content);
-			return runGit(remotePath, 'rev-parse', 'HEAD');
+		async function commit(content: string, repository = remotePath): Promise<string> {
+			await fs.writeFile(join(repository, 'payload.txt'), content);
+			await runGit(repository, 'add', 'payload.txt');
+			await runGit(repository, '-c', 'user.name=VS Code Test', '-c', 'user.email=vscode-test@example.com', 'commit', '-m', content);
+			return runGit(repository, 'rev-parse', 'HEAD');
 		}
 
 		setup(async () => {
@@ -246,6 +246,25 @@ suite('LocalGitService', () => {
 				branch: await runGit(repoPath, 'rev-parse', '--abbrev-ref', 'HEAD'),
 				content: await fs.readFile(join(repoPath, 'payload.txt'), 'utf8'),
 			}, { head: pinnedCommit, count: '1', shallow: 'true', branch: 'HEAD', content: 'pinned content' });
+		}).timeout(20_000);
+
+		test('fetches a pinned commit of a SHA-256 repository', async () => {
+			const sha256RemotePath = join(remotePath, '..', 'remote-sha256');
+			await fs.mkdir(sha256RemotePath);
+			try {
+				await runGit(sha256RemotePath, 'init', '--initial-branch=main', '--object-format=sha256');
+			} catch {
+				return; // git predates SHA-256 repositories (added in 2.29)
+			}
+			const sha256PinnedCommit = await commit('pinned content', sha256RemotePath);
+			await commit('latest content', sha256RemotePath);
+
+			await service.clone('clone-op', pathToFileURL(sha256RemotePath).toString(), repoPath, sha256PinnedCommit);
+
+			assert.deepStrictEqual({
+				head: await service.revParse(repoPath, 'HEAD'),
+				content: await fs.readFile(join(repoPath, 'payload.txt'), 'utf8'),
+			}, { head: sha256PinnedCommit, content: 'pinned content' });
 		}).timeout(20_000);
 	});
 

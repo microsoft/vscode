@@ -65,6 +65,7 @@ export interface IToolApprovalEvent {
 	readonly toolInput?: string;
 	readonly requestSandboxBypass?: boolean;
 	readonly shellLanguage?: IAgentToolPendingConfirmationSignal['shellLanguage'];
+	readonly shellReadOnly?: IAgentToolPendingConfirmationSignal['shellReadOnly'];
 }
 
 function getPermissionResource(e: IToolApprovalEvent): URI | undefined {
@@ -258,7 +259,7 @@ export class SessionPermissionManager extends Disposable {
 	 * 3. Permission asks, protected writes (except exact absolute-file grants), then permission allows
 	 * 4. Read path rules (within working directory)
 	 * 5. Write path rules (within working directory + glob patterns)
-	 * 6. Explicit shell allow/ask rules, then implicit terminal defaults
+	 * 6. Explicit shell allow/ask rules, then implicit terminal defaults and runtime-classified read-only shell requests
 	 *
 	 * The caller rejects permission deny rules before checking auto-approval.
 	 *
@@ -585,7 +586,8 @@ export class SessionPermissionManager extends Disposable {
 	createToolReadyAction(e: IAgentToolPendingConfirmationSignal, sessionKey: ProtocolURI, turnId: string, pathOptions: readonly ConfirmationOption[] = []): IToolCallReadyAction {
 		const state = e.state;
 		if (state.confirmationTitle) {
-			const scoped = !e.managedApprovalRequired && !e.requestSandboxBypass && !e.requestSandboxPermissive
+			const readOnlyShell = e.permissionKind === AgentPermissionKind.Shell && e.shellReadOnly === true;
+			const scoped = !e.managedApprovalRequired && !e.requestSandboxBypass && !e.requestSandboxPermissive && !readOnlyShell
 				? this._scopedConfirmationOptions(e, sessionKey, pathOptions) : undefined;
 			const oneTimeOptions = e.requestSandboxBypass || e.requestSandboxPermissive ? SANDBOX_CONFIRMATION_OPTIONS : MANAGED_CONFIRMATION_OPTIONS;
 			return {
@@ -603,14 +605,14 @@ export class SessionPermissionManager extends Disposable {
 				...(e.requestSandboxBypass
 					? { _meta: { ...state._meta, [SANDBOX_BYPASS_META_KEY]: true } }
 					: state._meta ? { _meta: state._meta } : {}),
-				// Managed asks are one-time only. Other agents can supply tool-specific
+				// Managed asks and runtime-classified read-only shell requests are one-time only. Other agents can supply tool-specific
 				// buttons (e.g. ExitPlanMode's `Approve`/`Deny`) via `state.options`;
 				// otherwise the standard once/session/skip set is used.
 				options: e.managedApprovalRequired
 					? oneTimeOptions.slice()
 					: e.requestSandboxBypass && readToolCallMeta(state)['vscode.sandboxPathGrant'] && state.options
 						? state.options.slice()
-						: e.requestSandboxPermissive || e.requestSandboxBypass
+						: e.requestSandboxPermissive || e.requestSandboxBypass || readOnlyShell
 							? oneTimeOptions.slice()
 							: scoped ?? (state.options ? state.options.slice() : CONFIRMATION_OPTIONS.slice()),
 			};
@@ -731,6 +733,7 @@ export class SessionPermissionManager extends Disposable {
 		const result = this._commandAutoApprover.shouldAutoApprove(e.toolInput ?? '', {
 			...this._shellAutoApproveOptions(sessionKey, this._permissionRequest(e, sessionKey)),
 			...(explicitRulesOnly ? { defaultRules: {} } : {}),
+			allowUnmatchedCommands: !explicitRulesOnly && e.shellReadOnly === true,
 			isWriteDestApproved: dest => {
 				writeDestinations.push(dest);
 				return true;

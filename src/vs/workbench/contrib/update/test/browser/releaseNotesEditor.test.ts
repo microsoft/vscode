@@ -15,7 +15,8 @@ import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { FileAccess, Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { VSBuffer, bufferToStream } from '../../../../../base/common/buffer.js';
-import { isWeb } from '../../../../../base/common/platform.js';
+import { isWeb, OS } from '../../../../../base/common/platform.js';
+import { UILabelProvider } from '../../../../../base/common/keybindingLabels.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
@@ -422,6 +423,16 @@ suite('Release notes editor Try This integration', () => {
 			linkColor: 'rgb(59, 59, 59)',
 			linkDecoration: 'underline',
 		});
+	});
+
+	test('renders standalone kbstyle modifiers with the modifier labels of keybindings', async () => {
+		markdown = '# Keys\n\nOn macOS, use `kbstyle(Cmd)` instead of `kbstyle(Ctrl)`.';
+		await manager.show('1.100.0', true);
+		const document = new mainWindow.DOMParser().parseFromString(html[0], 'text/html');
+		assert.deepStrictEqual(
+			Array.from(document.querySelectorAll('code[title]'), code => [code.getAttribute('title'), code.textContent]),
+			[['Cmd', UILabelProvider.modifierLabels[OS].metaKey], ['Ctrl', UILabelProvider.modifierLabels[OS].ctrlKey]],
+		);
 	});
 
 	test('context changes update states instead of replacing the webview HTML', async () => {
