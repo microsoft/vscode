@@ -169,6 +169,47 @@ suite('MobileQuickInputService', () => {
 				checked: ['File 29'],
 			});
 		});
+
+		test(`${mobile ? 'mobile' : 'desktop'} anchored and unanchored pickers ${mobile ? 'dock to the bottom edge' : 'keep their placement'}`, () => {
+			const { service, container } = createHarness(mobile);
+			const anchor = dom.append(container, dom.$('div'));
+			anchor.style.cssText = 'position: absolute; top: 40px; left: 20px; width: 20px; height: 20px;';
+			const docked = () => {
+				const bounds = container.getBoundingClientRect();
+				const widget = container.querySelector<HTMLElement>('.quick-input-widget')!.getBoundingClientRect();
+				return widget.left === bounds.left && widget.width === bounds.width && widget.bottom === bounds.bottom;
+			};
+			const middle = (element: Element) => {
+				const bounds = element.getBoundingClientRect();
+				return bounds.top + bounds.height / 2;
+			};
+
+			const picker = store.add(service.createQuickPick());
+			picker.anchor = anchor;
+			picker.items = [{ label: 'First' }, { label: 'Second' }];
+			picker.show();
+			const anchoredDocked = docked();
+			picker.hide();
+
+			const tree = store.add(service.createQuickTree<IQuickTreeItem>());
+			tree.setItemTree([{ label: 'Group', collapsed: false, children: [{ label: 'Leaf', checked: true }] }]);
+			tree.show();
+			const row = container.querySelector<HTMLElement>('.quick-input-tree .monaco-list-row[data-index="1"]')!;
+			const header = container.querySelector<HTMLElement>('.quick-input-header')!;
+			const result = {
+				anchoredDocked,
+				unanchoredDocked: docked(),
+				rowCheckboxCentred: Math.abs(middle(row.querySelector('.monaco-checkbox')!) - middle(row)) <= 1,
+				headerCheckboxCentred: Math.abs(middle(header.querySelector(':scope > .monaco-checkbox')!) - middle(header.querySelector('.monaco-inputbox')!)) <= 1,
+			};
+			tree.hide();
+			assert.deepStrictEqual(result, {
+				anchoredDocked: mobile,
+				unanchoredDocked: mobile,
+				rowCheckboxCentred: true,
+				headerCheckboxCentred: true,
+			});
+		});
 	}
 
 	test('cancellation closes an open sheet and resolves the pending pick', async () => {

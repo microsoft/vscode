@@ -66,6 +66,11 @@ export interface IQuickInputOptions {
 	styles: IQuickInputStyles;
 	/** Minimum row height for lists and trees. Omitted values preserve compact rows. */
 	minimumItemHeight?: number;
+	/**
+	 * Docks every quick input to the bottom edge of its container at full width, like a touch
+	 * bottom sheet. Anchors and drag-and-drop placement are ignored.
+	 */
+	dockToBottom?: boolean;
 }
 
 export interface IQuickInputStyles {

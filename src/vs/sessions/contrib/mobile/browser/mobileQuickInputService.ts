@@ -51,7 +51,7 @@ export class MobileQuickInputService extends QuickInputService {
 	}
 
 	protected override createController(): QuickInputController {
-		return super.createController(this.layoutService, { minimumItemHeight: 44 });
+		return super.createController(this.layoutService, { minimumItemHeight: 44, dockToBottom: true });
 	}
 
 	override async pick<T extends IQuickPickItem, O extends IPickOptions<T>>(picks: Promise<QuickPickInput<T>[]> | QuickPickInput<T>[], options?: O, token: CancellationToken = CancellationToken.None): Promise<(O extends { canPickMany: true } ? T[] : T) | undefined> {
