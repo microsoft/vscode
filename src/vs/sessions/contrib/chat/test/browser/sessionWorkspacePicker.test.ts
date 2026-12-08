@@ -898,10 +898,17 @@ suite('WorkspacePicker - session folders', () => {
 	const docs = URI.file('/agent-host/docs');
 	const product: IRecentSessionWorkspace = { uri: URI.file('/ws/product.code-workspace'), name: 'Product', folders: [app, docs], owned: true };
 
-	function setupPicker(options: { supported?: boolean; picked?: URI[]; storage?: IStorageService; workspaces?: boolean; fileService?: IFileService; catalog?: IObservable<readonly IRecentSessionWorkspace[]> } = {}) {
+	/**
+	 * @param options.registered Whether the local agent host is registered as the picker is created; else as `register` is called, as after a restart.
+	 * @param options.supportUnknown Whether it is not known yet whether the session can work in more folders, as before its draft is created.
+	 */
+	function setupPicker(options: { supported?: boolean; supportUnknown?: boolean; picked?: URI[]; storage?: IStorageService; workspaces?: boolean; fileService?: IFileService; catalog?: IObservable<readonly IRecentSessionWorkspace[]>; registered?: boolean } = {}) {
 		const providersService = store.add(new MockSessionsProvidersService());
-		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
-		const supported = observableValue('supported', options.supported ?? true);
+		const register = () => providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+		if (options.registered !== false) {
+			register();
+		}
+		const supported = observableValue<boolean | undefined>('supported', options.supportUnknown ? undefined : options.supported ?? true);
 		const dialogs: IOpenDialogOptions[] = [];
 		const catalog = options.catalog ?? constObservable([product]);
 		const picker = createTestPicker(store, providersService, options.storage, undefined, DispatchingWorkspacePicker, { showOpenDialog: async dialog => { dialogs.push(dialog); return options.picked; } }, undefined, undefined, {
@@ -916,7 +923,7 @@ suite('WorkspacePicker - session folders', () => {
 		}, options.fileService);
 		assert.ok(picker instanceof DispatchingWorkspacePicker);
 		const state = () => ({ folders: picker.sessionFolderUris?.map(folder => folder.path), added: picker.addedSessionFolderUris.map(folder => folder.path) });
-		return { picker, supported, state, dialogs };
+		return { picker, supported, state, dialogs, register };
 	}
 
 	test('describes the selected workspace for its hover, and nothing before a pick or for No Workspace', async () => {
@@ -1365,6 +1372,84 @@ suite('WorkspacePicker - session folders', () => {
 		};
 		(Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void).call(composer);
 		assert.deepStrictEqual(attachments.map(attachment => attachment.id), [`session-folder:${lib.toString()}`]);
+	});
+
+	test('after a restart, the composer leaves the restored pill where it is until the local agent host registers and the picker restores its folders', async () => {
+		const storage = store.add(new TestStorageService());
+		const { picker } = setupPicker({ storage });
+		await picker.dispatchFolder(app, 'local-agent-host');
+		picker.addSessionFolders([lib]);
+		// The picker after a restart, before the local agent host registers: it cannot restore its selection yet
+		const restarted = setupPicker({ storage, registered: false });
+		// As the composer's backup restores the pill with the text. A pill removed and added again moves to the cursor.
+		let attachments: IChatRequestVariableEntry[] = [{ kind: 'directory', id: `session-folder:${lib.toString()}`, name: 'lib', fullName: lib.fsPath, value: lib }];
+		const edits: string[] = [];
+		const composer = {
+			_syncingSessionFolderPills: false,
+			_sendingSessionFolders: false,
+			uriIdentityService: { extUri },
+			_workspacePicker: restarted.picker,
+			_newChatInput: {
+				get attachments() { return attachments; },
+				removeAttachment: (id: string) => { edits.push(`remove ${id}`); attachments = attachments.filter(attachment => attachment.id !== id); },
+				addAttachments: (...entries: IChatRequestVariableEntry[]) => { edits.push(...entries.map(entry => `add ${entry.id}`)); attachments = [...attachments, ...entries]; },
+			},
+		};
+		const sync = () => (Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void).call(composer);
+		sync();
+		const beforeRegistered = { selected: restarted.picker.selectedFolderUri?.path, ...restarted.state() };
+		restarted.register();
+		sync();
+		assert.deepStrictEqual({ beforeRegistered, restored: restarted.state(), edits, pills: attachments.map(attachment => attachment.name) }, {
+			beforeRegistered: { selected: undefined, folders: undefined, added: [] },
+			restored: { folders: ['/agent-host/app', '/agent-host/lib'], added: ['/agent-host/lib'] },
+			edits: [],
+			pills: ['lib'],
+		});
+	});
+
+	test('after a restart, offers adding more folders to a selection with added folders before its draft says whether its agent can', async () => {
+		const storage = store.add(new TestStorageService());
+		const { picker } = setupPicker({ storage });
+		await picker.dispatchFolder(app, 'local-agent-host');
+		picker.addSessionFolders([lib]);
+		// No draft yet, as before the local agent host lists its agents: whether its agent works in more folders is not known
+		const restarted = setupPicker({ storage, supportUnknown: true });
+		const beforeDraft = restarted.picker.canAddSessionFolders;
+		restarted.supported.set(false, undefined);
+		const draftCannot = restarted.picker.canAddSessionFolders;
+		restarted.supported.set(true, undefined);
+		const draftCan = restarted.picker.canAddSessionFolders;
+		restarted.supported.set(undefined, undefined);
+		restarted.picker.removeSessionFolder(lib);
+		assert.deepStrictEqual({ beforeDraft, draftCannot, draftCan, beforeDraftWithoutAddedFolders: restarted.picker.canAddSessionFolders }, {
+			beforeDraft: true,
+			draftCannot: false,
+			draftCan: true,
+			beforeDraftWithoutAddedFolders: false,
+		});
+	});
+
+	test('after a restart, folders the user adds make the restored selection the user\'s, so that its draft asks to trust them', async () => {
+		const storage = store.add(new TestStorageService());
+		const { picker } = setupPicker({ storage });
+		await picker.dispatchFolder(app, 'local-agent-host');
+		const origin = async (picked: URI[], change: (restarted: DispatchingWorkspacePicker) => unknown) => {
+			const restarted = setupPicker({ storage, picked }).picker;
+			await change(restarted);
+			return restarted.selectionSnapshot.origin;
+		};
+		assert.deepStrictEqual({
+			restored: await origin([], () => { }),
+			addedByAnother: await origin([], restarted => restarted.addSessionFolders([lib])),
+			pickedNoneToAdd: await origin([app], restarted => restarted.promptForSessionFolders()),
+			addedByUser: await origin([docs], restarted => restarted.promptForSessionFolders()),
+		}, {
+			restored: WorkspaceSelectionOrigin.CheckedWorkspace,
+			addedByAnother: WorkspaceSelectionOrigin.CheckedWorkspace,
+			pickedNoneToAdd: WorkspaceSelectionOrigin.CheckedWorkspace,
+			addedByUser: WorkspaceSelectionOrigin.User,
+		});
 	});
 
 	test('a restart restores the added folders as last changed, but none after another pick, a send or No Workspace, nor those of a restored draft', async () => {
