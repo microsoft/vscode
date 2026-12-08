@@ -22,16 +22,19 @@ import { IAgentConnection, IAgentHostService } from '../../../../../../platform/
 import { readAgentSandboxCertificate } from '../../../../../../platform/agentHost/common/meta/agentSandboxCertificate.js';
 import { readAgentSandboxDiagnostics, readAgentSandboxLocalNetworkRequired } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { readSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
+import { readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isSessionConfigWritable, validateChatPickerConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { SessionState, StateComponents, type SessionConfigState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { dispatchAgentHostConfigChange, getAgentHostBackendChat, getAgentHostChatConfig, hostPublishesCompleteChatConfig, readAgentHostChatSandboxState } from './applyAgentHostSessionConfig.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IChatWidgetService } from '../../chat.js';
@@ -39,17 +42,11 @@ import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatIn
 
 type CertificateOperation = 'install' | 'rotate' | 'remove';
 
-const OPEN_SETTINGS_COMMAND = 'workbench.action.openSettings';
-
 export class AgentHostSandboxNotification extends Disposable {
 	/** Retains dismissals across chat recreation for the lifetime of the window's notification service. */
 	private static readonly _dismissedSessions = new WeakMap<IChatInputNotificationService, ResourceSet>();
 	private static readonly _dismissedCertificateScopes = new WeakMap<IChatInputNotificationService, Set<string>>();
 	private static readonly _instances = new WeakMap<IChatInputNotificationService, ResourceMap<AgentHostSandboxNotification>>();
-
-	static hasCertificateController(sessionResource: URI, notificationService: IChatInputNotificationService): boolean {
-		return this._instances.get(notificationService)?.has(sessionResource) ?? false;
-	}
 
 	/** Reuses the live chat's consent flow. Returns false when no live controller is available. */
 	static async tryRunCertificateOperation(sessionResource: URI, notificationService: IChatInputNotificationService, operation: CertificateOperation): Promise<boolean> {
@@ -78,6 +75,7 @@ export class AgentHostSandboxNotification extends Disposable {
 	private readonly _refreshCommandId = `_chat.refreshSandboxCertificate.${generateUuid()}`;
 	private _reasons: readonly string[] | undefined;
 	private _localNetworkMessage: string | undefined;
+	private readonly _enableNetworkCommandId = `_chat.enableLocalNetwork.${generateUuid()}`;
 	private readonly _disableCommandId = `_chat.disableSandboxing.${generateUuid()}`;
 	private _canDisable = false;
 	private _required = false;
@@ -95,6 +93,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
 		@IDialogService private readonly _dialogService: IDialogService,
 		@IProductService private readonly _productService: IProductService,
+		@IStorageService private readonly _storageService: IStorageService,
 	) {
 		super();
 		this._id = `agentHost.sandboxUnsupported.${_sessionResource.toString()}`;
@@ -124,6 +123,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		}));
 		this._register(CommandsRegistry.registerCommand(this._installCommandId, () => this._runCertificateOperation('install')));
 		this._register(CommandsRegistry.registerCommand(this._refreshCommandId, () => this._refreshCertificate()));
+		this._register(CommandsRegistry.registerCommand(this._enableNetworkCommandId, (_accessor, profileId: string | null) => this._enableLocalNetwork(profileId)));
 		this._register(CommandsRegistry.registerCommand(this._disableCommandId, async () => {
 			if (!this._canDisableSandboxing(this._subscription.value)) {
 				throw new Error(localize('agentHost.sandboxDisableUnavailable', "Sandboxing cannot be disabled in settings for this session. It may be required by your organization."));
@@ -139,7 +139,7 @@ export class AgentHostSandboxNotification extends Disposable {
 			this._register(_subscription.onDidError(error => this._update(error)));
 		}
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxEnabled)) {
+			if (event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxEnabled) || event.affectsConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled)) {
 				this._update(this._subscription.value);
 			}
 		}));
@@ -147,6 +147,13 @@ export class AgentHostSandboxNotification extends Disposable {
 			this._enablementService.managedSandboxEnforced.read(reader);
 			this._enablementService.managedSandboxAllowsBypass.read(reader);
 			const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
+			if (connection?.rootState) {
+				reader.store.add(connection.rootState.onDidChange(() => {
+					if (this._localNetworkMessage) {
+						this._update(this._subscription.value);
+					}
+				}));
+			}
 			if (connection?.installSandboxCertificate) {
 				connection.sandboxCertificateInstallationSupported?.read(reader);
 			}
@@ -465,6 +472,83 @@ export class AgentHostSandboxNotification extends Disposable {
 			run: () => connection[method]!(chat, certificate.scopeId),
 		};
 	}
+	private _getLocalNetworkMessage(state: SessionState): MarkdownString {
+		if (readSessionSandboxPolicy(state)?.allowLocalNetwork === false) {
+			return new MarkdownString().appendText(localize('agentHost.sandboxLocalNetworkManagedDetail', "Your organization blocks local network access on this agent host. Contact your administrator."));
+		}
+		const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
+		const profile = connection && readHostSandboxProfile(connection);
+		const message = new MarkdownString().appendText(profile
+			? localize('agentHost.sandboxLocalNetworkProfile', "Sandboxing requires local network access on this agent host, which uses the profile \"{0}\".", profile.name)
+			: localize('agentHost.sandboxLocalNetworkRequiredDetail', "Sandboxing requires local network access on this agent host."));
+		if (profile === undefined) {
+			const root = connection?.rootState.value;
+			if (root && !(root instanceof Error)) {
+				const command = 'workbench.action.openSettings';
+				message.isTrusted = { enabledCommands: [command] };
+				return message.appendText(' ').appendLink(createCommandUri(command, `@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`).toString(), localize('agentHost.openLocalNetworkSettings', "Open Local Network Settings"));
+			}
+			return message;
+		}
+		if (profile && (!this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled) || profile.sandbox.allowLocalNetwork === true)) {
+			return message;
+		}
+		message.isTrusted = { enabledCommands: [this._enableNetworkCommandId] };
+		return message.appendText(' ').appendLink(createCommandUri(this._enableNetworkCommandId, profile?.id ?? null).toString(), localize('agentHost.enableLocalNetwork', "Enable Local Network Access"));
+	}
+
+	private async _enableLocalNetwork(profileId: string | null): Promise<void> {
+		const key = AgentSandboxSettingId.AgentSandboxAllowLocalNetwork;
+		const target = () => {
+			const state = this._subscription.value;
+			const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
+			const profile = connection && readHostSandboxProfile(connection);
+			if (this._store.isDisposed || !state || state instanceof Error || !readAgentSandboxLocalNetworkRequired(state) || readSessionSandboxPolicy(state)?.allowLocalNetwork === false
+				|| !connection || profile === undefined || (profile?.id ?? null) !== profileId || (profile && !this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled))) {
+				throw new Error(localize('agentHost.localNetworkUnavailable', "The sandbox configuration changed. Review the current local network guidance before trying again."));
+			}
+			return { connection, profile };
+		};
+		const { connection, profile } = target();
+		const { confirmed } = await this._dialogService.confirm({
+			message: profile
+				? localize('agentHost.confirmProfileLocalNetwork', "Enable local network access for sandbox profile \"{0}\"?", profile.name)
+				: localize('agentHost.confirmUserLocalNetwork', "Enable local network access in your user settings?"),
+			detail: profile
+				? localize('agentHost.profileLocalNetworkScope', "Sandboxed processes can reach services on the host and its private network. This updates the assigned profile. If it is saved on this computer, connected hosts using that profile are updated too. Your user settings will not change.")
+				: localize('agentHost.userLocalNetworkScope', "Sandboxed processes can reach services on the host and its private network. This applies to all agent hosts that inherit your user setting."),
+			primaryButton: localize('agentHost.enableLocalNetwork', "Enable Local Network Access"),
+		});
+		if (!confirmed) {
+			return;
+		}
+		const current = target();
+		if (connection !== current.connection) {
+			throw new Error(localize('agentHost.localNetworkHostChanged', "The agent host connection changed. Try again on the connected host."));
+		}
+		if (!current.profile) {
+			await this._configurationService.updateValue(key, true, ConfigurationTarget.USER);
+			return;
+		}
+		const library = readSandboxProfiles(this._storageService);
+		const saved = library.find(p => p.id === profileId);
+		const connections = new Set([connection]);
+		if (saved) {
+			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? { ...p, settings: { ...p.settings, [key]: true } } : p));
+			for (const info of this._connectionsService.connections) {
+				if (info.connection) {
+					connections.add(info.connection);
+				}
+			}
+		}
+		for (const host of connections) {
+			const assigned = readHostSandboxProfile(host);
+			if (assigned && assigned.id === profileId) {
+				setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true } });
+			}
+		}
+	}
+
 	private _update(state: SessionState | Error | undefined): void {
 		this._updateCertificate(state);
 		if (this._dismissedSessions.has(this._sessionResource)) {
@@ -472,23 +556,17 @@ export class AgentHostSandboxNotification extends Disposable {
 		}
 		const diagnostics = state && !(state instanceof Error) ? readAgentSandboxDiagnostics(state) : undefined;
 		const reasons = diagnostics ? distinct(diagnostics) : undefined;
-		const localNetworkLink = new MarkdownString().appendLink(
-			createCommandUri(OPEN_SETTINGS_COMMAND, `@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`).toString(),
-			localize('agentHost.allowLocalNetworkAccess', "Allow"),
-		).value;
 		const localNetworkMessage = !reasons && state && !(state instanceof Error) && readAgentSandboxLocalNetworkRequired(state)
-			? readSessionSandboxPolicy(state)?.allowLocalNetwork === false
-				? localize('agentHost.sandboxLocalNetworkManaged', "Your organization disables local network access, which some sandboxing features need. {0}", localNetworkLink)
-				: localize('agentHost.sandboxLocalNetworkRequired', "Sandboxing requires access to local network. {0}", localNetworkLink)
+			? this._getLocalNetworkMessage(state)
 			: undefined;
 		const { required, canDisable } = this._readSandboxControl(state);
-		if (equals(this._reasons ?? [], reasons ?? []) && this._canDisable === canDisable && this._required === required && this._localNetworkMessage === localNetworkMessage) {
+		if (equals(this._reasons ?? [], reasons ?? []) && this._canDisable === canDisable && this._required === required && this._localNetworkMessage === localNetworkMessage?.value) {
 			return;
 		}
 		this._reasons = reasons;
 		this._canDisable = canDisable;
 		this._required = required;
-		this._localNetworkMessage = localNetworkMessage;
+		this._localNetworkMessage = localNetworkMessage?.value;
 		if (!reasons && !localNetworkMessage) {
 			this._notificationService.deleteNotification(this._id);
 			return;
@@ -520,11 +598,9 @@ export class AgentHostSandboxNotification extends Disposable {
 		this._notificationService.setNotification({
 			id: this._id,
 			severity: localNetworkMessage ? ChatInputNotificationSeverity.Info : ChatInputNotificationSeverity.Warning,
-			message: localNetworkMessage
-				? new MarkdownString(localNetworkMessage, { isTrusted: { enabledCommands: [OPEN_SETTINGS_COMMAND] } })
-				: requiredButUnavailable
-					? localize('agentHost.sandboxRequiredUnavailable', "Sandboxing is required by your organization but isn't available on this machine")
-					: localize('agentHost.sandboxMayNotWorkAsExpected', "Sandboxing might not work as expected"),
+			message: localNetworkMessage ?? (requiredButUnavailable
+				? localize('agentHost.sandboxRequiredUnavailable', "Sandboxing is required by your organization but isn't available on this machine")
+				: localize('agentHost.sandboxMayNotWorkAsExpected', "Sandboxing might not work as expected")),
 			description: requiredButUnavailable
 				? localize('agentHost.sandboxRequiredUnavailableDetail', "Terminal commands can't run until this machine meets the sandbox requirements or your admin changes the policy. {0}", reasons[0])
 				: reasons?.[0],

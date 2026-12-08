@@ -204,17 +204,11 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 						resolvedModelName = resolved.resolvedModelName;
 					}
 
-					// Use mode-specific tools if available
-					const modeCustomTools = subagent.tools;
-					if (modeCustomTools) {
-						// Convert the mode's custom tools (array of qualified names) to UserSelectedTools format
-						const enablementMap = this.languageModelToolsService.toToolAndToolSetEnablementMap(modeCustomTools, undefined);
-						// Convert enablement map to UserSelectedTools (Record<string, boolean>)
-						modeTools = {};
-						for (const [tool, enabled] of enablementMap) {
-							if (!isToolSet(tool)) {
-								modeTools[tool.id] = enabled;
-							}
+					const enablementMap = this.languageModelToolsService.toToolAndToolSetEnablementMap(subagent.tools ?? ['*'], undefined);
+					modeTools = {};
+					for (const [tool, enabled] of enablementMap) {
+						if (!isToolSet(tool)) {
+							modeTools[tool.id] = enabled;
 						}
 					}
 

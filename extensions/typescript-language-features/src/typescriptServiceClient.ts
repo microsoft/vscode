@@ -122,8 +122,7 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 
 	private readonly typescriptServerSpawner: TypeScriptServerSpawner;
 	private serverState: ServerState.State = ServerState.None;
-	private lastStart: number;
-	private numberRestarts: number;
+	private recentCrashTimes: number[] = [];
 	private _isPromptingAfterCrash = false;
 	private isRestarting: boolean = false;
 	private hasServerFatallyCrashedTooManyTimes = false;
@@ -171,8 +170,6 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		this.versionProvider = services.versionProvider;
 		this.processFactory = services.processFactory;
 
-		this.lastStart = Date.now();
-
 		let resolve: () => void;
 		let reject: () => void;
 		const p = new Promise<void>((res, rej) => {
@@ -180,8 +177,6 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 			reject = rej;
 		});
 		this._onReady = { promise: p, resolve: resolve!, reject: reject! };
-
-		this.numberRestarts = 0;
 
 		this._configuration = services.serviceConfigurationProvider.loadFromWorkspace();
 		this.versionProvider.updateConfiguration(this._configuration);
@@ -226,6 +221,9 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 				if (!areServiceConfigurationsEqual(this._configuration, oldConfiguration)) {
 					this.restartTsServer();
 				}
+			} else if (this.hasServerFatallyCrashedTooManyTimes && !areServiceConfigurationsEqual(this._configuration, oldConfiguration)) {
+				// Try again after giving up on a crash loop, for example with a higher memory limit
+				this.restartTsServer(true);
 			}
 		}, this, this._disposables);
 
@@ -329,8 +327,7 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		if (fromUserAction) {
 			// Reset crash trackers
 			this.hasServerFatallyCrashedTooManyTimes = false;
-			this.numberRestarts = 0;
-			this.lastStart = Date.now();
+			this.recentCrashTimes = [];
 		}
 
 		this.serverState = this.startService(true);
@@ -415,11 +412,13 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 
 		const apiVersion = version.apiVersion || API.defaultVersion;
 		const mytoken = ++this.token;
+		// `restartTsServer` sets this flag for the server it kills, whose exit the token check below then ignores. Clear it
+		// here, or the first crash of the new server is taken for that intentional exit and the server is not restarted.
+		this.isRestarting = false;
 		const handle = this.typescriptServerSpawner.spawn(version, this.capabilities, this.configuration, this.pluginManager, this.cancellerFactory, {
 			onFatalError: (command, err) => this.fatalError(command, err),
 		});
 		this.serverState = new ServerState.Running(handle, apiVersion, undefined, true);
-		this.lastStart = Date.now();
 
 
 		/* __GDPR__FRAGMENT__
@@ -491,7 +490,8 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 
 		handle.onExit((data: TypeScriptServerExitEvent) => {
 			const { code, signal } = data;
-			this.logger.error(`TSServer exited. Code: ${code}. Signal: ${signal}`);
+			const stderr = data.stderr?.trim();
+			this.logger.error(`TSServer exited. Code: ${code}. Signal: ${signal}` + (stderr ? `. Stderr:\n${stderr}` : ''));
 
 			// In practice, the exit code is an integer with no ties to any identity,
 			// so it can be classified as SystemMetaData, rather than CallstackOrException.
@@ -520,7 +520,7 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 			if (handle.tsServerLog?.type === 'file') {
 				this.logger.info(`TSServer log file: ${handle.tsServerLog.uri.fsPath}`);
 			}
-			this.serviceExited(!this.isRestarting, apiVersion);
+			this.serviceExited(!this.isRestarting, apiVersion, isOutOfMemoryExit(data));
 			this.isRestarting = false;
 		});
 
@@ -644,7 +644,7 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		};
 	}
 
-	private serviceExited(restart: boolean, tsVersion: API): void {
+	private serviceExited(restart: boolean, tsVersion: API, outOfMemory = false): void {
 		this.resetWatchers();
 		this.loadingIndicator.reset();
 
@@ -655,8 +655,9 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		}
 
 		if (restart) {
-			const diff = Date.now() - this.lastStart;
-			this.numberRestarts++;
+			// Count crashes however long each run lasted: running out of memory on a large project can take minutes
+			const now = Date.now();
+			this.recentCrashTimes = [...this.recentCrashTimes.filter(time => now - time < 60 * 60 * 1000 /* 1 hour */), now];
 			let startService = true;
 
 			const plugins = this.pluginManager.plugins;
@@ -665,48 +666,46 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 			const reportIssueItem: vscode.MessageItem = {
 				title: vscode.l10n.t("Report Issue"),
 			};
+			const configureMemoryItem: vscode.MessageItem = {
+				title: vscode.l10n.t("Configure Memory Limit"),
+			};
 			let prompt: Thenable<undefined | vscode.MessageItem> | undefined = undefined;
 
-			if (this.numberRestarts > 5) {
-				this.numberRestarts = 0;
-				if (diff < 10 * 1000 /* 10 seconds */) {
-					this.lastStart = Date.now();
-					startService = false;
-					this.hasServerFatallyCrashedTooManyTimes = true;
-					if (pluginsForCrashPrompt.length) {
-						prompt = vscode.window.showErrorMessage<vscode.MessageItem>(
-							vscode.l10n.t("The JS/TS language service immediately crashed 5 times. The service will not be restarted.\nThis may be caused by a plugin contributed by one of these extensions: {0}.\nPlease try disabling these extensions before filing an issue against VS Code.", pluginExtensionList));
-					} else if (!plugins.length) {
-						prompt = vscode.window.showErrorMessage(
-							vscode.l10n.t("The JS/TS language service immediately crashed 5 times. The service will not be restarted."),
-							reportIssueItem);
-					}
+			if (this.recentCrashTimes.length >= 5) {
+				startService = false;
+				this.hasServerFatallyCrashedTooManyTimes = true;
+				// Always tell the user, also when Copilot Chat's plugin is the only one, which is never blamed for a crash
+				if (outOfMemory) {
+					prompt = vscode.window.showErrorMessage(
+						vscode.l10n.t("The JS/TS language service crashed 5 times in the last hour. The service will not be restarted.\nIt ran out of memory. Increase the memory limit, currently {0} MB, to start it again.", this._configuration.maxTsServerMemory),
+						configureMemoryItem);
+				} else if (pluginsForCrashPrompt.length) {
+					prompt = vscode.window.showErrorMessage<vscode.MessageItem>(
+						vscode.l10n.t("The JS/TS language service crashed 5 times in the last hour. The service will not be restarted.\nThis may be caused by a plugin contributed by one of these extensions: {0}.\nPlease try disabling these extensions before filing an issue against VS Code.", pluginExtensionList));
+				} else {
+					prompt = vscode.window.showErrorMessage(
+						vscode.l10n.t("The JS/TS language service crashed 5 times in the last hour. The service will not be restarted."),
+						reportIssueItem);
+				}
 
-					/* __GDPR__
-						"serviceExited" : {
-							"owner": "mjbvz",
-							"${include}": [
-								"${TypeScriptCommonProperties}"
-							]
-						}
-					*/
-					this.telemetryReporter.logTelemetry('serviceExited');
-				} else if (diff < 60 * 1000 * 5 /* 5 Minutes */) {
-					this.lastStart = Date.now();
-					if (!this._isPromptingAfterCrash) {
-						if (pluginsForCrashPrompt.length) {
-							prompt = vscode.window.showWarningMessage<vscode.MessageItem>(
-								vscode.l10n.t("The JS/TS language service crashed 5 times in the last 5 Minutes.\nThis may be caused by a plugin contributed by one of these extensions: {0}\nPlease try disabling these extensions before filing an issue against VS Code.", pluginExtensionList));
-						} else if (!plugins.length) {
-							prompt = vscode.window.showWarningMessage(
-								vscode.l10n.t("The JS/TS language service crashed 5 times in the last 5 Minutes."),
-								reportIssueItem);
-						}
+				/* __GDPR__
+					"serviceExited" : {
+						"owner": "mjbvz",
+						"${include}": [
+							"${TypeScriptCommonProperties}"
+						]
 					}
+				*/
+				this.telemetryReporter.logTelemetry('serviceExited');
+			} else if (outOfMemory) {
+				// Shown in every quality and with any plugins: a large project needs a higher limit, not fewer plugins
+				if (!this._isPromptingAfterCrash) {
+					prompt = vscode.window.showWarningMessage(
+						vscode.l10n.t("The JS/TS language service ran out of memory and was restarted. If this keeps happening, increase the memory limit, currently {0} MB.", this._configuration.maxTsServerMemory),
+						configureMemoryItem);
 				}
 			} else if (['vscode-insiders', 'code-oss'].includes(vscode.env.uriScheme)) {
 				// Prompt after a single restart
-				this.numberRestarts = 0;
 				if (!this._isPromptingAfterCrash) {
 					if (pluginsForCrashPrompt.length) {
 						prompt = vscode.window.showWarningMessage<vscode.MessageItem>(
@@ -726,7 +725,9 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 			prompt?.then(async item => {
 				this._isPromptingAfterCrash = false;
 
-				if (item === reportIssueItem) {
+				if (item === configureMemoryItem) {
+					vscode.commands.executeCommand('workbench.action.openSettings', '@id:js/ts.tsserver.maxMemory');
+				} else if (item === reportIssueItem) {
 
 					const minModernTsVersion = this.versionProvider.bundledVersion.apiVersion;
 
@@ -1249,6 +1250,15 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 	private configurePlugin(pluginName: string, configuration: unknown): void {
 		this.executeWithoutWaitingForResponse('configurePlugin', { pluginName, configuration });
 	}
+}
+
+/**
+ * Whether TS Server exited because V8 reached its heap limit, which `js/ts.tsserver.maxMemory` raises. V8 reports this
+ * on stderr, for example as `FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory`, before
+ * it aborts the process.
+ */
+function isOutOfMemoryExit(exit: TypeScriptServerExitEvent): boolean {
+	return !!exit.stderr?.includes('JavaScript heap out of memory');
 }
 
 function getDiagnosticsKind(event: Proto.Event) {

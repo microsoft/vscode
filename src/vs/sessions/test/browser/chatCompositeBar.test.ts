@@ -9,6 +9,7 @@ import { $, addDisposableListener, append, EventType, scheduleAtNextAnimationFra
 import { mainWindow } from '../../../base/browser/window.js';
 import { Separator } from '../../../base/common/actions.js';
 import { Codicon } from '../../../base/common/codicons.js';
+import { Color } from '../../../base/common/color.js';
 import { timeout } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { ResolvedKeybinding } from '../../../base/common/keybindings.js';
@@ -56,6 +57,10 @@ import '../../../workbench/contrib/modernUI/browser/media/tabs.css';
 import '../../../workbench/contrib/modernUI/browser/connectedEditorTabs.js';
 import { ISessionHost } from '../../../workbench/services/sessions/browser/sessionHost.js';
 import { ISessionPaneTabs } from '../../../workbench/services/sessions/common/sessionPane.js';
+import { ColorThemeData } from '../../../workbench/services/themes/common/colorThemeData.js';
+import { applySessionViewThemeColors } from '../../../workbench/contrib/sessions/browser/parts/sessionBarStyles.js';
+import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../workbench/contrib/sessions/common/theme.js';
+import { EDITOR_GROUP_HEADER_TABS_BACKGROUND, TAB_ACTIVE_BACKGROUND } from '../../../workbench/common/theme.js';
 
 class TestResizeObserver implements ResizeObserver {
 	static instance: TestResizeObserver | undefined;
@@ -381,7 +386,7 @@ suite('Sessions - ChatCompositeBar', () => {
 						strokeWidth: '1px',
 						bottomBorder: 'rgba(0, 0, 0, 0)',
 						shoulder: ['5px', border],
-						actionBackground: 'rgb(18, 52, 86)',
+						actionBackground: 'rgba(0, 0, 0, 0)',
 						closeOpacity: '1',
 						selected: 'true',
 						tabIndex: 0,
@@ -428,13 +433,116 @@ suite('Sessions - ChatCompositeBar', () => {
 			root.classList.remove('session-comparison-grid-active');
 			group.classList.add('active-group');
 			assert.deepStrictEqual({ active, inactive, comparison, restored: readSurface() }, {
-				active: { group: 'rgb(18, 52, 86)', surface: 'rgb(18, 52, 86)', tab: 'rgb(18, 52, 86)', actions: 'rgb(18, 52, 86)' },
-				inactive: { group: 'rgb(16, 16, 16)', surface: 'rgb(16, 16, 16)', tab: 'rgb(16, 16, 16)', actions: 'rgb(16, 16, 16)' },
+				active: { group: 'rgb(18, 52, 86)', surface: 'rgb(18, 52, 86)', tab: 'rgb(18, 52, 86)', actions: 'rgba(0, 0, 0, 0)' },
+				inactive: { group: 'rgb(16, 16, 16)', surface: 'rgb(16, 16, 16)', tab: 'rgb(16, 16, 16)', actions: 'rgba(0, 0, 0, 0)' },
 				comparison: active,
 				restored: active,
 			}, theme);
 			root.classList.remove(theme);
 		}
+	});
+
+	test('connected chat tabs apply customized backgrounds to the cap and focused action', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		harness.activeChatResource.set(harness.tabs[1].dataset.chatResource!, undefined);
+		const tab = harness.tabs[1];
+		const fill = tab.querySelector<HTMLElement>('.chat-composite-bar-tab-fill')!;
+		const edge = tab.querySelector<HTMLElement>('.tab-connected-edge')!;
+		const actions = tab.querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		const action = actions.querySelector<HTMLElement>('.action-label')!;
+		root.style.setProperty('--modern-ui-editor-tab-custom-active-background', '#aabbcc');
+		root.style.setProperty('--modern-ui-editor-tab-custom-action-active-background', '#445566');
+		root.style.setProperty('--modern-ui-editor-tab-active-border', '#012345');
+		root.style.setProperty('--modern-ui-editor-tab-custom-active-border-top', '#6789ab');
+		const read = () => ({
+			fill: mainWindow.getComputedStyle(fill).backgroundColor,
+			shoulder: mainWindow.getComputedStyle(fill, '::after').boxShadow,
+			action: mainWindow.getComputedStyle(actions).backgroundColor,
+			topBorder: mainWindow.getComputedStyle(edge).borderTopColor,
+			bottomBorder: mainWindow.getComputedStyle(fill).boxShadow,
+		});
+		const unfocused = read();
+		action.focus();
+		const focused = read();
+		root.style.removeProperty('--modern-ui-editor-tab-custom-active-background');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-action-active-background');
+		root.style.removeProperty('--modern-ui-editor-tab-active-border');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-active-border-top');
+		const restored = read();
+
+		assert.deepStrictEqual({ unfocused, focused, restored }, {
+			unfocused: { fill: 'rgb(170, 187, 204)', shoulder: 'rgb(170, 187, 204) -2.5px 2.5px 0px 2.5px', action: 'rgba(0, 0, 0, 0)', topBorder: 'rgb(103, 137, 171)', bottomBorder: 'rgb(1, 35, 69) 0px -1px 0px 0px inset' },
+			focused: { fill: 'rgb(170, 187, 204)', shoulder: 'rgb(170, 187, 204) -2.5px 2.5px 0px 2.5px', action: 'rgb(68, 85, 102)', topBorder: 'rgb(103, 137, 171)', bottomBorder: 'rgb(1, 35, 69) 0px -1px 0px 0px inset' },
+			restored: { fill: 'rgb(18, 52, 86)', shoulder: 'rgb(18, 52, 86) -2.5px 2.5px 0px 2.5px', action: 'rgba(0, 0, 0, 0)', topBorder: 'rgb(68, 85, 102)', bottomBorder: 'rgba(0, 0, 0, 0) 0px -1px 0px 0px inset' },
+		});
+	});
+
+	test('connected inactive chat actions retain the unfocused hover color', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		root.style.setProperty('--modern-ui-editor-tab-custom-hover-background', '#112233');
+		root.style.setProperty('--modern-ui-editor-tab-custom-unfocused-hover-background', '#445566');
+		const actions = harness.tabs[1].querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		actions.querySelector<HTMLElement>('.action-label')!.focus();
+		const focusedGroup = mainWindow.getComputedStyle(actions).backgroundColor;
+		harness.container.classList.remove('modern-ui-editor-tab-group-active');
+		const unfocusedGroup = mainWindow.getComputedStyle(actions).backgroundColor;
+		harness.container.classList.add('modern-ui-editor-tab-group-active');
+		assert.deepStrictEqual({ focusedGroup, unfocusedGroup, restored: mainWindow.getComputedStyle(actions).backgroundColor }, {
+			focusedGroup: 'rgb(17, 34, 51)',
+			unfocusedGroup: 'rgb(68, 85, 102)',
+			restored: 'rgb(17, 34, 51)',
+		});
+	});
+
+	test('pill chat actions composite translucent tab and strip colors over the session surface', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		root.classList.remove('modern-ui-connected-editor-tabs');
+		const theme = ColorThemeData.createLoadedEmptyTheme('test', 'test');
+		theme.setCustomColors({
+			[activeSessionViewBackground]: '#102030',
+			[inactiveSessionViewBackground]: '#405060',
+			[EDITOR_GROUP_HEADER_TABS_BACKGROUND]: '#20406080',
+			[TAB_ACTIVE_BACKGROUND]: '#a0b0c080',
+		});
+		const strip = theme.getColor(EDITOR_GROUP_HEADER_TABS_BACKGROUND)!;
+		const tabBackground = theme.getColor(TAB_ACTIVE_BACKGROUND)!;
+		root.style.setProperty('--vscode-editorGroupHeader-tabsBackground', strip.toString());
+		root.style.setProperty('--modern-ui-editor-tab-active-background', tabBackground.toString());
+		harness.activeChatResource.set(harness.tabs[1].dataset.chatResource!, undefined);
+		const fill = harness.tabs[1].querySelector<HTMLElement>('.chat-composite-bar-tab-fill')!;
+		const actions = harness.tabs[1].querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		const row = harness.bar.element.querySelector<HTMLElement>('.chat-composite-bar-tabs-row')!;
+		actions.querySelector<HTMLElement>('.action-label')!.focus();
+		for (const active of [true, false]) {
+			applySessionViewThemeColors(harness.container, theme, active);
+			assert.deepStrictEqual({
+				tab: mainWindow.getComputedStyle(fill).backgroundColor,
+				strip: mainWindow.getComputedStyle(row).backgroundImage,
+				action: mainWindow.getComputedStyle(actions).backgroundColor,
+			}, {
+				tab: Color.Format.CSS.formatRGBA(tabBackground),
+				strip: `linear-gradient(${Color.Format.CSS.formatRGBA(strip)}, ${Color.Format.CSS.formatRGBA(strip)})`,
+				action: active ? 'rgb(92, 112, 132)' : 'rgb(103, 123, 144)',
+			}, `active: ${active}`);
+		}
+	});
+
+	test('pill chat actions use modern colors without changing legacy action colors', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		root.classList.remove('modern-ui-connected-editor-tabs');
+		harness.container.style.setProperty('--modern-ui-editor-tab-action-active-background', '#112233');
+		harness.container.style.setProperty('--chat-modern-tab-action-active-background', '#445566');
+		harness.activeChatResource.set(harness.tabs[1].dataset.chatResource!, undefined);
+		const actions = harness.tabs[1].querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		actions.querySelector<HTMLElement>('.action-label')!.focus();
+		const modern = mainWindow.getComputedStyle(actions).backgroundColor;
+		root.classList.remove('modern-ui-tabs');
+		const legacy = mainWindow.getComputedStyle(actions).backgroundColor;
+		assert.deepStrictEqual({ modern, legacy }, { modern: 'rgb(68, 85, 102)', legacy: 'rgb(17, 34, 51)' });
 	});
 
 	test('keeps connected chat tab actions at the trailing edge in LTR and RTL', () => {

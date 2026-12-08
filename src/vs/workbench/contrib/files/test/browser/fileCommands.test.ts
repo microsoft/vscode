@@ -10,14 +10,16 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IListService } from '../../../../../platform/list/browser/listService.js';
+import { IOpenEmptyWindowOptions } from '../../../../../platform/window/common/window.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../browser/fileConstants.js';
 import { IExplorerService } from '../../browser/files.js';
 import { ExplorerView } from '../../browser/views/explorerView.js';
 import { SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../../common/files.js';
-import '../../browser/fileCommands.js';
+import { newWindowCommand } from '../../browser/fileCommands.js';
 
 suite('Reveal in Explorer command', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -70,5 +72,18 @@ suite('Reveal in Explorer command', () => {
 		const { instantiation, view } = createServices(SESSIONS_FILES_VIEW_ID, error);
 		await assert.rejects(async () => instantiation.invokeFunction(CommandsRegistry.getCommand(REVEAL_IN_EXPLORER_COMMAND_ID)!.handler, resource), error);
 		assert.strictEqual(view.autoReveal, true);
+	});
+});
+
+suite('New Window command', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('does not open the window in Agents mode', () => {
+		const instantiation = store.add(new TestInstantiationService());
+		const calls: unknown[] = [];
+		instantiation.stub(IHostService, upcastPartial<IHostService>({ openWindow: async (options?: unknown) => { calls.push(options); } }));
+		const options: IOpenEmptyWindowOptions = { forceReuseWindow: true, agentsModeScope: URI.file('/workspace') };
+		instantiation.invokeFunction(newWindowCommand, options);
+		assert.deepStrictEqual(calls, [{ forceReuseWindow: true, agentsModeScope: undefined }]);
 	});
 });

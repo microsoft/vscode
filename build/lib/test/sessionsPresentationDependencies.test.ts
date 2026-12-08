@@ -109,6 +109,18 @@ suite('Sessions presentation entry isolation', () => {
 			assert.deepStrictEqual(services.filter(file => dependencies.has(file)), services);
 		});
 
+		test(`${entry} registers the Agents mode service required by its Sessions view`, () => {
+			const module = 'src/vs/workbench/services/agentsMode/browser/browserAgentsModeService.ts';
+			const dependencies = collectSourceDependencies(entry);
+			assert.deepStrictEqual({
+				sessionsView: dependencies.has('src/vs/workbench/contrib/sessions/browser/views/sessionsWindowScopeController.ts'),
+				registrations: dependencies.has(module) ? getSingletonRegistrations(module) : [],
+			}, {
+				sessionsView: true,
+				registrations: [['IAgentsModeService', 'NullAgentsModeService']],
+			});
+		});
+
 		test(`${entry} registers the workspace-folder location service required by extension-host customers`, () => {
 			const module = 'src/vs/workbench/services/workspaces/common/workspaceFolderLocationService.ts';
 			const dependencies = collectSourceDependencies(entry);
@@ -144,12 +156,12 @@ suite('Sessions presentation entry isolation', () => {
 				backgroundModules: chatBackgroundPresentation.filter(file => dependencies.has(file)),
 				factory: registrations.filter(([id]) => id === 'IChatViewFactory'),
 				backgroundService: registrations.filter(([id]) => id === 'ISessionsChatBackgroundService'),
-				promptsService: registrations.filter(([id]) => id === 'IPromptsService'),
+				agenticSkillsService: registrations.filter(([id]) => id === 'IAgenticSkillsService'),
 			}, {
 				backgroundModules: mobile ? [] : chatBackgroundPresentation,
 				factory: [['IChatViewFactory', mobile ? 'MobileChatViewFactory' : 'DefaultChatViewFactory']],
 				backgroundService: mobile ? [] : [['ISessionsChatBackgroundService', 'SessionsChatBackgroundService']],
-				promptsService: [['IPromptsService', 'AgenticPromptsService']],
+				agenticSkillsService: [['IAgenticSkillsService', 'AgenticSkillsService']],
 			});
 		});
 
@@ -322,6 +334,40 @@ suite('Sessions presentation entry isolation', () => {
 		assert.deepStrictEqual(resources.map(files => files.filter(file => backgrounds.includes(file))), [
 			backgrounds, backgrounds, backgrounds, [],
 		]);
+	});
+
+	test('entries that load the Settings editor also register the Agents mode service it injects', () => {
+		const settingsEditor = 'src/vs/workbench/contrib/preferences/browser/settingsEditor2.ts';
+		const agentsModeRegistrations = [
+			'src/vs/workbench/services/agentsMode/browser/browserAgentsModeService.ts',
+			'src/vs/workbench/electron-browser/desktop.main.ts',
+		];
+		const entries = [
+			'src/vs/sessions/sessions.desktop.main.ts',
+			'src/vs/sessions/sessions.web.main.ts',
+			'src/vs/sessions/agents.web.mobile.main.ts',
+			'src/vs/workbench/workbench.desktop.main.ts',
+			'src/vs/workbench/workbench.web.main.ts',
+		];
+		const missing = entries.filter(entry => {
+			const dependencies = collectSourceDependencies(entry);
+			return dependencies.has(settingsEditor) && !agentsModeRegistrations.some(registration => dependencies.has(registration));
+		});
+		assert.deepStrictEqual(missing, []);
+		assert.ok(collectSourceDependencies('src/vs/sessions/sessions.desktop.main.ts').has(settingsEditor), 'the Agents window loads the Settings editor');
+	});
+
+	test('the desktop editor window gets the Agents mode service only from its main, which no registered singleton overrides', () => {
+		const desktopMain = 'src/vs/workbench/electron-browser/desktop.main.ts';
+		const dependencies = collectSourceDependencies('src/vs/workbench/workbench.desktop.main.ts');
+		const registrations = [...dependencies]
+			.filter(file => file.endsWith('.ts') && !file.endsWith('.d.ts'))
+			.filter(file => getSingletonRegistrations(file).some(([id]) => id === 'IAgentsModeService'));
+		assert.deepStrictEqual({
+			loadsMain: dependencies.has(desktopMain),
+			setsInMain: /serviceCollection\.set\(IAgentsModeService,/.test(fs.readFileSync(path.join(repositoryRoot, desktopMain), 'utf8')),
+			registrations,
+		}, { loadsMain: true, setsInMain: true, registrations: [] });
 	});
 
 	test('full chat imports retain the original script-widget CSS precedence', () => {

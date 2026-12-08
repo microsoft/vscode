@@ -10,11 +10,12 @@ import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions
 import { localize, localize2 } from '../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
-import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { FocusedViewContext } from '../../../../common/contextkeys.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { ChatContextKeyExprs, ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatEditingSession } from '../../common/editing/chatEditingService.js';
@@ -24,7 +25,7 @@ import { ChatViewId, IChatWidgetService, unwrapChatContextMenuActionContext } fr
 import { IVoiceSessionController } from '../voiceClient/voiceSessionController.js';
 import { ChatViewPane } from '../widgetHosts/viewPane/chatViewPane.js';
 import { EditingSessionAction, EditingSessionActionContext, getEditingSessionContext } from '../chatEditing/chatEditingActions.js';
-import { ACTION_ID_NEW_CHAT, ACTION_ID_NEW_EDIT_SESSION, CHAT_CATEGORY, clearChatSessionPreservingType, handleCurrentEditingSession } from './chatActions.js';
+import { ACTION_ID_NEW_CHAT, ACTION_ID_NEW_EDIT_SESSION, ACTION_ID_OPEN_CHAT, CHAT_CATEGORY, clearChatSessionPreservingType, handleCurrentEditingSession } from './chatActions.js';
 import { isChatViewTitleActionContext } from '../../common/actions/chatActions.js';
 import { IChatViewHostService } from '../chatViewHost.js';
 import { clearChatEditor } from './chatClear.js';
@@ -74,7 +75,7 @@ export class NewChatAction extends Action2 {
 			title: localize2('chat.newEdits.label', "New Chat"),
 			category: CHAT_CATEGORY,
 			icon: Codicon.plus,
-			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat)),
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.or(ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat), ChatContextKeys.chatViewNewChatsOpenInEditor)),
 			f1: true,
 			menu: [
 				{
@@ -100,7 +101,10 @@ export class NewChatAction extends Action2 {
 					primary: KeyMod.CtrlCmd | KeyCode.KeyN,
 					secondary: [KeyMod.WinCtrl | KeyCode.KeyL]
 				},
-				when: ContextKeyExpr.and(ChatContextKeys.inChatSession, ChatContextKeys.inChatEditor.negate())
+				when: ContextKeyExpr.or(
+					ContextKeyExpr.and(ChatContextKeys.inChatSession, ChatContextKeys.inChatEditor.negate()),
+					ContextKeyExpr.and(FocusedViewContext.isEqualTo(ChatViewId), ChatContextKeys.chatViewNewChatsOpenInEditor)
+				)
 			}
 		});
 	}
@@ -124,6 +128,9 @@ async function runNewChatCommand(accessor: ServicesAccessor, args: unknown[]): P
 			if (await chatViewHostService.newChat()) {
 				return;
 			}
+		} else if (chatViewHostService.newChatsOpenInEditor.get()) {
+			await accessor.get(ICommandService).executeCommand(ACTION_ID_OPEN_CHAT);
+			return;
 		} else if (chatViewHostService.chatsOpenElsewhere.get() && await chatViewHostService.newChat(undefined, { ownChat: true })) {
 			// While the chats open elsewhere, such as in editors, the Chat view's own new chat shows its composer, also in place of one it shows
 			return;
@@ -149,7 +156,7 @@ export function newChatIconVariantAction(variant: typeof NEW_CHAT_ICON_VARIANTS[
 				title: localize2('chat.newEdits.label', "New Chat"),
 				category: CHAT_CATEGORY,
 				icon: variant.icon,
-				precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat)),
+				precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.or(ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat), ChatContextKeys.chatViewNewChatsOpenInEditor)),
 				f1: false,
 				menu: [{
 					id: MenuId.ChatNewMenu,

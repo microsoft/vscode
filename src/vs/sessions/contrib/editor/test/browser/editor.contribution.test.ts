@@ -558,6 +558,7 @@ suite('Sessions - Editor Contribution', () => {
 		stubEditorVisibility(instantiationService, true);
 		instantiationService.stub(ISessionChangesService, new class extends mock<ISessionChangesService>() {
 			override readonly activeSessionUncommittedChangesCountObs = constObservable(0);
+			override getChangesEditorFileCount() { return this.activeSessionUncommittedChangesCountObs; }
 			override getSessionResource(): URI | undefined { return undefined; }
 			override getChatResource(): URI | undefined { return undefined; }
 		});
@@ -2274,6 +2275,54 @@ suite('Sessions - Editor Contribution', () => {
 
 		test('with navigation through changes, reopens the changes editor at the current change, as before', async () => {
 			assert.deepStrictEqual(await runAllowed({ navigation: true, moved: true }), ['set workbench.editor.useModal some', `show ${Parts.EDITOR_PART}`, 'open changes /changed', 'close first editor', `run ${MOVE_MODAL_EDITOR_TO_MAIN_COMMAND_ID}`, 'maximized true', 'focus']);
+		});
+
+		test('with navigation reordered by Separate Test Files, reopens the active modal file rather than the provider index', async () => {
+			const log: string[] = [];
+			const testUri = URI.file('/workspace/a.test.ts');
+			const regularUri = URI.file('/workspace/z.ts');
+			const modalGroup = new class extends mock<IEditorGroup>() {
+				override readonly id = 2;
+				override readonly editors = [store.add(new TestFileEditorInput(regularUri, 'modalEditorInEditorAreaInput'))];
+				override readonly activeEditor = this.editors[0];
+				override readonly activeEditorPane = new class extends mock<IVisibleEditorPane>() {
+					// Separated order puts z.ts at index 0 while provider order has a.test.ts at index 0.
+					override readonly options = { modal: { navigation: { total: 2, current: 0, navigate: () => { } } } };
+				}();
+				override async closeEditor(): Promise<boolean> { log.push('close first editor'); return true; }
+			}();
+			const modalPart = new class extends mock<IModalEditorPart>() {
+				override readonly activeGroup = modalGroup;
+				override readonly maximized = false;
+				override getGroups() { return [modalGroup]; }
+			}();
+			const mainGroup = new class extends mock<IEditorGroup>() {
+				override readonly id = 1;
+				override focus(): void { log.push('focus'); }
+			}();
+			const mainPart = new class extends mock<IEditorPart>() {
+				override readonly activeGroup = mainGroup;
+			}();
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IEditorGroupsService, new class extends mock<IEditorGroupsService>() {
+				override readonly activeModalEditorPart = modalPart;
+				override readonly mainPart = mainPart;
+				override get activeGroup() { return mainGroup; }
+			}());
+			instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+				override async executeCommand<R>(id: string): Promise<R> { log.push(`run ${id}`); return true as R; }
+			}());
+			stubServices(instantiationService, log, upcastPartial<ChangesViewPane>({ openChanges: async resource => { log.push(`open changes ${resource?.path}`); } }));
+			instantiationService.stub(IChangesViewService, new class extends mock<IChangesViewService>() {
+				override readonly activeSessionChangesObs = constObservable([
+					upcastPartial<ISessionFileChange>({ uri: testUri, modifiedUri: testUri }),
+					upcastPartial<ISessionFileChange>({ uri: regularUri, modifiedUri: regularUri }),
+				]);
+			}());
+
+			await instantiationService.invokeFunction(accessor => new OpenModalEditorInEditorAction().run(accessor));
+
+			assert.deepStrictEqual(log, ['set workbench.editor.useModal some', `show ${Parts.EDITOR_PART}`, 'open changes /workspace/z.ts', 'close first editor', `run ${MOVE_MODAL_EDITOR_TO_MAIN_COMMAND_ID}`, 'focus']);
 		});
 
 		test('neither maximizes nor focuses when the move command refuses after all', async () => {

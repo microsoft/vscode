@@ -32,10 +32,14 @@ export function readHostSandboxProfile(connection: IAgentConnection): ISandboxPr
  * new sessions use the host's default sandbox values. The last write from any client wins.
  */
 export function assignHostSandboxProfile(connection: IAgentConnection, profile: ISandboxProfile | undefined): void {
+	setHostSandboxProfileAssignment(connection, profile && toHostSandboxProfile(profile));
+}
+
+export function setHostSandboxProfileAssignment(connection: IAgentConnection, assignment: ISandboxProfileAssignment | undefined): void {
 	connection.dispatch(ROOT_STATE_URI, {
 		type: ActionType.RootConfigChanged,
 		// Root config changes merge, so `{}`, not an absent key, clears the assignment.
-		config: { [AgentHostSandboxConfigKey.SandboxProfile]: profile ? toHostSandboxProfile(profile) : {} },
+		config: { [AgentHostSandboxConfigKey.SandboxProfile]: assignment ?? {} },
 	});
 }
 

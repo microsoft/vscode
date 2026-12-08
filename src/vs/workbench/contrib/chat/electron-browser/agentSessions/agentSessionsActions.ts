@@ -32,11 +32,12 @@ import { IProductService } from '../../../../../platform/product/common/productS
 import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { isUntitledWorkspace, IWorkspace, IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { ToggleTitleBarConfigAction } from '../../../../browser/parts/titlebar/titlebarActions.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { CHAT_CATEGORY } from '../../browser/actions/chatActions.js';
+import { AgentsModeToggleAvailable } from '../../browser/agentSessions/agentsModeActions.js';
 import { ChatViewId, IChatWidget, IChatWidgetService, isIChatResourceViewContext } from '../../browser/chat.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { getChatSessionTelemetryContext } from '../../common/chatService/chatServiceTelemetry.js';
@@ -49,14 +50,14 @@ import { CommandsRegistry, ICommandService } from '../../../../../platform/comma
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { logExperimentTrigger, logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { AgentsWindowOpenSource, IAgentsLauncherOptions, isAgentsWindowOpenSource } from '../../../../../platform/window/common/window.js';
+import { AgentsWindowOpenSource, IAgentsLauncherOptions, IAgentsWindowWorkspace, isAgentsWindowOpenSource } from '../../../../../platform/window/common/window.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/editor.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } from '../../../../../platform/chat/common/chatSettings.js';
+import { AGENTS_WINDOW_SWITCHER_EXPAND_ON_HOVER_TREATMENT, AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } from '../../../../../platform/chat/common/chatSettings.js';
 import { observeAgentsWindowTitleBarIconExposure } from '../../../../../platform/chat/browser/agentsWindowTitleBarIcons.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
@@ -66,7 +67,7 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { CopilotHarnessIntroductionButtonVariant, copilotHarnessIntroductionButtonVariants, CopilotHarnessIntroductionCopyVariant, copilotHarnessIntroductionCopyVariants, copilotHarnessIntroductionFeedbackCommandId, copilotHarnessIntroductionLearnMoreCommandId, getCopilotHarnessIntroductionContent } from '../../browser/agentSessions/copilotHarnessIntroduction.js';
 import { isNewConversation } from '../../browser/widget/input/chatInputModelUtils.js';
 import { AgentsWindowUsage } from '../../common/agentsWindowUsage.js';
-import { registerAgentsWindowTreatments } from '../../browser/agentSessions/agentsWindowTreatments.js';
+import { registerExperimentTreatments } from '../../../../services/assignment/common/experimentTreatments.js';
 import { IAgentHostEditorActivityService } from './agentHostEditorActivity.js';
 
 const OPEN_WORKSPACE_IN_AGENTS_WINDOW_TITLE = localize2('openWorkspaceInAgentsWindow', "Open in Agents");
@@ -188,11 +189,31 @@ export class OpenWorkspaceInAgentsWindowAction extends Action2 {
 		});
 	}
 
+	/**
+	 * The window's multi-root workspace, for the Agents window to select with all its folders. Only a local one: the
+	 * Agents window can't read the file of a remote window's workspace.
+	 * @param remoteAuthority The window's remote authority, if it is a remote window.
+	 * @param untitled Whether the workspace's configuration file is an untitled workspace's, which has no file to send.
+	 */
+	static getMultiRootWorkspace(workspace: IWorkspace, remoteAuthority: string | undefined, untitled: boolean): IAgentsWindowWorkspace | undefined {
+		// Only a multi-root workspace has a configuration file
+		if (!workspace.configuration || !workspace.folders.length || remoteAuthority || workspace.folders.some(folder => folder.uri.scheme !== Schemas.file)) {
+			return undefined;
+		}
+		const file = workspace.configuration.scheme === Schemas.file && !untitled ? workspace.configuration : undefined;
+		return { ...(file ? { file: file.toJSON() } : {}), folders: workspace.folders.map(folder => folder.uri.toJSON()) };
+	}
+
 	async run(accessor: ServicesAccessor, options?: { readonly source?: AgentsWindowOpenSource; readonly sessionResource?: URI; readonly inputUri?: URI; readonly reveal?: IOpenAgentsWindowOptions['reveal'] }): Promise<void> {
 		ensureAgentModeEnabled(accessor.get(IConfigurationService));
 		const draftOptions = options?.reveal === 'new' ? getDraftHandoffOptions(accessor, options.sessionResource, false, options.inputUri) : {};
+		const windowWorkspace = accessor.get(IWorkspaceContextService).getWorkspace();
+		// Only a workspace with a configuration file is sent, which needs the environment
+		const environmentService = windowWorkspace.configuration ? accessor.get(IWorkbenchEnvironmentService) : undefined;
+		const workspace = environmentService && windowWorkspace.configuration ? OpenWorkspaceInAgentsWindowAction.getMultiRootWorkspace(windowWorkspace, environmentService.remoteAuthority, isUntitledWorkspace(windowWorkspace.configuration, environmentService)) : undefined;
 		await accessor.get(INativeHostService).openAgentsWindow({
 			folderUri: getInvokingWorkspaceFolder(accessor) ?? accessor.get(IWorkspaceContextService).getWorkspace().folders[0]?.uri,
+			...(workspace ? { workspace } : undefined),
 			reveal: options?.reveal,
 			source: options?.source ?? AgentsWindowOpenSource.CommandPalette,
 			...draftOptions,
@@ -238,6 +259,8 @@ export class OpenWorkspaceInAgentsWindowTitleBarAction extends Action2 {
 				when: ContextKeyExpr.and(
 					OPEN_AGENTS_WINDOW_PRECONDITION,
 					ContextKeyExpr.notEquals(`config.${ChatConfiguration.TitleBarOpenInAgentsWindowEnabled}`, false),
+					// The Agents mode toggle takes this place in the title bar
+					AgentsModeToggleAvailable.negate(),
 				),
 			},
 		});
@@ -325,12 +348,19 @@ export class OpenAgentsWindowAction extends Action2 {
 		ensureAgentModeEnabled(accessor.get(IConfigurationService));
 		const nativeHostService = accessor.get(INativeHostService);
 		const draftOptions: Pick<IOpenAgentsWindowOptions, 'draft' | 'folderUriIsDefault'> = args?.reveal === 'new' && !args.folderUri && !args.draft ? getDraftHandoffOptions(accessor) : {};
-		const folderUri = !args?.folderUri && (!args?.reveal || args.reveal === 'new')
-			? getInvokingWorkspaceFolder(accessor) ?? (draftOptions.draft ? accessor.get(IWorkspaceContextService).getWorkspace().folders[0]?.uri : undefined)
+		const invokedFromWindow = !args?.folderUri && (!args?.reveal || args.reveal === 'new');
+		const windowWorkspace = invokedFromWindow ? accessor.get(IWorkspaceContextService).getWorkspace() : undefined;
+		// Only a workspace with a configuration file is sent, which needs the environment
+		const environmentService = windowWorkspace?.configuration ? accessor.get(IWorkbenchEnvironmentService) : undefined;
+		const workspace = environmentService && windowWorkspace?.configuration ? OpenWorkspaceInAgentsWindowAction.getMultiRootWorkspace(windowWorkspace, environmentService.remoteAuthority, isUntitledWorkspace(windowWorkspace.configuration, environmentService)) : undefined;
+		// Where workspaces are off, the Agents window selects this folder: the active editor's, else the workspace's first.
+		const folderUri = invokedFromWindow
+			? getInvokingWorkspaceFolder(accessor) ?? (draftOptions.draft || workspace ? accessor.get(IWorkspaceContextService).getWorkspace().folders[0]?.uri : undefined)
 			: undefined;
 		await nativeHostService.openAgentsWindow({
 			...args,
 			...(folderUri ? { folderUri, folderUriIsDefault: !draftOptions.draft } : undefined),
+			...(workspace ? { workspace } : undefined),
 			...draftOptions,
 			source: args?.source ?? AgentsWindowOpenSource.CommandPalette,
 		});
@@ -405,8 +435,13 @@ export class OpenChatSessionInAgentsWindowAction extends Action2 {
 		const hasRealSession = sessionResource && !isUntitledChatSession(sessionResource) && commandOptions?.reveal !== 'new';
 		const folderUri = getInvokingWorkspaceFolder(accessor) ?? workspaceContextService.getWorkspace().folders[0]?.uri;
 		const remote = sessionResource && hasRealSession ? getRemoteSessionHandoff(sessionResource, accessor.get(IWorkbenchEnvironmentService).remoteAuthority, folderUri) : undefined;
+		const windowWorkspace = !hasRealSession ? workspaceContextService.getWorkspace() : undefined;
+		// Only a workspace with a configuration file is sent, which needs the environment
+		const environmentService = windowWorkspace?.configuration ? accessor.get(IWorkbenchEnvironmentService) : undefined;
+		const workspace = environmentService && windowWorkspace?.configuration ? OpenWorkspaceInAgentsWindowAction.getMultiRootWorkspace(windowWorkspace, environmentService.remoteAuthority, isUntitledWorkspace(windowWorkspace.configuration, environmentService)) : undefined;
 		await nativeHostService.openAgentsWindow({
 			folderUri: remote ? remote.folderUri : !hasRealSession && (draftOptions.draft || folderUri?.scheme === Schemas.file) ? folderUri?.toJSON() : undefined,
+			...(workspace ? { workspace } : undefined),
 			reveal: hasRealSession ? sessionResource?.toJSON() : commandOptions?.reveal,
 			revealRemoteAuthority: remote?.revealRemoteAuthority,
 			source,
@@ -416,8 +451,8 @@ export class OpenChatSessionInAgentsWindowAction extends Action2 {
 }
 
 /**
- * Renders the "Open in Agents" titlebar entry as an icon-only button that
- * expands to reveal a label on hover / keyboard focus.
+ * Renders the "Open in Agents" titlebar entry as an icon-only button that may
+ * expand on hover, and always expands on keyboard focus.
  */
 class OpenWorkspaceInAgentsTitleBarWidget extends BaseActionViewItem {
 
@@ -430,6 +465,9 @@ class OpenWorkspaceInAgentsTitleBarWidget extends BaseActionViewItem {
 	private treatmentLabel: string | undefined;
 	private treatmentsResolved = false;
 	private expansionTreatmentResolved = false;
+	private sharedExpansionTreatmentResolved = false;
+	private expansionTreatment: boolean | undefined;
+	private sharedExpansionTreatment: boolean | undefined;
 	private isHovered = false;
 
 	constructor(
@@ -474,13 +512,25 @@ class OpenWorkspaceInAgentsTitleBarWidget extends BaseActionViewItem {
 		this._register(addDisposableListener(container, EventType.MOUSE_LEAVE, () => {
 			this.isHovered = false;
 		}));
-		this._register(registerAgentsWindowTreatments<boolean>(
+		this._register(registerExperimentTreatments<boolean>(
 			[OpenWorkspaceInAgentsTitleBarWidget.EXPAND_ON_HOVER_TREATMENT],
 			'OpenWorkspaceInAgentsTitleBarWidget',
 			([expandOnHover]) => {
 				this.expansionTreatmentResolved = true;
-				this.logExpansionExperimentTrigger();
-				container.classList.toggle('expand-on-hover', expandOnHover ?? true);
+				this.expansionTreatment = expandOnHover;
+				this.updateHoverExpansion();
+			},
+			this.assignmentService,
+			this.logService,
+			value => typeof value === 'boolean',
+		));
+		this._register(registerExperimentTreatments<boolean>(
+			[AGENTS_WINDOW_SWITCHER_EXPAND_ON_HOVER_TREATMENT],
+			'OpenWorkspaceInAgentsTitleBarWidget',
+			([expandOnHover]) => {
+				this.sharedExpansionTreatment = expandOnHover;
+				this.sharedExpansionTreatmentResolved = true;
+				this.updateHoverExpansion();
 			},
 			this.assignmentService,
 			this.logService,
@@ -497,7 +547,7 @@ class OpenWorkspaceInAgentsTitleBarWidget extends BaseActionViewItem {
 		this.labelElement = append(container, $('span.open-in-agents-titlebar-widget-label'));
 		this.updateLabel();
 		if (this.isEligible) {
-			this.treatments.value = registerAgentsWindowTreatments(
+			this.treatments.value = registerExperimentTreatments(
 				[OpenWorkspaceInAgentsTitleBarWidget.LABEL_TREATMENT],
 				'OpenWorkspaceInAgentsTitleBarWidget',
 				([label]) => {
@@ -527,10 +577,21 @@ class OpenWorkspaceInAgentsTitleBarWidget extends BaseActionViewItem {
 		}
 	}
 
+	private updateHoverExpansion(): void {
+		this.logExpansionExperimentTrigger();
+		if (this.sharedExpansionTreatmentResolved) {
+			this.element?.classList.toggle('expand-on-hover', this.sharedExpansionTreatment ?? this.expansionTreatment ?? true);
+		}
+	}
+
 	private logExpansionExperimentTrigger(): void {
-		if (this.isHovered && this.expansionTreatmentResolved) {
+		if (!this.isHovered || !this.sharedExpansionTreatmentResolved) {
+			return;
+		}
+		if (this.expansionTreatmentResolved && this.sharedExpansionTreatment === undefined) {
 			logExperimentTrigger(this.telemetryService, OpenWorkspaceInAgentsTitleBarWidget.EXPAND_ON_HOVER_TREATMENT);
 		}
+		logExperimentTrigger(this.telemetryService, AGENTS_WINDOW_SWITCHER_EXPAND_ON_HOVER_TREATMENT);
 	}
 
 	protected override updateLabel(): void {
@@ -667,7 +728,7 @@ export class CopilotHarnessIntroductionContribution extends Disposable implement
 				this.update();
 			}
 		}));
-		this._register(registerAgentsWindowTreatments(
+		this._register(registerExperimentTreatments(
 			[CopilotHarnessIntroductionContribution.COPY_TREATMENT, CopilotHarnessIntroductionContribution.BUTTONS_TREATMENT],
 			'CopilotHarnessIntroduction',
 			([copy, buttons]) => {

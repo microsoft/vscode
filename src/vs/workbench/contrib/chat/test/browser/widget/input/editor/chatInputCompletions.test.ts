@@ -694,8 +694,7 @@ suite('SlashCommandCompletions fork variants', () => {
 		locations: [ChatAgentLocation.Chat],
 		completionVariants: [
 			{ label: '/fork', insertText: '/fork ', executeImmediately: true },
-			{ label: '/fork <title>', insertText: '/fork ', argumentHint: 'title' },
-			{ label: '/fork prompt <prompt>', insertText: '/fork prompt ', argumentHint: 'prompt' },
+			{ label: '/fork <prompt>', insertText: '/fork ', argumentHint: 'prompt' },
 		],
 	};
 
@@ -749,8 +748,7 @@ suite('SlashCommandCompletions fork variants', () => {
 			filterText: suggestion.filterText,
 		})), [
 			{ label: { label: '/fork', description: 'Fork this chat' }, insertText: '/fork ', submitsImmediately: true, range: { insert: new Range(1, 1, 1, 4), replace: new Range(1, 1, 1, 4) }, filterText: '/fork' },
-			{ label: { label: '/fork <title>', description: 'Fork this chat' }, insertText: '/fork ', submitsImmediately: false, range: { insert: new Range(1, 1, 1, 4), replace: new Range(1, 1, 1, 4) }, filterText: '/fork' },
-			{ label: { label: '/fork prompt <prompt>', description: 'Fork this chat' }, insertText: '/fork prompt ', submitsImmediately: false, range: { insert: new Range(1, 1, 1, 4), replace: new Range(1, 1, 1, 4) }, filterText: '/fork' },
+			{ label: { label: '/fork <prompt>', description: 'Fork this chat' }, insertText: '/fork ', submitsImmediately: false, range: { insert: new Range(1, 1, 1, 4), replace: new Range(1, 1, 1, 4) }, filterText: '/fork' },
 		]);
 		for (const suggestion of suggestions) {
 			model.setValue('/fo');
@@ -761,10 +759,9 @@ suite('SlashCommandCompletions fork variants', () => {
 		}
 	});
 
-	test('accepts fork title and prompt completion commands through the input editor', async () => {
+	test('accepts the fork prompt completion command through the input editor', async () => {
 		const cases = [
-			{ label: '/fork <title>', insertText: '/fork ', argumentHint: 'title', cursorColumn: 7 },
-			{ label: '/fork prompt <prompt>', insertText: '/fork prompt ', argumentHint: 'prompt', cursorColumn: 14 },
+			{ label: '/fork <prompt>', insertText: '/fork ', argumentHint: 'prompt', cursorColumn: 7 },
 		];
 
 		for (const testCase of cases) {
@@ -1208,6 +1205,31 @@ suite('prompt slash command matching', () => {
 		assert.strictEqual(getPromptSlashCommandFilterText('my-plugin:daily-hiring-summary'),
 			'/hiring-summary /summary /my-plugin:daily-hiring-summary /my-plugin daily-hiring-summary');
 		assert.strictEqual(getPromptSlashCommandFilterText('my-plugin:review'), '/my-plugin:review /my-plugin review');
+	});
+
+	test('keeps long hyphenated plugin commands matchable by their plugin prefix', () => {
+		const matches = (name: string, patterns: string[]) => {
+			// Without a filter text, the suggest widget matches against the label.
+			const filterText = getPromptSlashCommandFilterText(name) ?? `/${name}`;
+			return patterns.map(pattern => !!fuzzyScore(pattern, pattern.toLowerCase(), 0, filterText, filterText.toLowerCase(), 0, FuzzyScoreOptions.default));
+		};
+		assert.deepStrictEqual([
+			matches('example-dev-tools:migration-example-platform-version-four-to-version-five-guide', ['/example-dev-tools', '/example-dev-tools:migration', '/platform-version', '/qqq']),
+			matches('dev-tools:migrate-platform-from-version-four-to-five', ['/dev-tools', '/dev-tools migrate', '/version-four', '/qqq']),
+			matches(`${'a'.repeat(128)}-summary`, [`/${'a'.repeat(32)}`, '/summary', '/qqq']),
+			matches(`${'a'.repeat(64)}:${'b'.repeat(56)}-summary`, [`/${'a'.repeat(64)}`, '/summary', '/qqq']),
+			matches(`${'p'.repeat(64)}:ab-review-${'z'.repeat(54)}`, [`/${'p'.repeat(64)}`, '/review', `/${'z'.repeat(20)}`, '/qqq']),
+			matches(`${'p'.repeat(64)}:${'b'.repeat(56)}-implementation`, [`/${'p'.repeat(64)}`, '/implementation', '/qqq']),
+			matches(`plugin:${'a-'.repeat(126)}a`, ['/plugin', '/a-a-a', '/qqq']),
+		], [
+			[true, true, true, false],
+			[true, true, true, false],
+			[true, true, false],
+			[true, true, false],
+			[true, true, true, false],
+			[true, true, false],
+			[true, true, false],
+		]);
 	});
 
 	test('uses the label for commands without word separators', () => {

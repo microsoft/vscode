@@ -802,6 +802,12 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 		)), Array.from({ length: 4 }, () => [false, false, false, false, false, true]));
 	});
 
+	test('never exposes the worktree folders choice as a generic config chip', () => {
+		const schema: SessionConfigPropertySchema = { type: 'string', title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: true };
+
+		assert.deepStrictEqual([false, true].map(isStartedSession => isGenericConfigPickerProperty(SessionConfigKey.WorktreeFolders, schema, isStartedSession)), [false, false]);
+	});
+
 	test('never exposes the pull request URL as a generic config chip', () => {
 		const property = { type: 'string' as const, title: 'Pull Request', readOnly: true, sessionMutable: true };
 		const schemas = [

@@ -504,11 +504,11 @@
 /* ---- Gutter rail ----------------------------------------------------------------------------
  * A minimal alternative to the overview ruler, pinned to the transcript's LEFT edge. At rest it is
  * a small handle (one dot per prompt, the current prompt's dot accented) sitting in the left gutter;
- * hovering, tapping, or keyboard-activating it expands a flyout to the right of the dots that lists
- * every prompt. The dots stay visible while the flyout is open, so they double as a scrubber: each
- * one previews its prompt in the list. Unlike the ruler the list is not tied to scroll position, so
- * it stays stable while the transcript virtualizes. The handle lives in the existing left inset, so
- * no content reservation is needed. */
+ * resting the pointer on it, tapping, or keyboard-activating it expands a flyout to the right of the
+ * dots that lists every prompt (a pointer only passing over it does not). The dots stay visible
+ * while the flyout is open, so they double as a scrubber: each one previews its prompt in the list.
+ * Unlike the ruler the list is not tied to scroll position, so it stays stable while the transcript
+ * virtualizes. The handle lives in the existing left inset, so no content reservation is needed. */
 .prompt-timeline-rail.prompt-timeline-rail-gutter {
 	left: 0;
 	right: auto;

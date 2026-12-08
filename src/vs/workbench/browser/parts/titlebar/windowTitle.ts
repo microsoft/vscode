@@ -13,6 +13,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { EditorResourceAccessor, Verbosity, SideBySideEditor } from '../../../common/editor.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../services/environment/browser/environmentService.js';
+import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { IWorkspaceContextService, WorkbenchState, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { isWindows, isWeb, isMacintosh, isNative } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -141,7 +142,8 @@ export class WindowTitle extends Disposable {
 		@IViewsService private readonly viewsService: IViewsService,
 		@IDecorationsService private readonly decorationsService: IDecorationsService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
-		@IWorkspaceFolderLocationService private readonly folderLocationService: IWorkspaceFolderLocationService
+		@IWorkspaceFolderLocationService private readonly folderLocationService: IWorkspaceFolderLocationService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService
 	) {
 		super();
 
@@ -364,11 +366,12 @@ export class WindowTitle extends Disposable {
 		const workspace = this.contextService.getWorkspace();
 
 		// Compute root
+		// In Agents mode, an editor window's workspace file is the Agents window's, so its root is its first folder
 		let root: URI | undefined;
-		if (workspace.configuration) {
+		if (workspace.configuration && !this.agentsModeService.isActive) {
 			root = workspace.configuration;
 		} else if (workspace.folders.length) {
-			root = workspace.uri ?? workspace.folders[0].uri;
+			root = this.agentsModeService.isActive ? workspace.folders[0].uri : (workspace.uri ?? workspace.folders[0].uri);
 		}
 
 		// Compute active editor folder

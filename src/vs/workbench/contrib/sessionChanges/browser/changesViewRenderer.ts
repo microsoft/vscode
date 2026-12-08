@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../base/browser/dom.js';
+import { CountBadge } from '../../../../base/browser/ui/countBadge/countBadge.js';
 import { ICompressedTreeElement, ICompressedTreeNode } from '../../../../base/browser/ui/tree/compressedObjectTreeModel.js';
 import { ICompressibleTreeRenderer } from '../../../../base/browser/ui/tree/objectTree.js';
 import { ITreeNode } from '../../../../base/browser/ui/tree/tree.js';
@@ -13,6 +14,7 @@ import { autorun } from '../../../../base/common/observable.js';
 import { basename, dirname, extUriBiasedIgnorePathCase, isEqual, relativePath } from '../../../../base/common/resources.js';
 import { IResourceNode, ResourceTree } from '../../../../base/common/resourceTree.js';
 import { URI } from '../../../../base/common/uri.js';
+import { localize } from '../../../../nls.js';
 import { MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
 import { MenuId } from '../../../../platform/actions/common/actions.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -21,13 +23,15 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { bindContextKey } from '../../../../platform/observable/common/platformObservableUtils.js';
+import { defaultCountBadgeStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { IResourceLabel, ResourceLabels } from '../../../browser/labels.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { ModifiedFileEntryState } from '../../chat/common/editing/chatEditingService.js';
-import { GITHUB_REMOTE_FILE_SCHEME, ISessionFileChange } from '../../../services/sessions/common/session.js';
+import { GITHUB_REMOTE_FILE_SCHEME, ISessionChangesetFolderFailure, ISessionFileChange } from '../../../services/sessions/common/session.js';
 import { ActiveSessionContextKeys, ChangesContextKeys, ChangesViewMode } from '../../sessions/common/changes.js';
 import { IChangesSessionScope, IChangesViewService } from '../../sessions/common/changesViewService.js';
 import { isIChatSessionFileChange2 } from '../../../common/chatSessionFileChange.js';
+import { ISessionChangesByKind } from './sessionChangesTestFiles.js';
 
 const $ = dom.$;
 
@@ -75,12 +79,28 @@ export interface IChangesFileItem {
 	readonly changeType: ChangeType;
 	readonly linesAdded: number;
 	readonly linesRemoved: number;
+	/** The root of the repository the file is listed under, which its path is shown relative to. */
+	readonly root?: URI;
+	/** Whether the file sits inside a collapsible section such as Test Files in list mode. */
+	readonly inSection?: boolean;
 }
 
 export interface IChangesRootItem {
 	readonly type: 'root';
 	readonly uri: URI;
 	readonly name: string;
+	/** Such as the branch of a repository's root. */
+	readonly description?: string;
+	/** Why a repository's changes could not be computed. */
+	readonly failure?: ISessionChangesetFolderFailure;
+}
+
+/** A collapsible group of files at the end of the Changes tree, such as separated test files. */
+export interface IChangesSectionItem {
+	readonly type: 'section';
+	readonly uri: URI;
+	readonly name: string;
+	readonly fileCount: number;
 }
 
 export interface IChangesTreeRootInfo {
@@ -88,7 +108,10 @@ export interface IChangesTreeRootInfo {
 	readonly resourceTreeRootUri: URI;
 }
 
-export type ChangesTreeElement = IChangesRootItem | IChangesFileItem | IResourceNode<IChangesFileItem, undefined>;
+/** A folder of the Changes tree; its context is the section that contains it, if any. */
+export type ChangesFolderNode = IResourceNode<IChangesFileItem, IChangesSectionItem | undefined>;
+
+export type ChangesTreeElement = IChangesRootItem | IChangesSectionItem | IChangesFileItem | ChangesFolderNode;
 
 export function isChangesFileItem(element: ChangesTreeElement): element is IChangesFileItem {
 	return !ResourceTree.isResourceNode(element) && element.type === 'file';
@@ -98,28 +121,47 @@ export function isChangesRootItem(element: ChangesTreeElement): element is IChan
 	return !ResourceTree.isResourceNode(element) && element.type === 'root';
 }
 
-export function buildTreeChildren(items: IChangesFileItem[], treeRootInfo?: IChangesTreeRootInfo): ICompressedTreeElement<ChangesTreeElement>[] {
-	if (items.length === 0) {
-		return [];
-	}
+export function isChangesSectionItem(element: ChangesTreeElement): element is IChangesSectionItem {
+	return !ResourceTree.isResourceNode(element) && element.type === 'section';
+}
 
-	let rootUri = treeRootInfo?.resourceTreeRootUri ?? URI.file('/');
+/** The identity of a Changes tree element, which distinguishes folders of the same path in different sections. */
+export function getChangesTreeElementId(element: ChangesTreeElement): string {
+	const section = ResourceTree.isResourceNode<IChangesFileItem, IChangesSectionItem | undefined>(element) ? element.context : undefined;
+	return section ? `${section.uri.toString()}#${element.uri.toString()}` : element.uri.toString();
+}
+
+export function getChangesSectionAriaLabel(section: IChangesSectionItem): string {
+	return section.fileCount === 1
+		? localize('changesSection.oneFile', "{0}, 1 file", section.name)
+		: localize('changesSection.files', "{0}, {1} files", section.name, section.fileCount);
+}
+
+const TEST_FILES_SECTION_URI = URI.from({ scheme: 'sessions-changes-section', path: '/testFiles' });
+
+function getResourceTreeRootUri(items: readonly IChangesFileItem[], treeRootInfo: IChangesTreeRootInfo | undefined): URI {
+	if (treeRootInfo) {
+		return treeRootInfo.resourceTreeRootUri;
+	}
 
 	// For github-remote-file URIs, set the root to /{owner}/{repo}/{ref}
 	// so the tree shows repo-relative paths instead of internal URI segments.
-	if (!treeRootInfo && items[0].uri.scheme === GITHUB_REMOTE_FILE_SCHEME) {
+	if (items[0].uri.scheme === GITHUB_REMOTE_FILE_SCHEME) {
 		const parts = items[0].uri.path.split('/').filter(Boolean);
 		if (parts.length >= 3) {
-			rootUri = items[0].uri.with({ path: '/' + parts.slice(0, 3).join('/') });
+			return items[0].uri.with({ path: '/' + parts.slice(0, 3).join('/') });
 		}
 	}
+	return URI.file('/');
+}
 
-	const resourceTree = new ResourceTree<IChangesFileItem, undefined>(undefined, rootUri, extUriBiasedIgnorePathCase);
+function buildFolderChildren(items: readonly IChangesFileItem[], rootUri: URI, section: IChangesSectionItem | undefined): ICompressedTreeElement<ChangesTreeElement>[] {
+	const resourceTree = new ResourceTree<IChangesFileItem, IChangesSectionItem | undefined>(section, rootUri, extUriBiasedIgnorePathCase);
 	for (const item of items) {
 		resourceTree.add(item.uri, item);
 	}
 
-	function convertChildren(parent: IResourceNode<IChangesFileItem, undefined>): ICompressedTreeElement<ChangesTreeElement>[] {
+	function convertChildren(parent: ChangesFolderNode): ICompressedTreeElement<ChangesTreeElement>[] {
 		const result: ICompressedTreeElement<ChangesTreeElement>[] = [];
 		for (const child of parent.children) {
 			if (child.element && child.childrenCount === 0) {
@@ -130,10 +172,9 @@ export function buildTreeChildren(items: IChangesFileItem[], treeRootInfo?: ICha
 					incompressible: true,
 				});
 			} else {
-				// Folder node. Ensure that the first level of folders under
-				// the root folder are not being collapsed with the root folder
-				// as that is a special node showing the workspace folder and
-				// branch information.
+				// Folder node. Ensure that the first level of folders is not
+				// collapsed with its parent, which is either the root folder
+				// (showing the workspace folder and branch information) or a section.
 				result.push({
 					element: child,
 					children: convertChildren(child),
@@ -146,7 +187,49 @@ export function buildTreeChildren(items: IChangesFileItem[], treeRootInfo?: ICha
 		return result;
 	}
 
-	const children = convertChildren(resourceTree.root);
+	return convertChildren(resourceTree.root);
+}
+
+/** Builds the Changes list or tree, followed by a Test Files section when test files are separated. */
+export function buildChangesTreeChildren(
+	changes: ISessionChangesByKind<IChangesFileItem>,
+	viewMode: ChangesViewMode,
+	treeRootInfo: IChangesTreeRootInfo | undefined,
+	sectionScopeUri?: URI,
+): ICompressedTreeElement<ChangesTreeElement>[] {
+	if (changes.files.length === 0 && changes.testFiles.length === 0) {
+		return [];
+	}
+
+	let sectionElement: ICompressedTreeElement<ChangesTreeElement> | undefined;
+	if (changes.testFiles.length > 0) {
+		const section: IChangesSectionItem = {
+			type: 'section',
+			uri: sectionScopeUri ? TEST_FILES_SECTION_URI.with({ query: sectionScopeUri.toString() }) : TEST_FILES_SECTION_URI,
+			name: localize('changesTestFilesSection', "Test Files"),
+			fileCount: changes.testFiles.length,
+		};
+		const sectionChildren = viewMode === ChangesViewMode.Tree
+			? buildFolderChildren(changes.testFiles, getResourceTreeRootUri(changes.testFiles, treeRootInfo), section)
+			: changes.testFiles.map(item => ({ element: { ...item, inSection: true }, collapsible: false, incompressible: true }));
+		sectionElement = {
+			element: section,
+			children: sectionChildren,
+			collapsible: true,
+			collapsed: false,
+			incompressible: true,
+		};
+	}
+
+	if (viewMode !== ChangesViewMode.Tree) {
+		const listChildren: ICompressedTreeElement<ChangesTreeElement>[] = changes.files.map(item => ({ element: item, collapsible: false, incompressible: true }));
+		return sectionElement ? [...listChildren, sectionElement] : listChildren;
+	}
+
+	const regularChildren = changes.files.length > 0
+		? buildFolderChildren(changes.files, getResourceTreeRootUri(changes.files, treeRootInfo), undefined)
+		: [];
+	const children = sectionElement ? [...regularChildren, sectionElement] : regularChildren;
 	if (!treeRootInfo) {
 		return children;
 	}
@@ -242,17 +325,17 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 		if (isChangesRootItem(element)) {
 			// Root element
 			this.renderRootElement(element, templateData);
-		} else if (ResourceTree.isResourceNode(element)) {
+		} else if (ResourceTree.isResourceNode<IChangesFileItem, IChangesSectionItem | undefined>(element)) {
 			// Folder element
 			this.renderFolderElement(element, templateData);
-		} else {
+		} else if (isChangesFileItem(element)) {
 			// File element
 			this.renderFileElement(element, templateData);
 		}
 	}
 
 	renderCompressedElements(node: ITreeNode<ICompressedTreeNode<ChangesTreeElement>, void>, _index: number, templateData: IChangesTreeTemplate): void {
-		const compressed = node.element as ICompressedTreeNode<IResourceNode<IChangesFileItem, undefined>>;
+		const compressed = node.element as ICompressedTreeNode<ChangesFolderNode>;
 		const folder = compressed.elements[compressed.elements.length - 1];
 
 		templateData.label.element.style.display = 'flex';
@@ -277,7 +360,7 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 	}
 
 	private renderFileElement(data: IChangesFileItem, templateData: IChangesTreeTemplate): void {
-		const root = this.getRootUri();
+		const root = data.root ?? this.getRootUri();
 		const viewMode = this.changesViewService.viewModeObs.get();
 
 		templateData.label.setResource({
@@ -291,7 +374,8 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 		}, {
 			fileKind: FileKind.FILE,
 			fileDecorations: undefined,
-			strikethrough: data.changeType === 'deleted'
+			strikethrough: data.changeType === 'deleted',
+			extraClasses: data.inSection ? ['changes-section-item'] : undefined,
 		});
 
 		const showChangeDecorations = data.changeType !== 'none';
@@ -375,9 +459,12 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 		templateData.label.setResource({
 			resource: data.uri,
 			name: data.name,
+			description: data.failure?.message ?? data.description,
 		}, {
 			fileKind: FileKind.ROOT_FOLDER,
 			separator: this.labelService.getSeparator(data.uri.scheme, data.uri.authority),
+			extraClasses: data.failure ? ['changes-repository-failed'] : undefined,
+			title: data.failure ? data.failure.detail ?? data.failure.message : undefined,
 		});
 
 		templateData.reviewCommentsBadge.style.display = 'none';
@@ -389,7 +476,7 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 		templateData.changeKindContextKey.set('root');
 	}
 
-	private renderFolderElement(node: IResourceNode<IChangesFileItem, undefined>, templateData: IChangesTreeTemplate): void {
+	private renderFolderElement(node: ChangesFolderNode, templateData: IChangesTreeTemplate): void {
 		templateData.label.setFile(node.uri, {
 			fileKind: FileKind.FOLDER,
 			hidePath: true,
@@ -416,5 +503,40 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 	disposeTemplate(templateData: IChangesTreeTemplate): void {
 		templateData.elementDisposables.dispose();
 		templateData.templateDisposables.dispose();
+	}
+}
+
+interface IChangesSectionTemplate {
+	readonly name: HTMLElement;
+	readonly count: CountBadge;
+}
+
+/** Renders the header row of a {@link IChangesSectionItem} with its file count. */
+export class ChangesSectionRenderer implements ICompressibleTreeRenderer<ChangesTreeElement, void, IChangesSectionTemplate> {
+	static readonly TEMPLATE_ID = 'changesSectionRenderer';
+	readonly templateId: string = ChangesSectionRenderer.TEMPLATE_ID;
+
+	renderTemplate(container: HTMLElement): IChangesSectionTemplate {
+		const row = dom.append(container, $('.changes-section'));
+		const name = dom.append(row, $('span.changes-section-name'));
+		const count = new CountBadge(dom.append(row, $('.changes-section-count')), {}, defaultCountBadgeStyles);
+		return { name, count };
+	}
+
+	renderElement(node: ITreeNode<ChangesTreeElement, void>, _index: number, templateData: IChangesSectionTemplate): void {
+		this.renderSection(node.element as IChangesSectionItem, templateData);
+	}
+
+	renderCompressedElements(node: ITreeNode<ICompressedTreeNode<ChangesTreeElement>, void>, _index: number, templateData: IChangesSectionTemplate): void {
+		this.renderSection(node.element.elements[0] as IChangesSectionItem, templateData);
+	}
+
+	private renderSection(section: IChangesSectionItem, templateData: IChangesSectionTemplate): void {
+		templateData.name.textContent = section.name;
+		templateData.count.setCount(section.fileCount);
+	}
+
+	disposeTemplate(templateData: IChangesSectionTemplate): void {
+		templateData.count.dispose();
 	}
 }

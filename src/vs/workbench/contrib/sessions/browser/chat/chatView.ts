@@ -285,6 +285,10 @@ export class NewChatView extends AbstractChatView {
 		return this._widget instanceof NewChatWidget ? this._widget.selectWorkspace(folderUri, options) : 'notReady';
 	}
 
+	override getWorkspaceSelectionId(): number | undefined {
+		return this._widget instanceof NewChatWidget ? this._widget.getWorkspaceSelectionId() : undefined;
+	}
+
 	override applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult> {
 		return this._widget instanceof NewChatWidget ? this._widget.applyDraft(draft, folderUri, options, token) : Promise.resolve('notReady');
 	}

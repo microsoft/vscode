@@ -145,11 +145,30 @@
 		display: flex;
 		align-items: center;
 		margin-left: auto;
-		flex-shrink: 0;
+		min-width: 0;
+	}
+
+	.agent-sessions-header-actions :is(.monaco-toolbar, .monaco-action-bar, .actions-container) {
+		min-width: 0;
 	}
 
 	.agent-sessions-header-actions .actions-container {
 		gap: 4px;
+	}
+
+	/* When the actions don't fit, only the primary part of the New split button gives way: it clips its own content, so every action stays visible and reachable. */
+	.agent-sessions-header-actions .action-item {
+		flex-shrink: 0;
+	}
+
+	.agent-sessions-header-actions .action-item.new-split-button {
+		flex-shrink: 1;
+		min-width: 0;
+	}
+
+	.agent-sessions-header-actions .action-item.new-split-button > .action-label {
+		min-width: 0;
+		overflow: hidden;
 	}
 
 	.sessions-inbox-scope {
@@ -202,7 +221,69 @@
 		}
 	}
 
-	/* Inline search input — replaces label + actions when active */
+	.sessions-inbox-scope .scope-chevron {
+		display: none;
+	}
+
+	.sessions-filter-row {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+		padding: 0 var(--vscode-spacing-size80) var(--vscode-spacing-size40);
+		padding-inline-end: var(--vscode-spacing-size100);
+	}
+
+	.sessions-filter-row-scope {
+		min-width: 0;
+	}
+
+	.sessions-filter-row .sessions-inbox-scope {
+		flex-wrap: nowrap;
+		padding: 0;
+
+		.scope-picker {
+			flex: 0 1 auto;
+		}
+
+		.action-label {
+			border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-editorWidget-border)));
+			border-radius: var(--vscode-cornerRadius-circle);
+			padding-inline: var(--vscode-spacing-size60);
+		}
+
+		.scope-picker .monaco-action-bar .action-item .action-label:focus-visible {
+			border-color: transparent;
+			outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+			outline-offset: calc(-1 * var(--vscode-strokeThickness));
+		}
+
+		.scope-chevron {
+			display: flex;
+			align-items: center;
+		}
+	}
+
+	.sessions-filter-row-actions {
+		flex: none;
+		margin-inline-start: auto;
+	}
+
+	.sessions-filter-row[hidden],
+	.sessions-search-filter-hint[hidden] {
+		display: none;
+	}
+
+	.sessions-search-filter-hint {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--vscode-descriptionForeground);
+		font-size: var(--vscode-fontSize-label2);
+	}
+
+	/* Inline search hides the filter row while active. */
 	.agent-sessions-find-widget-container {
 		flex: 1;
 		min-width: 0;
@@ -220,6 +301,10 @@
 		box-shadow: none !important;
 		background: transparent;
 		background-color: transparent !important;
+	}
+
+	.agent-sessions-filter-row-container .agent-sessions-find-widget-container > .monaco-tree-type-filter.disabled {
+		display: none;
 	}
 
 	.agent-sessions-find-widget-container .monaco-tree-type-filter .monaco-tree-type-filter-input {
@@ -248,7 +333,7 @@
 		justify-content: center;
 	}
 
-	/* Compact "New" button in header — styled in media/newSessionActionViewItem.css so the same widget can also render in the titlebar. */
+	/* "New" split button in header — styled in newSplitButton/media/newSplitButton.css, as in the Chat view's sessions list. */
 
 	.agent-sessions-control-container {
 		flex: 1;
@@ -393,4 +478,14 @@
 	.monaco-list-row:hover .agent-session-show-more:hover {
 		color: var(--vscode-foreground);
 	}
+}
+
+/* Toggle Inbox in a host's title, such as the Chat view's, looks pressed while checked; the focus outline stays apart from it */
+.monaco-action-bar .action-item.sessions-inbox-toggle > .action-label.checked {
+	background: var(--vscode-actionBar-toggledBackground);
+}
+
+.hc-black .monaco-action-bar .action-item.sessions-inbox-toggle > .action-label.checked,
+.hc-light .monaco-action-bar .action-item.sessions-inbox-toggle > .action-label.checked {
+	box-shadow: inset 0 0 0 1px var(--vscode-contrastActiveBorder);
 }

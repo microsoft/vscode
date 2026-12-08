@@ -5,7 +5,9 @@
 
 import * as DOM from '../../../../../base/browser/dom.js';
 import { Event } from '../../../../../base/common/event.js';
+import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
@@ -79,10 +81,14 @@ function renderAutomationForm({ container, disposableStore, theme }: ComponentFi
 				override getProviders() { return []; }
 				override getProvider() { return undefined; }
 			}());
+			registration.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
+				override readonly workspaces = constObservable([]);
+			}());
 			registration.defineInstance(ISessionsRecentWorkspacesService, new class extends mock<ISessionsRecentWorkspacesService>() {
 				override readonly onDidChangeRecentWorkspaces = Event.None;
 				override readonly historyLoadState = constObservable('loaded' as const);
 				override getRecentWorkspaces() { return []; }
+				override watchWorkspaceFile(): IDisposable { return Disposable.None; }
 				override isNoWorkspaceChecked() { return false; }
 				override clearCheckedWorkspace() { }
 			}());

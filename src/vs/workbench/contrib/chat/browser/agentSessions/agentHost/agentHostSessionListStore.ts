@@ -14,6 +14,7 @@ import type { IAgentHostResourceUriMapper } from '../../../../../../platform/age
 import { ActionType, type IIsArchivedChangedAction, type IIsReadChangedAction, type INotification, type SessionAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { readSessionMatchesByProjectRoot, readSessionMultiRootMetadata, readSessionWorkspaceless, SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IWorkspaceContextService, type IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { IObservable, runOnChange } from '../../../../../../base/common/observable.js';
@@ -114,6 +115,7 @@ export class AgentHostSessionListStore extends Disposable {
 		private readonly _connection: IAgentHostSessionListConnection,
 		private readonly _options: {
 			readonly filterToWorkspace?: boolean;
+			readonly listAllSessions?: IObservable<boolean>;
 			readonly sessionSchemeAlias?: IAgentHostSessionSchemeAlias;
 			readonly connectionAuthority?: string;
 			readonly retainUnlistedProvider?: (provider: string) => boolean;
@@ -129,6 +131,7 @@ export class AgentHostSessionListStore extends Disposable {
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 
@@ -137,7 +140,7 @@ export class AgentHostSessionListStore extends Disposable {
 		// Matching by project narrows the list as it turns off, and widens it as it turns on, which only the host's list supplies
 		if (this._options.matchProjectRoot) {
 			this._register(runOnChange(this._options.matchProjectRoot, () => {
-				if (this._options.filterToWorkspace === false) {
+				if (this._listsAllSessions()) {
 					return;
 				}
 				this._cacheValid = false;
@@ -158,7 +161,7 @@ export class AgentHostSessionListStore extends Disposable {
 		// folders changes, since filtering depends on it. The agent host itself
 		// doesn't know which workspace this VS Code window has open.
 		const onDidChangeWorkspace = () => {
-			if (this._options.filterToWorkspace === false) {
+			if (this._listsAllSessions()) {
 				return;
 			}
 			this._cacheValid = false;
@@ -169,6 +172,13 @@ export class AgentHostSessionListStore extends Disposable {
 		// Also as the window's workspace changes without its folders, such as as Save Workspace As turns a folder into a
 		// workspace file
 		this._register(this._workspaceContextService.onDidChangeWorkbenchState(onDidChangeWorkspace));
+		if (this._options.listAllSessions) {
+			this._register(runOnChange(this._options.listAllSessions, () => {
+				this._cacheValid = false;
+				this._filterEntriesToWorkspace();
+				void this.refresh(CancellationToken.None);
+			}));
+		}
 	}
 
 	getSessions(provider: string): readonly IAgentHostSessionListEntry[] {
@@ -542,7 +552,7 @@ export class AgentHostSessionListStore extends Disposable {
 
 	/** Uses workspace-file provenance for multi-root workspaces and path containment otherwise. */
 	private _isSessionInWorkspace(entry: IAgentHostSessionListEntry): boolean {
-		if (this._options.filterToWorkspace === false) {
+		if (this._listsAllSessions()) {
 			return true;
 		}
 		const inWorkspace = this._computeSessionInWorkspace(entry) || this._matchesProjectRoot(entry.summary);
@@ -555,6 +565,10 @@ export class AgentHostSessionListStore extends Disposable {
 			this._logService.warn(`[AgentHost] legacy session ${entry.summary.resource} has a non-local project '${entry.summary.project.uri}' and cannot be matched to a workspace folder`);
 		}
 		return inWorkspace;
+	}
+
+	private _listsAllSessions(): boolean {
+		return this._options.filterToWorkspace === false || this._options.listAllSessions?.get() === true;
 	}
 
 	/**
@@ -590,7 +604,8 @@ export class AgentHostSessionListStore extends Disposable {
 		const workingDirectories = this._containmentCandidates(entry.summary);
 		const workspace = this._workspaceContextService.getWorkspace();
 		const folders = workspace.folders;
-		const configuration = workspace.configuration;
+		// In Agents mode without folders the window lists sessions like an empty window, though its workspace carries the Agents window's workspace file
+		const configuration = this._agentsModeService.isActive && folders.length === 0 ? undefined : workspace.configuration;
 		const multiRoot = readSessionMultiRootMetadata(entry.summary._meta);
 		if (multiRoot) {
 			// A multi-root window matches strictly by workspace-file identity so two

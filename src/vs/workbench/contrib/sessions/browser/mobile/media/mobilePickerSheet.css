@@ -607,6 +607,10 @@
 	white-space: nowrap;
 }
 
+.mobile-picker-sheet-description.wraps {
+	white-space: normal;
+}
+
 .mobile-picker-sheet-check {
 	display: flex;
 	align-items: center;

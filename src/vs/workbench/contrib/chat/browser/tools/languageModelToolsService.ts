@@ -1676,15 +1676,16 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 	/**
 	 * Create a map that contains all tools and toolsets with their enablement state.
-	 * @param fullReferenceNames A list of tool or toolset by their full reference names that are enabled.
+	 * @param fullReferenceNames Enabled tool or toolset full reference names, or `['*']` to enable all available tools.
 	 * @returns A map of tool or toolset instances to their enablement state.
 	 */
 	toToolAndToolSetEnablementMap(fullReferenceNames: readonly string[], model: ILanguageModelChatMetadata | undefined): ToolAndToolSetEnablementMap {
 		const toolOrToolSetNames = new Set(fullReferenceNames);
+		const enableAll = toolOrToolSetNames.has('*');
 		const result = new Map<IToolSet | IToolData, boolean>();
 		for (const [tool, fullReferenceName] of this.toolsWithFullReferenceName.get()) {
 			if (isToolSet(tool)) {
-				const enabled = toolOrToolSetNames.has(fullReferenceName) || Iterable.some(this.getToolSetAliases(tool, fullReferenceName), name => toolOrToolSetNames.has(name));
+				const enabled = enableAll || toolOrToolSetNames.has(fullReferenceName) || Iterable.some(this.getToolSetAliases(tool, fullReferenceName), name => toolOrToolSetNames.has(name));
 				const scoped = model ? new ToolSetForModel(tool, model) : tool;
 				result.set(scoped, enabled);
 				if (enabled) {
@@ -1698,7 +1699,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				}
 
 				if (!result.has(tool)) { // already set via an enabled toolset
-					const enabled = toolOrToolSetNames.has(fullReferenceName)
+					const enabled = enableAll || toolOrToolSetNames.has(fullReferenceName)
 						|| Iterable.some(this.getToolAliases(tool, fullReferenceName), name => toolOrToolSetNames.has(name))
 						|| !!tool.legacyToolReferenceFullNames?.some(toolFullName => {
 							// enable tool if just the legacy tool set name is present

@@ -316,7 +316,7 @@ class FormatOnSaveParticipant implements ITextFileSaveParticipant {
 	}
 }
 
-class CodeActionOnSaveParticipant extends Disposable implements ITextFileSaveParticipant {
+export class CodeActionOnSaveParticipant extends Disposable implements ITextFileSaveParticipant {
 
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -359,8 +359,7 @@ class CodeActionOnSaveParticipant extends Disposable implements ITextFileSavePar
 				codeActionKindList.push(new HierarchicalKind(item));
 			}
 
-			// run code actions based on what is found from setting === 'always', no exclusions.
-			await this.applyOnSaveActions(model, codeActionKindList, [], Progress.None, cancellationTokenSource.token);
+			await this.applyOnSaveActions(model, codeActionKindList, this.getExcludedActions(setting), Progress.None, cancellationTokenSource.token);
 		}
 	}
 
@@ -410,17 +409,19 @@ class CodeActionOnSaveParticipant extends Disposable implements ITextFileSavePar
 		if (!codeActionsOnSave.length) {
 			return undefined;
 		}
-		const excludedActions = Array.isArray(setting)
-			? []
-			: Object.keys(setting)
-				.filter(x => setting[x] === 'never' || false)
-				.map(x => new HierarchicalKind(x));
+		const excludedActions = Array.isArray(setting) ? [] : this.getExcludedActions(setting);
 
 		progress.report({ message: localize('codeaction', "Quick Fixes") });
 
 		const filteredSaveList = Array.isArray(setting) ? codeActionsOnSave : codeActionsOnSave.filter(x => setting[x.value] === 'always' || ((setting[x.value] === 'explicit' || setting[x.value] === true) && context.reason === SaveReason.EXPLICIT));
 
 		await this.applyOnSaveActions(textEditorModel, filteredSaveList, excludedActions, progress, token);
+	}
+
+	private getExcludedActions(setting: { [kind: string]: string | boolean }): HierarchicalKind[] {
+		return Object.keys(setting)
+			.filter(kind => setting[kind] === 'never' || setting[kind] === false)
+			.map(kind => new HierarchicalKind(kind));
 	}
 
 	private createCodeActionsOnSave(settingItems: readonly string[]): HierarchicalKind[] {

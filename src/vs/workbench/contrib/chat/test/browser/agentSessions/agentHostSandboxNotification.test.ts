@@ -22,13 +22,15 @@ import { withAgentSandboxCertificate, type IAgentSandboxCertificateStatus } from
 import { agentSandboxDiagnosticsMetaKey, agentSandboxLocalNetworkRequiredMetaKey } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { withSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
 import { withChatSandboxState, withSessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
+import { assignHostSandboxProfile, readHostSandboxProfile } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { TestSandboxProfilesHost } from '../../../../../../platform/agentHost/test/common/sandboxProfilesTestUtils.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { createSessionState, SessionState, SessionStatus, StateComponents, type ChatState, type ComponentToState, type RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { Context } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -37,7 +39,9 @@ import { registerAction2 } from '../../../../../../platform/actions/common/actio
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { IStorageService, InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
@@ -84,6 +88,7 @@ suite('AgentHostSandboxNotification', () => {
 		configurationService = new TestConfigurationService();
 		instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
 		instantiationService.stub(IProductService, { applicationName: 'code' });
 		instantiationService.stub(IDialogService, {
 			confirm: async options => {
@@ -117,6 +122,7 @@ suite('AgentHostSandboxNotification', () => {
 			connectionAuthority: 'custom-host',
 			backendSession: URI.parse('custom-host://opaque/session'),
 			connection: new class extends mock<IAgentConnection>() {
+				override readonly rootState = store.add(new TestSandboxProfilesHost()).rootState;
 				override readonly initializeResult = constObservable(undefined);
 				override dispatch(...args: Parameters<IAgentConnection['dispatch']>): void {
 					dispatched.push(args);
@@ -1747,7 +1753,7 @@ suite('AgentHostSandboxNotification', () => {
 		});
 	});
 
-	test('shows host-reported local network guidance as information with a trusted settings link', () => {
+	test('enables the user setting after confirmation when the host uses Default', async () => {
 		const subscription = store.add(new TestSubscription());
 		subscription.setValue();
 		subscription.setLocalNetworkRequired(true);
@@ -1756,7 +1762,7 @@ suite('AgentHostSandboxNotification', () => {
 		const notification = [...service.notifications.values()][0];
 		const message = notification.message;
 		assert.ok(isMarkdownString(message));
-		const invoked: { command: string; args: string[] }[] = [];
+		const invoked: { command: string; args: (string | null)[] }[] = [];
 		const rendered = store.add(renderMarkdown(message, {
 			actionHandler: url => {
 				const uri = URI.parse(url);
@@ -1765,6 +1771,10 @@ suite('AgentHostSandboxNotification', () => {
 		}));
 		const links = [...rendered.element.querySelectorAll('a')];
 		links[0].click();
+		const [{ command, args }] = invoked;
+		assert.ok(command.startsWith('_chat.enableLocalNetwork.'));
+		const write = stub(configurationService, 'updateValue').resolves();
+		await instantiationService.invokeFunction(CommandsRegistry.getCommand(command)!.handler, ...args);
 
 		assert.deepStrictEqual({
 			severity: notification.severity,
@@ -1772,7 +1782,7 @@ suite('AgentHostSandboxNotification', () => {
 			text: rendered.element.textContent?.replace(/\u00a0/g, ' '),
 			links: links.map(link => link.textContent),
 			trust: message.isTrusted,
-			invoked,
+			writes: write.args,
 			dismissible: notification.dismissible,
 			autoDismissOnMessage: notification.autoDismissOnMessage,
 			sessionResources: notification.sessionResources,
@@ -1780,16 +1790,91 @@ suite('AgentHostSandboxNotification', () => {
 		}, {
 			severity: ChatInputNotificationSeverity.Info,
 			description: undefined,
-			text: 'Sandboxing requires access to local network. Allow',
-			links: ['Allow'],
-			trust: { enabledCommands: ['workbench.action.openSettings'] },
-			invoked: [{ command: 'workbench.action.openSettings', args: [`@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`] }],
+			text: 'Sandboxing requires local network access on this agent host. Enable Local Network Access',
+			links: ['Enable Local Network Access'],
+			trust: { enabledCommands: [command] },
+			writes: [[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, true, ConfigurationTarget.USER]],
 			dismissible: true,
 			autoDismissOnMessage: false,
 			sessionResources: [resource],
 			dispatched: [],
 		});
 	});
+
+	test('offers local network Settings for a host without profile support only after its root state loads', () => {
+		const host = store.add(new TestSandboxProfilesHost(false));
+		assert.ok(resolution);
+		resolution = { ...resolution, connection: host };
+		const root = host.rootState.value;
+		let loaded = false;
+		stub(host.rootState, 'value').get(() => loaded ? root : undefined);
+		const subscription = store.add(new TestSubscription());
+		subscription.setValue();
+		subscription.setLocalNetworkRequired(true);
+		const service = new NotificationService();
+		createNotification(resource, subscription, service);
+		const getLinks = () => {
+			const message = [...service.notifications.values()][0].message;
+			assert.ok(isMarkdownString(message));
+			const clicked: string[] = [];
+			const rendered = store.add(renderMarkdown(message, { actionHandler: url => clicked.push(url) }));
+			rendered.element.querySelectorAll('a').forEach(link => link.click());
+			return clicked.map(url => {
+				const uri = URI.parse(url);
+				return [uri.path, JSON.parse(decodeURIComponent(uri.query))];
+			});
+		};
+		assert.deepStrictEqual(getLinks(), []);
+		loaded = true;
+		subscription.setLocalNetworkRequired(true);
+		assert.deepStrictEqual(getLinks(), [['workbench.action.openSettings', [`@id:${AgentSandboxSettingId.AgentSandboxAllowLocalNetwork}`]]]);
+	});
+
+	async function verifyLocalNetworkProfileGrant(saved: boolean) {
+		const host = store.add(new TestSandboxProfilesHost());
+		assert.ok(resolution);
+		resolution = { ...resolution, connection: host };
+		await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled, true);
+		const key = AgentSandboxSettingId.AgentSandboxAllowLocalNetwork;
+		const profile = { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false } };
+		assignHostSandboxProfile(host, profile);
+		const storage = store.add(new InMemoryStorageService());
+		instantiationService.stub(IStorageService, storage);
+		if (saved) {
+			writeSandboxProfiles(storage, [profile]);
+		}
+		const subscription = store.add(new TestSubscription());
+		subscription.setValue();
+		subscription.setLocalNetworkRequired(true);
+		const service = new NotificationService();
+		createNotification(resource, subscription, service);
+		const message = [...service.notifications.values()][0].message;
+		assert.ok(isMarkdownString(message) && typeof message.isTrusted === 'object');
+		const command = CommandsRegistry.getCommand(message.isTrusted.enabledCommands[0])!;
+		const write = stub(configurationService, 'updateValue').resolves();
+		const run = async () => instantiationService.invokeFunction(command.handler, profile.id);
+		confirmation = Promise.resolve({ confirmed: false });
+		await run();
+		assert.strictEqual(readHostSandboxProfile(host)?.sandbox.allowLocalNetwork, undefined);
+		confirmation = Promise.resolve({ confirmed: true });
+		await run();
+		assert.deepStrictEqual({ host: readHostSandboxProfile(host)?.sandbox, library: readSandboxProfiles(storage), writes: write.args }, {
+			host: { allowNetwork: false, allowLocalNetwork: true },
+			library: saved ? [{ ...profile, settings: { ...profile.settings, [key]: true } }] : [],
+			writes: [],
+		});
+		const pending = new DeferredPromise<{ confirmed: boolean }>();
+		confirmation = pending.p;
+		assignHostSandboxProfile(host, profile);
+		const stale = run();
+		assignHostSandboxProfile(host, undefined);
+		await pending.complete({ confirmed: true });
+		await assert.rejects(stale, /configuration changed/);
+		assert.strictEqual(write.called, false);
+	}
+
+	test('enables local network in a saved assigned profile without changing user settings', () => verifyLocalNetworkProfileGrant(true));
+	test('enables local network in a host-only profile without importing it or changing user settings', () => verifyLocalNetworkProfileGrant(false));
 
 	test('clears local network guidance when the host resolves it or disconnects', () => {
 		const subscription = store.add(new TestSubscription());
@@ -1840,8 +1925,8 @@ suite('AgentHostSandboxNotification', () => {
 			links: [...rendered.element.querySelectorAll('a')].map(link => link.textContent),
 		}, {
 			severity: ChatInputNotificationSeverity.Info,
-			text: 'Your organization disables local network access, which some sandboxing features need. Allow',
-			links: ['Allow'],
+			text: 'Your organization blocks local network access on this agent host. Contact your administrator.',
+			links: [],
 		});
 	});
 

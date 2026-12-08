@@ -29,7 +29,6 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { SaveSource, SaveSourceRegistry } from '../../../common/editor.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { distinct } from '../../../../base/common/arrays.js';
-import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
 
 interface ISerializedWorkingCopyHistoryModel {
 	readonly version: number;
@@ -58,6 +57,10 @@ export class WorkingCopyHistoryModel {
 
 	static readonly ENTRIES_FILE = 'entries.json';
 
+	// Entries are named with 4 random characters and the extension the file had when the entry was
+	// created, which can differ from the current one when the file was renamed
+	private static readonly ENTRY_NAME_MATCHER = /^[A-Za-z0-9]{4}(\.[^.]*)?$/;
+
 	private static readonly FILE_SAVED_SOURCE = SaveSourceRegistry.registerSource('default.source', localize('default.source', "File Saved"));
 
 	private static readonly SETTINGS = {
@@ -74,8 +77,6 @@ export class WorkingCopyHistoryModel {
 
 	private historyEntriesFolder: URI | undefined = undefined;
 	private historyEntriesListingFile: URI | undefined = undefined;
-
-	private historyEntriesNameMatcher: RegExp | undefined = undefined;
 
 	private versionId = 0;
 	private storedVersionId = this.versionId;
@@ -103,8 +104,6 @@ export class WorkingCopyHistoryModel {
 		// Update working copy
 		this.workingCopyResource = workingCopyResource;
 		this.workingCopyName = this.labelService.getUriBasenameLabel(workingCopyResource);
-
-		this.historyEntriesNameMatcher = new RegExp(`[A-Za-z0-9]{4}${escapeRegExpCharacters(extname(workingCopyResource))}`);
 
 		// Update locations
 		this.historyEntriesFolder = this.toHistoryEntriesFolder(this.historyHome, workingCopyResource);
@@ -541,7 +540,6 @@ export class WorkingCopyHistoryModel {
 
 	private async readEntriesFolder(): Promise<IFileStatWithMetadata[] | undefined> {
 		const historyEntriesFolder = assertReturnsDefined(this.historyEntriesFolder);
-		const historyEntriesNameMatcher = assertReturnsDefined(this.historyEntriesNameMatcher);
 
 		let rawEntries: IFileStatWithMetadata[] | undefined = undefined;
 
@@ -561,7 +559,7 @@ export class WorkingCopyHistoryModel {
 		// Skip entries that do not seem to have valid file name
 		return rawEntries.filter(entry =>
 			!isEqual(entry.resource, this.historyEntriesListingFile) && // not the listings file
-			historyEntriesNameMatcher.test(entry.name)					// matching our expected file pattern for entries
+			WorkingCopyHistoryModel.ENTRY_NAME_MATCHER.test(entry.name)	// matching our expected file pattern for entries
 		);
 	}
 

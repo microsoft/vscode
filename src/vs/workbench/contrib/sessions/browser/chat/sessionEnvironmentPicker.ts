@@ -160,6 +160,8 @@ export class SessionEnvironmentPicker extends Disposable {
 		private readonly selected: IObservable<ISessionCreationEnvironment | undefined>,
 		private readonly select: (environment: ISessionCreationEnvironment) => Promise<void>,
 		private readonly getActions: (environment: ISessionCreationEnvironment) => IAction[] = () => [],
+		/** A line shown below an environment, such as what switching to it changes for the draft. */
+		private readonly getDetail: (environment: ISessionCreationEnvironment) => string | undefined = () => undefined,
 		@IActionWidgetService private readonly actionWidgetService: IActionWidgetService,
 		@IMenuService private readonly menuService: IMenuService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
@@ -253,6 +255,7 @@ export class SessionEnvironmentPicker extends Disposable {
 			kind: ActionListItemKind.Action,
 			label: environment.label,
 			description: environment.description,
+			detail: this.getDetail(environment),
 			hover: { content: this.getEnvironmentHover(environment, escapeMarkdownSyntaxTokens) },
 			ariaDescription: this.getEnvironmentHover(environment, text => text),
 			submenuActions: showManage && this.isManagedInRemotes(environment) ? undefined : this.getActions(environment),
@@ -308,7 +311,7 @@ export class SessionEnvironmentPicker extends Disposable {
 				}
 			},
 		}, trigger, undefined, [], {
-			getAriaLabel: item => [item.description, item.ariaDescription].reduce<string>((label, part) => typeof part === 'string' && part
+			getAriaLabel: item => [item.description, item.detail, item.ariaDescription].reduce<string>((label, part) => typeof part === 'string' && part
 				? localize('environmentPicker.item', "{0}, {1}", label, part) : label, item.label ?? ''),
 			getWidgetAriaLabel: () => localize('environmentPicker.title', "Environment"),
 		}, ENVIRONMENT_PICKER_LIST_OPTIONS);

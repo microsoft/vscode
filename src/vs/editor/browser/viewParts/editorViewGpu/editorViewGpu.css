@@ -1,0 +1,16 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * The editorView canvas is the editor's bottom layer and paints the editor and
+ * gutter backgrounds itself. Let it show through the DOM layers above it, even
+ * when an embedder's CSS repaints them (a peek view, for example, which passes
+ * its colors as the `editorViewBackgrounds` widget option instead). Only this
+ * editor's own layers: an editor nested in it may still render with the DOM.
+ */
+.monaco-editor.editor-view-gpu > .overflow-guard > .editor-scrollable > .lines-content.monaco-editor-background,
+.monaco-editor.editor-view-gpu > .overflow-guard > .margin {
+	background-color: transparent !important;
+}

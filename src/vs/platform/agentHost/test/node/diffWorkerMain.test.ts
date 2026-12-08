@@ -102,12 +102,27 @@ suite('Agent Host Diff Worker', () => {
 		});
 	});
 
-	test('line counts retain whitespace-insensitive behavior', () => {
+	test('line counts include whitespace-only changes, as git counts them', () => {
 		assert.deepStrictEqual(computeDiffCounts('first  \n', 'first \n', 5000), {
-			added: 0,
-			removed: 0,
+			added: 1,
+			removed: 1,
 			changes: [{ startOffset: 6, endOffsetExclusive: 7, newText: '' }],
 			hitTimeout: false,
+		});
+	});
+
+	test('line counts include reindented lines, as git counts them', () => {
+		const original = 'run();\nstop();\n';
+		const modified = 'if (ready) {\n\trun();\n\tstop();\n}\n';
+		const result = computeDiffCounts(original, modified, 5000);
+		assert.deepStrictEqual({
+			added: result.added,
+			removed: result.removed,
+			applied: applyChanges(original, result.changes),
+		}, {
+			added: 4,
+			removed: 2,
+			applied: modified,
 		});
 	});
 
@@ -122,8 +137,8 @@ suite('Agent Host Diff Worker', () => {
 				changes: result.changes,
 				applied: applyChanges(original, result.changes),
 			}, {
-				added: 0,
-				removed: 0,
+				added: 2,
+				removed: 2,
 				changes: [
 					{ startOffset: 0, endOffsetExclusive: 0, newText: '\t' },
 					{ startOffset: original.indexOf('const last'), endOffsetExclusive: original.indexOf('const last'), newText: '\t' },
@@ -142,8 +157,8 @@ suite('Agent Host Diff Worker', () => {
 				changes: result.changes,
 				applied: applyChanges(original, result.changes),
 			}, {
-				added: 1,
-				removed: 1,
+				added: 2,
+				removed: 2,
 				changes: [
 					{ startOffset: 0, endOffsetExclusive: 0, newText: '\t' },
 					{ startOffset: original.indexOf('2'), endOffsetExclusive: original.indexOf('2') + 1, newText: '3' },

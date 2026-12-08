@@ -19,7 +19,7 @@ import { ILabelService } from '../../../platform/label/common/label.js';
 import { AbstractMessageLogger, ILogger, LogLevel } from '../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../platform/product/common/productService.js';
-import { IOpenWindowOptions, IWindowOpenable } from '../../../platform/window/common/window.js';
+import { IOpenEmptyWindowOptions, IOpenWindowOptions, IWindowOpenable } from '../../../platform/window/common/window.js';
 import { IWorkbenchEnvironmentService } from '../../services/environment/common/environmentService.js';
 import { IExtensionManagementServerService } from '../../services/extensionManagement/common/extensionManagement.js';
 import { IExtensionManifestPropertiesService } from '../../services/extensions/common/extensionManifestPropertiesService.js';
@@ -35,7 +35,9 @@ CommandsRegistry.registerCommand('_remoteCLI.openExternal', function (accessor: 
 CommandsRegistry.registerCommand('_remoteCLI.windowOpen', function (accessor: ServicesAccessor, toOpen: IWindowOpenable[], options: IOpenWindowOptions) {
 	const commandService = accessor.get(ICommandService);
 	if (!toOpen.length) {
-		return commandService.executeCommand('_files.newWindow', options);
+		// The remote CLI can't open a window in Agents mode
+		const emptyWindowOptions: IOpenEmptyWindowOptions | undefined = options && { ...options, agentsModeScope: undefined };
+		return commandService.executeCommand('_files.newWindow', emptyWindowOptions);
 	}
 	return commandService.executeCommand('_files.windowOpen', toOpen, options);
 });

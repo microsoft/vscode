@@ -1193,6 +1193,16 @@ suite('LanguageModelToolsService', () => {
 		}
 	});
 
+	test('toToolAndToolSetEnablementMap with wildcard', () => {
+		setupToolsForTest(service, store);
+
+		const allNames = [...service.getFullReferenceNames()];
+		assert.deepStrictEqual(
+			[...service.toToolAndToolSetEnablementMap(['*'], undefined)],
+			[...service.toToolAndToolSetEnablementMap(allNames, undefined)],
+		);
+	});
+
 	test('toToolAndToolSetEnablementMap with extension tool', () => {
 		// Register individual tools
 		const toolData1: IToolData = {

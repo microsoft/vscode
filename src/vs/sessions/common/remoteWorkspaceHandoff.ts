@@ -17,7 +17,12 @@ export interface IRemoteWorkspaceFolder {
 
 /** The Agents Window folder for a remote folder, or a user-facing reason why the remote cannot provide it. */
 export type RemoteWorkspaceHandoffResult =
-	| { readonly folderUri: URI; readonly unavailableReason?: undefined }
+	| {
+		readonly folderUri: URI;
+		/** Resolves to whether the folder's host is connected once its connection settles, as {@link RemoteAgentHostHandoffResult}'s. */
+		readonly connected?: Promise<boolean>;
+		readonly unavailableReason?: undefined;
+	}
 	| { readonly folderUri?: undefined; readonly unavailableReason: string };
 
 /** The remote agent host on the machine of a VS Code remote, or a user-facing reason why the Agents Window cannot use it. */

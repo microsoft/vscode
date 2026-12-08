@@ -86,7 +86,7 @@ const disabledWorkflowTools = ['builtin:run_dynamic_workflow', 'builtin:dynamic_
 const alwaysDisabledTools = [...disabledWorkflowTools, 'builtin:semantic_code_search'];
 const defaultDisabledTools = [...alwaysDisabledTools, 'builtin:search_code_subagent'];
 const catalogInstallationFeatureFlags = { CATALOG_SEARCH: true, AGENT_FINDER_PLUGIN_INSTALL: true, AGENT_FINDER_SKILL_INSTALL: true };
-const hydraFusionFeatureFlags = { HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true };
+const hydraFusionFeatureFlags = { HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true };
 const emptyAgentCatalog: Pick<CopilotSession['rpc']['agent'], 'list'> = { list: async () => ({ agents: [] }) };
 function reportManagedSettings(config: ResumeSessionOptions | undefined): void {
 	config?.events?.onEvent?.({
@@ -2779,6 +2779,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				createMcpOAuthTokenStorage: createConfigs[0].mcp?.oauthTokenStorage,
 				createSkillDirectories: createConfigs[0].skills?.directories,
 				createInstructionDirectories: createConfigs[0].instructions?.directories,
+				createRefreshCustomInstructions: createConfigs[0].instructions?.refreshCustomInstructions,
 				createDisabledMcpServers: createConfigs[0].mcp?.disabledServers,
 				createHasExitPlanHandler: typeof createConfigs[0].interaction?.onExitPlanModeRequest === 'function',
 				createAskUserVariant: createConfigs[0].interaction?.askUserVariant,
@@ -2807,6 +2808,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				resumeMcpOAuthTokenStorage: resumeConfigs[0].mcp?.oauthTokenStorage,
 				resumeSkillDirectories: resumeConfigs[0].skills?.directories,
 				resumeInstructionDirectories: resumeConfigs[0].instructions?.directories,
+				resumeHasRefreshCustomInstructions: Object.hasOwn(resumeConfigs[0].instructions ?? {}, 'refreshCustomInstructions'),
 				resumeDisabledMcpServers: resumeConfigs[0].mcp?.disabledServers,
 				resumeHasExitPlanHandler: typeof resumeConfigs[0].interaction?.onExitPlanModeRequest === 'function',
 				resumeAskUserVariant: resumeConfigs[0].interaction?.askUserVariant,
@@ -2826,6 +2828,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				resumeMemory: resumeConfigs[0].state?.memory,
 				resumeLocalMemoryStore: resumeConfigs[0].experiments?.flags?.copilot_swe_agent_memory_in_repo_store,
 				ephemeralMemory: createConfigs[1].state?.memory,
+				ephemeralRefreshCustomInstructions: createConfigs[1].instructions?.refreshCustomInstructions,
 				ephemeralInteractiveUser: createConfigs[1].github?.interactiveUser,
 				ephemeralImageGeneration: createConfigs[1].tools?.imageGeneration,
 				ephemeralCustomAgents: createConfigs[1].agents?.definitions,
@@ -2873,6 +2876,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				createSkillDirectories: [],
 				createMcpOAuthTokenStorage: 'in-memory',
 				createInstructionDirectories: [URI.joinPath(pluginDir, 'rules').fsPath, URI.file('/additional/.github/instructions').fsPath],
+				createRefreshCustomInstructions: true,
 				createDisabledMcpServers: ['azure', 'disabled-workspace-server', 'github'],
 				createHasExitPlanHandler: true,
 				createAskUserVariant: 'elicitation',
@@ -2908,6 +2912,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				resumeSkillDirectories: [],
 				resumeMcpOAuthTokenStorage: 'in-memory',
 				resumeInstructionDirectories: [URI.joinPath(pluginDir, 'rules').fsPath, URI.file('/additional/.github/instructions').fsPath],
+				resumeHasRefreshCustomInstructions: false,
 				resumeDisabledMcpServers: ['azure', 'disabled-workspace-server', 'github'],
 				resumeHasExitPlanHandler: true,
 				resumeAskUserVariant: 'elicitation',
@@ -2927,6 +2932,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				resumeMemory: { enabled: true },
 				resumeLocalMemoryStore: true,
 				ephemeralMemory: { enabled: false },
+				ephemeralRefreshCustomInstructions: true,
 				ephemeralInteractiveUser: true,
 				ephemeralImageGeneration: { enabled: true, watermark: false },
 				ephemeralCustomAgents: [],
@@ -3143,51 +3149,73 @@ suite('CopilotSessionLauncher local index', () => {
 suite('CopilotSessionLauncher ExP assignment context', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	for (const assignmentContext of [undefined, '', 'vscode-flight-a:1;vscode-flight-b:2;']) {
-		test(`forwards the VS Code assignment context on create and resume (${JSON.stringify(assignmentContext)})`, async () => {
-			const configs: ResumeSessionOptions[] = [];
-			const session = {
-				sessionId: 'session-1',
-				on: () => () => { },
-				disconnect: async () => { },
-				rpc: { agent: emptyAgentCatalog, options: { update: async () => ({ success: true }) } },
-			} as unknown as CopilotSession;
-			const client = new class extends mock<CopilotSessionLaunchPlan['client']>() {
-				override readonly rpc = { ...new class extends mock<CopilotSessionLaunchPlan['client']['rpc']>() { }(), managedSettings: createUnmanagedCopilotSettings() };
-				override createSession = async (config: CreateSessionOptions): Promise<CopilotSession> => {
-					reportManagedSettings(config);
-					configs.push(config);
-					return session;
-				};
-				override resumeSession = async (_id: string, config: ResumeSessionOptions): Promise<CopilotSession> => {
-					reportManagedSettings(config);
-					configs.push(config);
-					return session;
-				};
+	/** Creates and then resumes a session, and returns the ExP assignment each launch supplied. */
+	async function launchAssignments(rootValues: Record<string, unknown>): Promise<unknown[]> {
+		const configs: ResumeSessionOptions[] = [];
+		const session = {
+			sessionId: 'session-1',
+			on: () => () => { },
+			disconnect: async () => { },
+			rpc: { agent: emptyAgentCatalog, options: { update: async () => ({ success: true }) } },
+		} as unknown as CopilotSession;
+		const client = new class extends mock<CopilotSessionLaunchPlan['client']>() {
+			override readonly rpc = { ...new class extends mock<CopilotSessionLaunchPlan['client']['rpc']>() { }(), managedSettings: createUnmanagedCopilotSettings() };
+			override createSession = async (config: CreateSessionOptions): Promise<CopilotSession> => {
+				reportManagedSettings(config);
+				configs.push(config);
+				return session;
 			};
-			const launcher = createTestLauncher(undefined, { [CopilotCliVSCodeAssignmentContextKey]: assignmentContext });
-			const basePlan = {
-				client,
-				extensionSdkPath: '/copilot-sdk',
-				sessionId: 'session-1',
-				workingDirectory: testWorkingDirectory,
-				resolvedAgentName: undefined,
-				snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
-				activeClientToolSet: new ActiveClientToolSet(),
-				shellManager: undefined,
-				githubCredentials: CopilotGitHubSessionCredentials.fromToken(undefined),
+			override resumeSession = async (_id: string, config: ResumeSessionOptions): Promise<CopilotSession> => {
+				reportManagedSettings(config);
+				configs.push(config);
+				return session;
 			};
+		};
+		const launcher = createTestLauncher(undefined, rootValues);
+		const basePlan = {
+			client,
+			extensionSdkPath: '/copilot-sdk',
+			sessionId: 'session-1',
+			workingDirectory: testWorkingDirectory,
+			resolvedAgentName: undefined,
+			snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
+			activeClientToolSet: new ActiveClientToolSet(),
+			shellManager: undefined,
+			githubCredentials: CopilotGitHubSessionCredentials.fromToken(undefined),
+		};
 
-			store.add(await launcher.launch({ ...basePlan, kind: 'create', model: undefined }, testRuntime));
-			store.add(await launcher.launch({ ...basePlan, kind: 'resume', fallback: { model: undefined } }, testRuntime));
+		store.add(await launcher.launch({ ...basePlan, kind: 'create', model: undefined }, testRuntime));
+		store.add(await launcher.launch({ ...basePlan, kind: 'resume', fallback: { model: undefined } }, testRuntime));
 
-			const expected = assignmentContext ? { Features: [], Flights: {}, Configs: [], AssignmentContext: assignmentContext } : undefined;
-			assert.deepStrictEqual(configs.map(config => {
-				const experiments: (NonNullable<typeof config.experiments> & { readonly assignments?: unknown }) | undefined = config.experiments;
-				return experiments?.assignments;
-			}), [expected, expected]);
+		return configs.map(config => {
+			const experiments: (NonNullable<typeof config.experiments> & { readonly assignments?: unknown }) | undefined = config.experiments;
+			return experiments?.assignments;
 		});
 	}
+
+	for (const assignmentContext of [undefined, '', 'vscode-flight-a:1;vscode-flight-b:2;']) {
+		test(`forwards the VS Code assignment context on create and resume (${JSON.stringify(assignmentContext)})`, async () => {
+			const expected = assignmentContext ? { Features: [], Flights: {}, Configs: [], AssignmentContext: assignmentContext } : undefined;
+			assert.deepStrictEqual(await launchAssignments({ [CopilotCliVSCodeAssignmentContextKey]: assignmentContext }), [expected, expected]);
+		});
+	}
+
+	test('assigns the adaptive prompt cache arm on create and resume when the setting is on, with or without an assignment context', async () => {
+		const configs = [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive' } }];
+		assert.deepStrictEqual({
+			withoutContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCache]: true }),
+			withContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCache]: true, [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+		}, {
+			withoutContext: [
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
+			],
+			withContext: [
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
+			],
+		});
+	});
 });
 
 suite('CopilotSessionLauncher canvas config', () => {
@@ -4708,6 +4736,28 @@ suite('CopilotSessionLauncher resume config', () => {
 		}, {
 			disabled: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
 			enabled: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, STABILITY_ORDERED_SYSTEM_PROMPT_V2: true },
+		});
+	});
+
+	test('offers run_program only when client-side programmatic tool calling is opted in', async () => {
+		const store = disposables.add(new DisposableStore());
+		const launch = async (values: Record<string, unknown>) => {
+			const config = await buildResumeConfig(createLauncher(store, values), { id: 'gpt-5' });
+			const flags = config.experiments?.flags;
+			return { flags: { local: flags?.CLIENT_SIDE_PROGRAMMATIC_TOOL_CALLING, guidance: flags?.CLIENT_SIDE_PTC_GUIDANCE }, tools: config.tools?.availableTools };
+		};
+
+		assert.deepStrictEqual({
+			disabled: await launch({}),
+			enabled: await launch({ [CopilotCliConfigKey.ProgrammaticToolCalling]: true }),
+			enabledWithModelFilter: await launch({
+				[CopilotCliConfigKey.ProgrammaticToolCalling]: true,
+				[CopilotCliConfigKey.ModelCapabilityOverrides]: { '*': { availableTools: ['custom:*'] } },
+			}),
+		}, {
+			disabled: { flags: { local: undefined, guidance: undefined }, tools: [...COPILOT_DEFAULT_AVAILABLE_TOOLS] },
+			enabled: { flags: { local: true, guidance: true }, tools: [...COPILOT_DEFAULT_AVAILABLE_TOOLS, 'builtin:run_program'] },
+			enabledWithModelFilter: { flags: { local: true, guidance: true }, tools: ['custom:*'] },
 		});
 	});
 

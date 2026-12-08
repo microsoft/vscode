@@ -10,7 +10,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileEditKind, type ISessionFileDiff } from '../../common/state/sessionState.js';
 import { encodeString, TestDiffComputeService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
-import { computeSessionDiffs, computeTurnDiffs, computeUnionedDiffs, computeWorkingSetDiffs } from '../../node/sessionDiffAggregator.js';
+import { computeSessionDiffs, computeTurnDiffs, computeTurnsDiffs, computeUnionedDiffs, computeWorkingSetDiffs } from '../../node/sessionDiffAggregator.js';
 import { parseSessionDbUri } from '../../common/sessionDbUri.js';
 
 const TEST_SESSION_URI = 'session://test-session';
@@ -967,6 +967,31 @@ suite('computeTurnDiffs', () => {
 		assert.strictEqual(result.length, 2, 'the moved file (B) and the recreated file (A) are distinct identities');
 		assert.ok(uris.has(URI.file('/repo/b.txt').toString()), 'the renamed file appears at its destination path B');
 		assert.ok(uris.has(URI.file('/repo/a.txt').toString()), 'the recreated file A is a fresh identity');
+	});
+
+	test('across turns, a file that moved or appeared keeps its entry even when its contents end unchanged', async () => {
+		const db = new TestSessionDatabase();
+		const edit = (turnId: string, toolCallId: string, kind: FileEditKind, filePath: string, before: string | undefined, after: string, originalPath?: string) => db.addEdit({
+			turnId, toolCallId, filePath, kind, addedLines: undefined, removedLines: undefined,
+			...(originalPath ? { originalPath } : {}),
+			...(before === undefined ? {} : { beforeContent: encodeString(before) }),
+			afterContent: encodeString(after),
+		});
+		edit('t1', 'tc1', FileEditKind.Edit, '/repo/a.txt', 'original', 'changed');
+		edit('t2', 'tc2', FileEditKind.Rename, '/repo/b.txt', 'changed', 'original', '/repo/a.txt');
+		edit('t2', 'tc3', FileEditKind.Create, '/repo/empty.txt', undefined, '');
+		edit('t1', 'tc4', FileEditKind.Edit, '/repo/restored.txt', 'x', 'y');
+		edit('t2', 'tc5', FileEditKind.Edit, '/repo/restored.txt', 'y', 'x');
+
+		const result = await computeTurnsDiffs(TEST_SESSION_URI, db, createTestDiffService(), ['t1', 't2']);
+
+		assert.deepStrictEqual(
+			result.map(diff => ({ before: diff.before?.uri, after: diff.after?.uri })).sort((x, y) => (x.after ?? '').localeCompare(y.after ?? '')),
+			[
+				{ before: URI.file('/repo/a.txt').toString(), after: URI.file('/repo/b.txt').toString() },
+				{ before: undefined, after: URI.file('/repo/empty.txt').toString() },
+			],
+		);
 	});
 });
 

@@ -138,16 +138,35 @@ suite('DecisionsModelRouterPicker', () => {
 				{ kind: 'score', name: 'effort', score: 2.1, level: 'High', confidence: 0.7 },
 			],
 		});
-		const clear = await new DecisionsModelRouterPicker(async () => answers(false)).pick(pickRequest());
+		let asked: IAgentDecisionsRequest | undefined;
+		const { call, ...clear } = await new DecisionsModelRouterPicker(async request => { asked = request; return answers(false); }).pick(pickRequest());
 		const tie = await new DecisionsModelRouterPicker(async () => answers(true)).pick(pickRequest());
-		assert.deepStrictEqual([clear, { model: tie.model, confidence: tie.confidence }], [
+		// The call is what was sent and who answered; its duration is not compared.
+		assert.deepStrictEqual([clear, { model: tie.model, confidence: tie.confidence }, call && { ...call, durationMs: 0 }], [
 			{ model: 'opus', confidence: 0.8, probabilities: { opus: 0.8, haiku: 0.2 }, effortScore: 2.1 },
 			{ model: undefined, confidence: 0 },
+			{
+				decisionModel: 'gpt-6-luna-decisions', durationMs: 0, text: 'plan the migration', facts: [], recentTurns: [],
+				routes: asked?.questions.flatMap(question => question.kind === 'choice' ? question.options.map(option => ({ id: option.value, description: option.description })) : []),
+				questions: asked?.questions.map(question => ({ name: question.name, instructions: question.instructions })),
+			},
 		]);
 	});
 
 	test('reports an account that can\'t use the decision model separately from an outage', async () => {
 		const failWith = (kind: string) => new DecisionsModelRouterPicker((_: IAgentDecisionsRequest) => Promise.reject(Object.assign(new Error(kind), { data: { kind } }))).pick(pickRequest()).catch(error => (error as ModelRouterPickerError).failure);
 		assert.deepStrictEqual(await Promise.all([failWith('notEnabled'), failWith('timeout')]), [ModelRouterPickerFailure.NoDecisionModel, ModelRouterPickerFailure.Unavailable]);
+	});
+
+	test('asks the configured decision model, and the default one when none or a blank one is configured', async () => {
+		const askedWith = async (model: string | undefined) => {
+			let asked: string | undefined;
+			await new DecisionsModelRouterPicker(async request => {
+				asked = request.model;
+				return { model: request.model ?? '', answers: [] };
+			}, model).pick(pickRequest());
+			return asked;
+		};
+		assert.deepStrictEqual(await Promise.all([askedWith('microsoft-decision-1-1'), askedWith(undefined), askedWith('  ')]), ['microsoft-decision-1-1', 'gpt-6-luna-decisions', 'gpt-6-luna-decisions']);
 	});
 });

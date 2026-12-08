@@ -4,24 +4,23 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { basename } from '../../../../base/common/resources.js';
-import { disposableTimeout, Limiter, raceCancellationError, RunOnceScheduler } from '../../../../base/common/async.js';
+import { disposableTimeout, Limiter, raceCancellationError, RunOnceScheduler, Sequencer } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
-import { parse, ParseError } from '../../../../base/common/json.js';
-import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { Schemas } from '../../../../base/common/network.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../../../base/common/observable.js';
-import { hasKey, isObject } from '../../../../base/common/types.js';
+import { isDefined } from '../../../../base/common/types.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
-import { isRecentFolder, IRecentWorkspace as IRecentWorkspaceFile, isStoredWorkspaceFolder, IWorkspacesService, toWorkspaceFolders } from '../../../../platform/workspaces/common/workspaces.js';
+import { isRecentFolder, IRecentWorkspace as IRecentWorkspaceFile, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { ISessionWorkspace } from '../../../services/sessions/common/session.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
+import { ISessionWorkspaceFileContent, ISessionWorkspaceFileMetadata, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
 import { WorkspaceHistoryLoadState } from '../../../services/sessions/common/workspaceSelection.js';
 
 const STORAGE_KEY_RECENT_WORKSPACES = 'sessions.recentlyPickedWorkspaces';
@@ -33,6 +32,9 @@ const RECENT_WORKSPACES_LIMIT = 10;
 const MAX_WORKSPACE_FILE_SIZE = 1024 * 1024;
 const WORKSPACE_FILE_TIMEOUT_MS = 1_000;
 const HISTORY_LOAD_TIMEOUT_MS = 5_000;
+const MAX_CONCURRENT_WORKSPACE_FILE_READS = 4;
+/** How many workspace files of VS Code's history are watched, to read one again when it changes on disk. */
+const MAX_WATCHED_WORKSPACE_FILES = 50;
 
 export function isWorktreeWorkspaceUri(uri: URI): boolean {
 	return uri.path.split('/').some(segment => {
@@ -57,6 +59,8 @@ export interface IRecentWorkspace {
 	readonly workspace: ISessionWorkspace;
 	readonly providerId: string;
 	readonly checked: boolean;
+	/** The workspace this folder was picked as the default folder of, when it is the checked entry. */
+	readonly sessionWorkspaceUri?: URI;
 	readonly source: 'agents' | 'vscode' | 'vscodeWorkspace';
 }
 
@@ -64,6 +68,13 @@ interface IStoredRecentWorkspace {
 	readonly uri: UriComponents;
 	readonly providerId?: string;
 	readonly checked: boolean;
+	readonly sessionWorkspace?: UriComponents;
+}
+
+/** A `.code-workspace` file recently opened in VS Code, as read from the file. */
+export interface IVSCodeRecentWorkspaceFile extends ISessionWorkspaceFileMetadata {
+	readonly uri: URI;
+	readonly folders: readonly URI[];
 }
 
 interface IVSCodeRecentFolder {
@@ -82,14 +93,32 @@ export interface ISessionsRecentWorkspacesService {
 	/** Whether VS Code's recent-folder and workspace-file history has loaded; Agents-owned history is synchronous. */
 	readonly historyLoadState: IObservable<WorkspaceHistoryLoadState>;
 
+	/** The readable `.code-workspace` files with folders from VS Code's history, most recently opened first, including untitled workspaces. */
+	readonly vsCodeRecentWorkspaceFiles: IObservable<readonly IVSCodeRecentWorkspaceFile[]>;
+
+	/**
+	 * Watches the first workspace files of VS Code's history until disposed, so that one that changes on disk is read again
+	 * in {@link vsCodeRecentWorkspaceFiles}.
+	 */
+	watchWorkspaceFiles(): IDisposable;
+
+	/**
+	 * Watches `uri`, a workspace file of VS Code's history, until disposed, also beyond the first ones and while it is not in
+	 * {@link vsCodeRecentWorkspaceFiles}, as the workspace a session is created in.
+	 */
+	watchWorkspaceFile(uri: URI): IDisposable;
+
 	/** Resolves the first ten own entries and, by default, the first ten imported entries, deduplicated against own history. */
 	getRecentWorkspaces(includeVSCodeRecents?: boolean, collapseWorktrees?: boolean): IRecentWorkspace[];
 
 	/** Resolves the full retained history for search without starting repository metadata discovery. */
 	getWorkspaceCatalog(collapseWorktrees?: boolean): IRecentWorkspace[];
 
-	/** Records `folderUri` as most-recently used; `checked` un-checks every other entry. */
-	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean): void;
+	/**
+	 * Records `folderUri` as most-recently used; `checked` un-checks every other entry. A checked entry also keeps the
+	 * workspace `sessionWorkspaceUri` the folder was picked for, so the picker can restore the workspace, not only its folder.
+	 */
+	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI): void;
 
 	/** Removes `folderUri` from the recent list, wherever it came from (own history or VS Code's recents). */
 	removeRecentWorkspace(folderUri: URI, removeCollapsedWorktrees?: boolean): void;
@@ -122,9 +151,31 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 	readonly onDidRemoveRecentWorkspaces: Event<readonly URI[]> = this._onDidRemoveRecentWorkspaces.event;
 
 	private _vsCodeRecentFolders: IVSCodeRecentFolder[] = [];
+	private readonly _vsCodeRecentWorkspaceFiles = observableValue<readonly IVSCodeRecentWorkspaceFile[]>(this, []);
+	readonly vsCodeRecentWorkspaceFiles: IObservable<readonly IVSCodeRecentWorkspaceFile[]> = this._vsCodeRecentWorkspaceFiles;
 	private readonly _historyRefresh = this._register(new MutableDisposable<DisposableStore>());
+	/** The workspace files of VS Code's history as last listed, in its order. */
+	private _historyWorkspaceFiles: readonly IRecentWorkspaceFile[] = [];
+	/** How many callers of {@link watchWorkspaceFiles} watch the workspace files of VS Code's history. */
+	private _workspaceFilesWatchers = 0;
+	/** How many callers of {@link watchWorkspaceFile} watch each workspace file of VS Code's history, by comparison key. */
+	private readonly _watchedWorkspaceFiles = new Map<string, number>();
+	/** Watches the first workspace files of VS Code's history, by comparison key, whether or not they could be read. */
+	private readonly _workspaceFileWatchers = this._register(new DisposableMap<string>());
+	/** The workspace files of VS Code's history that changed on disk since they were last read, by comparison key. */
+	private readonly _changedWorkspaceFiles = new Map<string, IRecentWorkspaceFile>();
+	/** How often each workspace file of VS Code's history changed on disk, by comparison key, to drop a read it outdated. */
+	private readonly _workspaceFileVersions = new Map<string, number>();
+	/** Counts the refreshes of VS Code's history, to drop a reread that one started after outdated. */
+	private _historyGeneration = 0;
+	private readonly _changedWorkspaceFilesReread = this._register(new RunOnceScheduler(() => void this._workspaceFileRereads.queue(() => this._rereadChangedWorkspaceFiles()), 300));
+	/** Rereads run one after another, so that an older read never wins over a newer one. */
+	private readonly _workspaceFileRereads = new Sequencer();
+	/** Cancelled as the last caller stops watching or the service is disposed, so that no reread publishes after. */
+	private _workspaceFileRereadCancellation = new CancellationTokenSource();
 	private readonly _historyLoadState = observableValue<WorkspaceHistoryLoadState>(this, 'loading');
 	readonly historyLoadState: IObservable<WorkspaceHistoryLoadState> = this._historyLoadState;
+	private readonly _workspaceFile: SessionWorkspaceFile;
 
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
@@ -136,6 +187,8 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 	) {
 		super();
 
+		this._workspaceFile = new SessionWorkspaceFile(uriIdentityService.extUri);
+		this._register(toDisposable(() => this._workspaceFileRereadCancellation.dispose(true)));
 		this._refreshVSCodeRecentWorkspaces();
 		this._register(this.workspacesService.onDidChangeRecentlyOpened(() => this._refreshVSCodeRecentWorkspaces()));
 		this._register(this.fileService.onDidChangeFileSystemProviderRegistrations(() => this._refreshVSCodeRecentWorkspaces()));
@@ -198,13 +251,14 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			const folderUri = URI.revive(entry.uri);
 			const resolved = this._resolveWorkspace(folderUri, entry.providerId, resolveMetadata);
 			if (resolved && !this.isWorkspaceDismissed(resolved.workspace.folders[0]?.root ?? resolved.workspace.uri)) {
-				recents.push({ workspace: resolved.workspace, providerId: resolved.providerId, checked: entry.checked, source });
+				const sessionWorkspaceUri = entry.checked && entry.sessionWorkspace ? URI.revive(entry.sessionWorkspace) : undefined;
+				recents.push({ workspace: resolved.workspace, providerId: resolved.providerId, checked: entry.checked, ...(sessionWorkspaceUri ? { sessionWorkspaceUri } : {}), source });
 			}
 		}
 		return recents;
 	}
 
-	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean): void {
+	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI): void {
 		this._updateExcludedVSCodeFolders([folderUri], false);
 		const recents = this._getStoredRecentWorkspaces();
 		const filtered = recents.map(p => {
@@ -219,7 +273,7 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			return p;
 		}).filter((p): p is IStoredRecentWorkspace => p !== undefined);
 
-		const entry: IStoredRecentWorkspace = { uri: folderUri.toJSON(), providerId, checked };
+		const entry: IStoredRecentWorkspace = { uri: folderUri.toJSON(), providerId, checked, ...(checked && sessionWorkspaceUri ? { sessionWorkspace: sessionWorkspaceUri.toJSON() } : {}) };
 		const updated = [entry, ...filtered].slice(0, MAX_RECENT_WORKSPACES);
 		if (checked) {
 			this.storageService.remove(STORAGE_KEY_NO_WORKSPACE_CHECKED, StorageScope.PROFILE);
@@ -319,7 +373,7 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		this._historyRefresh.value = refresh;
 		const cancellation = new CancellationTokenSource();
 		refresh.add(toDisposable(() => cancellation.dispose(true)));
-		const workspaceFileReads = refresh.add(new Limiter<{ folders: URI[]; hasErrors: boolean }>(4));
+		const workspaceFileReads = refresh.add(new Limiter<ISessionWorkspaceFileContent>(MAX_CONCURRENT_WORKSPACE_FILE_READS));
 		let timedOut = false;
 		refresh.add(disposableTimeout(() => {
 			timedOut = true;
@@ -331,7 +385,10 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			if (refresh.isDisposed) {
 				return;
 			}
-			const loaded: { folders: IVSCodeRecentFolder[]; hasErrors: boolean }[] = recentlyOpened.workspaces.map(entry => ({
+			this._historyGeneration++;
+			this._historyWorkspaceFiles = recentlyOpened.workspaces.filter((entry): entry is IRecentWorkspaceFile => !isRecentFolder(entry));
+			this._watchHistoryWorkspaceFiles();
+			const loaded: { folders: IVSCodeRecentFolder[]; hasErrors: boolean; workspaceFile?: IVSCodeRecentWorkspaceFile }[] = recentlyOpened.workspaces.map(entry => ({
 				folders: isRecentFolder(entry) ? [{ folderUri: entry.folderUri, source: 'vscode' }] : [],
 				hasErrors: false,
 			}));
@@ -349,6 +406,7 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 					seen.add(key);
 					return true;
 				});
+				this._vsCodeRecentWorkspaceFiles.set(loaded.map(result => result.workspaceFile).filter(isDefined), undefined);
 				if (state) {
 					this._historyLoadState.set(state, undefined);
 				}
@@ -371,7 +429,12 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 				results.push((async () => {
 					try {
 						const result = await raceCancellationError(workspaceFileReads.queue(() => this._readWorkspaceFolders(entry, cancellation.token)), cancellation.token);
-						loaded[index] = { folders: result.folders.map(folderUri => ({ folderUri, source: 'vscodeWorkspace' })), hasErrors: result.hasErrors };
+						const { hasErrors, ...workspaceFile } = result;
+						loaded[index] = {
+							folders: result.folders.map(folderUri => ({ folderUri, source: 'vscodeWorkspace' })),
+							hasErrors,
+							...(result.folders.length ? { workspaceFile: { ...workspaceFile, uri: entry.workspace.configPath } } : {}),
+						};
 					} catch (error) {
 						if (!cancellation.token.isCancellationRequested) {
 							this.logService.warn('[SessionsRecentWorkspaces] Could not read recent workspace folders', error);
@@ -408,11 +471,146 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		}
 	}
 
+	/**
+	 * Watches the first workspace files of VS Code's history, as listed rather than as read, so that a file that changes on
+	 * disk, also to one listed no more as it has fewer folders or cannot be read, is read again, and so is its next change.
+	 */
+	watchWorkspaceFiles(): IDisposable {
+		this._workspaceFilesWatchers++;
+		this._watchHistoryWorkspaceFiles();
+		return toDisposable(() => {
+			this._workspaceFilesWatchers--;
+			this._stopWatchingWorkspaceFiles();
+		});
+	}
+
+	watchWorkspaceFile(uri: URI): IDisposable {
+		const key = this.uriIdentityService.extUri.getComparisonKey(uri);
+		this._watchedWorkspaceFiles.set(key, (this._watchedWorkspaceFiles.get(key) ?? 0) + 1);
+		this._watchHistoryWorkspaceFiles();
+		return toDisposable(() => {
+			const count = (this._watchedWorkspaceFiles.get(key) ?? 1) - 1;
+			if (count) {
+				this._watchedWorkspaceFiles.set(key, count);
+			} else {
+				this._watchedWorkspaceFiles.delete(key);
+			}
+			this._stopWatchingWorkspaceFiles();
+		});
+	}
+
+	/** Watches what is still asked for, and once nothing is, stops the rereads queued or under way too. */
+	private _stopWatchingWorkspaceFiles(): void {
+		if (this._workspaceFilesWatchers === 0 && this._watchedWorkspaceFiles.size === 0) {
+			this._changedWorkspaceFiles.clear();
+			this._changedWorkspaceFilesReread.cancel();
+			this._workspaceFileRereadCancellation.dispose(true);
+			this._workspaceFileRereadCancellation = new CancellationTokenSource();
+		}
+		this._watchHistoryWorkspaceFiles();
+	}
+
+	private _watchHistoryWorkspaceFiles(): void {
+		const extUri = this.uriIdentityService.extUri;
+		// The first files of the history, whatever they read, and the ones asked for, however far back in the history they are
+		const watched = new Map(this._historyWorkspaceFiles
+			.filter(entry => this.fileService.hasProvider(entry.workspace.configPath))
+			.filter((entry, index) => (this._workspaceFilesWatchers > 0 && index < MAX_WATCHED_WORKSPACE_FILES) || this._watchedWorkspaceFiles.has(extUri.getComparisonKey(entry.workspace.configPath)))
+			.map(entry => [extUri.getComparisonKey(entry.workspace.configPath), entry]));
+		for (const key of [...this._workspaceFileWatchers.keys()]) {
+			if (!watched.has(key)) {
+				this._workspaceFileWatchers.deleteAndDispose(key);
+				this._workspaceFileVersions.delete(key);
+				this._changedWorkspaceFiles.delete(key);
+			}
+		}
+		for (const [key, entry] of watched) {
+			if (this._workspaceFileWatchers.has(key)) {
+				continue;
+			}
+			const uri = entry.workspace.configPath;
+			const store = new DisposableStore();
+			const watcher = store.add(this.fileService.createWatcher(uri, { recursive: false, excludes: [] }));
+			store.add(watcher.onDidChange(event => {
+				if (event.affects(uri)) {
+					this._workspaceFileVersions.set(key, (this._workspaceFileVersions.get(key) ?? 0) + 1);
+					this._changedWorkspaceFiles.set(key, entry);
+					this._changedWorkspaceFilesReread.schedule();
+				}
+			}));
+			this._workspaceFileWatchers.set(key, store);
+		}
+	}
+
+	/** Reads again only the workspace files that changed on disk, once a refresh of the history in progress settled. */
+	private async _rereadChangedWorkspaceFiles(): Promise<void> {
+		if (this._workspaceFileRereadCancellation.token.isCancellationRequested) {
+			return;
+		}
+		if (this._historyRefresh.value) {
+			// The refresh may have read a file before it changed: read it again after the refresh
+			this._changedWorkspaceFilesReread.schedule();
+			return;
+		}
+		if (!this._changedWorkspaceFiles.size) {
+			return;
+		}
+		const changed = [...this._changedWorkspaceFiles.values()];
+		this._changedWorkspaceFiles.clear();
+		const extUri = this.uriIdentityService.extUri;
+		const generation = this._historyGeneration;
+		const token = this._workspaceFileRereadCancellation.token;
+		const reads = new Limiter<readonly [IRecentWorkspaceFile, number, IVSCodeRecentWorkspaceFile | undefined]>(MAX_CONCURRENT_WORKSPACE_FILE_READS);
+		const read = await Promise.all(changed.map(entry => reads.queue(async () => {
+			const version = this._workspaceFileVersions.get(extUri.getComparisonKey(entry.workspace.configPath)) ?? 0;
+			try {
+				const { hasErrors: _hasErrors, ...content } = await this._readWorkspaceFolders(entry, token);
+				return [entry, version, content.folders.length ? { ...content, uri: entry.workspace.configPath } : undefined] as const;
+			} catch (error) {
+				if (!token.isCancellationRequested) {
+					this.logService.warn('[SessionsRecentWorkspaces] Could not read a recent workspace file again', error);
+				}
+				return [entry, version, undefined] as const;
+			}
+		})));
+		reads.dispose();
+		if (token.isCancellationRequested) {
+			return;
+		}
+		// A refresh of the history that started meanwhile may have read them before they changed, or may fail: they are read
+		// again after it, unless they changed again meanwhile, which reads them again anyway
+		if (this._historyRefresh.value || generation !== this._historyGeneration) {
+			for (const [entry] of read) {
+				const key = extUri.getComparisonKey(entry.workspace.configPath);
+				if (this._workspaceFileWatchers.has(key) && !this._changedWorkspaceFiles.has(key)) {
+					this._changedWorkspaceFiles.set(key, entry);
+				}
+			}
+			this._changedWorkspaceFilesReread.schedule();
+			return;
+		}
+		const files = new Map(this._vsCodeRecentWorkspaceFiles.get().map(file => [extUri.getComparisonKey(file.uri), file]));
+		for (const [entry, version, file] of read) {
+			const key = extUri.getComparisonKey(entry.workspace.configPath);
+			// A file that changed again since it was read is read again after this
+			if (version !== (this._workspaceFileVersions.get(key) ?? 0)) {
+				continue;
+			}
+			if (file) {
+				files.set(key, file);
+			} else {
+				files.delete(key);
+			}
+		}
+		this._vsCodeRecentWorkspaceFiles.set(this._historyWorkspaceFiles.map(entry => files.get(extUri.getComparisonKey(entry.workspace.configPath))).filter(isDefined), undefined);
+		this._onDidChangeRecentWorkspaces.fire();
+	}
+
 	private _includeVSCodeFolder(uri: URI): boolean {
 		return !basename(uri).startsWith('copilot-') && !isWorktreeWorkspaceUri(uri);
 	}
 
-	private async _readWorkspaceFolders(recent: IRecentWorkspaceFile, token: CancellationToken): Promise<{ folders: URI[]; hasErrors: boolean }> {
+	private async _readWorkspaceFolders(recent: IRecentWorkspaceFile, token: CancellationToken): Promise<ISessionWorkspaceFileContent> {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
@@ -429,7 +627,7 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		} catch (error) {
 			if (timedOut && !token.isCancellationRequested) {
 				this.logService.warn('[SessionsRecentWorkspaces] Timed out reading a recent workspace file');
-				return { folders: [], hasErrors: true };
+				return { name: this._workspaceFile.getBasename(recent.workspace.configPath), folders: [], hasErrors: true };
 			}
 			throw error;
 		} finally {
@@ -437,34 +635,17 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		}
 	}
 
-	private async _readWorkspaceFile(recent: IRecentWorkspaceFile, token: CancellationToken): Promise<{ folders: URI[]; hasErrors: boolean }> {
+	private async _readWorkspaceFile(recent: IRecentWorkspaceFile, token: CancellationToken): Promise<ISessionWorkspaceFileContent> {
 		const configPath = recent.workspace.configPath;
 		if (!this.fileService.hasProvider(configPath)) {
 			throw new Error('No file system provider for the recent workspace file');
 		}
 		const content = await raceCancellationError(this.fileService.readFile(configPath, { limits: { size: MAX_WORKSPACE_FILE_SIZE } }, token), token);
-		const errors: ParseError[] = [];
-		const stored: { folders?: unknown; remoteAuthority?: unknown } | undefined = parse(content.value.toString(), errors);
-		if (errors.length || !isObject(stored) || !Array.isArray(stored.folders)) {
-			throw new Error('Invalid recent workspace file');
-		}
-		const configuredFolders = stored.folders.filter(isStoredWorkspaceFolder);
-		let hasErrors = configuredFolders.length !== stored.folders.length;
-		const remoteAuthority = recent.remoteAuthority || (typeof stored.remoteAuthority === 'string' ? stored.remoteAuthority : undefined);
-		const folders = configuredFolders.filter(folder => {
-			if (configPath.scheme === Schemas.file && remoteAuthority && hasKey(folder, { path: true })) {
-				hasErrors = true;
-				return false;
-			}
-			if (hasKey(folder, { uri: true })) {
-				URI.parse(folder.uri, true);
-			}
-			return true;
-		});
-		if (hasErrors) {
+		const parsed = this._workspaceFile.parse(content.value.toString(), configPath, { remoteAuthority: recent.remoteAuthority });
+		if (parsed.hasErrors) {
 			this.logService.warn('[SessionsRecentWorkspaces] Skipped invalid folders or ambiguous remote paths in a recent workspace file');
 		}
-		return { folders: toWorkspaceFolders(folders, configPath, this.uriIdentityService.extUri).map(folder => folder.uri), hasErrors };
+		return parsed;
 	}
 
 	private _updateExcludedVSCodeFolders(folders: readonly URI[], excluded: boolean): void {

@@ -318,7 +318,7 @@ export class AppWindowScreenshotHint extends Disposable {
 			return { copy: 'palette', message, ariaLabel: renderAsPlaintext(message) };
 		}
 
-		const accelerator = keybinding.getElectronAccelerator();
+		const accelerator = keybinding.getElectronGlobalShortcutAccelerator();
 		const systemWide = !!accelerator && selectSystemWideKeybindings(this._keybindingService.getKeybindings(), this._contextKeyService).candidates.some(candidate => candidate.commandId === this._command.id && candidate.accelerator === accelerator);
 		const format = (key: string) => markdown(systemWide
 			? localize('appWindowScreenshotHint.systemWide', "Showing the agent your app? Next time, press [{0}]({1}) while your app is in front to attach a screenshot of its window.", escapeMarkdownSyntaxTokens(key), link)
