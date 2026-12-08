@@ -691,7 +691,7 @@ suite('Sessions - SessionsList', () => {
 				}));
 				list.layout(500, 400);
 				list.collapseAllSections();
-				return [name, telemetryService.triggers];
+				return [name, telemetryService.triggers.filter(treatment => trigger.includes(treatment))];
 			}));
 
 			// Default View conveys the aggregate only through the hover and, for screen readers, the accessible name.

@@ -99,6 +99,20 @@ export const enum AutomationSessionsListMode {
 /** Whether agents get tools to read and organize the Agents window Sessions list. */
 export const SESSIONS_LIST_AGENT_TOOLS_SETTING = 'sessions.list.agentTools.enabled';
 
+/**
+ * Whether the Agents window Sessions list shows each session's own status with a summary of its nested sessions' updates,
+ * and, in Compact View, the status of a collapsed session or section at the row's end.
+ */
+export const SESSIONS_LIST_NESTED_STATUS_SETTING = 'sessions.list.nestedStatus.enabled';
+
+/**
+ * Whether the Agents window Sessions list shows nested status, following {@link SESSIONS_LIST_NESTED_STATUS_SETTING}. Like the
+ * setting's registered default, it is on by default except in Stable, where an experiment can turn it on.
+ */
+export function observableSessionsListNestedStatusEnabled(configurationService: IConfigurationService, productService: IProductService): IObservable<boolean> {
+	return observableConfigValue(SESSIONS_LIST_NESTED_STATUS_SETTING, productService.quality !== 'stable', configurationService);
+}
+
 export const SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING = 'sessions.list.externalApplicationBadge';
 
 /**
