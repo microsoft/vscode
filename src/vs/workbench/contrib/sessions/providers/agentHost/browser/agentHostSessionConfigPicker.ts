@@ -1419,16 +1419,23 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	/** The first step of the base branch picker of a session of several repositories: its repositories, with their branches. */
 	private _showRepositoryList(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement, repositories: readonly IRepositoryBranch[]): void {
 		const config = this._getSessionConfig(provider, sessionId);
-		const defaultBranch = this._getLabel(sessionId, property, schema, config?.values[property] ?? schema.default);
+		const defaultValue = config?.values[property] ?? schema.default;
+		const defaultBranch = this._getLabel(sessionId, property, schema, defaultValue);
 		const items = repositories.map((repository): IActionListItem<IConfigPickerItem> => {
 			const detail = repository.isDefault ? defaultBranch : repository.branchName ?? '';
+			// The branch is decorated as on the chip: with uncommitted changes when it is the one checked out and they exist
+			const branch = repository.isDefault ? (typeof defaultValue === 'string' ? defaultValue : undefined) : repository.branchName;
+			const uncommittedChanges = branch !== undefined ? getBranchUncommittedChanges(branch, repository.branchName, repository.uncommittedChanges) : undefined;
+			const branchIcon = getConfigIcon(SessionConfigKey.Branch, branch, uncommittedChanges !== undefined) ?? Codicon.gitBranch;
 			// [branch] name as on the chip, and a chevron, as choosing the repository lists its branches
-			const description = new MarkdownString(detail ? '$(git-branch) ' : '', { supportThemeIcons: true }).appendText(detail).appendMarkdown(' $(chevron-right)');
+			const description = new MarkdownString(detail ? `$(${branchIcon.id}) ` : '', { supportThemeIcons: true }).appendText(detail).appendMarkdown(' $(chevron-right)');
 			return {
 				kind: ActionListItemKind.Action,
 				label: repository.name,
 				description,
-				ariaDescription: detail,
+				ariaDescription: uncommittedChanges !== undefined
+					? localize({ key: 'agentHostSessionConfig.prototype.repositoryBranchUncommitted', comment: ['{0} is a branch, {1} how many uncommitted files it has, e.g. 2 uncommitted files'] }, "{0}, {1}", detail, formatUncommittedChanges(uncommittedChanges))
+					: detail,
 				className: 'sessions-chat-repository-row',
 				group: { title: '', icon: Codicon.repo },
 				item: {

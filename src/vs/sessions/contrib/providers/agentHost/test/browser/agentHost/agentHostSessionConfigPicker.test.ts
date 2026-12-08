@@ -846,7 +846,8 @@ suite('Agent Host Session Config Picker', () => {
 		const services = setupServices(store);
 		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
 		const workspace = makeMultiFolderWorkspace(['/repo', '/other']);
-		services.workspaceObs.set({ ...workspace, repositories: workspace.repositories!.map((repository, index) => ({ ...repository, gitRepository: { ...workspace.folders[index].gitRepository!, branchName: index === 0 ? 'main' : 'dev' } })) }, undefined);
+		// The other repository has uncommitted changes on its checked-out branch
+		services.workspaceObs.set({ ...workspace, repositories: workspace.repositories!.map((repository, index) => ({ ...repository, gitRepository: { ...workspace.folders[index].gitRepository!, branchName: index === 0 ? 'main' : 'dev', uncommittedChanges: index === 0 ? undefined : 2 } })) }, undefined);
 		// Branch: the session works in every repository as it is, so each one's branch is picked
 		services.provider.config = makeWorktreeFoldersConfig('folder');
 		services.provider.completions = [{ value: 'dev', label: 'dev' }, { value: 'feature', label: 'feature' }];
@@ -870,6 +871,7 @@ suite('Agent Host Session Config Picker', () => {
 		branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
 		await timeout(0);
 		const repositories = rows();
+		const ariaDescriptions = services.actionWidget.items.map(item => item.ariaDescription);
 		await select('other');
 		const otherBranches = rows();
 		await select('feature');
@@ -880,10 +882,11 @@ suite('Agent Host Session Config Picker', () => {
 		const back = rows();
 		await select('repo');
 		const defaultBranches = rows();
-		assert.deepStrictEqual({ repositories, otherBranches, back, defaultBranches, folders: services.provider.completionFolders, checkouts, writes: services.provider.setSessionConfigValueArguments }, {
-			repositories: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch) dev $(chevron-right))'],
+		assert.deepStrictEqual({ repositories, ariaDescriptions, otherBranches, back, defaultBranches, folders: services.provider.completionFolders, checkouts, writes: services.provider.setSessionConfigValueArguments }, {
+			repositories: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch-changes) dev $(chevron-right))'],
+			ariaDescriptions: ['main', 'dev, 2 uncommitted files'],
 			otherBranches: ['All Repositories', '|', 'dev', '|', 'feature'],
-			back: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch) dev $(chevron-right))'],
+			back: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch-changes) dev $(chevron-right))'],
 			defaultBranches: ['All Repositories', '|', 'main', '|', 'dev'],
 			folders: ['/folder1', '/folder1'],
 			checkouts: [{ root: '/other', operationId: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, meta: checkoutOperationMeta('feature') }],
