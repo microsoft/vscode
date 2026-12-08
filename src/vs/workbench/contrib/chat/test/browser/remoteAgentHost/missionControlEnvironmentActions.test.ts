@@ -6,20 +6,25 @@
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { cloudSandboxAddress } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { IFileDialogService, IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IQuickInputButton, IQuickInputHideEvent, IQuickInputService, IQuickPick, IQuickPickDidAcceptEvent, IQuickPickItem, IQuickPickSeparator, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
-import { ConnectMissionControlEnvironmentCommand } from '../../../browser/remoteAgentHost/missionControlEnvironmentActions.js';
+import { isFolderToOpen, IWindowOpenable } from '../../../../../../platform/window/common/window.js';
+import { IHostService } from '../../../../../services/host/browser/host.js';
+import { ConnectGitHubEnvironmentWorkspaceCommand, ConnectMissionControlEnvironmentCommand } from '../../../browser/remoteAgentHost/missionControlEnvironmentActions.js';
 
 class TestEnvironmentQuickPick extends mock<IQuickPick<IQuickPickItem, { useSeparators: true }>>() {
 	private readonly store = new DisposableStore();
@@ -313,5 +318,77 @@ suite('Mission Control environment picker', () => {
 		await done;
 		await inventory.complete([environment('b')]);
 		assert.deepStrictEqual({ connections: calls.connections, errors: calls.errors, disposed: quickPick.disposed }, { connections: [], errors: [], disposed: true });
+	});
+});
+
+suite('Connect to GitHub Environment action', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function fixture(options: { picked?: string; defaultDirectory?: string; dialog?: () => Promise<URI[] | undefined> }) {
+		const instantiation = store.add(new TestInstantiationService());
+		const calls = { dialogs: [] as { title?: string; defaultUri?: string; availableFileSystems?: readonly string[]; canSelectFolders?: boolean }[], windows: [] as string[][], errors: [] as string[] };
+		instantiation.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(id: string): Promise<R | undefined> {
+				assert.strictEqual(id, ConnectMissionControlEnvironmentCommand);
+				return options.picked as R | undefined;
+			}
+		}());
+		instantiation.stub(IMissionControlEnvironmentService, new class extends mock<IMissionControlEnvironmentService>() {
+			override readonly hosts = observableValue<readonly IMissionControlHost[]>('hosts', [{ ...environment('devbox'), displayName: 'DEVBOX 2' }]);
+		}());
+		instantiation.stub(IRemoteAgentHostService, new class extends mock<IRemoteAgentHostService>() {
+			override readonly connections: IRemoteAgentHostConnectionInfo[] = [{ address: cloudSandboxAddress('devbox'), name: 'DEVBOX 2', status: RemoteAgentHostConnectionStatus.connected, defaultDirectory: options.defaultDirectory }];
+		}());
+		instantiation.stub(IFileDialogService, new class extends mock<IFileDialogService>() {
+			override async showOpenDialog(dialog: IOpenDialogOptions) {
+				calls.dialogs.push({ title: dialog.title, defaultUri: dialog.defaultUri?.toString(), availableFileSystems: dialog.availableFileSystems, canSelectFolders: dialog.canSelectFolders });
+				return options.dialog?.();
+			}
+		}());
+		instantiation.stub(IHostService, new class extends mock<IHostService>() {
+			override async openWindow(toOpen?: IWindowOpenable[] | object) {
+				calls.windows.push(Array.isArray(toOpen) ? toOpen.map(openable => isFolderToOpen(openable) ? openable.folderUri.toString() : '') : []);
+			}
+		}());
+		instantiation.stub(INotificationService, new class extends TestNotificationService {
+			override error(message: Parameters<TestNotificationService['error']>[0]) {
+				calls.errors.push(String(message));
+				return super.error(message);
+			}
+		}());
+		const run = () => instantiation.invokeFunction(accessor => CommandsRegistry.getCommand(ConnectGitHubEnvironmentWorkspaceCommand)!.handler(accessor));
+		return { calls, run };
+	}
+
+	test('opens the folder picked on the connected environment in a new window', async () => {
+		const folder = URI.parse('vscode-agent-host://cloudsandbox__devbox/c%3A/Users/me/repo?_ah%3DeyJzY2hlbWUiOiJmaWxlIn0');
+		const { calls, run } = fixture({ picked: 'devbox', defaultDirectory: '/c:/Users/me', dialog: async () => [folder] });
+		await run();
+		assert.deepStrictEqual(calls, {
+			dialogs: [{ title: 'Select Folder on DEVBOX 2', defaultUri: 'vscode-agent-host://cloudsandbox__devbox/c%3A/Users/me?_ah%3DeyJzY2hlbWUiOiJmaWxlIn0', availableFileSystems: ['vscode-agent-host'], canSelectFolders: true }],
+			windows: [[folder.toString()]],
+			errors: [],
+		});
+	});
+
+	test('does nothing more when no environment is picked or the folder picker is cancelled', async () => {
+		const notPicked = fixture({});
+		await notPicked.run();
+		const cancelled = fixture({ picked: 'devbox', dialog: async () => undefined });
+		await cancelled.run();
+		const failed = fixture({ picked: 'devbox', dialog: async () => { throw new CancellationError(); } });
+		await failed.run();
+		assert.deepStrictEqual([notPicked.calls, cancelled.calls.windows, cancelled.calls.dialogs.map(dialog => dialog.defaultUri), failed.calls.errors], [
+			{ dialogs: [], windows: [], errors: [] },
+			[],
+			['vscode-agent-host://cloudsandbox__devbox/?_ah%3DeyJzY2hlbWUiOiJmaWxlIn0'],
+			[],
+		]);
+	});
+
+	test('reports a failure to browse the environment', async () => {
+		const { calls, run } = fixture({ picked: 'devbox', dialog: async () => { throw new Error('Connection closed'); } });
+		await run();
+		assert.deepStrictEqual({ windows: calls.windows, errors: calls.errors }, { windows: [], errors: ['Failed to browse folders on \'DEVBOX 2\': Connection closed'] });
 	});
 });

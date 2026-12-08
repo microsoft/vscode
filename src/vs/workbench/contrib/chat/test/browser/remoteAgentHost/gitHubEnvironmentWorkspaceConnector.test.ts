@@ -9,17 +9,18 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../../ba
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { observableValue } from '../../../../../../base/common/observable.js';
+import { derived, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { cloudSandboxAddress, CloudSandboxRequestError } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IMissionControlEnvironmentService, IMissionControlHost, MissionControlConnectBlockedError, MissionControlConnectBlockedReason } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { PathStyle } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
+import { InitializeResult, PathStyle } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { EditorActivation, IEditorOptions } from '../../../../../../platform/editor/common/editor.js';
@@ -38,6 +39,7 @@ import { IEditorGroup } from '../../../../../services/editor/common/editorGroups
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IPreferencesService, ISettingsEditorOptions } from '../../../../../services/preferences/common/preferences.js';
+import { IVirtualWorkspaceConnectionStatusService, VirtualWorkspaceConnectionStatusService } from '../../../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
 import { GitHubEnvironmentWorkspaceService } from '../../../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationContribution, IAsyncChatSessionActivationRegistry } from '../../../common/chatSessionsService.js';
 
@@ -331,6 +333,24 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 	});
 
+	test('publishes the state of the connection for the Remote indicator and removes it when the folder leaves', async () => {
+		const context = fixture();
+		const states = () => {
+			const status = context.connectionStatus.getStatus(AGENT_HOST_SCHEME, authority.toUpperCase());
+			return status ? `${status.state}${status.readOnly ? ' readOnly' : ''}` : 'none';
+		};
+		const seen = [states()];
+		store.add(context.connectionStatus.onDidChangeStatus(() => seen.push(states())));
+		await context.succeed();
+		context.setStatus(RemoteAgentHostConnectionStatus.reconnecting);
+		context.setStatus(RemoteAgentHostConnectionStatus.disconnected);
+		context.prompts.at(-1)!.choices[0].run();
+		context.passive.set(true, undefined);
+		await context.succeed();
+		context.setFolders([]);
+		assert.deepStrictEqual(seen, ['connecting', 'connected', 'reconnecting', 'disconnected', 'connecting', 'connected readOnly', 'disconnected', 'none']);
+	});
+
 	function fixture(options: { folders?: URI[]; sessionsWindow?: boolean; hosts?: IMissionControlHost[] } = {}) {
 		const log: string[] = [];
 		const prompts: { severity: Severity; choices: IPromptChoice[] }[] = [];
@@ -340,8 +360,12 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		const foldersChanged = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		let folders = (options.folders ?? [folderUri('/C:/Users/me/repo')]).map(toWorkspaceFolder);
 		const instantiation = store.add(new TestInstantiationService());
+		const passive = observableValue('passive', false);
+		const initializeResult = derived(reader => (passive.read(reader) ? { _meta: { 'copilot.passive': true } } : {}) as InitializeResult);
 		const context = {
 			instantiation,
+			passive,
+			connectionStatus: store.add(new VirtualWorkspaceConnectionStatusService()),
 			log,
 			prompts,
 			connects,
@@ -412,7 +436,13 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			override readonly onDidChangeConnections = connectionsChanged.event;
 			override get connections() { return context.connections; }
 			override getDisplayNameOverride() { return undefined; }
+			override getConnection(connectionAddress: string) {
+				return connectionAddress === address && context.connections.length ? new class extends mock<IAgentConnection>() {
+					override readonly initializeResult = initializeResult;
+				} : undefined;
+			}
 		});
+		instantiation.stub(IVirtualWorkspaceConnectionStatusService, context.connectionStatus);
 		instantiation.stub(INotificationService, new class extends mock<INotificationService>() {
 			override prompt(severity: Severity, message: NotificationMessage, choices: IPromptChoice[], promptOptions?: IPromptOptions): INotificationHandle {
 				prompts.push({ severity, choices });

@@ -7,12 +7,13 @@ import { timeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableMap, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { derived, observableValue, runOnChange, waitForState } from '../../../../../base/common/observable.js';
+import { autorun, derived, IReader, observableSignalFromEvent, observableValue, runOnChange, waitForState } from '../../../../../base/common/observable.js';
 import { StopWatch } from '../../../../../base/common/stopwatch.js';
 import { localize } from '../../../../../nls.js';
 import { findRemoteAgentHostSessionTypeAuthority } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority, agentHostConnectionLabelFormatter } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { cloudSandboxAddress, cloudSandboxEnvironmentIdFromAuthority, CloudSandboxRequestError } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { isPassiveRelayConnection } from '../../../../../platform/agentHost/common/meta/relayConnectionMeta.js';
 import { GitHubEnvironmentsEnabledSettingId, IMissionControlEnvironmentService, MissionControlConnectBlockedError, MissionControlConnectBlockedReason } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -34,6 +35,7 @@ import { IAgentHostFileSystemService } from '../../../../services/agentHost/comm
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
+import { IVirtualWorkspaceConnectionStatus, IVirtualWorkspaceConnectionStatusService } from '../../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry } from '../../common/chatSessionsService.js';
 
 /**
@@ -180,6 +182,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		@ILabelService private readonly _labelService: ILabelService,
 		@ILogService private readonly _logService: ILogService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@IVirtualWorkspaceConnectionStatusService private readonly _connectionStatusService: IVirtualWorkspaceConnectionStatusService,
 	) {
 		super();
 		this._address = cloudSandboxAddress(_environmentId);
@@ -201,6 +204,14 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 			}
 		}));
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._checkConnectionLost()));
+
+		// Lets the remote indicator show the state of the window's connection.
+		const connectionsChanged = observableSignalFromEvent(this, this._remoteAgentHostService.onDidChangeConnections);
+		this._register(autorun(reader => {
+			connectionsChanged.read(reader);
+			this._connectionStatusService.setStatus(AGENT_HOST_SCHEME, this._authority, this._connectionStatus(this._state.read(reader), reader));
+		}));
+		this._register(toDisposable(() => this._connectionStatusService.setStatus(AGENT_HOST_SCHEME, this._authority, undefined)));
 
 		this._connect('startup');
 	}
@@ -295,6 +306,20 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		// Reconnecting here would undo a disconnect the user asked for.
 		this._state.set('failed', undefined);
 		this._showNotification(Severity.Warning, localize('gitHubEnvironmentWorkspace.connectionLost', "Lost the connection to the GitHub Environment '{0}' that this window's folder is on.", this._displayName()), [this._retryChoice(localize('gitHubEnvironmentWorkspace.reconnect', "Reconnect"))], NotificationTelemetryId.RemoteAgentHostGitHubEnvironmentConnectionLost);
+	}
+
+	private _connectionStatus(state: ConnectState, reader: IReader): IVirtualWorkspaceConnectionStatus {
+		switch (state) {
+			case 'connecting':
+				return { state: 'connecting' };
+			case 'failed':
+				return { state: 'disconnected' };
+		}
+		const status = this._remoteAgentHostService.connections.find(connection => connection.address === this._address)?.status;
+		if (RemoteAgentHostConnectionStatus.isReconnecting(status)) {
+			return { state: 'reconnecting' };
+		}
+		return { state: 'connected', readOnly: isPassiveRelayConnection(this._remoteAgentHostService.getConnection(this._address)?.initializeResult.read(reader)) };
 	}
 
 	private _isConnected(): boolean {
