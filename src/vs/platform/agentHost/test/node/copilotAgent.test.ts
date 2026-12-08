@@ -78,6 +78,8 @@ import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, COPILOT_HYDR
 import { agentModelCatalogErrorKey, agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
 import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import { isAgentModelFusion, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, readAgentModelFusionInlineChatTier } from '../../common/meta/agentModelMeta.js';
+import { isModelResponsesOnlyModel } from '../../common/meta/agentModelResponsesOnlyMeta.js';
+import { isRecommendedUtilityModel } from '../../common/meta/agentUtilityModelMeta.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { AgentHostGitHubMcpServerEnabledSettingId, buildAgentHostOTelEnv } from '../../common/agentService.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, telemetryLevelToAgentHostConfigValue } from '../../common/agentHostSchema.js';
@@ -750,9 +752,11 @@ interface ITestCopilotModelInfo {
 	readonly id: string;
 	readonly name: string;
 	readonly capabilities?: {
-		readonly supports?: { readonly vision?: boolean };
+		readonly supports?: { readonly vision?: boolean; readonly toolCalls?: boolean };
 		readonly limits?: { readonly max_context_window_tokens?: number; readonly max_output_tokens?: number; readonly max_prompt_tokens?: number };
 	};
+	/** The runtime lists the model only with utility models. */
+	readonly utility?: boolean;
 	readonly policy?: { readonly state?: NonNullable<CopilotModelInfo['policy']>['state'] };
 	readonly billing?: CopilotModelInfo['billing'];
 	readonly modelPickerCategory?: CopilotModelInfo['modelPickerCategory'];
@@ -808,6 +812,7 @@ function toSdkModelInfo(model: ITestCopilotModelInfo): CopilotModelInfo {
 			supports: {
 				vision: model.capabilities?.supports?.vision ?? false,
 				reasoningEffort: !!model.supportedReasoningEfforts?.length,
+				...(model.capabilities?.supports?.toolCalls ? { toolCalls: true } : {}),
 			},
 			limits: {
 				max_context_window_tokens: model.capabilities?.limits?.max_context_window_tokens ?? 0,
@@ -816,6 +821,7 @@ function toSdkModelInfo(model: ITestCopilotModelInfo): CopilotModelInfo {
 			},
 		},
 		...(model.policy ? { policy: { state: model.policy.state ?? 'enabled', terms: '' } } : {}),
+		...(model.utility ? { utility: true } : {}),
 		...(model.billing ? { billing: model.billing } : {}),
 		...(model.modelPickerCategory ? { modelPickerCategory: model.modelPickerCategory } : {}),
 		...(model.modelPickerPriceCategory ? { modelPickerPriceCategory: model.modelPickerPriceCategory } : {}),
@@ -13984,6 +13990,25 @@ suite('CopilotAgent', () => {
 			accountBPending: undefined,
 			accountB: new Set(['intelligence']),
 		});
+	});
+
+	test('offers the account\'s tool-calling utility models for model responses only, and recommends the one its own utility requests run on', async () => {
+		const client = new TestCopilotClient([], [
+			{ id: 'gpt-4o', name: 'GPT-4o', capabilities: { supports: { toolCalls: true } } },
+			{ id: 'small-utility', name: 'Small Utility', utility: true, capabilities: { supports: { toolCalls: true } } },
+			{ id: 'other-utility', name: 'Other Utility', utility: true, capabilities: { supports: { toolCalls: true } } },
+			{ id: 'text-utility', name: 'Text Utility', utility: true },
+		]);
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		await agent.authenticate('https://api.github.com', 'token');
+		await waitForState(agent.models, models => models.length > 0);
+
+		assert.deepStrictEqual(agent.models.get().map(model => ({ id: model.id, modelResponses: !!model.modelResponses, responsesOnly: isModelResponsesOnlyModel(model), recommendedUtility: isRecommendedUtilityModel(model) })), [
+			{ id: 'gpt-4o', modelResponses: true, responsesOnly: false, recommendedUtility: false },
+			{ id: 'small-utility', modelResponses: true, responsesOnly: true, recommendedUtility: true },
+			{ id: 'other-utility', modelResponses: true, responsesOnly: true, recommendedUtility: false },
+		]);
 	});
 
 	test('coalesces concurrent refreshModels calls onto one models.list request', async () => {

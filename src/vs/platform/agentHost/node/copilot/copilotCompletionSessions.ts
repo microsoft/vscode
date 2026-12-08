@@ -291,7 +291,7 @@ export class CopilotCompletionSessions extends Disposable {
 			return cached;
 		}
 		const lookup = client.rpc.models.list({ ...(githubToken !== undefined ? { gitHubToken: githubToken } : {}), includeUtilityModels: true })
-			.then(({ models }) => models.find(candidate => candidate.utility)?.id);
+			.then(({ models }) => getPreferredUtilityModelId(models));
 		models.set(key, lookup);
 		// Only a found model is remembered: the account may get one later.
 		const forget = () => {
@@ -383,6 +383,14 @@ export class CopilotCompletionSessions extends Disposable {
 			this._onDidSettle.fire();
 		});
 	}
+}
+
+/**
+ * The utility model the host's own utility completions run on, from an account's model listing with its utility
+ * models: the first one it lists.
+ */
+export function getPreferredUtilityModelId(models: readonly { readonly id: string; readonly utility?: boolean }[]): string | undefined {
+	return models.find(candidate => candidate.utility)?.id;
 }
 
 /** What every completion session loads: like the account service's login session, nothing beyond its prompt. */

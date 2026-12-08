@@ -34,6 +34,7 @@ import { readRuntimePluginEnablement, withRuntimePluginEnablement } from '../../
 import { withCustomizationTeamProvided } from '../../common/meta/customizationTeamMeta.js';
 import { toCopilotAccountModelCatalog } from './copilotAccountModelCatalog.js';
 import { withModelResponsesOnlyMeta } from '../../common/meta/agentModelResponsesOnlyMeta.js';
+import { withRecommendedUtilityModelMeta } from '../../common/meta/agentUtilityModelMeta.js';
 import type { ModelResponseCompletedLifecycleState } from '../../common/state/protocol/channels-model-response/state.js';
 import { validateCopilotModelResponse } from './copilotModelResponses.js';
 import { rgDiskPath } from '../../../../base/node/ripgrep.js';
@@ -159,7 +160,7 @@ import { reportComputerUsePluginInstall, type ComputerUsePluginInstallResult } f
 import { ILocalModelSetupService } from './localModelBridge/localModelSetupService.js';
 import { readLocalModelRootConfig, selectLocalModelProvider, type ILocalModelProvider, type ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 import { COPILOT_MODEL_SOURCE_FORMATS, describeCopilotModelSource, getCopilotModelSourceModels, type ICopilotModelSourceModel } from './copilotModelSources.js';
-import { CopilotCompletionSessions } from './copilotCompletionSessions.js';
+import { CopilotCompletionSessions, getPreferredUtilityModelId } from './copilotCompletionSessions.js';
 import { getLocalModelThinkingLevels, type LocalModelThinkingSupport } from './localModelBridge/localModelThinking.js';
 import { ICopilotSessionContext, projectFromCopilotContext } from './copilotGitProject.js';
 import { findRelocatedAgentName, parsedPluginsEqual, toChildCustomizations } from './copilotPluginConverters.js';
@@ -7532,6 +7533,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// The runtime lists its utility models after the picker models. They are offered only for model responses.
 		const models = listed.models.filter(m => !m.utility);
 		const utilityModels = listed.models.filter(m => m.utility && m.capabilities?.supports?.toolCalls && !models.some(candidate => candidate.id === m.id));
+		// Clients' utility requests should run on the model the host's own run on.
+		const recommendedUtilityModel = getPreferredUtilityModelId(listed.models);
 		const promotions = auto ? collectAutoTierPromotions(auto.tiers) : [];
 		// Empty SDK results can also mean discovery failed, so do not replace an already loaded catalog.
 		if (!models.length && previousModels.some(model => !this._fallbackAutoModels.has(model))) {
@@ -7584,7 +7587,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				supportsVision: !!m.capabilities?.supports?.vision,
 				policyState: m.policy?.state as PolicyState | undefined,
 				modelResponses: {},
-				_meta: withModelResponsesOnlyMeta(undefined),
+				_meta: m.id === recommendedUtilityModel ? withRecommendedUtilityModelMeta(withModelResponsesOnlyMeta(undefined)) : withModelResponsesOnlyMeta(undefined),
 			});
 		}
 		return { models: result, autoTierMetadata: auto, freeLongContextModels, fallbackAuto: result.some(model => this._fallbackAutoModels.has(model)) };
