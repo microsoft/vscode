@@ -30,6 +30,7 @@ import { IEditorService } from '../../../../../services/editor/common/editorServ
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { EditorInputCapabilities } from '../../../../../common/editor.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
+import { ISessionsNavigationService } from '../../../browser/sessionsNavigationService.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -37,11 +38,8 @@ import { IConfigurationChangeEvent, IConfigurationService } from '../../../../..
 import { AppearanceCustomizationSettings } from '../../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { SessionWorkspaceEditorColorsVisibleContext, SessionWorkspacesEnabledContext } from '../../../common/contextkeys.js';
-import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../common/contextkeys.js';
+import { WorkbenchModeContext } from '../../../../../common/contextkeys.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
-import { ISession } from '../../../../../services/sessions/common/session.js';
-import { ISessionsPartService, ISessionView } from '../../../../../services/sessions/browser/sessionsPartService.js';
-import { ISelectWorkspaceOptions } from '../../../../../services/sessions/common/workspaceSelection.js';
 import { Menus } from '../../../browser/menus.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IOpenEmptyWindowOptions, IOpenWindowOptions, isFolderToOpen, isWorkspaceToOpen, IWindowOpenable } from '../../../../../../platform/window/common/window.js';
@@ -1741,67 +1739,19 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('New Workspace... selects the workspace it created in the new chat it was run from in the Agents window, as picking it there does, also once that new chat made a draft of its own meanwhile, and nothing when cancelled, after going elsewhere, or in an editor window', async () => {
-		const run = async (created: IRecentSessionWorkspace | undefined, { agentsWindow = true, newChat = true, draftAtOpen = true, meanwhile }: { agentsWindow?: boolean; newChat?: boolean; draftAtOpen?: boolean; meanwhile?: 'otherView' | 'otherSession' | 'otherNewChat' | 'ownDraft' } = {}) => {
+	test('New Workspace... opens a new session in the workspace it created, as a workspace\'s New Session does, whatever the window showed, and nothing when cancelled', async () => {
+		const run = async (created: IRecentSessionWorkspace | undefined, arg?: unknown) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
-			const selected: string[] = [];
-			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
-			contextKeyService.createKey(IsSessionsWindowContext.key, agentsWindow);
-			instantiationService.stub(IContextKeyService, contextKeyService);
-			const createView = (name: string) => {
-				// A new chat, with its draft once it made one, and its workspace selection; or a session, without either
-				let shown: { sessionId: string | undefined; selectionId: number | undefined } = newChat
-					? { sessionId: draftAtOpen ? `${name} draft` : undefined, selectionId: 7 }
-					: { sessionId: `${name} session`, selectionId: undefined };
-				return {
-					view: upcastPartial<ISessionView>({
-						getSession: () => shown.sessionId === undefined ? undefined : upcastPartial<ISession>({ sessionId: shown.sessionId }),
-						getWorkspaceSelectionId: () => shown.selectionId,
-						// As the new chat does: only while its selection is the one expected
-						selectWorkspace: (folderUri: URI, options?: ISelectWorkspaceOptions) => {
-							if (options?.expectedSelectionId !== shown.selectionId) {
-								return 'notReady';
-							}
-							selected.push(`${name}: ${folderUri.path} ${options?.providerId} ${options?.selectionOrigin} ${options?.workspaceConfig?.uri.path} ${options?.workspaceConfig?.name} ${options?.workspaceConfig?.folders.map(folder => folder.path).join(',')} expecting ${options?.expectedSelectionId}`);
-							return 'applied';
-						},
-					}),
-					show: (other: typeof shown) => { shown = other; },
-				};
-			};
-			const origin = createView('origin');
-			let active = origin.view;
-			// Editor windows have no session views
-			instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({
-				getActiveSessionView: () => {
-					if (!agentsWindow) {
-						throw new Error('No session views in an editor window');
-					}
-					return active;
+			const opened: string[] = [];
+			// Where the window opens it: the Agents window in its new-session view, an editor window in its composer
+			instantiationService.stub(ISessionsNavigationService, upcastPartial<ISessionsNavigationService>({
+				openNewSessionInWorkspace: async (workspace, like) => {
+					opened.push(`${workspace.uri.path} ${workspace.name} ${workspace.folders.map(folder => folder.path).join(',')} like ${like?.sessionId}`);
 				},
 			}));
-			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ resolveWorkspace: () => ({ providerId: 'local' }) as ReturnType<ISessionsManagementService['resolveWorkspace']> }));
-			// The editor creates the workspace, or is closed without, and closes, while the user may go elsewhere
+			// The editor creates the workspace, or is closed without, and closes
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
 				openEditor: async input => {
-					switch (meanwhile) {
-						case 'otherView':
-							active = createView('other').view;
-							break;
-						// A session shown in the view, which has no new chat
-						case 'otherSession':
-							origin.show({ sessionId: 'origin other', selectionId: undefined });
-							break;
-						// Another new chat in the view, as after it showed a session, whose selection is another
-						case 'otherNewChat':
-							origin.show({ sessionId: 'origin other draft', selectionId: 8 });
-							break;
-						// The new chat makes a draft of its own, its first or a replacement, as its agent host gets ready; its
-						// selection stays
-						case 'ownDraft':
-							origin.show({ sessionId: 'origin own draft', selectionId: 7 });
-							break;
-					}
 					if (created) {
 						(input as SessionWorkspaceEditorInput).didApply(created);
 					}
@@ -1809,37 +1759,23 @@ suite('SessionWorkspaceEditor', () => {
 					return undefined;
 				},
 			}));
-			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(NEW_SESSION_WORKSPACE_COMMAND_ID)!.handler(accessor));
-			return selected;
+			const workspace = await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(NEW_SESSION_WORKSPACE_COMMAND_ID)!.handler(accessor, arg));
+			return { opened, returned: (workspace as IRecentSessionWorkspace | undefined)?.name };
 		};
 		// A workspace of one folder has no workspace file: it is the folder
 		const notes = URI.file('/work/notes');
-		const selectedAgents = `origin: ${agents.folders[0].path} local user ${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} expecting 7`;
 
 		assert.deepStrictEqual({
 			severalFolders: await run(agents),
 			oneFolder: await run({ uri: notes, name: 'Notes', folders: [notes], owned: true }),
-			// Such as right after the window opened, before the new chat's agent host was ready
-			firstDraft: await run(agents, { draftAtOpen: false, meanwhile: 'ownDraft' }),
-			replacedDraft: await run(agents, { meanwhile: 'ownDraft' }),
+			// The Workspaces header's +, which passes its section
+			workspacesHeader: await run(agents, { id: WORKSPACES_SECTION_ID, sessions: [] }),
 			cancelled: await run(undefined),
-			otherView: await run(agents, { meanwhile: 'otherView' }),
-			otherSession: await run(agents, { meanwhile: 'otherSession' }),
-			otherNewChat: await run(agents, { meanwhile: 'otherNewChat' }),
-			// A selection made meanwhile in the same new chat is the new chat's to keep: see its expectedSelectionId
-			noNewChat: await run(agents, { newChat: false }),
-			editorWindow: await run(agents, { agentsWindow: false }),
 		}, {
-			severalFolders: [selectedAgents],
-			oneFolder: ['origin: /work/notes local user /work/notes Notes /work/notes expecting 7'],
-			firstDraft: [selectedAgents],
-			replacedDraft: [selectedAgents],
-			cancelled: [],
-			otherView: [],
-			otherSession: [],
-			otherNewChat: [],
-			noNewChat: [],
-			editorWindow: [],
+			severalFolders: { opened: [`${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`], returned: 'Agents' },
+			oneFolder: { opened: ['/work/notes Notes /work/notes like undefined'], returned: 'Notes' },
+			workspacesHeader: { opened: [`${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`], returned: 'Agents' },
+			cancelled: { opened: [], returned: undefined },
 		});
 	});
 
