@@ -714,8 +714,10 @@
 	margin-left: var(--vscode-spacing-size60);
 }
 
-/* The repository a branch picker is of, in a session of several: [repo] name, then [branch] branch. The name is spaced from its icon as the branch label (.sessions-chat-dropdown-label) is. */
-.sessions-chat-repository-name {
+/* The repository a branch picker is of, in a session of several: [repo] name +N, then [branch] branch. The name is spaced from its icon as the branch label (.sessions-chat-dropdown-label) is; the badge after the name counts the other repositories. */
+.sessions-chat-repository {
+	display: flex;
+	align-items: center;
 	flex-shrink: 0;
 	margin-left: var(--vscode-spacing-size60);
 	margin-right: var(--vscode-spacing-size80);
@@ -735,8 +737,7 @@
 }
 
 .new-chat-widget-container .compact-picker .sessions-chat-repository-icon,
-.new-chat-widget-container .compact-picker .sessions-chat-repository-name,
-.new-chat-widget-container .compact-picker .sessions-chat-repository-count {
+.new-chat-widget-container .compact-picker .sessions-chat-repository {
 	display: none;
 }
 

@@ -192,13 +192,8 @@
 	margin-left: 0;
 }
 
-/* The trigger's gap spaces the badge from the branch label. */
-.new-chat-session-options .sessions-chat-repository-count {
-	margin-left: 0;
-}
-
-/* As the branch label: the trigger's gap spaces the repository name from its icon, and adds to the space before the branch icon. */
-.new-chat-session-options .sessions-chat-repository-name {
+/* As the branch label: the trigger's gap spaces the repository from its icon, and adds to the space before the branch icon. */
+.new-chat-session-options .sessions-chat-repository {
 	margin-left: 0;
 	margin-right: var(--vscode-spacing-size20);
 }

@@ -1057,12 +1057,17 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		dom.clearNode(trigger);
 
 		const presentation = this._presentationProperty(sessionId, property);
-		// In a session of several repositories, the chip names the repository its branch is of: [repo] name [branch] branch
+		// In a session of several repositories, the chip names the repository its branch is of: [repo] name +N [branch] branch
 		const repositoryName = this._getScopedRepositoryName(sessionId, presentation);
+		const listsRepositories = !!repositoryName && this._listsRepositories(sessionId);
+		let badge: HTMLElement | undefined;
 		if (repositoryName) {
-			// Direct children of the trigger, so the icon is sized and spaced as the branch icon
+			// A direct child of the trigger, so the icon is sized and spaced as the branch icon
 			dom.append(trigger, renderIcon(Codicon.repo)).classList.add('sessions-chat-repository-icon');
-			dom.append(trigger, dom.$('span.sessions-chat-repository-name', undefined, repositoryName));
+			const repository = dom.append(trigger, dom.$('span.sessions-chat-repository'));
+			dom.append(repository, dom.$('span.sessions-chat-repository-name', undefined, repositoryName));
+			// A badge after the repository name counts the other repositories the chip lists; the aria label names them
+			badge = listsRepositories ? dom.append(repository, dom.$('span.sessions-chat-repository-count', { 'aria-hidden': 'true' })) : undefined;
 		}
 		const icon = getConfigIcon(presentation, value);
 		const iconElement = icon
@@ -1072,19 +1077,20 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		const labelSpan = dom.append(trigger, dom.$('span.sessions-chat-dropdown-label'));
 		const label = this._getLabel(sessionId, property, schema, value);
 		labelSpan.textContent = label;
-		const listsRepositories = !!repositoryName && this._listsRepositories(sessionId);
-		// A badge counts the other repositories the chip lists; the aria label names them
-		const badge = listsRepositories ? dom.append(trigger, dom.$('span.sessions-chat-repository-count', { 'aria-hidden': 'true' })) : undefined;
 		// What the chip tells of its repositories, as they are now: it opens their list, so it tells the branch of each
 		const describe = (reader: IReader | undefined): IBranchChipDescription => {
 			const repositories = listsRepositories ? this._repositoryBranches.read(reader) : [];
 			if (repositories.length < 2) {
 				return { title: withRepositoryName(schema.title, repositoryName), ariaValue: label, description: withRepositoryName(schema.description ?? schema.title, repositoryName), otherRepositories: 0 };
 			}
-			const branches = repositories.map(repository => repository.isDefault
-				? localize({ key: 'agentHostSessionConfig.defaultRepositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0} (default): {1}", repository.name, label)
-				: localize({ key: 'agentHostSessionConfig.repositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0}: {1}", repository.name, repository.branchName ?? '?'));
-			return { title: schema.title, ariaValue: branches.join(', '), description: branches.join('\n'), otherRepositories: repositories.length - 1 };
+			const otherRepositories = repositories.filter(repository => !repository.isDefault);
+			const otherBranches = otherRepositories.map(repository => localize({ key: 'agentHostSessionConfig.repositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0}: {1}", repository.name, repository.branchName ?? '?'));
+			const branches = [localize({ key: 'agentHostSessionConfig.defaultRepositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0} (default): {1}", repositoryName, label), ...otherBranches];
+			// As the chip reads: the repository and its badge, then the branch, then the branches of the repositories the badge counts
+			const countedRepositoryName = otherRepositories.length === 1
+				? localize({ key: 'agentHostSessionConfig.repositoryAndOtherRepository', comment: ['{0} is the name of a repository, {1} the number of other repositories, which is 1'] }, "{0}, {1} other repository", repositoryName, otherRepositories.length)
+				: localize({ key: 'agentHostSessionConfig.repositoryAndOtherRepositories', comment: ['{0} is the name of a repository, {1} the number of other repositories'] }, "{0}, {1} other repositories", repositoryName, otherRepositories.length);
+			return { title: withRepositoryName(schema.title, countedRepositoryName), ariaValue: [label, ...otherBranches].join(', '), description: branches.join('\n'), otherRepositories: otherRepositories.length };
 		};
 		const initial = describe(undefined);
 		if (badge) {

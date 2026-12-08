@@ -828,7 +828,7 @@ suite('Agent Host Session Config Picker', () => {
 			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
 			await timeout(0);
 			chips.push({
-				repository: branchSlot(container)!.querySelector('.action-label > .sessions-chat-repository-icon + .sessions-chat-repository-name')?.textContent,
+				repository: branchSlot(container)!.querySelector('.action-label > .sessions-chat-repository-icon + .sessions-chat-repository > .sessions-chat-repository-name')?.textContent,
 				label: branchLabel(container),
 				ariaLabel: trigger.getAttribute('aria-label'),
 				hover: typeof hover === 'function' ? hover() : hover,
@@ -912,12 +912,13 @@ suite('Agent Host Session Config Picker', () => {
 			before,
 			after: trigger.getAttribute('aria-label'),
 			sameTrigger: branchSlot(container)!.querySelector('.action-label') === trigger,
-			badge: trigger.querySelector('.sessions-chat-repository-count')?.textContent,
+			// The badge follows the repository name, before the branch
+			chip: [...trigger.querySelectorAll('.sessions-chat-repository-name, .sessions-chat-repository-count, .sessions-chat-dropdown-label')].map(element => element.textContent),
 		}, {
-			before: 'Base Branch: repo (default): main, other: dev',
-			after: 'Base Branch: repo (default): main, other: feature',
+			before: 'Base Branch (repo, 1 other repository): main, other: dev',
+			after: 'Base Branch (repo, 1 other repository): main, other: feature',
 			sameTrigger: true,
-			badge: '+1',
+			chip: ['repo', '+1', 'main'],
 		});
 	});
 
