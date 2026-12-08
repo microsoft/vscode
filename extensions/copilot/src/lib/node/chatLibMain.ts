@@ -81,6 +81,7 @@ import { CAPIClientImpl } from '../../platform/endpoint/node/capiClientImpl';
 import { DomainService } from '../../platform/endpoint/node/domainServiceImpl';
 import { IEnvService, NameAndVersion, OperatingSystem } from '../../platform/env/common/envService';
 import { NullEnvService } from '../../platform/env/common/nullEnvService';
+import { packageJson } from '../../platform/env/common/packagejson';
 import { IGitExtensionService } from '../../platform/git/common/gitExtensionService';
 import { NullGitExtensionService } from '../../platform/git/common/nullGitExtensionService';
 import { IIgnoreService, NullIgnoreService } from '../../platform/ignore/common/ignoreService';
@@ -727,6 +728,34 @@ class NullEndpointProvider implements IEndpointProvider {
 	async getEmbeddingsEndpoint(): Promise<never> { throw new Error('not implemented'); }
 }
 
+const ExposureEventName = 'exp_exposure';
+const ExposureGate = 'copilotexpexposureevents';
+const NullExposureGate = 'copilotexpnullexposureevents';
+
+interface IExposureValue {
+	readonly value: string;
+	readonly valueType: 'bool' | 'number' | 'string' | 'json' | 'null';
+}
+
+const UnsetExposure: IExposureValue = { value: 'null', valueType: 'null' };
+
+function toExposureValue(value: unknown): IExposureValue | undefined {
+	switch (typeof value) {
+		case 'boolean':
+			return { value: String(value), valueType: 'bool' };
+		case 'number':
+			return Number.isFinite(value) ? { value: String(value), valueType: 'number' } : undefined;
+		case 'string':
+			return { value, valueType: 'string' };
+		case 'object': {
+			const json = JSON.stringify(value);
+			return json === undefined ? undefined : { value: json, valueType: 'json' };
+		}
+		default:
+			return undefined;
+	}
+}
+
 export class SimpleExperimentationService extends Disposable implements IExperimentationService {
 
 	declare readonly _serviceBrand: undefined;
@@ -738,9 +767,12 @@ export class SimpleExperimentationService extends Disposable implements IExperim
 	private readonly waitFor: Promise<void>;
 	private readonly resolveWaitFor: () => void;
 
+	private _exposures: { readonly includeUnset: boolean; readonly reported: Set<string> } | undefined;
+
 	constructor(
 		waitForTreatmentVariables: boolean | undefined,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 	) {
 		super();
 		if (waitForTreatmentVariables) {
@@ -760,7 +792,34 @@ export class SimpleExperimentationService extends Disposable implements IExperim
 	}
 
 	getTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
-		return this.variables[name] as T | undefined;
+		const value = this.variables[name] as T | undefined;
+		this._reportExposure(name, value);
+		return value;
+	}
+
+	private _reportExposure(name: string, value: unknown): void {
+		const exposures = this._exposures;
+		if (!exposures || name === ExposureGate || name === NullExposureGate || exposures.reported.has(name)) {
+			return;
+		}
+		exposures.reported.add(name);
+		try {
+			const exposure = value === undefined || value === null
+				? (exposures.includeUnset ? UnsetExposure : undefined)
+				: toExposureValue(value);
+			if (exposure) {
+				this._telemetryService.sendGHTelemetryEvent(ExposureEventName, {
+					flag: name,
+					value: exposure.value,
+					value_type: exposure.valueType,
+					trigger: 'automatic',
+					sdk: 'chat-lib',
+					sdk_version: packageJson.version,
+				});
+			}
+		} catch {
+			// A telemetry failure must never affect the value a read returns.
+		}
 	}
 
 	async setCompletionsFilters(_filters: Map<string, string>): Promise<void> { }
@@ -780,6 +839,9 @@ export class SimpleExperimentationService extends Disposable implements IExperim
 				changedVariables.push(key);
 			}
 		}
+		this._exposures = variables[ExposureGate] === true
+			? { includeUnset: variables[NullExposureGate] === true, reported: new Set() }
+			: undefined;
 		if (changedVariables.length > 0) {
 			this._onDidTreatmentsChange.fire({ affectedTreatmentVariables: changedVariables });
 			this._configurationService.updateExperimentBasedConfiguration(changedVariables);
