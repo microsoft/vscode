@@ -990,7 +990,7 @@ suite('Dev Container Agent Host Main Service', () => {
 					});
 				}
 				if (failing.has(engine)) {
-					return Promise.resolve({ stdout: '', stderr: `${engine} is not running`, code: 1 });
+					return Promise.resolve({ stdout: '', stderr: engine === 'docker' ? 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' : `${engine} is not running`, code: 1 });
 				}
 				if (engine === 'docker') {
 					return Promise.resolve({ stdout: containers.docker.map(container => `${JSON.stringify(container)}\n`).join(''), stderr: '', code: 0 });
@@ -1011,7 +1011,8 @@ suite('Dev Container Agent Host Main Service', () => {
 		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
 		const list = () => service.listFolderContainers().then(
 			listed => listed.map(container => ({ folder: basename(URI.parse(container.folder).fsPath), running: container.running, engine: container.engine })),
-			(error: Error) => error.message,
+			// The name carries the failure cause across shared-process IPC.
+			(error: Error) => `${error.name}: ${error.message}`,
 		);
 		const allEngines = await list();
 		failing.add('docker');
@@ -1048,9 +1049,10 @@ suite('Dev Container Agent Host Main Service', () => {
 				{ folder: 'runsInWslc', running: false, engine: 'docker' },
 				{ folder: 'runsInBoth', running: true, engine: 'docker' },
 			],
-			everyEngineFails: 'Cannot list Docker containers (exit 1): docker is not running',
-			dockerStallsWslcFails: 'wslc ps failed (exit 1): wslc is not running',
-			everyEngineStalls: 'Canceled',
+			// The first engine that failed other than by stalling decides the failure cause.
+			everyEngineFails: 'daemon (DevContainerFolderContainersError): Cannot list Docker containers (exit 1): Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?',
+			dockerStallsWslcFails: 'other (DevContainerFolderContainersError): wslc ps failed (exit 1): wslc is not running',
+			everyEngineStalls: 'Canceled: Canceled',
 			wslcCommands: [
 				'ps --all --quiet --filter label=devcontainer.local_folder --filter label=devcontainer.config_file',
 				'inspect --format json 0 1 2 3 removed',

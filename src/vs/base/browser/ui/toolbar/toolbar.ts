@@ -295,6 +295,11 @@ export class ToolBar extends Disposable {
 		return this.originalPrimaryActions.some(action => action.id === id);
 	}
 
+	/** Like {@link hasPrimaryAction}, but also finds the actions of primary submenus, which show as dropdowns. */
+	hasPrimaryOrSubmenuAction(id: string): boolean {
+		return this.originalPrimaryActions.some(action => action.id === id || action instanceof SubmenuAction && action.actions.some(child => child.id === id));
+	}
+
 	hasOverflow(): boolean {
 		return this.actionBar.hasAction(this.toggleMenuAction);
 	}
