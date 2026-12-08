@@ -48,6 +48,11 @@ import {
 	isDebugSessionConsoleAttachment,
 	isDebugVariableAttachment,
 } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
+import {
+	getTestResultAttachmentMetadata,
+	isTestResultAttachment,
+	isTestResultOutputAttachment,
+} from '../../../../../../platform/agentHost/common/meta/testingAttachments.js';
 import { readAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { isAgentMergeMessage } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { readArtifactIntegrationNotice, readArtifactIntegrationRequest } from '../../../../../../platform/agentHost/common/meta/agentHostArtifactIntegrationMeta.js';
@@ -1715,18 +1720,32 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 	const variables: IChatRequestVariableEntry[] = [];
 	const positions = messageText !== undefined ? new PositionOffsetTransformer(messageText) : undefined;
 	const debugConsoleOutputs = new Map<string, string>();
+	const testResultOutputs = new Map<string, string>();
+	const getTestResultOutputKey = (resultId: string, testExtId: string | undefined) => `${resultId}\0${testExtId ?? ''}`;
 	for (const attachment of attachments) {
-		if (attachment.type !== MessageAttachmentKind.EmbeddedResource || !isDebugSessionConsoleAttachment(attachment) || attachment.data.length > 800_000) {
+		if (attachment.type !== MessageAttachmentKind.EmbeddedResource || attachment.data.length > 800_000) {
 			continue;
 		}
-		const metadata = getDebugSessionAttachmentMetadata(attachment);
-		if (!metadata?.debugSessionId) {
-			continue;
-		}
-		try {
-			debugConsoleOutputs.set(metadata.debugSessionId, decodeBase64(attachment.data).toString());
-		} catch {
-			// Ignore malformed optional debug console snapshots.
+		if (isDebugSessionConsoleAttachment(attachment)) {
+			const metadata = getDebugSessionAttachmentMetadata(attachment);
+			if (!metadata?.debugSessionId) {
+				continue;
+			}
+			try {
+				debugConsoleOutputs.set(metadata.debugSessionId, decodeBase64(attachment.data).toString());
+			} catch {
+				// Ignore malformed optional debug console snapshots.
+			}
+		} else if (isTestResultOutputAttachment(attachment)) {
+			const metadata = getTestResultAttachmentMetadata(attachment);
+			if (!metadata?.resultId) {
+				continue;
+			}
+			try {
+				testResultOutputs.set(getTestResultOutputKey(metadata.resultId, metadata.testExtId), decodeBase64(attachment.data).toString());
+			} catch {
+				// Ignore malformed optional test output snapshots.
+			}
 		}
 	}
 	const aggregatedFeedback = aggregateAgentFeedbackAttachments(attachments, resourceUris);
@@ -1758,7 +1777,9 @@ export function messageAttachmentsToVariableData(attachments: readonly MessageAt
 			const range = a.range && positions?.getOffsetRange(Range.lift(textRangeToIRange(a.range)));
 			const restored = v.kind === 'debugSession' && debugConsoleOutputs.has(v.debugSessionId)
 				? { ...v, consoleOutput: debugConsoleOutputs.get(v.debugSessionId) }
-				: v;
+				: v.kind === 'testResult' && testResultOutputs.has(getTestResultOutputKey(v.resultId, v.testExtId))
+					? { ...v, rawOutput: testResultOutputs.get(getTestResultOutputKey(v.resultId, v.testExtId)) }
+					: v;
 			variables.push(range ? { ...restored, range: { start: range.start, endExclusive: range.endExclusive } } : restored);
 		}
 	}
@@ -1895,7 +1916,7 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 	}
 
 	if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
-		if (isDebugSessionConsoleAttachment(attachment)) {
+		if (isDebugSessionConsoleAttachment(attachment) || isTestResultOutputAttachment(attachment)) {
 			return undefined;
 		}
 		let bytes: Uint8Array | undefined;
@@ -1969,6 +1990,30 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 			sessionType: metadata?.sessionType ?? 'debug',
 			sessionState: metadata?.sessionState ?? 'inactive',
 			...(metadata?.requestType !== undefined ? { requestType: metadata.requestType } : {}),
+			value: modelRepresentation,
+			modelDescription: modelRepresentation,
+			isRestoredAgentHostSnapshot: true,
+			_meta: attachment._meta,
+		};
+	}
+	if (isTestResultAttachment(attachment) && modelRepresentation !== undefined) {
+		const metadata = getTestResultAttachmentMetadata(attachment);
+		const isFailed = metadata?.state === 'failed' || metadata?.state === 'errored';
+		return {
+			kind: 'testResult',
+			id: metadata
+				? `test-result:${metadata.resultId}${metadata.testExtId ? `:${metadata.testExtId}` : ''}`
+				: `test-result:${attachment.label}`,
+			name: attachment.label,
+			fullName: attachment.label,
+			icon: isFailed ? Codicon.error : Codicon.beaker,
+			resultId: metadata?.resultId ?? '',
+			...(metadata?.testExtId !== undefined ? { testExtId: metadata.testExtId } : {}),
+			testLabel: metadata?.testLabel ?? attachment.label,
+			...(metadata?.state !== undefined ? { state: metadata.state } : {}),
+			...(metadata?.passedCount !== undefined ? { passedCount: metadata.passedCount } : {}),
+			...(metadata?.failedCount !== undefined ? { failedCount: metadata.failedCount } : {}),
+			...(metadata?.skippedCount !== undefined ? { skippedCount: metadata.skippedCount } : {}),
 			value: modelRepresentation,
 			modelDescription: modelRepresentation,
 			isRestoredAgentHostSnapshot: true,

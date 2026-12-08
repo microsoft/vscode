@@ -94,6 +94,7 @@ import { agentModelConfigurationReportKey } from '../../../../../../platform/age
 import { getElementAttachmentCorrelationId, toElementAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
 import { BrowserViewAttachmentDisplayKind, BrowserViewAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
 import { DebugPausedLocationNoteDisplayKind, DebugSessionAttachmentDisplayKind, DebugSessionAttachmentMetadataKey, DebugSessionConsoleAttachmentDisplayKind, DebugVariableAttachmentDisplayKind, DebugVariableAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
+import { TestResultAttachmentDisplayKind, TestResultOutputAttachmentDisplayKind } from '../../../../../../platform/agentHost/common/meta/testingAttachments.js';
 import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, toAgentSystemNotificationMeta } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentWorkspaceContinuationMeta.js';
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
@@ -213,7 +214,7 @@ import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chat
 import { ChatModel, ChatResponseModel, IntendedModelSlot, Response, reviveSerializableInputState, type ChatRequestModel, type IChatModel, type IChatModelInputState, type IChatPendingRequest, type IChatRequestModeInfo, type IChatRequestModel, type IChatResponseModel, type IInputModel } from '../../../common/model/chatModel.js';
 import { ModelSelectionReason } from '../../../common/modelSelection.js';
 import { convertBufferToScreenshotVariable } from '../../../browser/attachments/chatScreenshotContext.js';
-import { AgentHostCompletionReferenceKind, ChatPasteAttachmentMetadata, createChatReferenceVariableEntry, isChatReferenceVariableEntry, toAgentHostCompletionVariableEntry, type IDebugSessionVariableEntry, type IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
+import { AgentHostCompletionReferenceKind, ChatPasteAttachmentMetadata, createChatReferenceVariableEntry, isChatReferenceVariableEntry, MAX_INLINE_TEST_RESULT_OUTPUT_CHARS, toAgentHostCompletionVariableEntry, type IDebugSessionVariableEntry, type IChatRequestVariableEntry, type ITestResultVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { INLINE_ATTACHMENT_ANCHOR, projectInlineAttachments } from '../../../common/attachments/chatInlineAttachments.js';
 import { messageAttachmentsToVariableData, SHELL_AUTHENTICATION_QUESTION_ID } from '../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { AgentHostSessionReferenceAttachmentDisplayKind, AgentHostSessionReferenceAttachmentMetadataKey, AgentHostSessionReferenceTrajectoryAttachmentDisplayKind, toSessionReferenceModelRepresentation } from '../../../browser/agentSessions/agentHost/agentHostSessionReferenceAttachment.js';
@@ -4311,6 +4312,111 @@ suite('AgentHostChatContribution', () => {
 				});
 			}));
 		}
+
+		test('round-trips test result attachment with large output and host URI mapping through synchronized drafts', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables);
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/test-result-draft' });
+			const source = URI.file('/workspace/auth.test.ts');
+			const largeOutput = 'x'.repeat(MAX_INLINE_TEST_RESULT_OUTPUT_CHARS + 50);
+			const { inputModel, inputState } = createDraftInputModel({
+				attachments: [],
+				mode: { id: 'agent', kind: ChatModeKind.Agent },
+				selectedModel: undefined,
+				inputText: '',
+				selections: [],
+				contrib: {},
+			});
+			const requests = [upcastPartial<IChatRequestModel>({ id: 'req-1' })];
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource,
+				inputModel,
+				getRequests: () => requests,
+				startEditingSession: () => { },
+				onDidChangePendingRequests: Event.None,
+				getPendingRequests: () => [],
+			}));
+
+			const { turnPromise, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire(chatTurnComplete(turnId!, 1000));
+			await turnPromise;
+
+			const testResult: ITestResultVariableEntry = {
+				kind: 'testResult',
+				id: 'test-result:run-1:ctrl\0auth',
+				name: 'validateUsername (failed)',
+				fullName: 'validateUsername (failed)',
+				icon: Codicon.error,
+				resultId: 'run-1',
+				testExtId: 'ctrl\0auth',
+				testLabel: 'validateUsername',
+				state: 'failed',
+				passedCount: 0,
+				failedCount: 1,
+				uri: source,
+				testRange: { startLineNumber: 14, startColumn: 1, endLineNumber: 20, endColumn: 1 },
+				failures: [{
+					testName: 'validateUsername',
+					testPath: 'auth.test.ts',
+					uri: source,
+					line: 14,
+					column: 1,
+					messages: [{
+						expected: 'true',
+						actual: 'false',
+						locationUri: source,
+						locationLine: 18,
+						locationColumn: 5,
+					}],
+				}],
+				rawOutput: largeOutput,
+				value: 'Test result "validateUsername"',
+			};
+			inputModel.setState({ attachments: [testResult] });
+			await timeout(500);
+
+			const draft = agentHostService.dispatchedActions.flatMap(entry => entry.action.type === ActionType.ChatDraftChanged ? [entry.action.draft] : []).at(-1);
+			assert.ok(draft);
+			inputModel.setState({ attachments: [] });
+			await timeout(500);
+			fire({ type: ActionType.ChatDraftChanged, draft });
+			const restored = inputState.get()?.attachments.find(variable => variable.kind === 'testResult');
+			assert.ok(restored && restored.kind === 'testResult');
+
+			requests.push(upcastPartial<IChatRequestModel>({ id: 'req-2' }));
+			const nextTurn = chatAgentService.registeredAgents.get('agent-host-copilot')!.impl.invoke(
+				makeRequest({ sessionResource, requestId: 'req-2', variables: { variables: [restored] } }), () => { }, [], CancellationToken.None,
+			);
+			await timeout(10);
+			const action = agentHostService.turnActions.at(-1)?.action;
+			if (action?.type !== ActionType.ChatTurnStarted) {
+				assert.fail('Expected the restored draft turn to start');
+			}
+			fire(action);
+			fire(chatTurnComplete(action.turnId, 1000));
+			await nextTurn;
+
+			const draftSnapshot = draft.attachments?.find(attachment => attachment.displayKind === TestResultAttachmentDisplayKind);
+			const sentSnapshot = action.message.attachments?.find(attachment => attachment.displayKind === TestResultAttachmentDisplayKind);
+			const sentOutput = action.message.attachments?.find(attachment => attachment.displayKind === TestResultOutputAttachmentDisplayKind);
+			const draftSummary = draftSnapshot?.type === MessageAttachmentKind.Simple ? draftSnapshot.modelRepresentation : undefined;
+			assert.deepStrictEqual({
+				outputAttachment: draft.attachments?.find(attachment => attachment.displayKind === TestResultOutputAttachmentDisplayKind)?.type,
+				containsExpectedDiff: draftSummary?.includes('<expectedOutput>\ntrue\n</expectedOutput>'),
+				containsOutputRef: draftSummary?.includes('validateUsername test-output.log'),
+				restoredSummaryMatches: restored.modelDescription === draftSummary,
+				restoredOutputLength: restored.rawOutput?.length,
+				sentSummaryMatches: (sentSnapshot?.type === MessageAttachmentKind.Simple ? sentSnapshot.modelRepresentation : undefined) === draftSummary,
+				sentOutputLength: sentOutput?.type === MessageAttachmentKind.EmbeddedResource ? decodeBase64(sentOutput.data).toString().length : undefined,
+			}, {
+				outputAttachment: MessageAttachmentKind.EmbeddedResource,
+				containsExpectedDiff: true,
+				containsOutputRef: true,
+				restoredSummaryMatches: true,
+				restoredOutputLength: largeOutput.length,
+				sentSummaryMatches: true,
+				sentOutputLength: largeOutput.length,
+			});
+		}));
 
 		test('restores paused location and distinct debug variables in synchronized drafts', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables);

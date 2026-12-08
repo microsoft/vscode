@@ -923,6 +923,31 @@ suite('Workbench - RunTestTool', () => {
 			}));
 		}
 
+		test('rejects absolute paths outside the open workspace with shell-fallback guidance', async () => {
+			useFile();
+			let statCalls = 0;
+			fileService.stat = async uri => {
+				statCalls++;
+				return upcastPartial<IFileStatWithPartialMetadata>({ resource: uri });
+			};
+			const result = await invoke({ files: ['/worktrees/feature-1/a.ts'] });
+			assert.deepStrictEqual({
+				error: !!result.toolResultError,
+				mentionsWorkspace: resultText(result).includes('outside the open VS Code workspace'),
+				mentionsShell: resultText(result).includes('shell instead'),
+				statCalls,
+			}, {
+				error: true,
+				mentionsWorkspace: true,
+				mentionsShell: true,
+				statCalls: 0,
+			});
+		});
+
+		test('declares canRequestPreApproval for Agent Host confirmation and approval persistence', () => {
+			assert.strictEqual(RunTestTool.DEFINITION.canRequestPreApproval, true);
+		});
+
 		test('recommends the configured command when no live test run starts', () => runWithFakedTimers({}, async () => {
 			useFile();
 			testService.runTests = () => Promise.resolve(upcastPartial({}));
