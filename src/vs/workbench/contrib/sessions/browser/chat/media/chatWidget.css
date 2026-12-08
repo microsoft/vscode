@@ -714,20 +714,16 @@
 	margin-left: var(--vscode-spacing-size60);
 }
 
-/* The repository a branch picker is of, in a session of several: [repo] name, then the branch. */
-.sessions-chat-repository-segment {
-	display: flex;
-	align-items: center;
-	flex-shrink: 0;
-	margin-right: var(--vscode-spacing-size80);
-}
-
+/* The repository a branch picker is of, in a session of several: [repo] name, then [branch] branch. The name is spaced from its icon as the branch label (.sessions-chat-dropdown-label) is. */
 .sessions-chat-repository-name {
+	flex-shrink: 0;
 	margin-left: var(--vscode-spacing-size60);
+	margin-right: var(--vscode-spacing-size80);
 	white-space: nowrap;
 }
 
-.new-chat-widget-container .compact-picker .sessions-chat-repository-segment {
+.new-chat-widget-container .compact-picker .sessions-chat-repository-icon,
+.new-chat-widget-container .compact-picker .sessions-chat-repository-name {
 	display: none;
 }
 

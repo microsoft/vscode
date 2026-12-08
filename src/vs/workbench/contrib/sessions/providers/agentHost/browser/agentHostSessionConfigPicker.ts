@@ -1048,9 +1048,9 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		// In a session of several repositories, the chip names the repository its branch is of: [repo] name [branch] branch
 		const repositoryName = this._getScopedRepositoryName(sessionId, presentation);
 		if (repositoryName) {
-			const segment = dom.append(trigger, dom.$('span.sessions-chat-repository-segment', { 'aria-hidden': 'true' }));
-			dom.append(segment, renderIcon(Codicon.repo));
-			dom.append(segment, dom.$('span.sessions-chat-repository-name', undefined, repositoryName));
+			// Direct children of the trigger, so the icon is sized and spaced as the branch icon
+			dom.append(trigger, renderIcon(Codicon.repo)).classList.add('sessions-chat-repository-icon');
+			dom.append(trigger, dom.$('span.sessions-chat-repository-name', undefined, repositoryName));
 		}
 		const icon = getConfigIcon(presentation, value);
 		const iconElement = icon

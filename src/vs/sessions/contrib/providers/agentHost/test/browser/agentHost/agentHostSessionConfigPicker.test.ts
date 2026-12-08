@@ -847,7 +847,7 @@ suite('Agent Host Session Config Picker', () => {
 			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
 			await timeout(0);
 			chips.push({
-				repository: branchSlot(container)!.querySelector('.sessions-chat-repository-name')?.textContent,
+				repository: branchSlot(container)!.querySelector('.action-label > .sessions-chat-repository-icon + .sessions-chat-repository-name')?.textContent,
 				label: branchLabel(container),
 				ariaLabel: trigger.getAttribute('aria-label'),
 				hover: typeof hover === 'function' ? hover() : hover,
