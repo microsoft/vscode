@@ -2719,9 +2719,11 @@ export class NewChatWidget extends Disposable {
 	/** Whether the input is cleared for a send, which takes the pills of the folders the session is sent with. */
 	private _sendingSessionFolders = false;
 
-	/** Updates the pills to the folders the user added to the session of the selection. */
+	/** Updates the pills to the folders the user added to the session of the selection, once the picker restored it. */
 	private _syncSessionFolderPills(): void {
-		if (this._syncingSessionFolderPills || this._sendingSessionFolders) {
+		// Until then the picker does not know its folders: dropping the pills of a restored draft and adding them back once
+		// it does would move them to the cursor
+		if (this._syncingSessionFolderPills || this._sendingSessionFolders || this._workspacePicker.isRestoringSelection) {
 			return;
 		}
 		const extUri = this.uriIdentityService.extUri;
@@ -4315,11 +4317,13 @@ export class NewChatWidget extends Disposable {
 	}
 
 	/**
-	 * Whether the composer offers more folders for the session of its draft: only once the draft says its agent works in
-	 * them ({@link ISessionCapabilities.supportsChatFolders}). A provider that cannot drops the folders it is created with.
+	 * Whether the composer offers more folders for the session of its draft: once the draft says its agent works in them
+	 * ({@link ISessionCapabilities.supportsChatFolders}). A provider that cannot drops the folders it is created with.
+	 * `undefined` before there is a draft, which does not tell yet.
 	 */
-	private _supportsSessionFolders(reader: IReader): boolean {
-		return this._session.read(reader)?.capabilities.read(reader).supportsChatFolders === true;
+	private _supportsSessionFolders(reader: IReader): boolean | undefined {
+		const session = this._session.read(reader);
+		return session ? session.capabilities.read(reader).supportsChatFolders === true : undefined;
 	}
 
 	private _isCurrentWorkspaceSelection(folderUri: URI | undefined): boolean {

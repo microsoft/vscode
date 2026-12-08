@@ -28,9 +28,10 @@ import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/com
 import { IWindowOpenable } from '../../../../../platform/window/common/window.js';
 import { IExtUri } from '../../../../../base/common/resources.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
-import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../common/contextkeys.js';
+import { WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { Menus } from '../menus.js';
 import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
+import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext, SessionsGrouping } from '../views/sessionsListCommon.js';
 import { EditorWindowSessionsContext, SessionsViewGroupingContext } from '../views/sessionsView.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
@@ -48,8 +49,6 @@ import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewS
 import { SessionWorkspaceEditorInput } from './sessionWorkspaceEditorInput.js';
 import { SessionWorkspaceRenamePlacementContribution } from './sessionWorkspaceRenamePlacement.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { ISessionsPartService } from '../../../../services/sessions/browser/sessionsPartService.js';
-import { WorkspaceSelectionOrigin } from '../../../../services/sessions/common/workspaceSelection.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { isSessionWorkspaceActionSource, logSessionWorkspaceAction, SessionWorkspaceActionError, SessionWorkspaceActionOutcome, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
@@ -143,29 +142,15 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 
 	/** @param arg The Workspaces section, when its header's toolbar runs the command. */
 	override async run(accessor: ServicesAccessor, arg?: unknown): Promise<IRecentSessionWorkspace | undefined> {
-		// Only the Agents window has session views. The one New Workspace... is run from, with the new chat it shows, selects the
-		// workspace once created.
-		const sessionsPartService = accessor.get(IContextKeyService).getContextKeyValue<boolean>(IsSessionsWindowContext.key) ? accessor.get(ISessionsPartService) : undefined;
-		const view = sessionsPartService?.getActiveSessionView();
-		// Without a new chat, there is no selection to make. The ID is no other new chat's, and stays as the new chat makes its
-		// drafts, such as its first once its agent host is ready.
-		const selectionId = view?.getWorkspaceSelectionId();
-		const sessionsManagementService = accessor.get(ISessionsManagementService);
+		const navigationService = accessor.get(ISessionsNavigationService);
 		const source = isSessionsListSection(arg, WORKSPACES_SECTION_ID) ? 'sessionsList' : 'newMenuOrCommandPalette';
 		const input = new SessionWorkspaceEditorInput({ kind: 'new', source }, accessor.get(IUriIdentityService).extUri);
 		await accessor.get(IEditorService).openEditor(input, { pinned: true });
 		const workspace = await input.whenClosed();
-		const folderUri = workspace?.folders[0];
-		// Not when the user went to another view meanwhile. The view showing another session or new chat, or a workspace the
-		// new chat selected meanwhile, keeps its selection: see expectedSelectionId.
-		if (workspace && folderUri && view && selectionId !== undefined && sessionsPartService?.getActiveSessionView() === view) {
-			// As picking it in the new chat's workspace picker does; a view that is not a new chat leaves it unselected
-			view.selectWorkspace(folderUri, {
-				providerId: sessionsManagementService.resolveWorkspace(folderUri)?.providerId,
-				selectionOrigin: WorkspaceSelectionOrigin.User,
-				workspaceConfig: { uri: workspace.uri, name: workspace.name, folders: workspace.folders },
-				expectedSelectionId: selectionId,
-			});
+		// Once created, a new session starts in it, as a workspace's New Session does, whatever the window showed: the Agents
+		// window's new-session view selects it, and an editor window's composer starts in its default folder
+		if (workspace && workspace.folders.length > 0) {
+			await navigationService.openNewSessionInWorkspace({ uri: workspace.uri, name: workspace.name, folders: workspace.folders }, undefined);
 		}
 		return workspace;
 	}
@@ -337,7 +322,12 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 		if (editors.length) {
 			await editorService.closeEditors(editors);
 		}
-		await Promise.all(inputs.filter(input => input.isDisposed()).map(input => input.whenClosed()));
+		// An editor kept open, such as when the user cancelled saving its changes, or could not save them, keeps the workspace
+		if (inputs.some(input => !input.isDisposed())) {
+			log(action, 'cancelled', workspace.folders.length);
+			return;
+		}
+		await Promise.all(inputs.map(input => input.whenClosed()));
 		// A pending rename can have moved the workspace to another file
 		const current = workspacesService.getWorkspace(workspace.uri) ?? workspace;
 

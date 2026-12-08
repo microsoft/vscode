@@ -10,6 +10,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createPixelSpinner } from '../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { asCssVariable } from '../../../../platform/theme/common/colorUtils.js';
+import { getCompactCodicon } from '../../../../platform/theme/common/iconRegistry.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { SessionStatus } from '../../../services/sessions/common/session.js';
 import { ISessionsListModelService } from './sessionsListModelService.js';
@@ -56,6 +57,7 @@ export class SessionStatusIcon extends Disposable {
 	private _currentCacheKey: string | undefined;
 	private _currentSessionResource: string | undefined;
 	private _lastInputs: ISessionStatusInputs | undefined;
+	private _compact = false;
 
 	/** Owns the removal timers for outgoing icons mid cross-fade. */
 	private readonly _swapStore = this._register(new DisposableStore());
@@ -97,6 +99,21 @@ export class SessionStatusIcon extends Disposable {
 	}
 
 	/**
+	 * Selects the compact glyph tier, which is tuned for the 12px icon size used
+	 * in dense text rows. Switching tiers re-renders without a cross-fade.
+	 */
+	setCompact(compact: boolean): void {
+		if (this._compact === compact) {
+			return;
+		}
+		this._compact = compact;
+		this._currentCacheKey = undefined;
+		if (this._lastInputs) {
+			this._render(this._lastInputs);
+		}
+	}
+
+	/**
 	 * Clears the cached glyph so the next {@link setStatus} renders without a
 	 * cross-fade. Use when the host is rebound to a different session.
 	 */
@@ -124,7 +141,8 @@ export class SessionStatusIcon extends Disposable {
 				return { element: spinner.element, disposable: spinner };
 			};
 		} else {
-			const icon = this._sessionsListModelService.getStatusIcon(status, isRead, isArchived, completedStateIcon);
+			const statusIcon = this._sessionsListModelService.getStatusIcon(status, isRead, isArchived, completedStateIcon);
+			const icon = this._compact ? getCompactCodicon(statusIcon) : statusIcon;
 			cacheKey = ThemeIcon.asCSSSelector(icon);
 			color = icon.color ? asCssVariable(icon.color.id) : '';
 			createIcon = () => ({ element: $(`span${cacheKey}`) });
