@@ -2773,6 +2773,21 @@ suite('Sessions - Workbench', () => {
 		assert.deepStrictEqual(host.resizes, []);
 	});
 
+	for (const [viewport, maximized, layoutScope] of [['desktop', true, 'chat'], ['phone', false, 'chat'], ['phone', true, 'session-shared'], ['phone', true, 'chat']] as const) {
+		test(`hiding Details of a Details-only side pane in the ${viewport} layout ${maximized ? `while a pane is maximized in ${layoutScope} ` : ''}${viewport === 'phone' && maximized && layoutScope === 'chat' ? 'keeps the Editor hidden' : 'reveals the Editor'}`, () => {
+			const host = createHost({ single: true, partVisibility: { editor: false, auxiliaryBar: true } });
+			Object.assign(host, {
+				layoutPolicy: { viewportClass: { get: () => viewport } },
+				sessionsPartService: { isPaneMaximized: constObservable(maximized) },
+				chatLayoutPresentation: { configured: layoutScope },
+			});
+
+			setAuxiliaryBarHidden.call(host, true);
+
+			assert.deepStrictEqual({ editor: host.partVisibility.editor, auxiliaryBar: host.partVisibility.auxiliaryBar }, { editor: !(viewport === 'phone' && maximized && layoutScope === 'chat'), auxiliaryBar: false });
+		});
+	}
+
 	test('hiding Details after Editor restores the captured side-pane width', () => {
 		const host = createHost({ single: true, sessionsWidth: 560, editorWidth: 840, dockedWidth: 280, partVisibility: { editor: true, auxiliaryBar: true } });
 		DesktopWorkbench.prototype.getPreferredEditorPartWidth.call(host);

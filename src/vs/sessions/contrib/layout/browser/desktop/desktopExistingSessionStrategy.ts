@@ -161,6 +161,7 @@ export class DesktopExistingSessionStrategy extends DesktopLayoutStrategy {
 		let draftCompositionChosen = false;
 		let pendingComposition: { readonly ownerKey: URI; readonly state: ISidePaneVisibilityState; readonly reveal: boolean } | undefined;
 		this._register(autorun(reader => {
+			const multipleLayoutOwnersVisible = this._multipleLayoutOwnersVisible(reader);
 			const shown = this._ctx.shownByMainWindow(reader);
 			const activeSession = shown?.session;
 			const isQuickChat = isQuickChatShown(shown, reader);
@@ -184,8 +185,7 @@ export class DesktopExistingSessionStrategy extends DesktopLayoutStrategy {
 
 			const ownerKey = this._ctx.chatLayoutActive(reader) && shown ? this._ctx.ownerKeyFor(shown, reader) : undefined;
 
-			// A maximized pane resuming from the phone layout restores its composition as a lone pane does, once its working set is restored.
-			if (this._multipleLayoutOwnersVisible(reader, resuming || (!!pendingComposition && isEqual(pendingComposition.ownerKey, ownerKey)))) {
+			if (multipleLayoutOwnersVisible) {
 				pendingComposition = undefined;
 				if (!this._ctx.chatLayoutActive(reader) || this._ctx.sharedChatLayout) {
 					const workspace = shown?.chat.workspace.read(reader);

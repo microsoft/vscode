@@ -116,7 +116,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 
 	private _captureOwnerCompositionIfApplicable(): void {
 		if (this._changingVisibility || this._ctx.isRestoringSessionLayout || this._ctx.chatLayoutSuspended()
-			|| (this._pendingEntryHideSessionKey ? this._ctx.multipleChatsShownObs : this._ctx.multipleChatsVisibleObs).get() || this._layoutService.isEditorMaximized()) {
+			|| this._ctx.multipleChatsVisibleObs.get() || this._layoutService.isEditorMaximized()) {
 			return;
 		}
 		const ownerKey = this._activeOwnerKey();
@@ -155,14 +155,13 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		);
 		let activeNewSessionKey: string | undefined;
 		let previousDraftKey: string | undefined;
-		let wasSuspended = false;
 
 		this._register(
 			this._editorService.onWillOpenEditor((event) => {
 				if (!this._ctx.isRestoringSessionLayout && !this._layoutService.isEditorPartAutoVisibilitySuppressed()) {
 					this._replacementDraftKey = undefined;
 				}
-				if (!this._getActiveNewSessionKey(true)) {
+				if (!this._getActiveNewSessionKey()) {
 					return;
 				}
 				if (!(event.editor instanceof EmptyFileEditorInput)) {
@@ -176,6 +175,11 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			if (!pendingSessionKey || this._ctx.isRestoringSessionLayout) {
 				return;
 			}
+			if (this._getActiveNewSessionKey() !== pendingSessionKey) {
+				this._pendingEntryHideSessionKey = undefined;
+				return;
+			}
+
 			const storedComposition = this._readOwnerComposition();
 			if (storedComposition) {
 				this._pendingEntryHideSessionKey = undefined;
@@ -224,12 +228,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 						this._logService.trace(`[DesktopLayout] Preserving draft composition: session=${this._replacementDraftKey} editor=${this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow)} details=${this._layoutService.isVisible(Parts.AUXILIARYBAR_PART)}`);
 					}
 				}
-				// A maximized draft resuming from the phone layout applies its saved layout as a lone draft does, once its working set is restored.
-				const suspended = this._ctx.chatLayoutSuspended(reader);
-				const resuming = wasSuspended && !suspended;
-				wasSuspended = suspended;
-				const shownKey = this._readActiveNewSessionKey(reader, true);
-				const sessionKey = (resuming || shownKey === this._pendingEntryHideSessionKey) ? shownKey : this._readActiveNewSessionKey(reader);
+				const sessionKey = this._readActiveNewSessionKey(reader);
 				if (!sessionKey) {
 					activeNewSessionKey = undefined;
 					this._pendingEntryHideSessionKey = undefined;
@@ -573,12 +572,6 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				this._ctx.onDidEndSessionLayoutRestore,
 			)(applyPendingSidePaneOpen),
 		);
-		// While maximized, a whole side-pane toggle stays window-global: it cancels a pending entry restore before any part changes.
-		this._register(this._layoutService.onWillToggleSidePane(() => {
-			if (this._ctx.multipleChatsVisibleObs.get() && !this._ctx.multipleChatsShownObs.get()) {
-				this._pendingEntryHideSessionKey = undefined;
-			}
-		}));
 		this._register(
 			this._layoutService.onDidToggleSidePane(({ before, after }) => {
 				const sessionKey = this._getActiveNewSessionKey();
@@ -657,7 +650,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		return this._ctx.ownerKeyFor(shown)?.toString();
 	}
 
-	private _readActiveNewSessionKey(reader: IReader, shownOnly = false): string | undefined {
+	private _readActiveNewSessionKey(reader: IReader): string | undefined {
 		const shown = this._ctx.shownByMainWindow(reader);
 		const session = shown?.session;
 		if (
@@ -666,7 +659,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			isSessionCreated(session, reader) ||
 			isQuickChatShown(shown, reader) ||
 			!getLayoutWorkspace(shown, reader) ||
-			this._multipleLayoutOwnersVisible(reader, shownOnly)
+			this._multipleLayoutOwnersVisible(reader)
 		) {
 			return undefined;
 		}

@@ -1083,24 +1083,6 @@ suite('Desktop layout strategies', () => {
 		});
 	}
 
-	test('New Session hides Editor for Files after its side pane closed while two chats show in its only slot', () => {
-		const ctx = setup({}, { multipleChatsVisible: true });
-		const draft = makeSession(URI.parse('session:/new'), { status: SessionStatus.Untitled, isCreated: false });
-		createDraftStrategy(ctx);
-		activate(draft);
-		harness.layoutService.toggleSidePane();
-
-		harness.layoutService.setPartHidden(false, Parts.EDITOR_PART);
-		harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
-		harness.activeGroupEditors.push(store.add(harness.instaService.createInstance(EmptyFileEditorInput, draft.workspace.get())));
-		harness.onDidEditorsChange.fire({ groupId: 1, event: { kind: GroupModelChangeKind.EDITOR_OPEN } });
-
-		assert.deepStrictEqual({
-			editor: harness.partVisibility.get(Parts.EDITOR_PART),
-			auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
-		}, { editor: false, auxiliaryBar: true });
-	});
-
 	test('Quick Chat closes the side pane when its last editor closes while another mounted session is not shown', () => {
 		const ctx = setup({}, { multipleChatsVisible: false });
 		ctx.chatLayoutActive = () => true;

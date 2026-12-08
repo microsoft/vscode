@@ -542,7 +542,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	private paneCompositeService!: IPaneCompositePartService;
 	private viewDescriptorService!: IViewDescriptorService;
 	private sessionsService!: ISessionsService;
-	private sessionsPartService!: ISessionsPartService;
+	protected sessionsPartService!: ISessionsPartService;
 	private customViewService!: ICustomViewService;
 	private customViewGridPartService!: ICustomViewGridPartService;
 	private instantiationService!: IInstantiationService;

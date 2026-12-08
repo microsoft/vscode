@@ -403,21 +403,16 @@ export abstract class BaseLayoutController extends Disposable {
 		}));
 
 		// [B1] Switch between sessions — sync panel visibility
-		let wasSuspended = false;
 		this._register(autorun(reader => {
 			if (!this._isPanelVisibilityPerSession) {
 				return;
 			}
 			const shown = this._shownByMainWindow(reader);
-			// A maximized pane resuming from the phone layout shows its chat's panel as a lone pane does.
-			const suspended = !!shown && this._chatLayoutSuspended(reader);
-			const resuming = wasSuspended && !suspended;
-			wasSuspended = suspended;
-			if ((this.multipleChatsVisibleObs.read(reader) && (!resuming || this.multipleChatsShownObs.read(reader)))
+			if (this.multipleChatsVisibleObs.read(reader)
 				&& (!shown || !this._isPanelVisibilitySharedAcrossChats(shown, reader))) {
 				return;
 			}
-			if (suspended) {
+			if (shown && this._chatLayoutSuspended(reader)) {
 				return;
 			}
 			this._syncPanelVisibility(shown ? this._panelVisibilityKeyFor(shown, reader) : undefined);
