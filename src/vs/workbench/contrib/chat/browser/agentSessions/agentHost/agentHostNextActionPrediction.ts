@@ -388,19 +388,19 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		// A new handshake, or a host that restarted, gets new channels.
 		store.add(autorun(reader => {
 			const initialized = connection.initializeResult.read(reader);
-			this._closeChannels(connection);
+			// Without its runs, syncing closes every channel of the connection.
+			this._runs.delete(connection);
+			this._syncChannels(connection);
 			runs.clear();
 			if (supportsAgentHostNextActionPrediction(initialized)) {
 				this._runs.set(connection, runs);
 				this._listRuns(connection, runs);
 				this._syncChannels(connection);
-			} else {
-				this._runs.delete(connection);
 			}
 		}));
 		store.add(toDisposable(() => {
 			this._runs.delete(connection);
-			this._closeChannels(connection);
+			this._syncChannels(connection);
 		}));
 		this._connections.set(connection, store);
 	}
@@ -490,15 +490,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		this._onSnapshot(channel.connection, { ...content, session, chat: channel.chat }, source);
-	}
-
-	private _closeChannels(connection: IAgentConnection): void {
-		for (const [key, channel] of [...this._channels]) {
-			if (channel.connection === connection) {
-				this._channels.deleteAndDispose(key);
-				this._forget(channel.chat, connection);
-			}
-		}
 	}
 
 	private _forget(chat: string, connection: IAgentConnection): void {
