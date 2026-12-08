@@ -944,6 +944,38 @@ const SessionGroupingSectionContext = ContextKeyExpr.or(
 // The Agents window, or an editor window in the Agents mode
 const AgentsExperienceContext = ContextKeyExpr.or(IsSessionsWindowContext, WorkbenchModeContext.isEqualTo('agents'));
 
+function getLatestCreatedSession(sessions: readonly ISession[]): ISession | undefined {
+	return sessions.reduce<ISession | undefined>((latest, session) => !latest || session.createdAt.getTime() > latest.createdAt.getTime() ? session : latest, undefined);
+}
+
+/** The workspace at `uri` that the workspaces service has and new sessions can start in, while workspaces are enabled. */
+function getAvailableSessionWorkspace(workspacesService: ISessionWorkspacesService, uri: URI): ISessionWorkspaceConfig | undefined {
+	const workspace = workspacesService.enabled.get() ? workspacesService.getWorkspace(uri) : undefined;
+	// A missing workspace file only opens for editing, as in the workspace picker
+	return workspace && !workspace.missing && workspace.folders.length > 0 ? { uri: workspace.uri, name: workspace.name, folders: workspace.folders } : undefined;
+}
+
+/**
+ * Opens a new session like `like`: in the workspace it was created in, while the workspaces service has it and new sessions
+ * can start in it, rather than in that workspace's default folder only; otherwise in its folder.
+ */
+function openNewSessionLikeInItsWorkspace(like: ISession, navigationService: ISessionsNavigationService, workspacesService: ISessionWorkspacesService): Promise<void> {
+	const workspaceUri = like.workspace.get()?.workspaceConfig?.uri;
+	const workspace = workspaceUri && getAvailableSessionWorkspace(workspacesService, workspaceUri);
+	return workspace ? navigationService.openNewSessionInWorkspace(workspace, like) : navigationService.openNewSessionLike(like, false);
+}
+
+/**
+ * Opens a new session like the most recently created of `sessions` that new sessions can start like, in the workspace that
+ * session was created in (see {@link openNewSessionLikeInItsWorkspace}): sessions of several workspaces or folders, such as
+ * those of a group, start like their latest. Opens nothing, returning `undefined`, when none of `sessions` can be started like.
+ */
+export function openNewSessionLikeLatest(accessor: ServicesAccessor, sessions: readonly ISession[]): Promise<void> | undefined {
+	const sessionsManagementService = accessor.get(ISessionsManagementService);
+	const like = getLatestCreatedSession(sessions.filter(session => canStartNewSessionLike(session, sessionsManagementService)));
+	return like && openNewSessionLikeInItsWorkspace(like, accessor.get(ISessionsNavigationService), accessor.get(ISessionWorkspacesService));
+}
+
 /**
  * Registers the actions, menu items, keybindings and accessibility help of the sessions list that do not depend on the
  * window it shows in, until every returned disposable is disposed: the Agents window and the Sessions view of an editor
@@ -1022,28 +1054,17 @@ function createSessionsListActions(): DisposableStore {
 				return workspace ? navigationService.openNewSessionInWorkspace(workspace, undefined) : undefined;
 			}
 			const sessionsManagementService = accessor.get(ISessionsManagementService);
-			const latest = (sessions: readonly ISession[]) => sessions.reduce<ISession | undefined>((latest, session) => !latest || session.createdAt.getTime() > latest.createdAt.getTime() ? session : latest, undefined);
 			// Sections spanning workspaces start like their most recently created available session.
 			const source = context.repository || context.environment
-				? latest(getNewSessionSources(context.sessions, accessor.get(ISessionsProvidersService), sessionsManagementService).map(({ session }) => session))
+				? getLatestCreatedSession(getNewSessionSources(context.sessions, accessor.get(ISessionsProvidersService), sessionsManagementService).map(({ session }) => session))
 				: undefined;
 			const like = source ?? context.sessions.find(session => canStartNewSessionLike(session, sessionsManagementService));
-			// A workspace section of sessions created in a workspace the user still has starts in that workspace, not in its default folder only
-			const likeWorkspaceUri = isWorkspaceSection ? like?.workspace.get()?.workspaceConfig?.uri : undefined;
-			const likeWorkspace = likeWorkspaceUri && this.getAvailableWorkspace(accessor.get(ISessionWorkspacesService), likeWorkspaceUri);
-			if (likeWorkspace) {
-				return navigationService.openNewSessionInWorkspace(likeWorkspace, like);
+			if (like && isWorkspaceSection) {
+				return openNewSessionLikeInItsWorkspace(like, navigationService, accessor.get(ISessionWorkspacesService));
 			}
 			// A workspace or environment section whose sessions have no workspace to start in, such as those of an extension's
 			// host of jobs, still starts in their environment. A repository section spans environments, so it keeps the composer's.
-			return like || context.repository ? navigationService.openNewSessionLike(like, false) : navigationService.openNewSessionLike(latest(context.sessions), true);
-		}
-
-		/** The workspace at `uri` that the workspaces service has and new sessions can start in, while workspaces are enabled. */
-		private getAvailableWorkspace(workspacesService: ISessionWorkspacesService, uri: URI): ISessionWorkspaceConfig | undefined {
-			const workspace = workspacesService.enabled.get() ? workspacesService.getWorkspace(uri) : undefined;
-			// A missing workspace file only opens for editing, as in the workspace picker
-			return workspace && !workspace.missing && workspace.folders.length > 0 ? { uri: workspace.uri, name: workspace.name, folders: workspace.folders } : undefined;
+			return like || context.repository ? navigationService.openNewSessionLike(like, false) : navigationService.openNewSessionLike(getLatestCreatedSession(context.sessions), true);
 		}
 
 		/**
@@ -1056,7 +1077,7 @@ function createSessionsListActions(): DisposableStore {
 			if (listed.length === 0 || !workspacesService.enabled.get()) {
 				return undefined;
 			}
-			const available = coalesce(listed.map(uri => this.getAvailableWorkspace(workspacesService, uri)));
+			const available = coalesce(listed.map(uri => getAvailableSessionWorkspace(workspacesService, uri)));
 			if (available.length === 0) {
 				notificationService.warn(localize('newSessionWorkspaceUnavailable', "Cannot start a session in the workspace '{0}' because it no longer exists or has no folders.", section.label));
 				return undefined;
