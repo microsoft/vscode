@@ -9,7 +9,7 @@ import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IAgent, IAgentNextActionPrediction, IAgentSessionMetadata } from '../common/agent.js';
 import type { IAgentHostCustomChannel, IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
-import { NextActionPredictionActionType, nextActionPredictionInteractionReportedValidator, nextActionPredictionPresenceChangedValidator, parseNextActionPredictionChannel, type AgentHostNextActionPredictionInput, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
+import { NextActionPredictionActionType, nextActionPredictionInteractionReportedValidator, nextActionPredictionPresenceChangedValidator, parseNextActionPredictionChannel, type AgentHostNextActionPredictionInput, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../common/meta/agentMessageMeta.js';
 import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, type Turn } from '../common/state/sessionState.js';
@@ -177,10 +177,6 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 	}
 }
 
-function channelState({ session, epoch, revision, suggestions, served, notifier }: IAgentHostNextActionPredictionSnapshot): IAgentHostNextActionPredictionState {
-	return { session, epoch, revision, suggestions, served, ...(notifier ? { notifier } : {}) };
-}
-
 /**
  * Serves each chat's suggestions on its `x-vscode-nap:` channel, and takes what each client shows of the chat and what
  * the user did with a suggestion. A client that closes its last channel, or disconnects, no longer shows any chat.
@@ -204,14 +200,14 @@ export class NextActionPredictionChannelProvider implements IAgentHostCustomChan
 		const onDidAction = new Emitter<IAgentHostCustomChannelAction>();
 		const listener = this._nap.onDidChange(snapshot => {
 			if (snapshot.chat === chat) {
-				onDidAction.fire({ type: NextActionPredictionActionType.SuggestionsChanged, ...channelState(snapshot) });
+				onDidAction.fire({ type: NextActionPredictionActionType.SuggestionsChanged, ...snapshot });
 			}
 		});
 		const current = this._nap.snapshots().find(snapshot => snapshot.chat === chat);
 		let closed = false;
 		return {
 			resource: chat,
-			state: current ? channelState(current) : { epoch: -1, revision: -1, suggestions: [], served: false },
+			state: current ?? { epoch: -1, revision: -1, suggestions: [], served: false },
 			onDidAction: onDidAction.event,
 			dispatch: action => {
 				if (!closed) {

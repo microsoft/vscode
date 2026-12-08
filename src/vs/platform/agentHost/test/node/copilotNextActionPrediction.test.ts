@@ -737,7 +737,7 @@ suite('CopilotNextActionPrediction', () => {
 		c.dispatch({ type: NextActionPredictionActionType.InteractionReported, report: { suggestionId: 's', action: 'shown' } });
 		assert.throws(() => provider.open('x-vscode-nap:/not%20a%20chat', 'a'));
 		assert.deepStrictEqual({ states: [c.state, d.state], resources: [c.resource, d.resource], actions, calls }, {
-			states: [{ session: 'ahp-session:/s', epoch: 1, revision: 1, suggestions: [], served: true, notifier: 'a' }, { epoch: -1, revision: -1, suggestions: [], served: false }],
+			states: [snapshot('c', 1), { epoch: -1, revision: -1, suggestions: [], served: false }],
 			resources: [chat('c'), chat('d')],
 			actions: ['c a x-vscode-nap/suggestionsChanged 2'],
 			calls: [
