@@ -118,6 +118,17 @@ async function readResponse(response: Response, allowEmptyBody = false): Promise
 	}
 }
 
+/** Resolves a base-relative Mission Control API path, or `undefined` if it leaves the API base's origin or path. */
+function resolveApiUrl(baseUrl: string, path: string): URL | undefined {
+	try {
+		const base = new URL(baseUrl);
+		const url = new URL(path, base);
+		return url.origin === base.origin && url.pathname.startsWith(base.pathname) ? url : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 function heartbeatRetryAfter(value: string, now: number): number | undefined {
 	const trimmed = value.trim();
 	const delay = /^\d+$/.test(trimmed)
@@ -652,7 +663,10 @@ export class MissionControlEnvironment extends Disposable {
 			throw new CloudSandboxRequestError(undefined, `Mission Control asked to wait ${wait}s before the next request`, wait);
 		}
 		const baseUrl = `${options.baseUrl.replace(/\/$/, '')}/`;
-		const url = new URL(path, baseUrl);
+		const url = resolveApiUrl(baseUrl, path);
+		if (!url) {
+			throw new CategorizedConnectionError('AgentHostInvalidConfiguration', 'Mission Control API paths must stay within the API base');
+		}
 		const response = await this._host.fetch(url, {
 			method,
 			headers: { Authorization: `Bearer ${options.credential}` },
@@ -668,11 +682,13 @@ export class MissionControlEnvironment extends Disposable {
 			}
 			throw error;
 		}
-		const nextPath = getNextPagePath(baseUrl, url.toString(), response.headers.get('Link') ?? undefined);
-		if (nextPath === null) {
+		const nextPage = getNextPagePath(baseUrl, url.toString(), response.headers.get('Link') ?? undefined);
+		const nextPath = nextPage?.slice(1);
+		// A continuation such as `//host/page` passes the link check but would resolve to another origin.
+		if (nextPage === null || (nextPath !== undefined && !resolveApiUrl(baseUrl, nextPath))) {
 			throw new CategorizedConnectionError('AgentHostInvalidResponse', 'Mission Control returned an invalid pagination link');
 		}
-		return { data, nextPath: nextPath?.slice(1) };
+		return { data, nextPath };
 	}
 
 	private async _checkInForConfiguration(epoch: number): Promise<void> {
