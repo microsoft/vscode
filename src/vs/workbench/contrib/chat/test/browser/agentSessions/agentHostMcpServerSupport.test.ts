@@ -7,6 +7,7 @@ import assert from 'assert';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { autorun, ISettableObservable, observableValue, waitForState } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
@@ -15,7 +16,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IConfigurationChangeEvent, IConfigurationService, ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
-import { mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
+import { IMcpServerIdentity } from '../../../../../../platform/mcp/common/allowedMcpServers.js';
+import { IAllowedMcpServersService, mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { McpServerType } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { McpResourceFormat } from '../../../../../../platform/mcp/common/mcpWorkspaceConfiguration.js';
 import { COPILOT_STRICT_PLUGIN_ONLY_CUSTOMIZATION_CONFIG } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
@@ -151,6 +153,7 @@ suite('agentHostMcpServerSupport', () => {
 				mcpWorkbenchService,
 				makeConfigurationResolverService(),
 				configurationService,
+				makeAllowedMcpServersService(),
 			);
 			const scope = owner.acquire();
 			acquiredScopes.push(scope);
@@ -273,7 +276,7 @@ suite('agentHostMcpServerSupport', () => {
 					collectionOrigin: URI.file('/custom/copilot/mcp-config.json'),
 				}));
 
-				const result = await resolveMcpServersForAgentHostDelivery(servers, makeConfigurationResolverService(), sessionType, [], windowRemoteAuthority);
+				const result = await resolveMcpServersForAgentHostDelivery(servers, makeConfigurationResolverService(), makeAllowedMcpServersService(), sessionType, [], windowRemoteAuthority);
 
 				assert.deepStrictEqual(result.map(({ source, delivery, compatibility }) => ({
 					kind: source.kind,
@@ -350,6 +353,47 @@ suite('agentHostMcpServerSupport', () => {
 				name: 'mcp.config.workspace.workspace',
 				delivery: AgentHostMcpServerDelivery.NotDelivered,
 				compatibility: { kind: 'unsupported', reasons: [AgentHostMcpSupportReason.UnsupportedSourceLocation] },
+			},
+		]);
+	});
+
+	test('blocks client-forwarded servers denied by MCP server policy', async () => {
+		const servers = [
+			makeMcpServer({
+				id: 'extension.denied',
+				collectionId: 'publisher.extension/provider',
+				provenance: McpCollectionProvenance.Extension,
+				collectionSource: new ExtensionIdentifier('publisher.extension'),
+				launch: stdioLaunch('--denied'),
+			}),
+			makeMcpServer({
+				id: 'extension.allowed',
+				collectionId: 'publisher.extension/provider',
+				provenance: McpCollectionProvenance.Extension,
+				collectionSource: new ExtensionIdentifier('publisher.extension'),
+				launch: stdioLaunch('--allowed'),
+			}),
+		];
+		const allowedMcpServersService = makeAllowedMcpServersService(identity =>
+			identity.command?.[1] === '--denied' ? new MarkdownString('Blocked by policy') : true,
+		);
+
+		const result = await assess(servers, [], allowedMcpServersService);
+
+		assert.deepStrictEqual(result.servers.map(server => ({
+			name: server.name,
+			delivery: server.delivery,
+			compatibility: server.compatibility,
+		})), [
+			{
+				name: 'extension.denied',
+				delivery: AgentHostMcpServerDelivery.NotDelivered,
+				compatibility: { kind: 'unsupported', reasons: [AgentHostMcpSupportReason.BlockedByPolicy] },
+			},
+			{
+				name: 'extension.allowed',
+				delivery: AgentHostMcpServerDelivery.ClientForwarded,
+				compatibility: { kind: 'supported' },
 			},
 		]);
 	});
@@ -873,6 +917,7 @@ suite('agentHostMcpServerSupport', () => {
 			mcpWorkbenchService,
 			makeConfigurationResolverService(),
 			configurationService,
+			makeAllowedMcpServersService(),
 		);
 		const scope = store.add(owner.acquire());
 		await scope.whenResolved();
@@ -916,6 +961,7 @@ suite('agentHostMcpServerSupport', () => {
 			mcpWorkbenchService,
 			makeConfigurationResolverService(),
 			configurationService,
+			makeAllowedMcpServersService(),
 		);
 		const scope = store.add(owner.acquire());
 		await readinessRequested.p;
@@ -978,6 +1024,7 @@ suite('agentHostMcpServerSupport', () => {
 			mcpWorkbenchService,
 			makeConfigurationResolverService(),
 			configurationService,
+			makeAllowedMcpServersService(),
 		);
 		const scope = store.add(owner.acquire());
 		await scope.whenResolved();
@@ -1064,6 +1111,7 @@ suite('agentHostMcpServerSupport', () => {
 			mcpWorkbenchService,
 			configurationResolverService,
 			configurationService,
+			makeAllowedMcpServersService(),
 		);
 		const scope = store.add(owner.acquire());
 		const publishedStates: AgentHostMcpServerEnablementState[] = [];
@@ -1128,6 +1176,7 @@ suite('agentHostMcpServerSupport', () => {
 			mcpWorkbenchService,
 			makeConfigurationResolverService(),
 			configurationService,
+			makeAllowedMcpServersService(),
 		);
 		const scope = store.add(owner.acquire());
 		await scope.whenResolved();
@@ -1155,6 +1204,7 @@ suite('agentHostMcpServerSupport', () => {
 				} as Partial<IMcpWorkbenchService> as IMcpWorkbenchService,
 				makeConfigurationResolverService(),
 				configurationService,
+				makeAllowedMcpServersService(),
 			);
 			const blockedScope = blockedOwner.acquire();
 			const disposedWaiter = blockedScope.whenResolved();
@@ -1192,6 +1242,7 @@ suite('agentHostMcpServerSupport', () => {
 		const result = await assessMcpServersForCopilotAgentHost(
 			[],
 			makeConfigurationResolverService(),
+			makeAllowedMcpServersService(),
 			'agent-host-copilotcli',
 			[],
 			LazyCollectionState.HasUnknown,
@@ -1205,6 +1256,7 @@ suite('agentHostMcpServerSupport', () => {
 		const result = await assessMcpServersForCopilotAgentHost(
 			[],
 			makeConfigurationResolverService(),
+			makeAllowedMcpServersService(),
 			'agent-host-claude',
 			[],
 			LazyCollectionState.AllKnown,
@@ -1310,16 +1362,33 @@ function makeConfigurationResolverService(resolutions: Record<string, string> = 
 	} as unknown as IConfigurationResolverService;
 }
 
+function makeAllowedMcpServersService(isServerAllowed: (identity: IMcpServerIdentity) => true | MarkdownString = () => true): IAllowedMcpServersService {
+	return {
+		_serviceBrand: undefined,
+		onDidChangeAllowedMcpServers: Event.None,
+		hasManagedAllowlist: false,
+		isAllowed: () => true,
+		isServerAllowedBeforeResolution: () => true,
+		isServerAllowed,
+		getServerPolicyVariableValues: () => [],
+	};
+}
+
 function getUndefinedMcpConfigPath(arg: IWorkbenchLocalMcpServer): IMcpConfigPath | undefined;
 function getUndefinedMcpConfigPath(arg: URI): Promise<IMcpConfigPath | undefined>;
 function getUndefinedMcpConfigPath(arg: IWorkbenchLocalMcpServer | URI): IMcpConfigPath | undefined | Promise<IMcpConfigPath | undefined> {
 	return URI.isUri(arg) ? Promise.resolve(undefined) : undefined;
 }
 
-async function assess(servers: readonly IMcpServer[], roots: readonly URI[] | undefined) {
+async function assess(
+	servers: readonly IMcpServer[],
+	roots: readonly URI[] | undefined,
+	allowedMcpServersService: IAllowedMcpServersService = makeAllowedMcpServersService(),
+) {
 	const result = await assessMcpServersForCopilotAgentHost(
 		servers,
 		makeConfigurationResolverService(),
+		allowedMcpServersService,
 		'agent-host-copilotcli',
 		roots,
 		LazyCollectionState.AllKnown,

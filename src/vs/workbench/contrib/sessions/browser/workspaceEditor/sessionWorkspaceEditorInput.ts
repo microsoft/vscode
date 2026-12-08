@@ -9,10 +9,11 @@ import { IExtUri } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
+import { ConfirmResult } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
-import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
-import { EditorInput } from '../../../../common/editor/editorInput.js';
+import { EditorInputCapabilities, GroupIdentifier, IRevertOptions, IUntypedEditorInput } from '../../../../common/editor.js';
+import { EditorInput, IEditorCloseHandler } from '../../../../common/editor/editorInput.js';
 import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionGroup } from '../sessionGroupsService.js';
 import { SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
@@ -34,6 +35,12 @@ export type SessionWorkspaceEditorTarget = (
 	}
 ) & { readonly source?: SessionWorkspaceActionSource };
 
+/** The changes of the Workspace editor that it has not saved: whether to ask about them before it closes, and how to discard them. */
+export interface ISessionWorkspaceEditorChanges extends IEditorCloseHandler {
+	/** Makes the fields what the editor opened with or saved last. */
+	revert(): void;
+}
+
 /**
  * The input of the Workspace editor, which always opens in a modal that fits its content. Its name, the modal's title,
  * says what the editor does: create or edit a workspace or a group. A new workspace becomes the workspace that the editor
@@ -48,6 +55,39 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	private _target: SessionWorkspaceEditorTarget;
 	private readonly _closed = new DeferredPromise<IRecentSessionWorkspace | undefined>();
 	private _pendingApply: Promise<unknown> = Promise.resolve();
+
+	/**
+	 * Set by the editor while it shows this input: whether it has changes that are not saved, what to do with them before
+	 * the editor closes, which every way to close it but the editor's own Cancel asks, and how to discard them.
+	 */
+	changesCloseHandler: ISessionWorkspaceEditorChanges | undefined;
+
+	override readonly closeHandler: IEditorCloseHandler = {
+		showConfirm: () => !!this.changesCloseHandler?.showConfirm(),
+		// Close All asks once for all the editors of a type, which here each ask on their own: one Cancel keeps them all open,
+		// and Don't Save reverts them all, which leaves those whose changes were saved as they are
+		confirm: async editors => {
+			let result = ConfirmResult.SAVE;
+			for (const { editor } of editors) {
+				const changes = editor instanceof SessionWorkspaceEditorInput ? editor.changesCloseHandler : undefined;
+				if (changes?.showConfirm()) {
+					const confirmed = await changes.confirm(editors);
+					if (confirmed === ConfirmResult.CANCEL) {
+						return ConfirmResult.CANCEL;
+					}
+					if (confirmed === ConfirmResult.DONT_SAVE) {
+						result = ConfirmResult.DONT_SAVE;
+					}
+				}
+			}
+			return result;
+		},
+	};
+
+	/** Discards the changes that the editor has not saved, as Don't Save does before the editor closes. */
+	override async revert(_group: GroupIdentifier, _options?: IRevertOptions): Promise<void> {
+		this.changesCloseHandler?.revert();
+	}
 
 	/**
 	 * @param extUri compares workspace files as the workspaces service does, such as without case where paths ignore it

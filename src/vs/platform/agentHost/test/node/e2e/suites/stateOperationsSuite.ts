@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { tmpdir } from 'os';
+import { Schemas } from '../../../../../../base/common/network.js';
 import { join } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -83,7 +84,7 @@ export function defineStateOperationsTests(context: IAgentHostE2ETestContext): v
 
 	async function createTerminal(prefix: string): Promise<{ sessionUri: string; terminalUri: string; clientId: string; workspace: string }> {
 		const { sessionUri, clientId, workspace } = await createSession(prefix);
-		const terminalUri = URI.from({ scheme: 'agenthost-terminal', authority: 'e2e', path: `/${generateUuid()}` }).toString();
+		const terminalUri = URI.from({ scheme: Schemas.agentHostTerminal, authority: 'e2e', path: `/${generateUuid()}` }).toString();
 		await context.client.call('createTerminal', {
 			channel: terminalUri,
 			claim: { kind: TerminalClaimKind.Client, clientId },
@@ -709,7 +710,7 @@ export function defineStateOperationsTests(context: IAgentHostE2ETestContext): v
 
 			// Root is how a client discovers terminals it did not create itself, so
 			// it has to be told on both edges, not only on creation.
-			const observedUri = URI.from({ scheme: 'agenthost-terminal', authority: 'e2e', path: `/${generateUuid()}` }).toString();
+			const observedUri = URI.from({ scheme: Schemas.agentHostTerminal, authority: 'e2e', path: `/${generateUuid()}` }).toString();
 			let observedCreated = false;
 			try {
 				await context.client.call('createTerminal', {
@@ -847,7 +848,7 @@ export function defineStateOperationsTests(context: IAgentHostE2ETestContext): v
 
 	conformanceTest(context, 'subscribing to an unknown terminal is rejected', async function () {
 		await createSession('terminal-unknown');
-		const terminalUri = URI.from({ scheme: 'agenthost-terminal', authority: 'e2e', path: `/${generateUuid()}` }).toString();
+		const terminalUri = URI.from({ scheme: Schemas.agentHostTerminal, authority: 'e2e', path: `/${generateUuid()}` }).toString();
 
 		await assert.rejects(context.client.call<SubscribeResult>('subscribe', { channel: terminalUri }));
 	});

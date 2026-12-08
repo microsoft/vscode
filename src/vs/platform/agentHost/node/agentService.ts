@@ -3185,7 +3185,7 @@ export class AgentService extends Disposable implements IAgentService {
 			|| !agent?.askDecisions || this._isAgentDisabledOnHost(agent.id)) {
 			return Promise.reject(new AgentDecisionsUnavailableError({ kind: 'notEnabled' }));
 		}
-		return agent.askDecisions(request, credentials, token);
+		return agent.askDecisions(request, 'client', credentials, token);
 	}
 
 	private _isArtifactToolsEnabled(): boolean {
@@ -11469,6 +11469,7 @@ export class AgentService extends Disposable implements IAgentService {
 
 	private _toCreateChatOptions(config: IAgentCreateSessionConfig): IAgentCreateChatOptions {
 		return {
+			...(this._hostLaunchKind === AgentHostLaunchKind.VSCodeMainProcess ? { sessionSyncWorkspace: config.sessionSyncWorkspace ?? null } : {}),
 			...(config.session && this._stateManager.isEphemeralSession(config.session.toString()) ? { isEphemeral: true } : {}),
 			...getChatSurfaceOptions(readChatSurfaceMeta(config)?.surface),
 			...(config.model ? { model: config.model } : {}),

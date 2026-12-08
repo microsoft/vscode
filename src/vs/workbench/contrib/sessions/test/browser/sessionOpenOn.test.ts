@@ -54,7 +54,7 @@ suite('Continue on', () => {
 	});
 
 	test('offers Continue on for cloud sessions, sessions of computers shared as GitHub environments and, while this computer can be shared, its local sessions, and Continue on Web for sessions of computers shared through dev tunnels, while the setting is on', () => {
-		const menus = [Menus.SessionItemContextMenu, ...SessionHeaderMenus, MenuId.AgentSessionsContext, MenuId.EditorTitle, MenuId.ChatMessageFooter];
+		const menus = [Menus.SessionItemContextMenu, ...SessionHeaderMenus, MenuId.AgentSessionsContext, MenuId.EditorTitle, MenuId.ChatMessageFooterShare];
 		const shown = (values: Record<string, ContextKeyValue>) => {
 			const context: IContext = { getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined };
 			return menus.flatMap(menu => MenuRegistry.getMenuItems(menu)
@@ -89,7 +89,8 @@ suite('Continue on', () => {
 		const tunnel = (more?: Record<string, ContextKeyValue>) => session('agenthost-tunnel__my-desktop', 'remote-tunnel__my-desktop-copilotcli', more);
 
 		// Whether the window is a web page is a constant of the platform. The web app already shows the session, and has no local sessions.
-		const footerWeb = isWeb ? [] : ['ChatMessageFooter Web navigation 5 globe'];
+		// The last response's toolbar shows them in its Share menu, after Copy.
+		const footerWeb = isWeb ? [] : ['ChatMessageFooterShare Continue on Web 2_continueOn 1 globe'];
 		const everywhere = [
 			'SessionItemContextMenu Continue on navigation 2',
 			'SessionsSessionHeaderContext Continue on secondary/4_pin 15',
@@ -97,7 +98,7 @@ suite('Continue on', () => {
 			'AgentSessionsContext Continue on navigation 4',
 			'EditorTitle Continue on 3_open 5',
 			...footerWeb,
-			'ChatMessageFooter Mobile navigation 6 device-mobile',
+			'ChatMessageFooterShare Continue on Mobile 2_continueOn 2 device-mobile',
 		];
 		const webOnly = isWeb ? [] : [
 			'SessionItemContextMenu Continue on Web navigation 2',

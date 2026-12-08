@@ -120,6 +120,9 @@ export interface IWorkbenchOptions {
 	 * Extra classes to be added to the workbench container.
 	 */
 	extraClasses?: string[];
+
+	/** Wires the docked notification entry without importing it into the phone bundle. */
+	connectNotificationsActivityBar?: (instantiationService: IInstantiationService, center: NotificationsCenter, status: NotificationsStatus) => IDisposable;
 }
 
 //#endregion
@@ -1147,6 +1150,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		const notificationsToasts = this._register(instantiationService.createInstance(NotificationsToasts, this.mainContainer, notificationService.model));
 		this._register(instantiationService.createInstance(NotificationsAlerts, notificationService.model));
 		const notificationsStatus = this._register(instantiationService.createInstance(NotificationsStatus, notificationService.model));
+		if (this.options?.connectNotificationsActivityBar) {
+			this._register(this.options.connectNotificationsActivityBar(instantiationService, notificationsCenter, notificationsStatus));
+		}
 
 		// Visibility
 		this._register(notificationsCenter.onDidChangeVisibility(() => {
@@ -1712,6 +1718,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 		if (this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop) {
 			const column = this.sessionActivityBarColumn = this._register(this._createSessionActivityBarColumn());
+			const updateColumnWidth = () => this.mainContainer.style.setProperty('--session-activity-bar-column-width', `${column.minimumWidth}px`);
+			this._register(column.onDidChange(updateColumnWidth));
+			updateColumnWidth();
 			const size = this.sessionActivityBarSize = observeSessionActivityBarSize(this, this.storageService, this._register(new DisposableStore()));
 			this._register(autorun(reader => {
 				const value = size.read(reader);
