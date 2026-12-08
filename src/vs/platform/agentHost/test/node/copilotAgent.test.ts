@@ -6626,10 +6626,12 @@ suite('CopilotAgent', () => {
 				kind: 'token' as const, clientId: copilotEntraClientId, accountId: 'selected', reason: 'renewal' as const,
 				audience, scopes: [`${audience}/.default`], skipCachedAccessToken: false,
 			};
-			await provider(request, { isCancellationRequested: false, onCancellationRequested: Event.None });
+			// A ready account waits for a client to supply its service's credential, so the request is answered once it arrives.
+			const requested = provider(request, { isCancellationRequested: false, onCancellationRequested: Event.None });
 			await authenticationService.authenticate({
 				resource: copilotEntraResources.get(audience)!, scopes: request.scopes, token: 'synthetic-resource', expiresIn: 3600, accountId: 'selected',
 			}, [agent]);
+			await requested;
 			assert.strictEqual(accountKind(), options.failDiscovery ? 'error' : 'ready');
 		};
 		if ((options.microsoft ?? true) && !options.deferMicrosoft) {
@@ -12169,12 +12171,13 @@ suite('CopilotAgent', () => {
 		await provider(request(copilotEntraM365Audience, false), token);
 		const otherServiceAskedFor = gitHub.agent.authenticationRequired.get()?.resource.resource;
 		const readyWhileOtherServiceAskedFor = gitHub.agent.isReadyForAutomation(undefined);
-		// The runtime rejects the chosen service's credential, so the host asks a client for a new one.
-		const challenged = await provider(request(copilotEntraEmuAudience, true), token);
+		// The runtime rejects the chosen service's credential, so the host asks a client for a new one and answers with it.
+		const challenging = provider(request(copilotEntraEmuAudience, true), token);
 		const credentialAskedFor = gitHub.agent.isReadyForAutomation(undefined);
 		await gitHub.authenticationService.authenticate({
 			resource: copilotEntraResources.get(copilotEntraEmuAudience)!, scopes: request(copilotEntraEmuAudience, true).scopes, token: 'replacement-resource', expiresIn: 3600, accountId: 'selected',
 		}, [gitHub.agent]);
+		const challenged = await challenging;
 
 		assert.deepStrictEqual({
 			signedOut: signedOut.agent.isReadyForAutomation(undefined),
@@ -12192,7 +12195,7 @@ suite('CopilotAgent', () => {
 			discoveryFailed: false,
 			readyOnMicrosoft365: true,
 			readyOnGitHubCopilot: true, otherServiceAskedFor: copilotEntraResources.get(copilotEntraM365Audience), readyWhileOtherServiceAskedFor: true,
-			challenged: { kind: 'unavailable' }, credentialAskedFor: false,
+			challenged: { kind: 'token', accountId: 'selected', accessToken: 'replacement-resource' }, credentialAskedFor: false,
 			credentialSupplied: true,
 		});
 	});

@@ -338,7 +338,10 @@ export class CopilotAccountService extends Disposable implements ICopilotAccount
 				return { kind: 'cancelled' };
 			}
 			const state = this.state.get();
-			if (result.kind !== 'unavailable' || !resource || state.kind !== 'discovering' && state.kind !== 'activating') {
+			// A client supplies a new credential a moment after it is asked for one. A ready conversation waits for that for its
+			// own service, as discovery and activation do, so that a request that meets an expired credential does not fail.
+			const awaitsClient = state.kind === 'discovering' || state.kind === 'activating' || state.kind === 'ready' && resource?.resource === state.choice.resource;
+			if (result.kind !== 'unavailable' || !resource || !awaitsClient) {
 				return result;
 			}
 			await raceCancellation(raceCancellation(raceTimeout(changed, CREDENTIAL_WAIT_MS), cancellation), attempt.cancellation.token);
