@@ -7,6 +7,8 @@ import * as assert from 'assert';
 import * as sinon from 'sinon';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { CommandsRegistry, ICommand } from '../../../../../platform/commands/common/commands.js';
+import { MANAGE_EXTENSION_COMMAND_ID } from '../../../../../platform/extensions/common/extensions.js';
 import { getSingletonServiceDescriptors } from '../../../../../platform/instantiation/common/extensions.js';
 import { IOpenURLOptions, IURLHandler } from '../../../../../platform/url/common/url.js';
 import { ExtensionUrlHandlerOverrideRegistry, IExtensionContributedURLHandler, IExtensionUrlHandler } from '../../browser/extensionUrlHandler.js';
@@ -84,6 +86,46 @@ suite('ExtensionUrlHandler', () => {
 			handled: true,
 			confirmCallCount: 0,
 			overrideCallCount: 1,
+		});
+	});
+
+	async function openUrlOfMissingExtension(installCommandRegistered: boolean): Promise<{ executedCommands: string[]; errors: number }> {
+		const realGetCommand = CommandsRegistry.getCommand.bind(CommandsRegistry);
+		sinon.stub(CommandsRegistry, 'getCommand').callsFake((id: string): ICommand | undefined => {
+			if (id === 'workbench.extensions.installExtension') {
+				return installCommandRegistered ? { id, handler: () => { } } : undefined;
+			}
+			return realGetCommand(id);
+		});
+		const handler = createHandler(sinon.stub().resolves({ confirmed: true, checkboxChecked: false }), false);
+		const executedCommands: string[] = [];
+		Reflect.set(handler, 'commandService', {
+			executeCommand: async (id: string, ...args: unknown[]) => {
+				executedCommands.push(`${id}(${args[0]})`);
+				if (id === 'workbench.extensions.installExtension' && !installCommandRegistered) {
+					throw new Error(`command '${id}' not found`);
+				}
+			}
+		});
+		const error = sinon.stub();
+		Reflect.set(handler, 'notificationService', { error });
+		Reflect.set(handler, 'dialogService', { confirm: sinon.stub().resolves({ confirmed: false, checkboxChecked: false }) });
+
+		await handler.handleURL(URI.parse('vscode://github.vscode-pull-request-github/open-pull-request-webview?uri=https://github.com/microsoft/vscode/pull/335103'), { trusted: true });
+		return { executedCommands, errors: error.callCount };
+	}
+
+	test('URL of a missing extension installs it where the install command exists', async () => {
+		assert.deepStrictEqual(await openUrlOfMissingExtension(true), {
+			executedCommands: ['workbench.extensions.installExtension(github.vscode-pull-request-github)'],
+			errors: 0,
+		});
+	});
+
+	test('URL of a missing extension shows the extension where the install command is missing (Agents window)', async () => {
+		assert.deepStrictEqual(await openUrlOfMissingExtension(false), {
+			executedCommands: [`${MANAGE_EXTENSION_COMMAND_ID}(github.vscode-pull-request-github)`],
+			errors: 0,
 		});
 	});
 
