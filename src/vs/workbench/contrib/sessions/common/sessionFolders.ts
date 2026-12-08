@@ -12,3 +12,8 @@ import { URI } from '../../../../base/common/uri.js';
 export function getRequestedSessionFolders(defaultFolder: URI, folders: readonly URI[] | undefined, workspaceFolders: readonly URI[] | undefined): readonly URI[] {
 	return folders ?? workspaceFolders ?? [defaultFolder];
 }
+
+/** Whether `index` is that of the default folder of a session or chat: its first, which it is created in and keeps. */
+export function isDefaultFolderIndex(index: number): boolean {
+	return index === 0;
+}

@@ -14,7 +14,7 @@ import { readSessionRepositories } from '../../../../../../platform/agentHost/co
 import { readFolderScopeGitState, readSessionGitData, readSessionMultiRootMetadata, readWorkingDirectoryKey, readWorkingDirectoryScopeId, withSessionMultiRootMetadata, type ISessionGitState, type SessionMeta } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ISessionChangesetFolderFailure, ISessionFolder, ISessionGitRepository, ISessionRepository, ISessionWorkspace, ISessionWorkspaceConfig, SessionRepositoryKind } from '../../../../../services/sessions/common/session.js';
 import { withFolderGitState } from '../../../common/agentHostSessionWorkspace.js';
-import { getRequestedSessionFolders } from '../../../common/sessionFolders.js';
+import { getRequestedSessionFolders, isDefaultFolderIndex } from '../../../common/sessionFolders.js';
 
 /** Maps a URI between the client's and the host's URI space, with the owning connection's mapper. */
 export type AgentHostUriSpaceMapper = (uri: URI) => URI;
@@ -119,7 +119,7 @@ export function withSessionFolderState(workspace: ISessionWorkspace | undefined,
 	const folderKey = (folder: URI) => readWorkingDirectoryKey(meta, hostDirectory(folder));
 	const nonRepositoryFolders = new Set(readSessionNonRepositoryFolders(meta));
 	const folders = workspace.folders.map((folder, index): ISessionFolder => {
-		if (index === 0) {
+		if (isDefaultFolderIndex(index)) {
 			return folder;
 		}
 		const gitState = readFolderScopeGitState(meta, readWorkingDirectoryScopeId(meta, [hostDirectory(folder.workingDirectory)]));

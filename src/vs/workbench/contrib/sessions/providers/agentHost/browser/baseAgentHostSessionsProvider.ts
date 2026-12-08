@@ -134,6 +134,7 @@ import { computePullRequestIcon, GitHubPullRequestState } from '../../../common/
 import { getSessionRecordedPullRequests } from '../../../common/github/sessionGitHubReferences.js';
 import { mapProtocolStatus } from './agentHostDiffs.js';
 import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
+import { isDefaultFolderIndex } from '../../../common/sessionFolders.js';
 import { getRepositoryScope, getSessionWorkingDirectories, readSessionWorkspaceConfig, recordsSessionFolderScopes, toHostUriString, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
 import { createSessionOutputObs, ISessionOutputObs } from './agentHostSessionFiles.js';
 import { AgentHostSessionSandbox } from './agentHostSessionSandbox.js';
@@ -3184,7 +3185,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		const { mapWorkingDirectoryToHost: toHost, mapWorkingDirectoryUri: toClient } = this._options;
 		const workspace = withSessionFolderState(built, this._meta, toHost, toClient, this._uriIdentityService.extUri);
 		// A configuration without folders takes the session's: its default folder (the repository a worktree belongs to), then the others
-		const workspaceConfig = workspace && readSessionWorkspaceConfig(this._meta, toClient, workspace.folders.map((folder, index) => index === 0 ? folder.root : folder.workingDirectory));
+		const workspaceConfig = workspace && readSessionWorkspaceConfig(this._meta, toClient, workspace.folders.map((folder, index) => isDefaultFolderIndex(index) ? folder.root : folder.workingDirectory));
 		return workspaceConfig ? { ...workspace, workspaceConfig } : workspace;
 	}
 
@@ -9289,17 +9290,17 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const { cached, connection, chat } = target;
 		const folders = this._chatFolders(chat, cached);
 		const index = folders.findIndex(candidate => this._isChatFolder(candidate, folder));
-		if (index === 0) {
+		if (isDefaultFolderIndex(index)) {
 			throw new Error(localize('chatFolder.default', "The chat's default folder can't be removed."));
 		}
 		if (index !== -1) {
 			await this._dispatchChatFolderAction(target, ActionType.ChatWorkingDirectoryRemoved, connection.resourceUris.toAgentHost(folders[index].workingDirectory).toString());
 		}
 		// Also when the chat no longer has the folder: a previous removal may have left the session's half. The session's
-		// default folder (its first) stays.
+		// default folder stays.
 		const sessionFolders = cached.workspace.get()?.folders ?? [];
 		const sessionIndex = sessionFolders.findIndex(candidate => this._isChatFolder(candidate, folder));
-		if (sessionIndex > 0) {
+		if (sessionIndex !== -1 && !isDefaultFolderIndex(sessionIndex)) {
 			await this._removeUnusedSessionFolder(target, folder, connection.resourceUris.toAgentHost(sessionFolders[sessionIndex].workingDirectory).toString(), 'Removing the unused session folder');
 		}
 	}
