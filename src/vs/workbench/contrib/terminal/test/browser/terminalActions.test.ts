@@ -301,15 +301,17 @@ suite('terminalActions', () => {
 				override publicLog2(name?: string, data?: object): void { events.push({ name, data }); }
 			});
 			store.add(instantiationService.createInstance(TerminalAppearanceMenuModality));
-			instantiationService.stub(IEditorService, { openEditor: async input => {
-				if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
-				store.add(input);
-				input.options.appearance.onClose({
-					hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100,
-					interactionCount: 2, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false,
-				});
-				return undefined;
-			} });
+			instantiationService.stub(IEditorService, {
+				openEditor: async input => {
+					if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
+					store.add(input);
+					input.options.appearance.onClose({
+						hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100,
+						interactionCount: 2, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false,
+					});
+					return undefined;
+				}
+			});
 			const customization = store.add(instantiationService.createInstance(TerminalAppearanceCustomization));
 			const terminal = new class extends mock<ITerminalInstance>() {
 				override readonly target = TerminalLocation.Editor;
@@ -351,12 +353,14 @@ suite('terminalActions', () => {
 			instantiationService.stub(INotificationService, {});
 			instantiationService.stub(ITelemetryService, NullTelemetryService);
 			const focusTargets: string[] = [];
-			instantiationService.stub(IEditorService, { openEditor: async input => {
-				if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
-				store.add(input);
-				focusTargets.push(input.options.appearance.focusTarget.className);
-				return undefined;
-			} });
+			instantiationService.stub(IEditorService, {
+				openEditor: async input => {
+					if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
+					store.add(input);
+					focusTargets.push(input.options.appearance.focusTarget.className);
+					return undefined;
+				}
+			});
 			const container = mainWindow.document.body.appendChild($('div'));
 			store.add(toDisposable(() => container.remove()));
 			container.appendChild($('.tab', { 'data-resource-name': '1' }, $('.terminal-tab')));
@@ -388,13 +392,15 @@ suite('terminalActions', () => {
 
 			const summary = { hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100, interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false } as const;
 			const opened: string[] = [];
-			instantiationService.stub(IEditorService, { openEditor: async input => {
-				if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
-				store.add(input);
-				opened.push(input.options.appearance.focusTarget.className);
-				input.options.appearance.onClose(summary);
-				return undefined;
-			} });
+			instantiationService.stub(IEditorService, {
+				openEditor: async input => {
+					if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
+					store.add(input);
+					opened.push(input.options.appearance.focusTarget.className);
+					input.options.appearance.onClose(summary);
+					return undefined;
+				}
+			});
 			const customization = store.add(instantiationService.createInstance(TerminalAppearanceCustomization));
 			const terminal = createTerminal(Codicon.terminal);
 			(terminal as { target?: TerminalLocation }).target = TerminalLocation.Panel;
@@ -417,12 +423,14 @@ suite('terminalActions', () => {
 			instantiationService.stub(INotificationService, {});
 			instantiationService.stub(ITelemetryService, NullTelemetryService);
 			let editor: AppearanceEditorInput | undefined;
-			instantiationService.stub(IEditorService, { openEditor: async input => {
-				if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
-				store.add(input);
-				editor = input;
-				return undefined;
-			} });
+			instantiationService.stub(IEditorService, {
+				openEditor: async input => {
+					if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
+					store.add(input);
+					editor = input;
+					return undefined;
+				}
+			});
 			const terminals = [createTerminal(Codicon.tools, 'terminal.ansiRed'), createTerminal(Codicon.debug, 'terminal.ansiBlue')];
 			const renames: (string | undefined)[] = [];
 			for (const terminal of terminals) {
