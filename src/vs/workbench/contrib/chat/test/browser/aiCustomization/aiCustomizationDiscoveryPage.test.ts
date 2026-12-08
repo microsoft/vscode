@@ -2537,6 +2537,63 @@ suite('AICustomizationDiscoveryPage', () => {
 		}, { content: ['Agenda tools'], requests: 1 });
 	});
 
+	test('keeps uniquely linked groups after earlier ambiguous results', async () => {
+		const connectors: readonly ICopilotConnector[] = ['alpha', 'beta'].map(name => ({
+			name, displayName: `Connector ${name}`, description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [{ name: 'shared-server', type: 'http' }],
+		}));
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken: CancellationToken.None }; }
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('agenda-ambiguous', { connectorIds: ['shared-server'] }),
+				resource('agenda-middle'),
+				resource('agenda-linked', { connectorIds: ['beta'] }),
+			],
+		});
+		await timeout(0);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			content: fixture.page.getAccessibilityContent().match(/^(?:Connector (?:alpha|beta)|agenda-(?:ambiguous|middle|linked)|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+		}, {
+			content: ['agenda-ambiguous', 'agenda-middle', 'Connector beta', '1 alternative customization', 'agenda-linked'],
+			requests: 1,
+		});
+	});
+
+	test('ranks a supplemental group by its highest-priority alternative', async () => {
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken: CancellationToken.None }; }
+		}();
+		const fixture = createPage(['agentFinder', 'other', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('agenda-low', { sourceId: 'other', connectorIds: ['calendar'] }),
+				resource('agenda-high-unlinked'),
+				resource('agenda-high-linked', { connectorIds: ['calendar'] }),
+			],
+		});
+		await timeout(0);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual(
+			fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|agenda-(?:low|high-unlinked|high-linked)|\d alternative customizations?)$/gm),
+			['agenda-high-unlinked', 'Calendar Connector', '2 alternative customizations', 'agenda-low', 'agenda-high-linked'],
+		);
+	});
+
 	test('does not retry Connector lookup when its source failed', async () => {
 		let snapshotCalls = 0;
 		const connectorsService = new class extends mock<ICopilotConnectorsService>() {

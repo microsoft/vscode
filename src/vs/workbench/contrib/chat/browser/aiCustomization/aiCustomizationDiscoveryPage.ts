@@ -444,9 +444,10 @@ function prioritizeLinkedCopilotConnectors(resources: readonly ICustomizationMar
 			.sort((left, right) => getMarketplaceResourcePriority(right.resource) - getMarketplaceResourcePriority(left.resource) || left.originalIndex - right.originalIndex)
 			.map(({ resource }) => ({ resource }));
 	}
-	const alternativesByConnectorKey = new Map<string, ICustomizationMarketplaceResource[]>();
+	const alternativesByConnectorKey = new Map<string, { resource: ICustomizationMarketplaceResource; originalIndex: number }[]>();
 	const connectorKeyByAlternativeKey = new Map<string, string>();
-	for (const resource of resources) {
+	for (let originalIndex = 0; originalIndex < resources.length; originalIndex++) {
+		const resource = resources[originalIndex];
 		if (isCopilotConnectorResource(resource) || !resource.connectorIds?.length) {
 			continue;
 		}
@@ -459,7 +460,7 @@ function prioritizeLinkedCopilotConnectors(resources: readonly ICustomizationMar
 		}
 		const connectorKey = getCustomizationMarketplaceResourceKey(linkedConnectors[0]);
 		const alternatives = alternativesByConnectorKey.get(connectorKey) ?? [];
-		alternatives.push(resource);
+		alternatives.push({ resource, originalIndex });
 		alternativesByConnectorKey.set(connectorKey, alternatives);
 		connectorKeyByAlternativeKey.set(getCustomizationMarketplaceResourceKey(resource), connectorKey);
 	}
@@ -472,15 +473,16 @@ function prioritizeLinkedCopilotConnectors(resources: readonly ICustomizationMar
 			continue;
 		}
 		const alternatives = isCopilotConnectorResource(resource) ? alternativesByConnectorKey.get(key) : undefined;
+		const bestAlternative = supplementalConnectorKeys?.has(key) && alternatives?.length
+			? alternatives.reduce((best, candidate) => getMarketplaceResourcePriority(candidate.resource) > getMarketplaceResourcePriority(best.resource) ? candidate : best)
+			: undefined;
 		groups.push({
-			priority: supplementalConnectorKeys?.has(key) && alternatives?.length
-				? Math.max(...alternatives.map(getMarketplaceResourcePriority))
-				: getMarketplaceResourcePriority(resource),
-			originalIndex,
+			priority: bestAlternative ? getMarketplaceResourcePriority(bestAlternative.resource) : getMarketplaceResourcePriority(resource),
+			originalIndex: bestAlternative?.originalIndex ?? originalIndex,
 			resources: alternatives
 				? [
 					{ resource, linkedConnectionRole: 'connector' },
-					...alternatives.map<IPrioritizedMarketplaceResource>(resource => ({ resource, linkedConnectionRole: 'alternative' })),
+					...alternatives.map<IPrioritizedMarketplaceResource>(({ resource }) => ({ resource, linkedConnectionRole: 'alternative' })),
 				]
 				: [{ resource }],
 		});
