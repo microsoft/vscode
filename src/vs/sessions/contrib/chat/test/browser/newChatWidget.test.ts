@@ -4798,6 +4798,23 @@ suite('NewChatWidget', () => {
 		assert.deepStrictEqual(results, cases.map(({ name, reuse }) => ({ name, reuse })));
 	});
 
+	test('a draft is in the selected workspace only while that workspace starts in its folder: one of another folder counts as none', () => {
+		const folder = URI.file('/project');
+		const other = URI.file('/other');
+		const isSelectedWorkspaceConfig = Reflect.get(NewChatWidget.prototype, '_isSelectedWorkspaceConfig') as (this: object, session: ITestSessionWithChat, folderUri: URI, withAddedFolders?: boolean) => boolean;
+		const configOfOther: ISessionWorkspaceConfig = { uri: URI.file('/other.code-workspace'), name: 'Other', folders: [other, folder] };
+		const check = (draftConfig: ISessionWorkspaceConfig | undefined, selectedConfig: ISessionWorkspaceConfig | undefined) => isSelectedWorkspaceConfig.call({
+			_workspacePicker: { selectedWorkspaceConfig: selectedConfig, addedSessionFolderUris: [] },
+			_requestedWorkspaceConfig: undefined,
+			_getDraftWorkspaceConfig: getDraftWorkspaceConfig,
+			uriIdentityService: { extUri },
+		}, upcastPartial<ITestSessionWithChat>({
+			sessionId: 'draft',
+			workspace: constObservable(upcastPartial<ISessionWorkspace>({ workspaceConfig: draftConfig, folders: (draftConfig?.folders ?? [folder]).map(root => ({ root, workingDirectory: root, name: 'project', description: undefined })) })),
+		}), folder);
+		assert.deepStrictEqual({ folderDraft: check(undefined, configOfOther), workspaceDraft: check(configOfOther, configOfOther) }, { folderDraft: true, workspaceDraft: false });
+	});
+
 	test('adding or removing a folder replaces a draft not yet sent with its choices, such as the isolation the user picked, but another selection or a started session starts afresh', async () => {
 		const project = URI.file('/project');
 		const src = URI.file('/project/src');

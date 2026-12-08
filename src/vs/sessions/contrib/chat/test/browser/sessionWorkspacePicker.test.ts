@@ -1976,6 +1976,91 @@ suite('WorkspacePicker - session folders', () => {
 			noWorkspaceCalls: [{ userSelection: false, preserveNavigation: true, persist: false, automaticFallback: true }],
 		});
 	});
+
+	/** A picker with the Workspaces group of `workspaces`, which resolves a renamed workspace by its former file too, and its recents in `storage`. */
+	async function setupWorkspacePicker(storage: IStorageService, workspaces: IObservable<readonly IRecentSessionWorkspace[]>) {
+		const providersService = store.add(new MockSessionsProvidersService());
+		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+		const workspacesService = upcastPartial<IWorkspacesService>({ getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None });
+		const recents = await createResolvedRecentWorkspacesService(store, storage, providersService, workspacesService);
+		recents.watchWorkspaceFile = () => Disposable.None;
+		const picker = createTestPicker(store, providersService, storage, undefined, DispatchingWorkspacePicker, undefined, workspacesService, recents, {
+			restoreFromSessions: false,
+			supportsSessionFolders: constObservable(true),
+			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+			sessionWorkspacesService: {
+				workspaces,
+				getWorkspace: uri => workspaces.get().find(workspace => extUri.isEqual(workspace.uri, uri) || workspace.previousUris?.some(previous => extUri.isEqual(previous, uri))),
+				touchWorkspace: () => { },
+			},
+		});
+		assert.ok(picker instanceof DispatchingWorkspacePicker);
+		const events: string[] = [];
+		store.add(picker.onDidChangeSelection(() => events.push('selection')));
+		store.add(picker.onDidSelectWorkspace(folder => events.push(`select ${folder?.path ?? 'none'}`)));
+		store.add(picker.onDidChangeSelectedWorkspaceFolders(workspace => events.push(`folders ${workspace.path} in ${picker.selectedFolderUri?.path}`)));
+		const state = () => ({
+			events: events.splice(0),
+			folder: picker.selectedFolderUri?.path,
+			workspace: picker.selectedSessionWorkspace?.uri.path,
+			config: picker.selectedWorkspaceConfig?.folders.map(folder => folder.path),
+			folders: picker.sessionFolderUris?.map(folder => folder.path),
+			added: picker.addedSessionFolderUris.map(folder => folder.path),
+			canAdd: picker.canAddSessionFolders,
+			origin: picker.selectionSnapshot.origin,
+		});
+		return { picker, state };
+	}
+
+	test('pins the selection\'s events and state as the user picks a workspace and adds folders, it is renamed and its default folder changes, and what a restart restores', async () => {
+		const tests = URI.file('/agent-host/tests');
+		const storage = store.add(new TestStorageService());
+		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', [product]);
+		const { picker, state } = await setupWorkspacePicker(storage, workspaces);
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		const picked = state();
+		const selectionId = picker.selectionId;
+		picker.addSessionFolders([tests, lib]);
+		const added = state();
+		const renamed: IRecentSessionWorkspace = { ...product, uri: URI.file('/ws/renamed.code-workspace'), name: 'Renamed', previousUris: [product.uri] };
+		workspaces.set([renamed], undefined);
+		const afterRename = state();
+		workspaces.set([{ ...renamed, folders: [docs, app] }], undefined);
+		const afterDefaultFolderChanged = state();
+		const sameSelection = picker.selectionId === selectionId;
+		const restarted = (await setupWorkspacePicker(storage, workspaces)).state();
+		picker.removeSessionFolder(tests);
+		const removed = state();
+		picker.clearSelection();
+		assert.deepStrictEqual({ picked, added, afterRename, afterDefaultFolderChanged, sameSelection, restarted, removed, cleared: state() }, {
+			picked: { events: ['selection', 'select /agent-host/app'], folder: '/agent-host/app', workspace: '/ws/product.code-workspace', config: ['/agent-host/app', '/agent-host/docs'], folders: undefined, added: [], canAdd: true, origin: WorkspaceSelectionOrigin.User },
+			added: { events: ['selection', 'select /agent-host/app'], folder: '/agent-host/app', workspace: '/ws/product.code-workspace', config: ['/agent-host/app', '/agent-host/docs'], folders: ['/agent-host/app', '/agent-host/docs', '/agent-host/tests', '/agent-host/lib'], added: ['/agent-host/tests', '/agent-host/lib'], canAdd: true, origin: WorkspaceSelectionOrigin.User },
+			afterRename: { events: ['selection', 'folders /ws/renamed.code-workspace in /agent-host/app'], folder: '/agent-host/app', workspace: '/ws/renamed.code-workspace', config: ['/agent-host/app', '/agent-host/docs'], folders: ['/agent-host/app', '/agent-host/docs', '/agent-host/tests', '/agent-host/lib'], added: ['/agent-host/tests', '/agent-host/lib'], canAdd: true, origin: WorkspaceSelectionOrigin.User },
+			afterDefaultFolderChanged: { events: ['selection', 'folders /ws/renamed.code-workspace in /agent-host/docs'], folder: '/agent-host/docs', workspace: '/ws/renamed.code-workspace', config: ['/agent-host/docs', '/agent-host/app'], folders: ['/agent-host/docs', '/agent-host/app', '/agent-host/tests', '/agent-host/lib'], added: ['/agent-host/tests', '/agent-host/lib'], canAdd: true, origin: WorkspaceSelectionOrigin.User },
+			sameSelection: true,
+			// In the same order, with Folder... still offered
+			restarted: { events: [], folder: '/agent-host/docs', workspace: '/ws/renamed.code-workspace', config: ['/agent-host/docs', '/agent-host/app'], folders: ['/agent-host/docs', '/agent-host/app', '/agent-host/tests', '/agent-host/lib'], added: ['/agent-host/tests', '/agent-host/lib'], canAdd: true, origin: WorkspaceSelectionOrigin.CheckedWorkspace },
+			removed: { events: ['selection', 'select /agent-host/docs'], folder: '/agent-host/docs', workspace: '/ws/renamed.code-workspace', config: ['/agent-host/docs', '/agent-host/app'], folders: ['/agent-host/docs', '/agent-host/app', '/agent-host/lib'], added: ['/agent-host/lib'], canAdd: true, origin: WorkspaceSelectionOrigin.User },
+			// Clearing does not reset the added folders today
+			cleared: { events: ['selection', 'select none'], folder: undefined, workspace: undefined, config: undefined, folders: undefined, added: ['/agent-host/lib'], canAdd: false, origin: WorkspaceSelectionOrigin.None },
+		});
+	});
+
+	test('a new session from a workspace row or group selects the workspace with its session\'s folders, says so once, and a restart restores them', async () => {
+		const storage = store.add(new TestStorageService());
+		const workspaces = constObservable([product]);
+		const { picker, state } = await setupWorkspacePicker(storage, workspaces);
+		await picker.dispatchFolder(lib, 'local-agent-host');
+		state();
+		// As New Session on a workspace's row, or a group's, does with the workspace and folders of its most recent session
+		picker.setSelectedWorkspace(app, { providerId: 'local-agent-host', sessionWorkspaceUri: product.uri, sessionFolders: [app, docs, lib] });
+		const selected = state();
+		const restarted = (await setupWorkspacePicker(storage, workspaces)).state();
+		assert.deepStrictEqual({ selected, restarted }, {
+			selected: { events: ['selection', 'select /agent-host/app'], folder: '/agent-host/app', workspace: '/ws/product.code-workspace', config: ['/agent-host/app', '/agent-host/docs'], folders: ['/agent-host/app', '/agent-host/docs', '/agent-host/lib'], added: ['/agent-host/lib'], canAdd: true, origin: WorkspaceSelectionOrigin.Programmatic },
+			restarted: { events: [], folder: '/agent-host/app', workspace: '/ws/product.code-workspace', config: ['/agent-host/app', '/agent-host/docs'], folders: ['/agent-host/app', '/agent-host/docs', '/agent-host/lib'], added: ['/agent-host/lib'], canAdd: true, origin: WorkspaceSelectionOrigin.CheckedWorkspace },
+		});
+	});
 });
 
 suite('WorkspacePicker - Dev Container sample telemetry', () => {
