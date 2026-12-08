@@ -14,12 +14,12 @@ import { ExtensionIdentifier } from '../../../../../platform/extensions/common/e
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IAgentHostService, type IAgentModelResponseParams } from '../../../../../platform/agentHost/common/agentService.js';
+import { withRecommendedUtilityModelMeta } from '../../../../../platform/agentHost/common/meta/agentUtilityModelMeta.js';
 import type { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ModelRequesterKind } from '../../../../../platform/agentHost/common/state/protocol/channels-model-response/commands.js';
-import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, ResponsePartKind, type ModelResponseState, type RootState, type SessionModelInfo } from '../../../../../platform/agentHost/common/state/sessionState.js';
+import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, PolicyState, ResponsePartKind, type ModelResponseState, type RootState, type SessionModelInfo } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { AGENT_HOST_UTILITY_MODEL_ID } from '../../common/agentHostUtilityModelResponses.js';
-import { ChatConfiguration } from '../../common/constants.js';
+import { BYOKUtilityModelDefault, ChatConfiguration } from '../../common/constants.js';
 import { ChatUtilityModelService, IChatUtilityModelRequest } from '../../common/chatUtilityModelService.js';
 import { ChatImageMimeType, ChatMessageRole, IChatMessage, ILanguageModelChatRequestOptions, ILanguageModelChatResponse, ILanguageModelsService } from '../../common/languageModels.js';
 
@@ -31,6 +31,8 @@ suite('ChatUtilityModelService', () => {
 	let maxRunning: number;
 	/** Requests whose prompt has an entry here wait for it before answering. */
 	let held: Map<string, DeferredPromise<void>>;
+	/** The models Copilot's `copilot-utility-small` selects. */
+	let localModels: string[];
 	let service: ChatUtilityModelService;
 
 	function request(prompt: string, overrides: Partial<IChatUtilityModelRequest> = {}): IChatUtilityModelRequest {
@@ -39,6 +41,9 @@ suite('ChatUtilityModelService', () => {
 
 	function createService(configuration = new TestConfigurationService(), agentHost: IAgentHostService = new class extends mock<IAgentHostService>() { }()): ChatUtilityModelService {
 		return store.add(new ChatUtilityModelService(new class extends mock<ILanguageModelsService>() {
+			override async selectLanguageModels() {
+				return localModels;
+			}
 			override async sendChatRequest(_model: string, _from: ExtensionIdentifier | undefined, messages: IChatMessage[], options: ILanguageModelChatRequestOptions): Promise<ILanguageModelChatResponse> {
 				const prompt = messages[0].content[0].type === 'text' ? messages[0].content[0].value : '';
 				sent.push({ prompt, options });
@@ -67,6 +72,7 @@ suite('ChatUtilityModelService', () => {
 		running = 0;
 		maxRunning = 0;
 		held = new Map();
+		localModels = ['copilot/utility-small'];
 		service = createService();
 	});
 
@@ -173,57 +179,93 @@ suite('ChatUtilityModelService', () => {
 		});
 	});
 
-	test('runs on the agent host as a model response when enabled and one of its agents offers the utility model', async () => {
-		const hostRequests: IAgentModelResponseParams[] = [];
-		const host = (models: SessionModelInfo[]) => new class extends mock<IAgentHostService>() {
+	/** A connected agent host whose Copilot agent lists `models`, answering model responses with `parts`. */
+	function createHost(models: SessionModelInfo[], respond: (params: IAgentModelResponseParams) => ModelResponseState = () => ({
+		parts: [{ kind: ResponsePartKind.Markdown, id: 'p1', content: 'Host ' }, { kind: ResponsePartKind.Markdown, id: 'p2', content: 'answer' }],
+		lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.EndTurn },
+	})): IAgentHostService {
+		return new class extends mock<IAgentHostService>() {
 			override readonly rootState = new class extends mock<IAgentSubscription<RootState>>() {
 				override readonly value: RootState = { agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models }], activeSessions: 0, terminals: [] };
 			}();
 			override async createModelResponse(params: IAgentModelResponseParams): Promise<ModelResponseState> {
-				hostRequests.push(params);
-				return {
-					parts: [{ kind: ResponsePartKind.Markdown, id: 'p1', content: 'Host ' }, { kind: ResponsePartKind.Markdown, id: 'p2', content: 'answer' }],
-					lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.EndTurn },
-				};
+				return respond(params);
 			}
 		}();
-		const utilityModel: SessionModelInfo = { id: AGENT_HOST_UTILITY_MODEL_ID, provider: 'copilotcli', name: 'GPT-4o mini', supportsVision: false, modelResponses: {} };
-		const enabled = new TestConfigurationService({ [ChatConfiguration.AgentHostUtilityRequestsEnabled]: true });
-		const routed = createService(enabled, host([utilityModel]));
-		const titleRequest = request('Title this', { messages: [{ role: ChatMessageRole.System, content: [{ type: 'text', value: 'Be brief.' }] }, { role: ChatMessageRole.User, content: [{ type: 'text', value: 'Title this' }] }] });
+	}
+
+	// Any ID: the client follows the host's recommendation rather than a model it knows.
+	const recommended: SessionModelInfo = { id: 'small-utility', provider: 'copilotcli', name: 'Small Utility', supportsVision: false, modelResponses: {}, _meta: withRecommendedUtilityModelMeta(undefined) };
+
+	test('selects the agent host\'s recommended utility model, unless the user chose a model of their own', async () => {
+		const enabled = { [ChatConfiguration.AgentHostUtilityRequestsEnabled]: true };
+		const select = (settings: Record<string, unknown>, models: SessionModelInfo[] = [recommended]) => createService(new TestConfigurationService(settings), createHost(models)).selectSmallModel();
+		const selections = {
+			recommended: await select(enabled),
+			// A host that doesn't publish VS Code's marker, or doesn't serve the model, recommends none.
+			unmarked: await select(enabled, [{ ...recommended, _meta: undefined }]),
+			notServed: await select(enabled, [{ ...recommended, modelResponses: undefined }]),
+			policyDisabled: await select(enabled, [{ ...recommended, policyState: PolicyState.Disabled }]),
+			// Copilot's `copilot-utility-small` applies the user's own model choices.
+			override: await select({ ...enabled, [ChatConfiguration.UtilitySmallModel]: 'openai/my-model' }),
+			byokMainAgent: await select({ ...enabled, [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.MainAgent }),
+			byokNone: await select({ ...enabled, [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.None }),
+			byokCopilot: await select({ ...enabled, [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.Copilot }),
+			settingOff: await select({}),
+		};
+		localModels = [];
+		const withoutCopilot = {
+			recommended: await select(enabled),
+			settingOff: await select({}),
+		};
+		assert.deepStrictEqual({ selections, withoutCopilot }, {
+			selections: {
+				recommended: { provider: 'copilotcli', id: 'small-utility' },
+				unmarked: 'copilot/utility-small',
+				notServed: 'copilot/utility-small',
+				policyDisabled: 'copilot/utility-small',
+				override: 'copilot/utility-small',
+				byokMainAgent: 'copilot/utility-small',
+				byokNone: 'copilot/utility-small',
+				byokCopilot: { provider: 'copilotcli', id: 'small-utility' },
+				settingOff: 'copilot/utility-small',
+			},
+			// The host serves windows where Copilot's utility model isn't available.
+			withoutCopilot: { recommended: { provider: 'copilotcli', id: 'small-utility' }, settingOff: undefined },
+		});
+	});
+
+	test('runs a request on an agent host model as a model response, attributed to its feature', async () => {
+		const hostRequests: IAgentModelResponseParams[] = [];
+		const routed = createService(new TestConfigurationService(), createHost([recommended], params => {
+			hostRequests.push(params);
+			return { parts: [{ kind: ResponsePartKind.Markdown, id: 'p1', content: 'Host ' }, { kind: ResponsePartKind.Markdown, id: 'p2', content: 'answer' }], lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.EndTurn } };
+		}));
+		const model = { provider: 'copilotcli', id: 'small-utility' };
+		const titleRequest = request('Title this', { model, messages: [{ role: ChatMessageRole.System, content: [{ type: 'text', value: 'Be brief.' }] }, { role: ChatMessageRole.User, content: [{ type: 'text', value: 'Title this' }] }] });
 		const results = {
 			routed: await routed.sendRequest(titleRequest, CancellationToken.None),
-			// Only text requests go to the host; anything else, a host without the model, or the setting off keeps the current path.
-			withImage: await routed.sendRequest(request('with image', { messages: [{ role: ChatMessageRole.User, content: [{ type: 'text', value: 'with image' }, { type: 'image_url', value: { mimeType: ChatImageMimeType.PNG, data: VSBuffer.fromString('png') } }] }] }), CancellationToken.None),
-			unlisted: await createService(enabled, host([{ ...utilityModel, modelResponses: undefined }])).sendRequest(request('unlisted'), CancellationToken.None),
-			disabled: await createService(new TestConfigurationService(), host([utilityModel])).sendRequest(request('disabled'), CancellationToken.None),
+			// A model response takes text only.
+			withImage: await routed.sendRequest(request('with image', { model, messages: [{ role: ChatMessageRole.User, content: [{ type: 'text', value: 'with image' }, { type: 'image_url', value: { mimeType: ChatImageMimeType.PNG, data: VSBuffer.fromString('png') } }] }] }), CancellationToken.None).catch((error: Error) => error.message),
 		};
 		assert.deepStrictEqual({ results, hostRequests, sent: sent.map(entry => entry.prompt) }, {
-			results: { routed: 'Host answer', withImage: 'Answer to with image', unlisted: 'Answer to unlisted', disabled: 'Answer to disabled' },
+			results: { routed: 'Host answer', withImage: 'A utility request to the agent host takes text messages that end with a user message' },
 			hostRequests: [{
 				provider: 'copilotcli',
-				model: { id: AGENT_HOST_UTILITY_MODEL_ID },
+				model: { id: 'small-utility' },
 				messages: [
 					{ role: ModelMessageRole.System, parts: [{ kind: ModelInputPartKind.Text, text: 'Be brief.' }] },
 					{ role: ModelMessageRole.User, parts: [{ kind: ModelInputPartKind.Text, text: 'Title this' }] },
 				],
 				requester: { kind: ModelRequesterKind.Client, id: 'thinkingTitle' },
 			}],
-			sent: ['with image', 'unlisted', 'disabled'],
+			sent: [],
 		});
 	});
 
 	test('a rate limited model response holds back the model like a rate limited language model', async () => {
-		const host = new class extends mock<IAgentHostService>() {
-			override readonly rootState = new class extends mock<IAgentSubscription<RootState>>() {
-				override readonly value: RootState = { agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [{ id: AGENT_HOST_UTILITY_MODEL_ID, provider: 'copilotcli', name: 'GPT-4o mini', supportsVision: false, modelResponses: {} }] }], activeSessions: 0, terminals: [] };
-			}();
-			override async createModelResponse(): Promise<ModelResponseState> {
-				return { parts: [], lifecycle: { status: ModelResponseLifecycleStatus.Failed, error: { errorType: 'rateLimited', message: 'Slow down' } } };
-			}
-		}();
-		const routed = createService(new TestConfigurationService({ [ChatConfiguration.AgentHostUtilityRequestsEnabled]: true }), host);
-		const outcome = (prompt: string) => routed.sendRequest(request(prompt), CancellationToken.None).then(text => text, (error: Error) => /rate limited for another/.test(error.message) ? 'held back' : error.message);
+		const routed = createService(new TestConfigurationService(), createHost([recommended], () => ({ parts: [], lifecycle: { status: ModelResponseLifecycleStatus.Failed, error: { errorType: 'rateLimited', message: 'Slow down' } } })));
+		const outcome = (prompt: string) => routed.sendRequest(request(prompt, { model: { provider: 'copilotcli', id: 'small-utility' } }), CancellationToken.None).then(text => text, (error: Error) => /rate limited for another/.test(error.message) ? 'held back' : error.message);
 		assert.deepStrictEqual([await outcome('first'), await outcome('second')], ['Slow down', 'held back']);
 	});
 });

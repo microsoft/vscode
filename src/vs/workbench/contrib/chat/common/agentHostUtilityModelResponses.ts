@@ -5,15 +5,17 @@
 
 import { generateUuid } from '../../../../base/common/uuid.js';
 import type { IAgentModelResponseParams } from '../../../../platform/agentHost/common/agentService.js';
+import { isRecommendedUtilityModel } from '../../../../platform/agentHost/common/meta/agentUtilityModelMeta.js';
 import { ModelRequesterKind } from '../../../../platform/agentHost/common/state/protocol/channels-model-response/commands.js';
-import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ResponsePartKind, type ModelMessage, type ModelResponseState, type RootState, type SessionModelInfo } from '../../../../platform/agentHost/common/state/sessionState.js';
+import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ResponsePartKind, type ModelMessage, type ModelResponseState, type RootState } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatMessageRole, type IChatMessage } from './languageModels.js';
 
-/**
- * The agent host catalog model that VS Code's utility requests name. A prototype choice: a better way to pick one is
- * still to be designed. A host lists it only for model responses.
- */
-export const AGENT_HOST_UTILITY_MODEL_ID = 'gpt-4o-mini';
+/** A model of the connected agent host that serves utility requests as model responses. */
+export interface IAgentHostUtilityModel {
+	/** The agent that lists the model. */
+	readonly provider: string;
+	readonly id: string;
+}
 
 /** A model response failed on the agent host, with its `ErrorInfo.errorType`, such as `rateLimited`. */
 export class AgentHostModelResponseError extends Error {
@@ -23,20 +25,23 @@ export class AgentHostModelResponseError extends Error {
 	}
 }
 
-/** The agent and model of a host's root state that serve utility requests as model responses, if any. */
-export function findAgentHostUtilityModel(rootState: RootState | undefined): { readonly provider: string; readonly model: SessionModelInfo } | undefined {
+/**
+ * The model an agent of a host with `rootState` recommends for utility requests, when it serves model responses and
+ * policy allows it. A host that recommends none, such as a host that doesn't publish VS Code's marker, has none.
+ */
+export function findAgentHostUtilityModel(rootState: RootState | undefined): IAgentHostUtilityModel | undefined {
 	for (const agent of rootState?.agents ?? []) {
-		const model = agent.models.find(candidate => candidate.id === AGENT_HOST_UTILITY_MODEL_ID && candidate.modelResponses && candidate.policyState !== 'disabled');
+		const model = agent.models.find(candidate => isRecommendedUtilityModel(candidate) && candidate.modelResponses && candidate.policyState !== 'disabled');
 		if (model) {
-			return { provider: agent.provider, model };
+			return { provider: agent.provider, id: model.id };
 		}
 	}
 	return undefined;
 }
 
 /**
- * A utility request's messages as model response messages, or `undefined` when a message has anything but text, or
- * a system message follows another message.
+ * A utility request's messages as model response messages, or `undefined` when a message has anything but text, a
+ * system message follows another message, or the conversation doesn't end with a user message.
  */
 export function toUtilityModelMessages(messages: readonly IChatMessage[]): ModelMessage[] | undefined {
 	const result: ModelMessage[] = [];
@@ -63,22 +68,21 @@ export function toUtilityModelMessages(messages: readonly IChatMessage[]): Model
 				break;
 		}
 	}
-	return result.some(message => message.role === ModelMessageRole.User) ? result : undefined;
+	return result.at(-1)?.role === ModelMessageRole.User ? result : undefined;
 }
 
 /**
- * A utility request as a model response on a host with `rootState`, attributed to its feature, or `undefined` when no
- * agent of the host lists {@link AGENT_HOST_UTILITY_MODEL_ID} with model responses, or the request isn't text only.
+ * A utility request as a model response on `model`, attributed to its feature, or `undefined` when its messages can't
+ * be one (see {@link toUtilityModelMessages}).
  */
-export function toUtilityModelResponseParams(purpose: string, rootState: RootState | undefined, messages: readonly IChatMessage[]): IAgentModelResponseParams | undefined {
-	const target = findAgentHostUtilityModel(rootState);
-	const modelMessages = target && toUtilityModelMessages(messages);
-	if (!target || !modelMessages) {
+export function toUtilityModelResponseParams(purpose: string, model: IAgentHostUtilityModel, messages: readonly IChatMessage[]): IAgentModelResponseParams | undefined {
+	const modelMessages = toUtilityModelMessages(messages);
+	if (!modelMessages) {
 		return undefined;
 	}
 	return {
-		provider: target.provider,
-		model: { id: target.model.id },
+		provider: model.provider,
+		model: { id: model.id },
 		messages: modelMessages,
 		requester: { kind: ModelRequesterKind.Client, id: purpose },
 	};
