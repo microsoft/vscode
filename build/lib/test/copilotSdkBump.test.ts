@@ -590,5 +590,13 @@ suite('Copilot SDK bump', () => {
 		assert.equal(config.create_pull_request, undefined);
 		// No extra empty commit with a CI-trigger token: CI on agent-written code waits for a maintainer.
 		assert.ok(!readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8').includes('GH_AW_CI_TRIGGER_TOKEN'));
+		// The agent's GitHub tools use the job's read-only token, never a shared GH_AW_GITHUB_* secret ahead of it.
+		assert.ok(!/secrets\.GH_AW_GITHUB_(MCP_SERVER_)?TOKEN \|\|/.test(workflow));
+		for (const name of ['Start MCP Gateway', 'Execute GitHub Copilot CLI']) {
+			assert.equal(agentSteps.find(step => step.name === name)!.env!.GITHUB_MCP_SERVER_TOKEN, '${{ secrets.GITHUB_TOKEN }}', name);
+		}
+		for (const name of ['Log GitHub rate limits at agent start', 'Log GitHub rate limits at agent end']) {
+			assert.equal(agentSteps.find(step => step.name === name)!.with!['github-token'], '${{ secrets.GITHUB_TOKEN }}', name);
+		}
 	});
 });
