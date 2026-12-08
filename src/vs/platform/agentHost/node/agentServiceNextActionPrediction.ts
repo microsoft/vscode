@@ -10,10 +10,9 @@ import { URI } from '../../../base/common/uri.js';
 import type { IAgent, IAgentNextActionPrediction, IAgentSessionMetadata } from '../common/agent.js';
 import type { IAgentHostCustomChannel, IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
 import { NextActionPredictionActionType, nextActionPredictionInteractionReportedValidator, nextActionPredictionPresenceChangedValidator, parseNextActionPredictionChannel, type AgentHostNextActionPredictionInput, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
-import { isAhpChatChannel } from '../common/state/sessionState.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../common/meta/agentMessageMeta.js';
-import { MessageKind, readSessionGitState, ResponsePartKind, type Turn } from '../common/state/sessionState.js';
+import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, type Turn } from '../common/state/sessionState.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
 
