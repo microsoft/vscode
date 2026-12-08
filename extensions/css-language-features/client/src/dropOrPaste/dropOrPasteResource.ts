@@ -3,10 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as path from 'path';
 import * as vscode from 'vscode';
-import { getDocumentDir } from './shared';
-import { createUriListText, shouldInsertCssUrl } from './resourceUrls';
-import { UriList, uriListMimeType } from './uriList';
+import { getDocumentDir, Mimes, Schemes } from './shared';
+import { UriList } from './uriList';
+import { formatCssUrl, isInsideCssUrl } from './resourceUrls';
 
 class DropOrPasteResourceProvider implements vscode.DocumentDropEditProvider, vscode.DocumentPasteEditProvider {
 
@@ -18,21 +19,21 @@ class DropOrPasteResourceProvider implements vscode.DocumentDropEditProvider, vs
 		dataTransfer: vscode.DataTransfer,
 		token: vscode.CancellationToken,
 	): Promise<vscode.DocumentDropEdit | undefined> {
-		if (token.isCancellationRequested) {
-			return;
-		}
-		const uriList = await UriList.fromDataTransfer(dataTransfer);
+		const uriList = await this.getUriList(dataTransfer);
 		if (!uriList.entries.length || token.isCancellationRequested) {
 			return;
 		}
 
-		const edit = this.createUriListEdit(document, uriList);
+		const edit = this.createUriListEdit(document.uri, uriList);
+		if (!edit || token.isCancellationRequested) {
+			return;
+		}
 
 		return {
 			kind: this.kind,
 			title: edit.label,
 			insertText: edit.text,
-			yieldTo: this.pasteAsCssUrlByDefault(document, [position]) ? [] : [vscode.DocumentDropOrPasteEditKind.Empty.append('uri')]
+			yieldTo: this.pasteAsCssUrlByDefault(document, position) ? [] : [vscode.DocumentDropOrPasteEditKind.Empty.append('uri')]
 		};
 	}
 
@@ -43,37 +44,78 @@ class DropOrPasteResourceProvider implements vscode.DocumentDropEditProvider, vs
 		_context: vscode.DocumentPasteEditContext,
 		token: vscode.CancellationToken
 	): Promise<vscode.DocumentPasteEdit[] | undefined> {
-		if (!ranges.length || token.isCancellationRequested) {
+		if (!ranges.length) {
 			return;
 		}
-		const uriList = await UriList.fromDataTransfer(dataTransfer);
+		const uriList = await this.getUriList(dataTransfer);
 		if (!uriList.entries.length || token.isCancellationRequested) {
 			return;
 		}
 
-		const edit = this.createUriListEdit(document, uriList);
+		const edit = this.createUriListEdit(document.uri, uriList);
+		if (!edit || token.isCancellationRequested) {
+			return;
+		}
 
 		return [{
 			kind: this.kind,
 			title: edit.label,
 			insertText: edit.text,
-			yieldTo: this.pasteAsCssUrlByDefault(document, ranges.map(range => range.start)) ? [] : [vscode.DocumentDropOrPasteEditKind.Empty.append('uri')]
+			yieldTo: this.pasteAsCssUrlByDefault(document, ranges[0].start) ? [] : [vscode.DocumentDropOrPasteEditKind.Empty.append('uri')]
 		}];
 	}
 
-	private createUriListEdit(document: vscode.TextDocument, uriList: UriList): { readonly text: string; readonly label: string } {
+	private async getUriList(dataTransfer: vscode.DataTransfer): Promise<UriList> {
+		const urlList = await dataTransfer.get(Mimes.uriList)?.asString();
+		if (urlList) {
+			return UriList.from(urlList);
+		}
+
+		// Find file entries
+		const uris: vscode.Uri[] = [];
+		for (const [_, entry] of dataTransfer) {
+			const file = entry.asFile();
+			if (file?.uri) {
+				uris.push(file.uri);
+			}
+		}
+
+		return new UriList(uris.map(uri => ({ uri, str: uri.toString(true) })));
+	}
+
+	private createUriListEdit(docUri: vscode.Uri, uriList: UriList): { readonly text: string; readonly label: string } | undefined {
+		if (!uriList.entries.length) {
+			return;
+		}
+
+		const documentDir = getDocumentDir(docUri);
 		return {
-			text: createUriListText(getDocumentDir(document.uri), uriList, document.languageId),
+			text: uriList.entries.map(({ uri, str }) => formatCssUrl(getRelativePath(documentDir, uri) ?? str)).join(' '),
 			label: uriList.entries.length > 1
 				? vscode.l10n.t('Insert url() Functions')
 				: vscode.l10n.t('Insert url() Function')
 		};
 	}
 
-	private pasteAsCssUrlByDefault(document: vscode.TextDocument, positions: readonly vscode.Position[]): boolean {
-		const text = document.getText();
-		return shouldInsertCssUrl(text, positions.map(position => document.offsetAt(position)), document.languageId);
+	private pasteAsCssUrlByDefault(document: vscode.TextDocument, position: vscode.Position): boolean {
+		return !isInsideCssUrl(document.lineAt(position.line).text, position.character);
 	}
+}
+
+function getRelativePath(fromFile: vscode.Uri | undefined, toFile: vscode.Uri): string | undefined {
+	if (fromFile && fromFile.scheme === toFile.scheme && fromFile.authority === toFile.authority) {
+		if (toFile.scheme === Schemes.file) {
+			// On windows, we must use the native `path.relative` to generate the relative path
+			// so that drive-letters are resolved cast insensitively. However we then want to
+			// convert back to a posix path to insert in to the document
+			const relativePath = path.relative(fromFile.fsPath, toFile.fsPath);
+			return path.posix.normalize(relativePath.split(path.sep).join(path.posix.sep));
+		}
+
+		return path.posix.relative(fromFile.path, toFile.path);
+	}
+
+	return undefined;
 }
 
 export function registerDropOrPasteResourceSupport(selector: vscode.DocumentSelector): vscode.Disposable {
@@ -83,14 +125,14 @@ export function registerDropOrPasteResourceSupport(selector: vscode.DocumentSele
 		vscode.languages.registerDocumentDropEditProvider(selector, provider, {
 			providedDropEditKinds: [provider.kind],
 			dropMimeTypes: [
-				uriListMimeType,
+				Mimes.uriList,
 				'files'
 			]
 		}),
 		vscode.languages.registerDocumentPasteEditProvider(selector, provider, {
 			providedPasteEditKinds: [provider.kind],
 			pasteMimeTypes: [
-				uriListMimeType,
+				Mimes.uriList,
 				'files'
 			]
 		})

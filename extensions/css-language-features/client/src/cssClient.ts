@@ -42,6 +42,7 @@ export async function startClient(context: ExtensionContext, newLanguageClient: 
 	const customDataSource = getCustomDataSource(context.subscriptions);
 
 	const documentSelector = ['css', 'scss', 'less'];
+	context.subscriptions.push(registerDropOrPasteResourceSupport(documentSelector));
 
 	const formatterRegistrations: FormatterRegistration[] = documentSelector.map(languageId => ({
 		languageId, settingId: `${languageId}.format.enable`, provider: undefined
@@ -102,7 +103,6 @@ export async function startClient(context: ExtensionContext, newLanguageClient: 
 	client.registerProposedFeatures();
 
 	await client.start();
-	context.subscriptions.push(registerDropOrPasteResourceSupport(documentSelector));
 
 	client.sendNotification(CustomDataChangedNotification.type, customDataSource.uris);
 	customDataSource.onDidChange(() => {
