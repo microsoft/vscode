@@ -25,11 +25,13 @@ import { IAgentConnection, IAgentHostService } from '../../../../../../platform/
 import { readAgentSandboxCertificate } from '../../../../../../platform/agentHost/common/meta/agentSandboxCertificate.js';
 import { readAgentSandboxDiagnostics, readAgentSandboxLocalNetworkRequired } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { readSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey, type ISandboxConfigValue } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { assignHostSandboxProfile, readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isSessionConfigWritable, validateChatPickerConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
-import { SessionState, StateComponents, type SessionConfigState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
+import { ROOT_STATE_URI, SessionState, StateComponents, type SessionConfigState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { dispatchAgentHostConfigChange, getAgentHostBackendChat, getAgentHostChatConfig, hostPublishesCompleteChatConfig, readAgentHostChatSandboxState } from './applyAgentHostSessionConfig.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -592,6 +594,16 @@ export class AgentHostSandboxNotification extends Disposable {
 			throw new Error(localize('agentHost.localNetworkHostChanged', "The agent host connection changed. Try again on the connected host."));
 		}
 		if (!current.profile) {
+			// The user setting reaches hosts only where the workbench forwards sandbox settings, which the phone layout
+			// does not, so also set it on this host. Where settings are forwarded, the same value follows.
+			const root = connection.rootState.value;
+			const sandbox = root && !(root instanceof Error) ? root.config?.values[AgentHostSandboxConfigKey.Sandbox] as ISandboxConfigValue | undefined : undefined;
+			if (sandbox?.allowLocalNetwork !== true) {
+				connection.dispatch(ROOT_STATE_URI, {
+					type: ActionType.RootConfigChanged,
+					config: { [AgentHostSandboxConfigKey.Sandbox]: { ...sandbox, [AgentHostSandboxKey.AllowLocalNetwork]: true } },
+				});
+			}
 			await this._configurationService.updateValue(key, true, ConfigurationTarget.USER);
 			return;
 		}
