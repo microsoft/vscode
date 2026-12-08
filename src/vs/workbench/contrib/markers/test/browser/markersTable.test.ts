@@ -37,7 +37,7 @@ suite('MarkersTable', () => {
 	const target = URI.parse('https://learn.microsoft.com/dotnet/fundamentals/code-analysis/style-rules/ide0270');
 	const linkedCode = { value: 'IDE0270', target };
 
-	function createTable(code: IMarker['code'], source?: string, container = $('div'), withSecondMarker = false) {
+	function createTable(code: IMarker['code'], source?: string, container = $('div'), withMoreMarkers = false) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IContextKeyService, store.add(instantiationService.createInstance(ContextKeyService)));
 		instantiationService.stub(IListService, store.add(new ListService()));
@@ -59,8 +59,9 @@ suite('MarkersTable', () => {
 		});
 		const resourceMarkers = new ResourceMarkers('resource', resource);
 		const markers = [marker];
-		if (withSecondMarker) {
+		if (withMoreMarkers) {
 			markers.push(new Marker('next', { ...marker.marker, startLineNumber: 34, endLineNumber: 34 }));
+			markers.push(new Marker('third', { ...marker.marker, startLineNumber: 35, endLineNumber: 35 }));
 		}
 		resourceMarkers.set(resource, markers);
 		const viewModel = store.add(instantiationService.createInstance(MarkersViewModel, false, MarkersViewMode.Table));
@@ -197,12 +198,17 @@ suite('MarkersTable', () => {
 		assert.strictEqual(document.activeElement, panel.querySelector('.monaco-list'));
 	});
 
-	testWithNativeKeys('Down follows focus between an input and a button inside a shadow root', async pressKey => {
-		const { table, panel } = createTableWithDownKeybinding();
-		const host = panel.querySelector('.monaco-list-row .code')!.appendChild($('span'));
+	function createShadowControls(container: Element) {
+		const host = container.appendChild($('span'));
 		const shadow = host.attachShadow({ mode: 'open' });
 		const input = shadow.appendChild($('input'));
 		const button = shadow.appendChild($('button', {}, 'Details'));
+		return { shadow, input, button };
+	}
+
+	testWithNativeKeys('Down follows focus between an input and a button inside a shadow root', async pressKey => {
+		const { table, panel } = createTableWithDownKeybinding();
+		const { shadow, input, button } = createShadowControls(panel.querySelector('.monaco-list-row .code')!);
 
 		button.focus();
 		await pressKey('Shift+Tab');
@@ -211,10 +217,37 @@ suite('MarkersTable', () => {
 		assert.strictEqual(shadow.activeElement, input);
 		assert.strictEqual(table.getFocus()[0]?.id, 'marker');
 
-		await pressKey('Tab');
+		// Some keyboard configurations skip buttons during sequential focus navigation.
+		button.focus();
 		assert.strictEqual(shadow.activeElement, button);
 		await pressKey('ArrowDown');
 		assert.strictEqual(table.getFocus()[0]?.id, 'next');
+		assert.strictEqual(document.activeElement, panel.querySelector('.monaco-list'));
+	});
+
+	testWithNativeKeys('Down from a shadow-root action continues from the row containing the input', async pressKey => {
+		const { table, panel } = createTableWithDownKeybinding();
+		// Check the browser's native Tab order in a matching shadow root outside the list.
+		const reference = createShadowControls(panel);
+		const afterReference = panel.appendChild($('input'));
+		reference.input.focus();
+		await pressKey('Tab');
+		const tabVisitsButton = reference.shadow.activeElement === reference.button;
+		if (!tabVisitsButton) {
+			assert.strictEqual(document.activeElement, afterReference);
+		}
+
+		const { shadow, input, button } = createShadowControls(panel.querySelectorAll('.monaco-list-row .code')[1]);
+		input.focus();
+		assert.strictEqual(table.getFocus()[0]?.id, 'marker');
+		if (tabVisitsButton) {
+			await pressKey('Tab');
+		} else {
+			button.focus();
+		}
+		assert.strictEqual(shadow.activeElement, button);
+		await pressKey('ArrowDown');
+		assert.strictEqual(table.getFocus()[0]?.id, 'third');
 		assert.strictEqual(document.activeElement, panel.querySelector('.monaco-list'));
 	});
 });
