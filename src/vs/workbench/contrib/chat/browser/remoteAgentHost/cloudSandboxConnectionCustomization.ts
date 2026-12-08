@@ -47,6 +47,9 @@ function isGitHubResource(resource: string): boolean {
  *    the current connection challenge.
  *  - **Scheme**: the host advertises provider `copilot` but addresses sessions as `ahp-session`.
  *  - **Directory**: prepare an advertised repository checkout before creating a session.
+ *  - **Trust**: managed sandboxes skip the chat's workspace-trust gate, as their authority is trusted. A
+ *    user-local host runs agents in folders of the user's own machine, so it keeps the gate, as SSH and
+ *    tunnel hosts do; an editor window opened on one of its folders asks for trust before a turn runs.
  *
  * Returns `undefined` for non-sandbox addresses.
  */
@@ -75,7 +78,7 @@ export function createCloudSandboxConnectionCustomization(
 		return { resource, scopes, token: sealed };
 	};
 	return {
-		requiresWorkspaceTrust: false,
+		requiresWorkspaceTrust: userLocal,
 		inputPlaceholder: provider => !userLocal && provider === CLOUD_SANDBOX_AGENT_PROVIDER ? CLOUD_SANDBOX_INPUT_PLACEHOLDER : undefined,
 		authenticate: async (request: IAgentHostAuthenticateRequest, reason?: AuthRequiredReason): Promise<IAgentHostAuthenticateRequest> => {
 			if (reason !== AuthRequiredReason.Expired && isSealedEnvironmentToken(request.token)) {
