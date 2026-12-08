@@ -16,6 +16,8 @@ import { IExtUri } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
+import { InlineCompletionContextKeys } from '../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionContextKeys.js';
+import { Context as SuggestContext } from '../../../../editor/contrib/suggest/browser/suggest.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuRegistry, MenuId, registerAction2, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
@@ -2548,7 +2550,7 @@ const SessionGridKeyRepeatContext = new RawContextKey<'focus' | 'move' | 'dock' 
 const sessionGridKeyArgs = Object.freeze({});
 const sessionGridKeyRepeat = new MutableDisposable();
 
-/** Opens, or restarts, the second in which `operation` repeats; any key but a repeat key or a modifier, a key a widget handles, a click, or focus leaving the window, such as into a webview, ends it. */
+/** Opens, or restarts, the second in which `operation` repeats; any key but a repeat key or a modifier, a repeat key that something else takes, a click, or focus leaving the window, such as into a webview, ends it. */
 function repeatSessionGridKey(contextKeyService: IContextKeyService, operation: 'focus' | 'move' | 'dock', modifiers: number, fromWebview: boolean): void {
 	const targetWindow = getActiveWindow();
 	// Not from or into a webview with focus: its iframe takes its keys before it forwards them to the window.
@@ -2558,22 +2560,22 @@ function repeatSessionGridKey(contextKeyService: IContextKeyService, operation: 
 	}
 	const repeat = SessionGridKeyRepeatContext.bindTo(contextKeyService);
 	const end = () => sessionGridKeyRepeat.clear();
-	// Whether the last key has yet to reach the document, which it never does once a widget handled and stopped it.
-	let unseen = false;
+	// Whether a repeat key has yet to repeat the operation, which restarts this second, as it never does once a widget or
+	// another keybinding took it: the next key then ends it.
+	let pending = false;
 	sessionGridKeyRepeat.value = combinedDisposable(
 		toDisposable(() => repeat.reset()),
 		disposableTimeout(end, 1000),
 		addDisposableListener(targetWindow, EventType.KEY_DOWN, e => {
 			const event = new StandardKeyboardEvent(e);
-			if (unseen || (!isModifierKey(event.keyCode) && !sessionGridActions.some(item => event.equals(modifiers | item.key)))) {
+			if (pending || (!isModifierKey(event.keyCode) && !sessionGridActions.some(item => event.equals(modifiers | item.key)))) {
 				end();
 			}
-			unseen = true;
+			pending = !isModifierKey(event.keyCode);
 		}, true),
 		// Before the keybinding service, which listens to the window: a widget that handled the key, such as a resize handle or
 		// a question carousel's list taking an arrow, prevented its default.
 		addDisposableListener(targetWindow.document, EventType.KEY_DOWN, e => {
-			unseen = false;
 			if (e.defaultPrevented) {
 				end();
 			}
@@ -2591,12 +2593,13 @@ for (const item of sessionGridActions) {
 		const when = operation === 'focus' ? SessionsFocusContext : ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen);
 		if (operation !== 'resize') {
 			// The repeat key: under a command of its own, so that menus and labels only show the chord; above the keys of the
-			// chat input and of a tree's sticky rows; and not in a question carousel, whose answer editor takes the arrows too.
+			// chat input and of a tree's sticky rows; and not in a plain text field, such as a title being renamed, in a question
+			// carousel, or with suggestions or inline suggestions shown, which take the arrows too.
 			KeybindingsRegistry.registerCommandAndKeybindingRule({
 				id: `${item[operation]}.repeat`,
 				primary: modifiers | item.key,
 				weight: KeybindingWeight.SessionsContrib + 1,
-				when: ContextKeyExpr.and(sessionGridWhen, SessionGridKeyRepeatContext.isEqualTo(operation), when, ChatContextKeys.inChatQuestionCarousel.negate()),
+				when: ContextKeyExpr.and(sessionGridWhen, SessionGridKeyRepeatContext.isEqualTo(operation), SessionsFocusContext, notInPlainTextFieldWhen, ChatContextKeys.inChatQuestionCarousel.negate(), SuggestContext.Visible.negate(), InlineCompletionContextKeys.inlineSuggestionVisible.negate()),
 				args: sessionGridKeyArgs,
 				handler: (accessor, ...args) => accessor.get(ICommandService).executeCommand(item[operation], ...args),
 			});

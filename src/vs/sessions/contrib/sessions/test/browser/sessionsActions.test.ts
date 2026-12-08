@@ -22,6 +22,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import '../../../../../editor/browser/coreCommands.js';
+import '../../../../../editor/contrib/inlineCompletions/browser/inlineCompletions.contribution.js';
 import '../../../../../editor/contrib/wordOperations/browser/wordOperations.js';
 import '../../../../../workbench/browser/actions/listCommands.js';
 import { isICommandActionToggleInfo } from '../../../../../platform/action/common/action.js';
@@ -1650,7 +1651,7 @@ suite('Sessions - Actions', () => {
 
 	const gridCommands: readonly string[] = [SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SESSION_GRID_DOCK_COMMANDS].flatMap(commands => Object.values(commands));
 	const repeatOf = (command: string) => `${command}.repeat`;
-	const gridKeyCommands = [...gridCommands, ...gridCommands.map(repeatOf), 'cursorRight', 'cursorEnd', 'cursorWordEndRight', 'cursorRightSelect', 'list.stickyScroll.collapse'];
+	const gridKeyCommands = [...gridCommands, ...gridCommands.map(repeatOf), 'cursorRight', 'cursorEnd', 'cursorWordEndRight', 'cursorRightSelect', 'list.stickyScroll.collapse', 'editor.action.inlineSuggest.acceptNextWord'];
 
 	/** A context in which the chat input of a session pane beside others has focus. */
 	function createSessionPaneContext(): ContextKeyService {
@@ -1664,10 +1665,10 @@ suite('Sessions - Actions', () => {
 	}
 
 	for (const os of [OperatingSystem.Macintosh, OperatingSystem.Windows, OperatingSystem.Linux]) {
-		test(`while Focus, Move or Dock Session repeats, the last key of its chord alone reaches its repeat, before the keys of the chat input and of a tree's sticky rows but not in a question carousel, and labels show only the chords (${os})`, () => {
+		test(`while Focus, Move or Dock Session repeats, the last key of its chord alone reaches its repeat, before the keys of the chat input and of a tree's sticky rows but not in a plain text field, a question carousel, or with suggestions or inline suggestions shown, and labels show only the chords (${os})`, () => {
 			const resolver = createKeybindingResolver(os, gridKeyCommands);
 			const context = createSessionPaneContext();
-			const focusKeys: Record<string, string[]> = { input: ['inputFocus', 'textInputFocus'], stickyRow: ['treestickyScrollFocused'], carousel: ['inChatQuestionCarousel'] };
+			const focusKeys: Record<string, string[]> = { input: ['inputFocus', 'textInputFocus'], stickyRow: ['treestickyScrollFocused'], carousel: ['inChatQuestionCarousel'], suggest: ['inputFocus', 'textInputFocus', 'suggestWidgetVisible'], field: ['inputFocus'], inlineSuggestion: ['inputFocus', 'textInputFocus', 'inlineSuggestionVisible', 'cursorBeforeGhostText'] };
 			const resolve = (focus: string, repeating: string | undefined, keybinding: number) => {
 				for (const key of Object.values(focusKeys).flat()) {
 					context.createKey(key, focusKeys[focus].includes(key));
@@ -1688,6 +1689,9 @@ suite('Sessions - Actions', () => {
 				input: [undefined, 'focus', 'move', 'dock'].map(repeating => [KeyMod.CtrlCmd | KeyCode.RightArrow, KeyCode.RightArrow, KeyMod.Shift | KeyCode.RightArrow].map(key => resolve('input', repeating, key))),
 				stickyRow: [undefined, 'move'].map(repeating => resolve('stickyRow', repeating, KeyCode.LeftArrow)),
 				carousel: resolve('carousel', 'move', KeyCode.LeftArrow),
+				suggest: resolve('suggest', 'move', KeyCode.DownArrow),
+				field: resolve('field', 'focus', KeyMod.CtrlCmd | KeyCode.LeftArrow),
+				inlineSuggestion: resolve('inlineSuggestion', 'focus', KeyMod.CtrlCmd | KeyCode.RightArrow),
 				labels: gridCommands.map(command => label(resolver, command)),
 				unbound: label(createKeybindingResolver(os, gridKeyCommands, [removal]), SESSION_GRID_MOVE_COMMANDS.left),
 			}, {
@@ -1699,6 +1703,9 @@ suite('Sessions - Actions', () => {
 				],
 				stickyRow: ['list.stickyScroll.collapse', repeatOf(SESSION_GRID_MOVE_COMMANDS.left)],
 				carousel: undefined,
+				suggest: undefined,
+				field: undefined,
+				inlineSuggestion: 'editor.action.inlineSuggest.acceptNextWord',
 				labels: [`${ctrlCmd}+`, '', 'shift+'].flatMap(modifier => ['left', 'right', 'up', 'down'].map(key => `${ctrlCmd}+k ${modifier}${key}`)),
 				unbound: undefined,
 			});
@@ -1706,7 +1713,8 @@ suite('Sessions - Actions', () => {
 	}
 
 	test('for a second after its chord runs Focus, Move or Dock Session, which each repeat restarts, the last key of the chord alone repeats it, until another key, a key a widget handles, a click or focus leaving the window', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const resolver = createKeybindingResolver(OS, gridKeyCommands);
+		// With a user's keybinding of Left, which outranks the repeat of Move Session Left.
+		const resolver = createKeybindingResolver(OS, gridKeyCommands, [new ResolvedKeybindingItem(USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(KeyCode.LeftArrow, OS)!, OS)[0], 'cursorLeft', null, undefined, false, null, false)]);
 		const context = createSessionPaneContext();
 		const ran: string[] = [];
 		const directions = ['up', 'down', 'left', 'right']; // By `Direction`.
@@ -1790,12 +1798,18 @@ suite('Sessions - Actions', () => {
 		press(KeyMod.CtrlCmd | KeyCode.UpArrow);
 		press(KeyCode.Enter, widget);
 		press(KeyMod.CtrlCmd | KeyCode.RightArrow);
-		// A key a widget handles does, even one it stops.
+		// A key a widget handles does, even one it stops, as does one another keybinding takes.
 		press(chord(KeyCode.RightArrow));
 		press(KeyCode.DownArrow, handle);
 		press(KeyCode.RightArrow);
 		press(chord(KeyCode.RightArrow));
 		press(KeyCode.DownArrow, widget);
+		press(KeyCode.RightArrow);
+		press(chord(KeyCode.RightArrow));
+		press(KeyCode.LeftArrow);
+		// Even when a modifier alone follows it.
+		press(KeyMod.Shift | KeyCode.Shift);
+		ran.push(context.getContextKeyValue<string>('sessionsGridKeyRepeat') ?? 'ended');
 		press(KeyCode.RightArrow);
 		// Focus leaving the window does, as into a webview.
 		press(chord(KeyCode.RightArrow));
@@ -1827,6 +1841,7 @@ suite('Sessions - Actions', () => {
 			'focus right', 'focus up', wordEnd,
 			'move right', 'cursorRight',
 			'move right', 'cursorRight',
+			'move right', 'cursorLeft', 'ended', 'cursorRight',
 			'move right', 'cursorRight',
 			'move right', 'cursorRight',
 			'move right', 'move right', 'cursorRight',
