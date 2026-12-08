@@ -3144,6 +3144,8 @@ export class NewChatWidget extends Disposable {
 		}
 		const previousEnvironment = this._environment.get();
 		if (environment.id === previousEnvironment?.id) {
+			// Picking the selected environment again reconnects its host if the connection was lost
+			await this._connectEnvironment(environment);
 			return;
 		}
 		this._newChatInput.saveState();
@@ -3201,19 +3203,32 @@ export class NewChatWidget extends Disposable {
 		if (this._pickedEnvironment.get() !== environment) {
 			return;
 		}
-		const host = environment.kind === 'remote' && this.sessionsProvidersService.getProvider(environment.providerIds[0]);
-		if (host && isAgentHostProvider(host) && host.connectionStatus?.get().kind === 'disconnected' && host.connect) {
-			try {
-				await host.connect();
-			} catch (error) {
-				this.logService.error('Failed to connect to the selected environment', error);
-				this.notificationService.error(localize('environmentPicker.connectionFailed', "Failed to connect to {0}: {1}", environment.label, toErrorMessage(error)));
-				return;
-			}
+		if (!await this._connectEnvironment(environment)) {
+			return;
 		}
 		if (this._pickedEnvironment.get() === environment) {
 			this.accessibilityService.status(localize('environmentPicker.selected', "Environment: {0}", environment.label));
 		}
+	}
+
+	/**
+	 * Connects the host of a remote environment the user picks when it is disconnected or still trying to reconnect.
+	 * Returns false, after reporting the failure, if it cannot connect.
+	 */
+	private async _connectEnvironment(environment: ISessionCreationEnvironment): Promise<boolean> {
+		const host = environment.kind === 'remote' && this.sessionsProvidersService.getProvider(environment.providerIds[0]);
+		const status = host && isAgentHostProvider(host) ? host.connectionStatus?.get().kind : undefined;
+		if (!host || !isAgentHostProvider(host) || !host.connect || status !== 'disconnected' && status !== 'reconnecting') {
+			return true;
+		}
+		try {
+			await host.connect();
+		} catch (error) {
+			this.logService.error('Failed to connect to the selected environment', error);
+			this.notificationService.error(localize('environmentPicker.connectionFailed', "Failed to connect to {0}: {1}", environment.label, toErrorMessage(error)));
+			return false;
+		}
+		return true;
 	}
 
 	/**
