@@ -443,7 +443,7 @@
 
 /* Show toolbar on hover and last response. Keep it visible when keyboard focus moves inside the response. */
 .interactive-item-container.interactive-response.chat-most-recent-response:not(.chat-response-loading) .chat-footer-toolbar,
-.interactive-item-container.interactive-response.chat-last-complete-response:not(.chat-response-loading) .chat-footer-toolbar,
+.interactive-item-container.interactive-response.chat-persistent-footer:not(.chat-response-loading) .chat-footer-toolbar,
 .interactive-item-container.interactive-response:not(.chat-response-loading):focus-within .chat-footer-toolbar,
 .interactive-item-container.interactive-response:not(.chat-response-loading):focus-within .chat-footer-toolbar .chat-footer-details,
 .interactive-item-container.interactive-response:not(.chat-response-loading).group-hovered .chat-footer-toolbar,
@@ -2364,9 +2364,77 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	max-width: 100%;
 }
 
-.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item:not(.label-only, .chat-submit-button-label-only) .codicon,
-.monaco-workbench .interactive-session .chat-input-toolbars .action-label .codicon {
+.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item:not(.label-only, .chat-submit-button-label-only, .chat-send-button) .codicon,
+.monaco-workbench .interactive-session .chat-input-toolbars .action-label:not(:where(.chat-send-button .action-label)) .codicon {
 	color: var(--vscode-icon-foreground) !important;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button:not(.disabled) {
+	background-color: var(--vscode-button-background);
+
+	&:is(:hover, .hovered, :focus-within) {
+		background-color: var(--vscode-button-hoverBackground);
+	}
+
+	.action-label {
+		background: transparent;
+		color: var(--vscode-button-foreground);
+	}
+
+	.action-label .codicon {
+		color: var(--vscode-button-foreground);
+	}
+
+	> .action-container.chat-submit-button.labeled {
+		background-color: transparent;
+	}
+
+	> .dropdown-action-container {
+		border-left: var(--vscode-strokeThickness) solid var(--vscode-button-separator, transparent);
+	}
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .dropdown-action-container {
+	box-sizing: border-box;
+	flex: 0 0 var(--chat-input-control-height);
+	height: var(--chat-input-control-height);
+
+	.action-label {
+		box-sizing: border-box;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		height: 100%;
+		margin-left: 0;
+		padding: 0;
+	}
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) {
+	box-sizing: border-box;
+	flex: 0 0 var(--chat-input-control-height);
+	width: var(--chat-input-control-height);
+	height: var(--chat-input-control-height);
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) > .action-label {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button.disabled {
+	background-color: transparent;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .dropdown-action-container.disabled .action-label {
+	opacity: 0.4;
+	pointer-events: none;
 }
 
 .monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item.disabled .codicon,
@@ -4590,6 +4658,10 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	.interactive-item-container.interactive-request .value {
 		display: flex !important;
 		flex-direction: column !important;
+	}
+
+	/* System-initiated requests are notices, which keep the left-hand layout of the agent's own messages. */
+	.interactive-item-container.interactive-request:not(.system-initiated-request) .value {
 		align-items: flex-end !important;
 	}
 

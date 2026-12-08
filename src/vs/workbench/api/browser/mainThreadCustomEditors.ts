@@ -206,7 +206,10 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 				webviewInput.webview.origin = this._webviewOriginStore.getOrigin(viewType, extension.id);
 
 				const handle = this.getOrAddWebviewInput(webviewInput, serializeBuffersForPostMessage);
-				webviewInput.webview.options = options;
+				webviewInput.webview.options = {
+					...options,
+					canRestoreOnRestart: modelType === CustomEditorModelType.Text,
+				};
 				webviewInput.webview.extension = extension;
 
 				const resource = webviewInput instanceof CustomEditorDiffInput ? webviewInput.modifiedResource : webviewInput.resource;

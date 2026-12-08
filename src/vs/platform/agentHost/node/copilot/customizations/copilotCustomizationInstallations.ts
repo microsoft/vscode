@@ -47,6 +47,10 @@ const policySessionIdleTimeoutMs = 10 * 60_000;
 const copilotPluginMediaType = 'application/vnd.github.copilot-plugin';
 const mcpServerMediaType = 'application/mcp-server+json';
 const configuredMcpInstallationPrefix = 'mcp-config:';
+
+function configuredMcpInstallationId(serverName: string): string {
+	return `${configuredMcpInstallationPrefix}${encodeURIComponent(serverName)}`;
+}
 const mcpCardRequestTimeoutMs = 30_000;
 /** The runtime contract's limit for an embedded MCP server card's `data`. */
 const maxEmbeddedMcpCardBytes = 1024 * 1024;
@@ -562,7 +566,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 	 * an ordinary configured server, like the direct-card fallback. Secrets
 	 * never take this path.
 	 */
-	private async applyHostConfiguration(preparation: PendingCustomizationPreparation, { choice, configuration, serverPackage, serverRemote }: IConfigurableMcpChoice, answers: IAgentCustomizationInstallationAnswers): Promise<undefined> {
+	private async applyHostConfiguration(preparation: PendingCustomizationPreparation, { choice, configuration, serverPackage, serverRemote }: IConfigurableMcpChoice, answers: IAgentCustomizationInstallationAnswers): Promise<IAgentCustomizationInstallationApplyResult> {
 		const config = serverPackage
 			? toMcpPackageConfiguration(withMcpPackageValues(serverPackage, choice.requiredValues, answers.inputs))
 			: toMcpRemoteConfiguration(serverRemote!, choice.requiredValues, answers.inputs);
@@ -574,7 +578,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 		} catch {
 			throw new CustomizationInstallationFailure('write-failed', localize('copilot.customizationInstallation.applyUncertain', "The installation result is unknown. Refresh the installed customizations before trying again."));
 		}
-		return undefined;
+		return { kind: 'receipt', installationId: configuredMcpInstallationId(preparation.plan.target.configKey) };
 	}
 
 	private async prepareConfiguredInstall(
@@ -700,6 +704,9 @@ export class CopilotCustomizationInstallations extends Disposable {
 			if (result) {
 				const outcome = this.assertApplied(result, operation.review.action, operation.sensitive);
 				return this.toApplyResult(operation.review, outcome);
+			}
+			if (operation.review.kind === 'mcp' && operation.review.action === 'install') {
+				return { kind: 'receipt', installationId: configuredMcpInstallationId(operation.review.target) };
 			}
 			return undefined;
 		} finally {
@@ -1536,7 +1543,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 		return Object.keys(servers)
 			.filter(serverName => !receiptNames.has(serverName))
 			.map(serverName => ({
-				installationId: `${configuredMcpInstallationPrefix}${encodeURIComponent(serverName)}`,
+				installationId: configuredMcpInstallationId(serverName),
 				kind: 'mcp' as const,
 				mediaType: mcpServerMediaType,
 				serverName,

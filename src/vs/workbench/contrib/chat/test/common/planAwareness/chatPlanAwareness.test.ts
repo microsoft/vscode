@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { URI } from '../../../../../../base/common/uri.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IQuotaSnapshot } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
+import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parsePlanSuggestionKinds, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
 
 suite('ChatPlanAwareness', () => {
 
@@ -238,6 +238,25 @@ suite('ChatPlanAwareness', () => {
 			neverUsed: { show: false, triggers: [trigger] },
 			recentRequest: { show: false, triggers: [] },
 			stillUnknown: { show: false, triggers: [] },
+		});
+	});
+
+	test('plan suggestions: each one is on unless its key turns it off', () => {
+		const parse = (value: unknown) => [...parsePlanSuggestionKinds(value)].sort();
+		assert.deepStrictEqual({
+			notSet: parse(undefined),
+			onlyAgentUsageLimit: parse({ agentUsageLimit: true, reviewChanges: false, searchFallback: false }),
+			missingKeys: parse({ reviewChanges: false }),
+			notABoolean: parse({ searchFallback: 'off' }),
+			notControlled: parse({ customizationFile: false, chatWelcome: false }),
+			invalid: parse(false),
+		}, {
+			notSet: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.ReviewChanges, PlanNudgeId.SearchFallback],
+			onlyAgentUsageLimit: [PlanNudgeId.AgentUsageLimit],
+			missingKeys: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.SearchFallback],
+			notABoolean: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.ReviewChanges, PlanNudgeId.SearchFallback],
+			notControlled: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.ReviewChanges, PlanNudgeId.SearchFallback],
+			invalid: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.ReviewChanges, PlanNudgeId.SearchFallback],
 		});
 	});
 

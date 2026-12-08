@@ -6,6 +6,7 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { compareFileNames } from '../../../../../base/common/comparers.js';
 import { escapeMarkdownSyntaxTokens } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, IObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -67,12 +68,14 @@ export function getSessionCreationEnvironments(providers: readonly ISessionsProv
 	if (cloud.length) {
 		environments.push({ id: 'cloud', kind: 'cloud', label: localize('environmentPicker.cloud', "Cloud"), icon: Codicon.cloud, providerIds: cloud.map(provider => provider.id) });
 	}
+	const remotes: ISessionCreationEnvironment[] = [];
 	for (const provider of visible) {
 		const environment = getRemoteSessionCreationEnvironment(provider);
 		if (environment) {
-			environments.push(environment);
+			remotes.push(environment);
 		}
 	}
+	environments.push(...remotes.sort((a, b) => compareFileNames(a.label, b.label)));
 	return environments;
 }
 

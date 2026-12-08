@@ -547,6 +547,46 @@
 
 /* Session Item */
 
+.sessions-list-inbox-tabs:not([hidden]) {
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120) var(--vscode-spacing-size80);
+}
+
+.sessions-list-inbox-tabs .monaco-custom-radio.segmented > .monaco-button {
+	min-width: 0;
+}
+
+.sessions-list-inbox-tabs .monaco-custom-radio.segmented > .monaco-button > [data-label] {
+	position: absolute;
+	left: var(--vscode-spacing-size60);
+	right: var(--vscode-spacing-size60);
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.sessions-list-inbox-tabs:not(.icon-only) .monaco-button > .codicon {
+	display: none;
+}
+
+.sessions-list-inbox-tabs.icon-only .monaco-custom-radio.segmented > .monaco-button > [data-label] {
+	visibility: hidden;
+}
+
+.sessions-list-control.inbox-tabs-layout {
+	display: flex;
+	flex-direction: column;
+
+	> .sessions-list-inbox-tabs {
+		flex-shrink: 0;
+	}
+
+	> .sessions-list-primary {
+		flex: 1;
+		height: auto;
+	}
+}
+
 .sessions-list-primary {
 	height: 100%;
 	min-height: 0;
@@ -1605,6 +1645,15 @@
 	}
 }
 
+.session-notification {
+	box-sizing: border-box;
+	height: auto;
+	min-width: 0;
+	padding: 0 var(--vscode-spacing-size80);
+	line-height: normal;
+	white-space: normal;
+}
+
 /* Folders show-more/show-less: align with workspace section headers. */
 .session-show-more.session-show-more-folders {
 	justify-content: flex-start;
@@ -1636,6 +1685,8 @@
 	font-weight: var(--vscode-fontWeight-semiBold, 600);
 	color: var(--vscode-descriptionForeground);
 	padding: 0 10px;
+	/* A tinted header's label color in the current state, which a tinted icon uses too. */
+	--session-group-label-foreground: var(--session-group-interaction-foreground, var(--session-group-foreground));
 
 	.session-section-label-container {
 		flex: 1 1 auto;
@@ -1650,7 +1701,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		color: var(--session-group-interaction-foreground, var(--session-group-foreground, inherit));
+		color: var(--session-group-label-foreground, inherit);
 	}
 
 	.session-section-icon {
@@ -1765,26 +1816,31 @@
 }
 
 .sessions-list-control {
-	.monaco-list-row:is(:hover, .hovered) .session-section .session-section-label,
-	.monaco-list-row.focused .session-section .session-section-label {
-		color: var(--session-group-interaction-foreground, var(--session-group-hover-foreground, var(--vscode-strongForeground)));
+	.monaco-list-row:is(:hover, .hovered) .session-section,
+	.monaco-list-row.focused .session-section {
+		--session-group-label-foreground: var(--session-group-interaction-foreground, var(--session-group-hover-foreground));
 	}
 
-	.monaco-list .monaco-list-row.focused .session-section-label {
+	.monaco-list-row:is(:hover, .hovered) .session-section .session-section-label,
+	.monaco-list-row.focused .session-section .session-section-label {
+		color: var(--session-group-label-foreground, var(--vscode-strongForeground));
+	}
+
+	.monaco-list .monaco-list-row.focused .session-section {
 		--session-group-interaction-foreground: var(--session-group-inactive-focus-foreground);
 	}
 
-	.monaco-list .monaco-list-row.selected .session-section-label {
+	.monaco-list .monaco-list-row.selected .session-section {
 		--session-group-interaction-foreground: var(--session-group-inactive-selection-foreground);
 	}
 
-	.monaco-list:focus .monaco-list-row.focused .session-section-label,
-	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.focused .session-section-label {
+	.monaco-list:focus .monaco-list-row.focused .session-section,
+	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.focused .session-section {
 		--session-group-interaction-foreground: var(--session-group-focus-foreground);
 	}
 
-	.monaco-list:focus .monaco-list-row.selected .session-section-label,
-	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.selected .session-section-label {
+	.monaco-list:focus .monaco-list-row.selected .session-section,
+	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.selected .session-section {
 		--session-group-interaction-foreground: var(--session-group-selection-foreground);
 	}
 

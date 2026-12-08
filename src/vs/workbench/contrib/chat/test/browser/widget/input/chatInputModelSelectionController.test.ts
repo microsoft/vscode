@@ -862,6 +862,68 @@ suite('ChatInputModelSelectionController', () => {
 		});
 	});
 
+	test('reclaims a restored model that was displaced while chat.defaultModel stood in, on a conversation with history only', () => {
+		const configured = model('test/configured');
+		const restored = model('test/restored');
+		const results = [false, true].map(isEmpty => {
+			const modelChanges = disposables.add(new Emitter<string>());
+			const state: IRuntimeState = {
+				models: [configured, restored],
+				sessionType: 'test',
+				configuredModel: configured.metadata.id,
+				isEmpty,
+			};
+			const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
+
+			controller.beginConversationSwitch();
+			controller.syncFromConversationState(restored, undefined, 'test', 'chat:one');
+			state.models = [configured];
+			modelChanges.fire('restored-gone');
+			const duringOutage = controller.currentModel.get()?.identifier;
+			state.models = [configured, restored];
+			modelChanges.fire('restored-back');
+
+			return { isEmpty, duringOutage, afterReturn: controller.currentModel.get()?.identifier, reason: controller.selectionReason };
+		});
+
+		assert.deepStrictEqual(results, [
+			{ isEmpty: false, duringOutage: configured.identifier, afterReturn: restored.identifier, reason: ModelSelectionReason.SessionRestore },
+			// A new conversation merely inherited the model, so `chat.defaultModel` keeps it.
+			{ isEmpty: true, duringOutage: configured.identifier, afterReturn: configured.identifier, reason: ModelSelectionReason.ConfiguredDefault },
+		]);
+	});
+
+	test('a conversation does not return to an inherited model that chat.defaultModel replaced before its first request', () => {
+		const modelChanges = disposables.add(new Emitter<string>());
+		const inherited = model('test/inherited');
+		const configured = model('test/configured');
+		const laterConfigured = model('test/later-configured');
+		const state: IRuntimeState = {
+			models: [inherited, configured, laterConfigured],
+			sessionType: 'test',
+			configuredModel: configured.metadata.id,
+		};
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
+
+		controller.beginConversationSwitch();
+		controller.syncFromConversationState(inherited, undefined, 'test', 'chat:one');
+		controller.applyConfiguredDefault();
+		const firstRequestOn = controller.currentModel.get()?.identifier;
+		// The conversation now has history, the setting names another model, and both earlier models leave.
+		state.isEmpty = false;
+		state.configuredModel = laterConfigured.metadata.id;
+		state.models = [laterConfigured];
+		modelChanges.fire('both-gone');
+		state.models = [inherited, laterConfigured];
+		modelChanges.fire('inherited-back');
+
+		assert.deepStrictEqual({ firstRequestOn, current: controller.currentModel.get()?.identifier, reason: controller.selectionReason }, {
+			firstRequestOn: configured.identifier,
+			current: laterConfigured.identifier,
+			reason: ModelSelectionReason.ConfiguredDefault,
+		});
+	});
+
 	test('applies a fallback while the configured default loads, then upgrades it', () => {
 		const byok = model('openai/byok');
 		const configured = model('copilot/configured');

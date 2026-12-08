@@ -881,6 +881,13 @@ configurationRegistry.registerConfiguration({
 			experiment: {
 				mode: 'auto'
 			},
+			agentHost: {
+				key: CopilotCliConfigKey.SessionSyncEnabled,
+				scope: AgentHostConfigurationSyncScope.Local,
+				derivedKeys: {
+					[CopilotCliConfigKey.SessionSyncPolicy]: (_value, policy) => policy === false ? 'disabled' : policy === true ? 'enabled' : 'unmanaged',
+				},
+			},
 			policy: {
 				name: 'CopilotSessionSync',
 				category: PolicyCategory.InteractiveSession,
@@ -900,6 +907,7 @@ configurationRegistry.registerConfiguration({
 			default: [],
 			markdownDescription: nls.localize('chat.sessionSync.excludeRepositories', "Repository patterns to exclude from session sync. Use exact `owner/repo` names or glob patterns like `my-org/*`. Sessions from matching repositories will only be stored locally."),
 			tags: ['experimental', 'advanced'],
+			agentHost: { key: CopilotCliConfigKey.SessionSyncExcludeRepositories, scope: AgentHostConfigurationSyncScope.Local },
 		},
 		[ChatConfiguration.AutoApproveEdits]: {
 			default: DEFAULT_EDIT_AUTO_APPROVE_PATTERNS,
@@ -1626,9 +1634,9 @@ configurationRegistry.registerConfiguration({
 		},
 		[AgentHostByokDirectEndpointsSettingId]: {
 			type: 'boolean',
-			markdownDescription: nls.localize('chat.agentHost.byokModels.directEndpoints.enabled', "When enabled, BYOK models that the Copilot agent can call directly are registered with local and remote agent hosts, which then call their endpoints with the provider group's API key, or for an Azure provider without a key, your Microsoft account's sign-in token, instead of sending each request through VS Code. You're asked before keys and tokens are sent to a remote agent host. Models whose settings cannot be applied this way, such as model options or request headers that may carry credentials, keep the current behavior. Requires `#{0}#`.", AgentHostByokModelsEnabledSettingId),
+			markdownDescription: nls.localize('chat.agentHost.byokModels.directEndpoints.enabled', "When enabled, BYOK models that the Copilot agent can call directly are registered with local and remote agent hosts, which then call their endpoints with the provider group's API key, or for an Azure provider without a key, your Microsoft account's sign-in token, instead of sending each request through VS Code. Remote agent hosts only get models whose endpoints they can reach, and relayed connections get none. Models whose settings cannot be applied this way, such as model options or request headers that may carry credentials, keep the current behavior. Requires `#{0}#`.", AgentHostByokModelsEnabledSettingId),
 			default: false,
-			// A workspace can't decide where API keys go. An experiment may change the default; a remote host still needs the user's consent.
+			// A workspace can't decide where API keys go.
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
 			// Turning it off ends turns on its models, so an assignment only takes effect on startup.
@@ -2487,12 +2495,16 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.WelcomePageSignInStyle]: {
 			type: 'string',
-			enum: [WelcomeSignInStyle.Button, WelcomeSignInStyle.CopilotCard, WelcomeSignInStyle.GitHubCard, WelcomeSignInStyle.CompactCard],
+			enum: [WelcomeSignInStyle.Button, WelcomeSignInStyle.CopilotCard, WelcomeSignInStyle.GitHubCard, WelcomeSignInStyle.CompactCard, WelcomeSignInStyle.ModelsCard, WelcomeSignInStyle.GitHubModelsCard, WelcomeSignInStyle.CopilotModelsCard, WelcomeSignInStyle.CompactModelsCard],
 			enumDescriptions: [
 				nls.localize('chat.welcomePage.signIn.style.button', "Show a sign-in button."),
 				nls.localize('chat.welcomePage.signIn.style.copilotCard', "Show a card that lists what GitHub Copilot does, with a sign-in button."),
 				nls.localize('chat.welcomePage.signIn.style.githubCard', "Show a card that lists what working with GitHub brings, such as pull requests, issues and GitHub Copilot, with a sign-in button."),
 				nls.localize('chat.welcomePage.signIn.style.compactCard', "Show a card that sums up what signing in brings in one sentence, with a sign-in button."),
+				nls.localize('chat.welcomePage.signIn.style.modelsCard', "Show a card that leads with the AI models that GitHub Copilot offers, then agents and GitHub, with a sign-in button."),
+				nls.localize('chat.welcomePage.signIn.style.githubModelsCard', "Show a card that lists what working with GitHub brings, including GitHub Copilot with the AI models it offers, with a sign-in button."),
+				nls.localize('chat.welcomePage.signIn.style.copilotModelsCard', "Show a card that lists what GitHub Copilot does, including the AI models it offers, with a sign-in button."),
+				nls.localize('chat.welcomePage.signIn.style.compactModelsCard', "Show a card that sums up what signing in brings in one sentence, including the AI models that GitHub Copilot offers, with a sign-in button."),
 			],
 			markdownDescription: nls.localize('chat.welcomePage.signIn.style', "Controls how the Welcome page asks you to sign in with GitHub when signed out. Applies only while {0} is enabled.", '`#chat.welcomePage.signIn.enabled#`'),
 			default: WelcomeSignInStyle.Button,
@@ -2643,8 +2655,9 @@ configurationRegistry.registerConfiguration({
 		[ChatConfiguration.ModelLogos]: {
 			type: 'boolean',
 			description: nls.localize('chat.modelLogos.enabled', "Controls whether chat shows the logo of a model's provider where it names the model at work: on subagents, and when Auto or Copilot Fusion picks a model."),
-			default: product.quality !== 'stable',
+			default: true,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 		[ChatConfiguration.TerminalAgentHostEnabled]: {
 			type: 'boolean',

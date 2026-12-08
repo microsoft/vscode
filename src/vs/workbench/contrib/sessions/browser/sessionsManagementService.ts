@@ -338,7 +338,16 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	 * Copilot CLI adoption). Falls back to `resource` when no provider claims it,
 	 * so an unresolvable session still opens the way it does today.
 	 */
-	async resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason): Promise<URI> {
+	async resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason | 'automationHistory'): Promise<URI> {
+		if (reason === 'automationHistory') {
+			for (const provider of this.sessionsProvidersService.getProviders({ includeSessionBackends: true })) {
+				const resolved = await provider.resolveAutomationHistoryResource?.(resource);
+				if (resolved) {
+					return resolved;
+				}
+			}
+			return this.getSession(resource) ? resource : this.resolveSessionResource(resource, 'open');
+		}
 		for (const provider of this.sessionsProvidersService.getProviders({ includeSessionBackends: true })) {
 			if (!provider.resolveSessionResource) {
 				continue;

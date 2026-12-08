@@ -929,6 +929,10 @@ export class ModalEditorPart {
 				sidebarResult?.clampWidth(containerDimension.width);
 			}
 
+			// The minimum height is for resizing, which a modal that fits its content does not allow: content shorter than it gets
+			// a modal as tall as the content
+			resizableElement.minSize = new Dimension(resizableElement.minSize.width, editorPart.fitsContent && contentSize ? 0 : MODAL_MIN_HEIGHT);
+
 			let width: number;
 			let height: number;
 
@@ -940,7 +944,7 @@ export class ModalEditorPart {
 				// Fit the content, or the default size until the editor reports one. The content is the editor pane, so add what the
 				// modal shows around it: the sidebar and the editor group's title. Keep to the modal's minimum size here, so that the
 				// modal is centered at the size it gets. In a window smaller than the minimum size the modal keeps that size, so it
-				// shows at the window's top left
+				// shows at the window's top left; once the editor reports a size, that is only the minimum width
 				const requestedWidth = contentSize ? contentSize.width + (sidebarResult?.getWidth() ?? 0) + MODAL_BORDER_SIZE : defaultSize.width;
 				fittedTitleHeight = editorPart.activeGroup.titleHeight.total;
 				const requestedHeight = contentSize ? contentSize.height + fittedTitleHeight + (headerElement.offsetHeight || MODAL_HEADER_HEIGHT) + MODAL_BORDER_SIZE : defaultSize.height;

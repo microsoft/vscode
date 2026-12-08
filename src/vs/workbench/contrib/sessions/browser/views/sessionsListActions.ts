@@ -40,8 +40,9 @@ import { AutomationSessionsListMode, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTI
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
 import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsHighPriorityContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { canStartNewSessionLike, getNewSessionSources, getSessionListChats, getSessionSectionType, GROUPS_SECTION_ID, isAutomationSession, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
-import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
+import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext, RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID, SessionsListFocusedGroupContext } from './sessionsListCommon.js';
 import { getChatCapabilities, IChat, ISession, ISessionWorkspaceConfig, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { AppearanceCustomizationEnabledContext } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
@@ -63,6 +64,7 @@ import { AccessibleViewType } from '../../../../../platform/accessibility/browse
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { SessionsListNotificationFocused } from './sessionsListNotification.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
+import { pickDateTime } from '../scheduledChatTimePicker.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxSection, SessionInboxAction, SessionInboxSection } from '../../common/sessionInbox.js';
 import { ISessionAttentionService, InboxTab } from '../../common/sessionAttentionService.js';
 import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
@@ -1809,23 +1811,16 @@ function createSessionsListActions(): DisposableStore {
 			}
 			let action: SessionInboxAction;
 			if (picked.value === 'custom') {
-				const parse = (value: string): number => {
-					if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value)) {
-						return NaN;
-					}
-					const date = new Date(value.replace(' ', 'T'));
-					const formatted = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-					return formatted === value ? date.getTime() : NaN;
-				};
-				const value = await quickInput.input({
-					prompt: localize('snoozeDatePrompt', "Enter a future local date and time (YYYY-MM-DD HH:mm)"),
-					validateInput: async value => Number.isFinite(parse(value)) && parse(value) > Date.now()
-						? undefined : localize('snoozeInvalidDate', "Enter a valid future date and time in YYYY-MM-DD HH:mm format."),
+				const date = await pickDateTime(quickInput, {
+					title: localize('snoozeDateTitle', "Snooze Until"),
+					confirmLabel: localize('snoozeDateConfirm', "Snooze"),
+					hint: localize('snoozeDateHint', "Pick a day and time. Times use this device's time zone."),
+					summary: value => localize('snoozeDateSummary', "Snooze until {0}", value.toLocaleString(undefined, { timeZoneName: 'short' })),
 				});
-				if (value === undefined) {
+				if (!date) {
 					return;
 				}
-				action = parse(value);
+				action = date.getTime();
 			} else {
 				action = picked.value;
 			}
@@ -2087,6 +2082,27 @@ function createSessionsListActions(): DisposableStore {
 		}
 	}));
 
+	store.add(registerAction2(class RenameFocusedSessionGroupAction extends Action2 {
+		constructor() {
+			super({
+				id: RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID,
+				title: localize2('renameFocusedSessionGroup', "Rename Focused Group"),
+				keybinding: {
+					primary: KeyCode.F2,
+					weight: KeybindingWeight.SessionsContrib,
+					when: ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext, AppearanceCustomizationEnabledContext),
+				},
+			});
+		}
+		run(accessor: ServicesAccessor): void {
+			const list = getActiveSessionsView(accessor)?.sessionsControl;
+			const group = list?.getFocusedGroup();
+			if (group && !group.comparison) {
+				list?.beginRenameGroup(group.group.id);
+			}
+		}
+	}));
+
 	store.add(registerAction2(class RenameSessionAction extends Action2 {
 		constructor() {
 			super({
@@ -2099,7 +2115,7 @@ function createSessionsListActions(): DisposableStore {
 					weight: KeybindingWeight.SessionsContrib,
 					// In the sessions list of either window; in a chat's input only in the Agents window
 					when: ContextKeyExpr.or(
-						ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey),
+						ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, ContextKeyExpr.or(SessionsListFocusedGroupContext.negate(), AppearanceCustomizationEnabledContext.negate())),
 						ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.inChatSession, SessionSupportsRenameContext),
 					),
 				},

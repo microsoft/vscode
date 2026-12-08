@@ -7,7 +7,7 @@ import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWork
 import { IReader } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { basename, IExtUri, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
 import { isSideChat } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -20,7 +20,7 @@ import { compareSessionEnvironments, getSessionEnvironments } from './sessionsLi
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { InboxNotificationPriority } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
-import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceFileName, IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
 
 export const NEW_SESSION_SECTION_ID = 'newSession';
@@ -473,6 +473,9 @@ export function groupSessionsForList(
 	inboxPriorityOrder = InboxPriorityOrder.HeadStart,
 	listedWorkspaces: readonly IListedSessionWorkspace[] = [],
 	nowMs?: number,
+	labelWorkspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>,
+	matchesInboxPriority: (session: ISession) => boolean = () => false,
+	isInferredNeedsYou: (session: ISession) => boolean = () => false,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
@@ -512,9 +515,9 @@ export function groupSessionsForList(
 		if (grouping === SessionsGrouping.Workspace && workspaces) {
 			return groupByWorkspaces(regular, workspaces);
 		} else if (grouping === SessionsGrouping.Inbox) {
-			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder);
+			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder, matchesInboxPriority, isInferredNeedsYou);
 		} else if (grouping === SessionsGrouping.Workspace) {
-			return groupByWorkspace(regular, listedWorkspaces);
+			return groupByWorkspace(regular, listedWorkspaces, labelWorkspaces);
 		} else if (grouping === SessionsGrouping.Repository) {
 			return groupByRepository(regular);
 		} else if (grouping === SessionsGrouping.Environment) {
@@ -543,11 +546,17 @@ const INBOX_PRIORITY_HEAD_START_MS: Record<InboxNotificationPriority, number> = 
 	[InboxNotificationPriority.Next]: 2 * 60 * 60 * 1000,
 	[InboxNotificationPriority.Later]: 0,
 };
+/** Less than a notification's, so a session a decision model inferred needs the user stays below a real notification of a similar age. */
+const INBOX_INFERRED_NEEDS_YOU_HEAD_START_MS = 60 * 60 * 1000;
 
 /** The inputs that order an Inbox row: whether it waits for input, its attention priority and its created or updated time, per the sorting. */
 export interface IInboxRowOrder {
+	/** Matches one of the user's `inbox.md` priorities, which outranks every other attention. */
+	readonly matchesPriority: boolean;
 	readonly needsInput: boolean;
 	readonly priority: InboxNotificationPriority;
+	/** A decision model inferred that a session that would otherwise wait for later needs the user: a tier of its own, below notifications. */
+	readonly inferredNeedsYou: boolean;
 	readonly time: number;
 }
 
@@ -557,22 +566,34 @@ export interface IInboxRowOrder {
  * Shared by session rows and comparison groups so they cannot disagree.
  */
 export function compareInboxRows(a: IInboxRowOrder, b: IInboxRowOrder, sorting: SessionsSorting, priorityOrder: InboxPriorityOrder): number {
+	const matched = Number(b.matchesPriority) - Number(a.matchesPriority);
+	if (matched) {
+		return matched;
+	}
 	if (sorting === SessionsSorting.Updated && priorityOrder === InboxPriorityOrder.HeadStart) {
 		return Number(b.needsInput) - Number(a.needsInput)
-			|| (b.time + INBOX_PRIORITY_HEAD_START_MS[b.priority]) - (a.time + INBOX_PRIORITY_HEAD_START_MS[a.priority]);
+			|| (b.time + inboxHeadStart(b)) - (a.time + inboxHeadStart(a));
 	}
-	return a.priority - b.priority || b.time - a.time;
+	return a.priority - b.priority || Number(isInferredLater(b)) - Number(isInferredLater(a)) || b.time - a.time;
+}
+
+function isInferredLater(row: IInboxRowOrder): boolean {
+	return row.inferredNeedsYou && row.priority === InboxNotificationPriority.Later;
+}
+
+function inboxHeadStart(row: IInboxRowOrder): number {
+	return isInferredLater(row) ? INBOX_INFERRED_NEEDS_YOU_HEAD_START_MS : INBOX_PRIORITY_HEAD_START_MS[row.priority];
 }
 
 /** Buckets sessions into the Inbox sections the list renders, classifying each session once. */
-function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder): ISessionSection[] {
+function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder, matchesInboxPriority: (session: ISession) => boolean, isInferredNeedsYou: (session: ISession) => boolean): ISessionSection[] {
 	const buckets = new Map<SessionInboxSection, ISession[]>(sessionInboxSections.map(id => [id, []]));
 	const rows = new Map<ISession, IInboxRowOrder>();
 	for (const session of sessions) {
 		const bucket = buckets.get(getInboxSection(session));
 		if (bucket) {
 			bucket.push(session);
-			rows.set(session, { needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), time: defaultSortKey(session, sorting) });
+			rows.set(session, { matchesPriority: matchesInboxPriority(session), needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), inferredNeedsYou: isInferredNeedsYou(session), time: defaultSortKey(session, sorting) });
 		}
 	}
 	return sessionInboxSections.map(id => ({
@@ -586,6 +607,8 @@ function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, get
 export interface IInboxPlacement {
 	readonly section: SessionInboxSection;
 	readonly priority: InboxNotificationPriority;
+	readonly matchesPriority: boolean;
+	readonly inferredNeedsYou: boolean;
 	readonly updatedAt: number;
 }
 
@@ -595,14 +618,14 @@ export function inboxPlacementsEqual(a: ReadonlyMap<string, IInboxPlacement>, b:
 	}
 	for (const [id, placement] of a) {
 		const other = b.get(id);
-		if (!other || other.section !== placement.section || other.priority !== placement.priority || other.updatedAt !== placement.updatedAt) {
+		if (!other || other.section !== placement.section || other.priority !== placement.priority || other.matchesPriority !== placement.matchesPriority || other.inferredNeedsYou !== placement.inferredNeedsYou || other.updatedAt !== placement.updatedAt) {
 			return false;
 		}
 	}
 	return true;
 }
 
-function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number]): string {
+export function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number]): string {
 	switch (section) {
 		case SessionInboxSection.ReadyForYou: return localize('inboxSection', "Inbox");
 		case SessionInboxSection.Working: return localize('inboxWorking', "Working");
@@ -612,18 +635,27 @@ function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number
 }
 
 /**
- * The workspace group label a session belongs to (matches {@link groupByWorkspace}): the name of the `.code-workspace` file it
- * was created in, else its workspace's label, which a provider can keep as its default folder's.
+ * The workspace group label a session belongs to (matches {@link groupByWorkspace}): with `workspaces`, the name that the
+ * `.code-workspace` file it was created in has now, also after a rename; else the name it recorded of that file, else its
+ * workspace's label, which a provider can keep as its default folder's.
  */
-export function sessionWorkspaceLabel(session: ISession): string {
-	return sessionWorkspaceGroupLabel(session.workspace.get());
+export function sessionWorkspaceLabel(session: ISession, workspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
+	return sessionWorkspaceGroupLabel(session.workspace.get(), workspaces);
+}
+
+/**
+ * The label a workspace lists under by label, as its sessions do (see {@link sessionWorkspaceLabel}): a workspace file's
+ * name, and a standalone folder's own name, which its sessions list under as their folder's.
+ */
+export function getListedSessionWorkspaceLabel(workspace: IRecentSessionWorkspace, extUri: IExtUri): string {
+	return workspace.folders.some(folder => extUri.isEqual(folder, workspace.uri)) ? basename(workspace.uri) : workspace.name;
 }
 
 /**
  * The workspace group label of a session's workspace (see {@link sessionWorkspaceLabel}).
  */
-export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefined): string {
-	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
+export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefined, workspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
+	return getSessionWorkspaceFileName(workspace, workspaces) || workspace?.label || localize('unknown', "Unknown");
 }
 
 /** A workspace that lists under its label even without sessions, as the user's own workspaces do. */
@@ -635,11 +667,12 @@ export interface IListedSessionWorkspace {
 
 /**
  * @param listed The workspaces that list even without sessions, as the user's own workspaces do.
+ * @param workspaces The workspaces whose sessions list under the name they have now (see {@link sessionWorkspaceLabel}).
  */
-export function groupByWorkspace(sessions: ISession[], listed: readonly IListedSessionWorkspace[] = []): ISessionSection[] {
+export function groupByWorkspace(sessions: ISession[], listed: readonly IListedSessionWorkspace[] = [], workspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): ISessionSection[] {
 	const groups = new Map<string, ISession[]>(listed.map(workspace => [workspace.label, []]));
 	for (const session of sessions) {
-		const label = sessionWorkspaceLabel(session);
+		const label = sessionWorkspaceLabel(session, workspaces);
 		let group = groups.get(label);
 		if (!group) {
 			group = [];
@@ -723,8 +756,8 @@ export function getLabelSectionWorkspace(sectionId: string, comparisonWorkspaceU
  */
 export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISessionListWorkspaces): ISessionSection[] {
 	const rows = new Map<string, ISessionSection & { readonly sessions: ISession[] }>();
-	const add = (uri: URI): ISession[] => {
-		const row = createWorkspaceRow(uri, workspaces);
+	const add = (uri: URI, folder?: boolean): ISession[] => {
+		const row = createWorkspaceRow(uri, workspaces, folder);
 		const existing = rows.get(row.id);
 		if (existing) {
 			return existing.sessions;
@@ -739,7 +772,7 @@ export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISe
 	for (const session of sessions) {
 		const uri = getSessionWorkspaceUri(session);
 		if (uri) {
-			add(uri).push(session);
+			add(uri, isSessionWorkspaceFolder(session)).push(session);
 		} else {
 			unknown.push(session);
 		}
@@ -755,8 +788,9 @@ export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISe
 /**
  * A workspace row of {@link groupByWorkspaces}, without sessions: the workspace of a `.code-workspace` file or folder, as
  * the workspaces service knows it, else the folder by its name.
+ * @param folder Whether `uri` is a session's default folder rather than a `.code-workspace` file.
  */
-export function createWorkspaceRow(uri: URI, workspaces: ISessionListWorkspaces): ISessionSection & { readonly sessions: ISession[] } {
+export function createWorkspaceRow(uri: URI, workspaces: ISessionListWorkspaces, folder?: boolean): ISessionSection & { readonly sessions: ISession[] } {
 	const workspace = workspaces.getWorkspace(uri);
 	const id = getWorkspaceRowId(uri, workspaces);
 	return {
@@ -764,7 +798,7 @@ export function createWorkspaceRow(uri: URI, workspaces: ISessionListWorkspaces)
 		collapseStateId: id,
 		label: workspace?.name ?? basename(uri),
 		sessions: [],
-		workspace: { uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace },
+		workspace: { uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace, ...(folder ? { folder: true } : {}) },
 	};
 }
 
@@ -777,6 +811,12 @@ export function compareWorkspaceRows(a: ISessionSection, b: ISessionSection): nu
 export function getSessionWorkspaceUri(session: ISession): URI | undefined {
 	const workspace = session.workspace.get();
 	return workspace?.workspaceConfig?.uri ?? workspace?.folders[0]?.root;
+}
+
+/** Whether the {@link getSessionWorkspaceUri workspace} of a session is its default folder, as it was not created in a workspace file. */
+export function isSessionWorkspaceFolder(session: ISession): boolean {
+	const workspace = session.workspace.get();
+	return !workspace?.workspaceConfig && !!workspace?.folders[0]?.root;
 }
 
 /** The id of the workspace row of {@link groupByWorkspaces} for a workspace file or folder, also under a former file. */
@@ -818,8 +858,11 @@ export function getRepositorySectionId(repository: ISessionRepository): string {
 	return `${REPOSITORY_SECTION_PREFIX}${repository.owner.toLowerCase()}/${repository.name.toLowerCase()}`;
 }
 
-/** The grouping section a session renders in when nothing with higher precedence places it. */
-export function getSessionGroupingSectionId(session: ISession, grouping: SessionsGrouping, workspaces?: ISessionListWorkspaces): string {
+/**
+ * The grouping section a session renders in when nothing with higher precedence places it.
+ * @param labelWorkspaces While Group by Workspace lists by label, the workspaces whose sessions list under their name now.
+ */
+export function getSessionGroupingSectionId(session: ISession, grouping: SessionsGrouping, workspaces?: ISessionListWorkspaces, labelWorkspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
 	if (grouping === SessionsGrouping.Workspace && workspaces) {
 		return getSessionWorkspaceRowId(session, workspaces);
 	}
@@ -827,7 +870,7 @@ export function getSessionGroupingSectionId(session: ISession, grouping: Session
 		return `${ENVIRONMENT_SECTION_PREFIX}${session.environment}`;
 	}
 	const repository = grouping === SessionsGrouping.Repository ? getSessionRepository(session) : undefined;
-	return repository ? getRepositorySectionId(repository) : `workspace:${sessionWorkspaceLabel(session)}`;
+	return repository ? getRepositorySectionId(repository) : `workspace:${sessionWorkspaceLabel(session, grouping === SessionsGrouping.Workspace ? labelWorkspaces : undefined)}`;
 }
 
 export function groupByEnvironment(sessions: ISession[], normalizedEnvironments: readonly ISessionEnvironment[] = getSessionEnvironments([])): ISessionSection[] {

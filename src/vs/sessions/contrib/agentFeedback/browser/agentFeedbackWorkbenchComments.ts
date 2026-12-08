@@ -338,6 +338,9 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		const commentThreads = sessionResource ? this._getCommentThreads(sessionResource, resource) : [];
 		const templateThreads = [...this._templates.values()].filter(thread => isEqual(thread.resourceUri, resource));
 		const model = this._modelService.getModel(resource);
+		if (sessionResource) {
+			this._prefetchPullRequests(sessionResource, resource);
+		}
 
 		return Promise.resolve({
 			uniqueOwner: AGENT_FEEDBACK_COMMENT_CONTROLLER_ID,
@@ -368,13 +371,19 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		const threadId = `agentFeedback-template-${this._nextTemplateId++}`;
 		const thread = AgentFeedbackCommentThread.forTemplate(this._nextThreadHandle++, threadId, revivedResource, range, editorId);
 		this._templates.set(threadId, thread);
+		const pullRequests = this._peekPullRequestsForNewComment(thread);
+		if (pullRequests.length) {
+			thread.setPullRequests(pullRequests);
+		}
 		this._commentService.updateComments(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID, {
 			added: [thread],
 			removed: [],
 			changed: [],
 			pending: [],
 		});
-		void this._updatePullRequests(thread);
+		if (!pullRequests.length) {
+			void this._updatePullRequests(thread, pullRequests);
+		}
 		return Promise.resolve();
 	}
 
@@ -586,12 +595,13 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 
 	/**
 	 * Offers adding the comment being written in a new thread to the pull requests whose changes include its code. Only
-	 * GitHub knows which code that is, so the offer is made once it answers. GitHub is only asked again when the inputs
-	 * of its answer change, or when it couldn't answer.
+	 * GitHub knows which code that is: what is known of its answer offers them right away, and GitHub is asked when that
+	 * offers none, as its answer can be from before a push that added the code. GitHub is only asked again when the
+	 * inputs of its answer change, or when it couldn't answer.
 	 */
-	private async _updatePullRequests(template: AgentFeedbackCommentThread): Promise<void> {
+	private async _updatePullRequests(template: AgentFeedbackCommentThread, knownPullRequests = this._peekPullRequestsForNewComment(template)): Promise<void> {
 		const check = ++template.pullRequestsCheck;
-		const pullRequests = await this._getPullRequestsForNewComment(template);
+		const pullRequests = knownPullRequests.length ? knownPullRequests : await this._getPullRequestsForNewComment(template);
 		// The thread can be removed while GitHub is asked, or checked again, such as when it moves to other code.
 		if (template.isDisposed || check !== template.pullRequestsCheck || (!pullRequests.length && !template.pullRequests.length)) {
 			return;
@@ -618,28 +628,68 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 	}
 
 	/**
-	 * The pull requests whose changes include the code that the comment being written in a new thread is about. None
-	 * when another comment controller takes comments on the code, such as the GitHub Pull Requests extension, which adds
-	 * pull request comments itself, and which the user chose agent feedback over.
+	 * Loads what a new comment on a file needs to open with the pull requests whose changes include its code.
 	 */
-	private async _getPullRequestsForNewComment(template: AgentFeedbackCommentThread): Promise<readonly IGitHubPullRequestRef[]> {
-		const sessionResource = this._agentFeedbackService.getFeedbackSessionResource(template.resourceUri);
-		if (!sessionResource
-			|| !getPRCommentPullRequests(this._configurationService, this._codeReviewService, sessionResource, template.resourceUri).length
-			|| this._isCommentableByOthers(template.resourceUri, template.range, template.editorId)) {
+	private _prefetchPullRequests(sessionResource: URI, resource: URI): void {
+		if (getPRCommentPullRequests(this._configurationService, this._codeReviewService, sessionResource, resource).length) {
+			this._codeReviewService.prefetchPRReviewCommentTargets(sessionResource, resource);
+		}
+	}
+
+	/** Prefetches for the files of a session that editors show, whose comments can be asked for before its pull requests are known. */
+	private _prefetchPullRequestsOfOpenFiles(sessionResource: URI): void {
+		for (const editor of this._codeEditorService.listCodeEditors()) {
+			const resource = editor.getModel()?.uri;
+			if (resource && isEqual(this._agentFeedbackService.getFeedbackSessionResource(resource), sessionResource)) {
+				this._prefetchPullRequests(sessionResource, resource);
+			}
+		}
+	}
+
+	/**
+	 * The pull requests whose changes are already known to include the code that the comment being written in a new
+	 * thread is about. None when that isn't known for every pull request.
+	 */
+	private _peekPullRequestsForNewComment(template: AgentFeedbackCommentThread): readonly IGitHubPullRequestRef[] {
+		const newComment = this._getNewPRComment(template);
+		if (!newComment) {
 			return [];
 		}
-		const newComment = this._getNewComment(template);
-		if (!newComment?.model) {
+		return this._codeReviewService.peekPRReviewCommentTargets(newComment.sessionResource, template.resourceUri, newComment.range, newComment.model.getValue())
+			?.map(target => target.pullRequest) ?? [];
+	}
+
+	/**
+	 * The pull requests whose changes include the code that the comment being written in a new thread is about.
+	 */
+	private async _getPullRequestsForNewComment(template: AgentFeedbackCommentThread): Promise<readonly IGitHubPullRequestRef[]> {
+		const newComment = this._getNewPRComment(template);
+		if (!newComment) {
 			return [];
 		}
 		try {
-			const targets = await this._codeReviewService.getPRReviewCommentTargets(sessionResource, template.resourceUri, newComment.range, newComment.model.getValue());
+			const targets = await this._codeReviewService.getPRReviewCommentTargets(newComment.sessionResource, template.resourceUri, newComment.range, newComment.model.getValue());
 			return targets.map(target => target.pullRequest);
 		} catch {
 			// The comment is only offered to the pull requests that GitHub confirms can take it.
 			return [];
 		}
+	}
+
+	/**
+	 * The comment being written in a new thread, when it can be added to pull requests. It can't when another comment
+	 * controller takes comments on its code, such as the GitHub Pull Requests extension, which adds pull request comments
+	 * itself, and which the user chose agent feedback over.
+	 */
+	private _getNewPRComment(template: AgentFeedbackCommentThread): { sessionResource: URI; range: IRange; model: ITextModel } | undefined {
+		const sessionResource = this._agentFeedbackService.getFeedbackSessionResource(template.resourceUri);
+		if (!sessionResource
+			|| !getPRCommentPullRequests(this._configurationService, this._codeReviewService, sessionResource, template.resourceUri).length
+			|| this._isCommentableByOthers(template.resourceUri, template.range, template.editorId)) {
+			return undefined;
+		}
+		const newComment = this._getNewComment(template);
+		return newComment?.model ? { sessionResource, range: newComment.range, model: newComment.model } : undefined;
 	}
 
 	/**
@@ -704,6 +754,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 				// answers after its client was replaced, such as when the user signs in, which cancels the checks it was
 				// asked for.
 				this._updatePullRequestsOfNewComments(sessionResource);
+				this._prefetchPullRequestsOfOpenFiles(sessionResource);
 			}));
 		}
 
