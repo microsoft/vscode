@@ -12,12 +12,15 @@ import { cancelOnDispose, CancellationToken } from '../../../../base/common/canc
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { autorun, observableValue, type IReader } from '../../../../base/common/observable.js';
 import { join } from '../../../../base/common/path.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgent } from '../../common/agent.js';
+import { AuthRequiredReason } from '../../common/state/sessionActions.js';
+import type { ModelSelection, ProtectedResourceMetadata } from '../../common/state/protocol/state.js';
 import { AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { AgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { AgentHostAuthenticationCache, type IAgentHostAuthenticationCache } from '../../node/agentHostAuthenticationCache.js';
@@ -89,6 +92,73 @@ suite('AgentHostAuthenticationCache', () => {
 		await service.authenticate({ ...credential, token: '' }, [provider]);
 		assert.deepStrictEqual({ accepted, recovered, reads: storage.reads, writes: storage.writes, deletes: storage.deletes }, {
 			accepted: { authenticated: true }, recovered: false, reads: 0, writes: 0, deletes: 0,
+		});
+	});
+
+	test('model-specific cache eligibility overrides optional auth and observes the selected requirement', () => {
+		const { service } = create(true);
+		const requirement = observableValue<ProtectedResourceMetadata | undefined>('automation requirement', { resource });
+		const model = { id: 'selected-model' };
+		const selections: (ModelSelection | undefined)[] = [];
+		const provider = new class extends mock<IAgent>() {
+			override getProtectedResources() { return [{ resource, required: false }]; }
+			override getAuthenticationResourceForAutomation(selection: ModelSelection | undefined, reader?: IReader) {
+				selections.push(selection);
+				return requirement.read(reader);
+			}
+		}();
+		const eligible: boolean[] = [];
+		store.add(autorun(reader => eligible.push(service.canRecoverCachedAuthentication(provider, reader, model))));
+		requirement.set(undefined, undefined);
+		requirement.set({ resource: 'https://other.example.test' }, undefined);
+		requirement.set({ resource }, undefined);
+		assert.deepStrictEqual({ eligible, selections }, {
+			eligible: [true, false, false, true], selections: [model, model, model, model],
+		});
+	});
+
+	for (const requirement of [undefined, { resource: 'https://other.example.test' }]) {
+		test(`model-specific cache eligibility does not fall through for ${requirement?.resource ?? 'no requirement'}`, () => {
+			const { service } = create(true);
+			const provider = new class extends mock<IAgent>() {
+				override readonly authenticationRequired = observableValue('challenge', { resource: { resource }, reason: AuthRequiredReason.Expired });
+				override getProtectedResources() { return [{ resource }]; }
+				override getAuthenticationResourceForAutomation() { return requirement; }
+			}();
+			assert.strictEqual(service.canRecoverCachedAuthentication(provider, undefined, { id: 'external-model' }), false);
+		});
+	}
+
+	for (const cache of ['absent', 'disabled'] as const) {
+		test(`cache-off eligibility never calls the model requirement with cache ${cache}`, async () => {
+			const fixture = create();
+			const service = cache === 'absent' ? store.add(new AgentHostAuthenticationService(new NullLogService())) : fixture.service;
+			let requirements = 0;
+			fixture.provider.getAuthenticationResourceForAutomation = () => {
+				requirements++;
+				return { resource };
+			};
+			const eligible = service.canRecoverCachedAuthentication(fixture.provider, undefined, { id: 'selected-model' });
+			const recovered = eligible && await service.recoverCachedAuthentication([fixture.provider]);
+			const connected = await service.authenticate(credential, [fixture.provider]);
+			assert.deepStrictEqual({ eligible, recovered, connected, requirements, reads: fixture.storage.reads, writes: fixture.storage.writes }, {
+				eligible: false, recovered: false, connected: { authenticated: true }, requirements: 0, reads: 0, writes: 0,
+			});
+		});
+	}
+
+	test('legacy cache eligibility preserves usable credentials and explicit authentication challenges', async () => {
+		const { service, provider } = create(true);
+		const initially = service.canRecoverCachedAuthentication(provider);
+		await service.authenticate(credential, [provider]);
+		const authenticated = service.canRecoverCachedAuthentication(provider);
+		const challenged = new class extends mock<IAgent>() {
+			override readonly authenticationRequired = observableValue('challenge', { resource: { resource }, reason: AuthRequiredReason.Expired });
+		}();
+		const legacyChallenge = service.canRecoverCachedAuthentication(challenged);
+		challenged.getAuthenticationResourceForAutomation = () => ({ resource });
+		assert.deepStrictEqual({ initially, authenticated, legacyChallenge, modelChallenge: service.canRecoverCachedAuthentication(challenged, undefined, { id: 'selected-model' }) }, {
+			initially: true, authenticated: false, legacyChallenge: true, modelChallenge: true,
 		});
 	});
 

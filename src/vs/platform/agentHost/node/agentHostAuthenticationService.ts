@@ -15,7 +15,7 @@ import type { IReader } from '../../../base/common/observable.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { ILogService } from '../../log/common/log.js';
 import type { AuthenticateParams, AuthenticateResult, IAgent, IAgentHostAuthTokenRequest } from '../common/agent.js';
-import type { ProtectedResourceMetadata } from '../common/state/protocol/state.js';
+import type { ModelSelection, ProtectedResourceMetadata } from '../common/state/protocol/state.js';
 import { isScopedCredentialUsable, normalizeAuthenticationScopes, type IAgentHostAuthenticationScope, type IAgentHostCredentialPrincipal, type IAgentHostCredentialSource, type IAgentHostScopedCredential } from '../common/agentHostCredentials.js';
 import { AhpErrorCodes, getAuthenticateTargetIdentity, isMcpServerAuthenticateTarget, JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import type { IAgentHostAuthenticationCache } from './agentHostAuthenticationCache.js';
@@ -268,14 +268,18 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 		}
 	}
 
-	canRecoverCachedAuthentication(provider: IAgent, reader?: IReader): boolean {
+	canRecoverCachedAuthentication(provider: IAgent, reader?: IReader, model?: ModelSelection): boolean {
 		if (!this.authenticationCachingEnabled || !this._cache || this._cacheShutdown || this._cacheToken.isCancellationRequested) {
 			return false;
 		}
 		const resource = this._cache.getResource().resource;
+		const modelResource = provider.getAuthenticationResourceForAutomation?.(model, reader);
+		if (provider.getAuthenticationResourceForAutomation && modelResource?.resource !== resource) {
+			return false;
+		}
 		const required = provider.authenticationRequired?.read(reader);
 		return required ? required.resource.resource === resource
-			: provider.getProtectedResources(reader).some(candidate => candidate.resource === resource && candidate.required !== false)
+			: (modelResource !== undefined || provider.getProtectedResources(reader).some(candidate => candidate.resource === resource && candidate.required !== false))
 			&& !this._getCacheableCredential();
 	}
 

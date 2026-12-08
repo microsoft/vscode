@@ -4312,6 +4312,19 @@ export class CopilotAgent extends Disposable implements IAgent {
 			() => generation === this._telemetryAuthenticationGeneration && this._githubCredentials.token === token && !this._githubCredentialInvalid && !this._store.isDisposed);
 	}
 
+	getAuthenticationResourceForAutomation(model: ModelSelection | undefined, reader?: IReader): ProtectedResourceMetadata | undefined {
+		if (isMicrosoftCopilotAccountContext(this._accountService.state.read(reader))) {
+			return undefined;
+		}
+		// Track source updates even when their models are unavailable.
+		this._models.read(reader);
+		if (model && (this._byokModels.some(candidate => candidate.id === model.id)
+			|| this._modelSourceModels.some(candidate => candidate.id === model.id || candidate.model.aliases?.includes(model.id)))) {
+			return undefined;
+		}
+		return this._gitHubEndpointService.getCopilotResource();
+	}
+
 	isReadyForAutomation(model: ModelSelection | undefined, reader?: IReader): boolean {
 		if (isMicrosoftCopilotAccountContext(this._accountService.state.read(reader))) {
 			return false;

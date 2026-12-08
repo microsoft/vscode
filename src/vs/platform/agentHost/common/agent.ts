@@ -2773,6 +2773,9 @@ export interface IAgent {
 	/** Whether model-dependent prerequisites for unattended execution are ready; absent means no additional readiness gate. */
 	isReadyForAutomation?(model: ModelSelection | undefined, reader?: IReader): boolean;
 
+	/** Model-specific authentication for cached automation recovery. An implemented hook returning undefined prevents recovery. */
+	getAuthenticationResourceForAutomation?(model: ModelSelection | undefined, reader?: IReader): ProtectedResourceMetadata | undefined;
+
 	/** Optional endpoint list when the provider owns probeable network traffic. */
 	getNetworkDiagnosticsEndpoints?(): Promise<readonly IAgentHostNetworkEndpoint[]>;
 

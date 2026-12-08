@@ -1706,10 +1706,10 @@ async function centralCustomizationDirectory(agent: CopilotAgent, session: URI):
 	return values.get('copilot.customizationDirectory');
 }
 
-function createTestAgentContext(disposables: Pick<DisposableStore, 'add'>, options?: { sessionDataService?: ISessionDataService; copilotClient?: ITestCopilotClient; useRealResumePath?: boolean; gitService?: TestAgentHostGitService; environmentServiceRegistration?: 'native' | 'none'; pluginManager?: IAgentPluginManager; fileService?: FileService; copilotApiService?: ICopilotApiService; gitHubEndpointService?: IAgentHostGitHubEndpointService; telemetryService?: ITelemetryService; userHome?: URI; copilotHome?: string; logService?: ILogService; proxyResolver?: IAgentHostProxyResolver; byokBridgeRegistry?: IByokLmBridgeRegistry; clientCommandsRegistry?: IAgentHostClientCommandsRegistry; byokProxyService?: IByokLmProxyService; otelService?: IAgentHostOTelService; customizationEnablementService?: ICustomizationEnablementService; useRealCustomizationEnablementService?: boolean; worktreeIsolation?: IAgentHostWorktreeIsolation; rootConfig?: Record<string, unknown>; now?: () => number; startupPerformance?: IAgentHostStartupPerformance; productService?: IProductService; localModelSetupService?: ILocalModelSetupService; appSettingsHome?: URI }): { agent: CopilotAgent; instantiationService: IInstantiationService; authenticationService: AgentHostAuthenticationService; configurationService: IAgentConfigurationService; worktreeIsolation: IAgentHostWorktreeIsolation; managedSettingsService: IAgentHostManagedSettingsService; fileService: FileService; stateManager: AgentHostStateManager } {
+function createTestAgentContext(disposables: Pick<DisposableStore, 'add'>, options?: { sessionDataService?: ISessionDataService; authenticationService?: AgentHostAuthenticationService; copilotClient?: ITestCopilotClient; useRealResumePath?: boolean; gitService?: TestAgentHostGitService; environmentServiceRegistration?: 'native' | 'none'; pluginManager?: IAgentPluginManager; fileService?: FileService; copilotApiService?: ICopilotApiService; gitHubEndpointService?: IAgentHostGitHubEndpointService; telemetryService?: ITelemetryService; userHome?: URI; copilotHome?: string; logService?: ILogService; proxyResolver?: IAgentHostProxyResolver; byokBridgeRegistry?: IByokLmBridgeRegistry; clientCommandsRegistry?: IAgentHostClientCommandsRegistry; byokProxyService?: IByokLmProxyService; otelService?: IAgentHostOTelService; customizationEnablementService?: ICustomizationEnablementService; useRealCustomizationEnablementService?: boolean; worktreeIsolation?: IAgentHostWorktreeIsolation; rootConfig?: Record<string, unknown>; now?: () => number; startupPerformance?: IAgentHostStartupPerformance; productService?: IProductService; localModelSetupService?: ILocalModelSetupService; appSettingsHome?: URI }): { agent: CopilotAgent; instantiationService: IInstantiationService; authenticationService: AgentHostAuthenticationService; configurationService: IAgentConfigurationService; worktreeIsolation: IAgentHostWorktreeIsolation; managedSettingsService: IAgentHostManagedSettingsService; fileService: FileService; stateManager: AgentHostStateManager } {
 	const services = new ServiceCollection();
 	const logService = options?.logService ?? new NullLogService();
-	const authenticationService = disposables.add(new AgentHostAuthenticationService(logService));
+	const authenticationService = options?.authenticationService ?? disposables.add(new AgentHostAuthenticationService(logService));
 	const fileService = options?.fileService ?? disposables.add(new FileService(logService));
 	const stateManager = disposables.add(new AgentHostStateManager(logService));
 	stateManager.rootState.config = { schema: { type: 'object', properties: {} }, values: { ...options?.rootConfig } };
@@ -12078,6 +12078,120 @@ suite('CopilotAgent', () => {
 			resource: GITHUB_COPILOT_PROTECTED_RESOURCE,
 			reason: 'expired',
 		}]);
+	});
+
+	suite('Automation cache recovery', () => {
+		function create(options?: Parameters<typeof createTestAgentContext>[1]) {
+			const operations = { reads: 0, writes: 0 };
+			let cached: string | undefined = JSON.stringify({
+				version: 1, resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource,
+				scopes: GITHUB_COPILOT_PROTECTED_RESOURCE.scopes_supported ?? [], token: 'synthetic-cached-token',
+			});
+			const authenticationService = disposables.add(new AgentHostAuthenticationService(new NullLogService(), fetch, undefined, {
+				isEnabled: () => true, getResource: () => GITHUB_COPILOT_PROTECTED_RESOURCE, onDidChange: Event.None,
+				storage: {
+					type: 'persisted',
+					get: async () => { operations.reads++; return cached; },
+					set: async (_key, value) => { operations.writes++; cached = value; },
+					delete: async () => { cached = undefined; },
+				},
+			}));
+			const fixture = createTestAgentContext(disposables, {
+				copilotClient: new TestCopilotClient([], [{ id: 'gpt-4o', name: 'GPT-4o' }]), ...options, authenticationService,
+			});
+			afterTest(() => disposeAgent(fixture.agent));
+			return { ...fixture, operations };
+		}
+
+		const source = {
+			id: 'external-source', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, credential: 'synthetic-api-key',
+			definition: {
+				requiresCredential: true,
+				models: [{ id: 'external-model', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, aliases: ['external-alias'] }],
+			},
+		};
+
+		for (const scenario of ['required', 'microsoft-choice', 'byok', 'model-source'] as const) {
+			for (const model of [undefined, { id: 'gpt-4o' }]) {
+				test(`recovers ${model?.id ?? 'the default model'} with ${scenario}`, async () => {
+					const registry = new ByokLmBridgeRegistry();
+					const { agent, authenticationService, operations } = create({
+						byokBridgeRegistry: registry,
+						rootConfig: { [CopilotCliConfigKey.M365Enabled]: scenario === 'microsoft-choice' },
+					});
+					if (scenario === 'byok') {
+						const models = disposables.add(new Emitter<IByokLmModelInfo[]>());
+						disposables.add(registry.register('automation-test', { chat: async () => ({ output: [] }), onDidChangeModels: models.event, onDidDelta: Event.None }));
+						models.fire([{ vendor: 'acme', id: 'external-model' }]);
+						await waitForState(agent.models, values => values.some(candidate => candidate.id === 'acme/external-model'));
+					} else if (scenario === 'model-source') {
+						agent.setModelSources([source]);
+					}
+					const initiallyReady = agent.isReadyForAutomation(model);
+					const eligible = authenticationService.canRecoverCachedAuthentication(agent, undefined, model);
+					const recovered = eligible && await authenticationService.recoverCachedAuthentication([agent]);
+					assert.deepStrictEqual({ initiallyReady, eligible, recovered, ready: agent.isReadyForAutomation(model), ...operations }, {
+						initiallyReady: false, eligible: true, recovered: true, ready: true, reads: 1, writes: 1,
+					});
+				});
+			}
+		}
+
+		test('external models and their aliases do not recover an unrelated GitHub challenge', async () => {
+			const registry = new ByokLmBridgeRegistry();
+			const { agent, authenticationService, operations } = create({ byokBridgeRegistry: registry });
+			const models = disposables.add(new Emitter<IByokLmModelInfo[]>());
+			disposables.add(registry.register('automation-test', { chat: async () => ({ output: [] }), onDidChangeModels: models.event, onDidDelta: Event.None }));
+			models.fire([{ vendor: 'acme', id: 'external-model' }]);
+			await waitForState(agent.models, values => values.some(candidate => candidate.id === 'acme/external-model'));
+			agent.setModelSources([source]);
+			const selected = agent.models.get().find(model => model.modelSourceId === source.id)!;
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'synthetic-connected-token');
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, '');
+			const selections = [{ id: 'acme/external-model' }, { id: selected.id }, { id: 'external-alias' }];
+			const eligible = selections.map(model => authenticationService.canRecoverCachedAuthentication(agent, undefined, model));
+			const ready = selections.map(model => agent.isReadyForAutomation(model));
+			agent.setModelSources([{ ...source, credential: undefined }]);
+			const unavailable = selections.slice(1).map(model => ({
+				eligible: authenticationService.canRecoverCachedAuthentication(agent, undefined, model), ready: agent.isReadyForAutomation(model),
+			}));
+			const recovered = eligible.some(value => value) && await authenticationService.recoverCachedAuthentication([agent]);
+			assert.deepStrictEqual({ eligible, ready, unavailable, recovered, ...operations }, {
+				eligible: [false, false, false], ready: [true, true, false],
+				unavailable: [{ eligible: false, ready: false }, { eligible: false, ready: false }],
+				recovered: false, reads: 0, writes: 0,
+			});
+		});
+
+		test('a selected Microsoft account never recovers GitHub authentication', () => {
+			const { agent, authenticationService, instantiationService, operations } = create({ rootConfig: { [CopilotCliConfigKey.M365Enabled]: true } });
+			const accountService = instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
+			const context: ReturnType<ICopilotAccountService['requireReady']> = {
+				kind: 'ready', entraAccountId: 'test-microsoft-account',
+				choice: { service: 'm365', resource: 'https://m365.example.test', accountId: 'test-service-account', host: 'm365.example.test', accountName: 'Test account' },
+			};
+			const read = stub(accountService.state, 'read').returns(context);
+			try {
+				assert.deepStrictEqual({
+					eligible: authenticationService.canRecoverCachedAuthentication(agent, undefined, { id: 'gpt-4o' }),
+					ready: agent.isReadyForAutomation({ id: 'gpt-4o' }), ...operations,
+				}, { eligible: false, ready: false, reads: 0, writes: 0 });
+			} finally {
+				read.restore();
+			}
+		});
+
+		test('model-source registration reevaluates recovery without changing readiness', () => {
+			const { agent, authenticationService } = create();
+			const model = { id: 'external-alias' };
+			const eligible: boolean[] = [];
+			const initiallyReady = agent.isReadyForAutomation(model);
+			disposables.add(autorun(reader => eligible.push(authenticationService.canRecoverCachedAuthentication(agent, reader, model))));
+			agent.setModelSources([source]);
+			assert.deepStrictEqual({ eligible, initiallyReady, ready: agent.isReadyForAutomation(model) }, {
+				eligible: [true, false], initiallyReady: false, ready: false,
+			});
+		});
 	});
 
 	test('Automation readiness waits for applied credentials and follows revocation', async () => {
