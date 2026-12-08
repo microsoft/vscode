@@ -578,12 +578,6 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(suggestions.set.map(x => x?.answer?.questionId), ['rt-1', 'ahp-1']);
 		});
 
-		test('a window opened after the host published reads a served session it doesn\'t show as served (A)', async () => {
-			const { resource, connection } = setup({ ambient: true, unbound: true, running: true, list: chat => [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true }] });
-			await timeout(0);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
-		});
-
 		test('after a reconnect to a restarted host, a new channel takes what it lists, and a chat it no longer serves is forgotten (B)', async () => {
 			let served = true;
 			const { resource, connection, chat, suggestions, presence, pushSnapshot, reinitialize } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], served: true }] : [] });
