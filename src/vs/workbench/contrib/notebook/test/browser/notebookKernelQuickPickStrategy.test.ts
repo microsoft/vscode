@@ -226,6 +226,23 @@ suite('Notebook kernel source picker', () => {
 		});
 	});
 
+	test('releases the displayed source actions when the selected one fails', async () => {
+		const fixture = createPicker();
+		const command = fixture.holdCommand();
+		const result = fixture.strategy.showQuickPick(fixture.editor);
+		await fixture.request(0);
+		await fixture.complete(0, [fixture.action]);
+		fixture.picks[1].acceptFirst();
+		await command.started.p;
+		const releasedWhileRunning = [...fixture.released];
+		await command.finish.error(new Error('cancelled'));
+		assert.deepStrictEqual({ releasedWhileRunning, selected: await result, released: fixture.released }, {
+			releasedWhileRunning: [],
+			selected: false,
+			released: [0],
+		});
+	});
+
 	test('releases the displayed source actions when a refresh replaces them', async () => {
 		const fixture = createPicker();
 		const result = fixture.strategy.showQuickPick(fixture.editor);
