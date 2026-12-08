@@ -459,7 +459,7 @@ export function extractHookCommandsFromItem(
 	item: unknown,
 	workspaceRootUri: URI | undefined,
 	userHome: string,
-	plugin?: { readonly uri: URI; readonly format: PluginFormat },
+	plugin?: { readonly uri: URI; readonly format: PluginFormat; readonly targetOs?: OperatingSystem },
 ): IHookCommand[] {
 	if (!item || typeof item !== 'object') {
 		return [];
@@ -476,7 +476,7 @@ export function extractHookCommandsFromItem(
 				continue;
 			}
 			const raw = nestedHook as Record<string, unknown>;
-			const normalized = normalizeForResolve(plugin ? interpolateHookCommandPluginRoot(raw, plugin.uri, plugin.format) : raw);
+			const normalized = normalizeForResolve(plugin ? interpolateHookCommandPluginRoot(raw, plugin.uri, plugin.format, plugin.targetOs) : raw);
 			const resolved = resolveHookCommand(normalized, workspaceRootUri, userHome);
 			if (resolved) {
 				commands.push(resolved);
@@ -484,7 +484,7 @@ export function extractHookCommandsFromItem(
 		}
 	} else {
 		// Direct command object
-		const normalized = normalizeForResolve(plugin ? interpolateHookCommandPluginRoot(itemObj, plugin.uri, plugin.format) : itemObj);
+		const normalized = normalizeForResolve(plugin ? interpolateHookCommandPluginRoot(itemObj, plugin.uri, plugin.format, plugin.targetOs) : itemObj);
 		const resolved = resolveHookCommand(normalized, workspaceRootUri, userHome);
 		if (resolved) {
 			commands.push(resolved);
@@ -554,7 +554,7 @@ function yamlValueToPlain(value: IValue): unknown {
  * @param workspaceRootUri Workspace root for resolving relative `cwd` paths.
  * @param userHome User home directory path for tilde expansion.
  * @param target The agent's target, used to resolve hook type names correctly.
- * @param plugin The contributing plugin, used to resolve format-specific plugin-root variables.
+ * @param plugin The contributing plugin, used to resolve format-specific plugin-root variables. Its `targetOs` is the operating system the plugin's files are on.
  * @returns Resolved hooks organized by hook type, ready for use in {@link ChatRequestHooks}.
  */
 export function parseSubagentHooksFromYaml(
@@ -562,7 +562,7 @@ export function parseSubagentHooksFromYaml(
 	workspaceRootUri: URI | undefined,
 	userHome: string,
 	target: Target = Target.Undefined,
-	plugin?: { readonly uri: URI; readonly format: PluginFormat },
+	plugin?: { readonly uri: URI; readonly format: PluginFormat; readonly targetOs?: OperatingSystem },
 ): ChatRequestHooks {
 	const result: Record<string, IHookCommand[]> = {};
 	const targetHookMap = HOOKS_BY_TARGET[target] ?? HOOKS_BY_TARGET[Target.Undefined];

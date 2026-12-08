@@ -16,6 +16,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { createSessionArchiveTour } from '../../../../../workbench/contrib/sessions/browser/tours/sessionArchiveTour.js';
+import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { defineSessionsListFixture, ISessionsListFixture, ISessionsListFixtureGroup, ISessionsListFixtureSession, ISessionsListFixtureState } from './sessionsListFixtureUtils.js';
 import { InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
@@ -374,6 +376,9 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_Off_EmptyWorkspace_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, header: { navigationShortcuts: false } }),
 	// The same with the option on, under Workspaces
 	SessionsList_SeparateGroupsAndWorkspaces_EmptyWorkspace: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, view: { ...NEW_EMPTY_WORKSPACE_STATE.view, separateGroupsAndWorkspaces: true }, header: { navigationShortcuts: true } }),
+	// The context menu of the list's empty space, the sessions header's New menu with New Workspace... and New Group..., in both sidebar layouts
+	SessionsList_EmptySpaceContextMenu: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: { ...CONTEXT_MENU_FRAME, height: 560 }, header: { navigationShortcuts: true }, interaction: { emptySpaceContextMenu: true } }),
+	SessionsList_EmptySpaceContextMenu_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: { ...CONTEXT_MENU_FRAME, height: 480 }, header: { navigationShortcuts: false }, interaction: { emptySpaceContextMenu: true } }),
 	// A workspace row's context menu: Open in Editor Window, Edit Workspace... and Remove Workspace...
 	SessionsList_SeparateGroupsAndWorkspaces_WorkspaceContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
@@ -836,6 +841,28 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		additionalThemes: ['darkHighContrast'],
 		expectedVisualDescriptions: ['The pointer is over the Release work group header. It shows its hover background, a chevron in place of the group icon, and New Session and Archive All actions on the right.'],
 	}),
+	SessionsList_HeaderAppearance: defineSessionsListFixture({
+		sessions: [
+			{ id: 'build', title: 'Prepare release', workspace: 'engine' },
+			{ id: 'test', title: 'Verify fixes', workspace: 'engine' },
+			{ id: 'docs', title: 'Draft guide', workspace: 'docs-site' },
+			{ id: 'sample', title: 'Update examples', workspace: 'samples' },
+		],
+		groups: [
+			{ id: 'release', name: 'Release work', sessions: ['build'], icon: 'rocket', color: 'terminal.ansiBrightGreen' },
+			{ id: 'triage', name: 'Triage', sessions: ['test'], icon: '❤', color: '#aa4582' },
+		],
+		view: { collapsed: 'all', grouping: SessionsGrouping.Workspace, width: 220, height: 116 },
+	}, {
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkModern', 'light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['Release work shows a bright-green codicon and a readable green label. Triage has an untinted text-presentation heart and a rose label. The docs-site books emoji keeps its own colors while its label uses red. In high contrast all labels use the theme foreground. The samples fallback folder and label remain untinted.'],
+		afterRender: ({ instantiationService }) => {
+			const groups = instantiationService.get(ISessionGroupsService);
+			groups.setSectionAppearance('workspace:docs-site', { icon: '📚', color: 'terminal.ansiRed' });
+			groups.setSectionAppearance('workspace:samples', { icon: 'future-icon', color: 'future-tint' });
+		},
+	}),
 	SessionsList_Groups_CustomColors: defineSessionsListFixture({
 		sessions: GROUP_SESSIONS,
 		groups: [{ ...RELEASE_GROUP, color: 'charts.blue' }, TRIAGE_GROUP],
@@ -968,9 +995,10 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		view: { height: 520 },
 		frame: { ...CONTEXT_MENU_FRAME, height: 560 },
 		interaction: { contextMenu: { group: 'hotfixes' } },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 	}, {
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then Change Icon..., Change Color..., Rename..., and Delete Group.'],
+		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then an Appearance item that opens the color and icon flyout, then Rename... and Delete Group.'],
 	}),
 	SessionsList_NestedGroups_DragIntoGroup: defineSessionsListFixture({
 		sessions: NESTED_GROUP_SESSIONS,

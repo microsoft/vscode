@@ -3,14 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ISessionAgentMergeService } from '../sessionAgentMerge.js';
 import { SessionItemStatusContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionsGrouping, SessionListItem, isSessionItem } from './sessionsListCommon.js';
 import { isAutomationSession } from './sessionsListHelpers.js';
-import { SessionContextKeyProvider, DEFAULT_APPROVAL_ROW_MAX_LINES, SessionsTreeDelegate, SessionItemActionRunner, ISessionItemTemplate, IApprovedSession, ISessionCIFixModel, SessionItemRenderer, logDefaultSettingExperimentTrigger, SessionsAccessibilityProvider } from './sessionsListRenderers.js';
+import { SessionContextKeyProvider, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, SessionItemActionRunner, IApprovedSession, ISessionCIFixModel, SessionItemRenderer, logDefaultSettingExperimentTrigger, SessionsAccessibilityProvider } from './sessionsListRenderers.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { IListStyles } from '../../../../../base/browser/ui/list/listWidget.js';
-import { ITreeNode, ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
+import { ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
 import { RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
@@ -29,36 +28,13 @@ import { IStyleOverride } from '../../../../../platform/theme/browser/defaultSty
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { AgentSessionApprovalModel } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
-import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
-import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IAction, Separator } from '../../../../../base/common/actions.js';
-import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
-// =============================================================================
-// TEMPORARY (tracked by https://github.com/microsoft/vscode/issues/320480)
-// -----------------------------------------------------------------------------
-// `IAgentSessionsService` is a Copilot-provider internal and must normally only
-// be consumed by the Copilot chat sessions provider — the rest of the Agents
-// window stays provider-agnostic (see SESSIONS.md). This single, deliberate
-// exception lets the sessions list trigger lazy resolution of expensive session
-// properties (e.g. changes) for rows that scroll into view, until Don
-// re-implements it the right way (driven from inside the Copilot provider, or
-// via a provider-agnostic visibility signal on the shared services).
-// DO NOT add further usages of this import in the sessions workbench, and DO NOT
-// copy this suppression elsewhere.
-// =============================================================================
-// eslint-disable-next-line no-restricted-imports
-import { IAgentSessionsService } from '../../../chat/browser/agentSessions/agentSessionsService.js';
-import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { Menus } from '../menus.js';
 
 //#region Flat List
@@ -158,20 +134,11 @@ export class SessionsFlatList extends Disposable {
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
-		@IMarkdownRendererService markdownRendererService: IMarkdownRendererService,
-		@IHoverService hoverService: IHoverService,
 		@IMenuService private readonly menuService: IMenuService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
 		@IConfigurationService configurationService: IConfigurationService,
-		@ISessionsProvidersService sessionsProvidersService: ISessionsProvidersService,
-		@IVoicePlaybackService voicePlaybackService: IVoicePlaybackService,
-		@IAgentHostConnectionsService agentHostConnectionsService: IAgentHostConnectionsService,
-		@IOpenerService openerService: IOpenerService,
-		@ILabelService labelService: ILabelService,
 		@ITelemetryService telemetryService: ITelemetryService,
-		@INotificationService notificationService: INotificationService,
-		@ISessionAgentMergeService sessionAgentMergeService: ISessionAgentMergeService,
 	) {
 		super();
 
@@ -180,73 +147,44 @@ export class SessionsFlatList extends Disposable {
 		const listRoot = DOM.append(container, $('.sessions-list-control'));
 		const approvalModel = this.options.approvalModel ?? this._register(instantiationService.createInstance(AgentSessionApprovalModel));
 
-		// TEMPORARY (#320480): the row renderer reaches into a Copilot-provider
-		// internal to lazily resolve expensive session properties. Resolved via
-		// the instantiation service so this file's single suppressed import stays
-		// the only reference. See the note on the `IAgentSessionsService` import.
-		const agentSessionsService = instantiationService.invokeFunction(accessor => accessor.get(IAgentSessionsService));
-		const useCompactQuickChatRows = this.options.useCompactQuickChatRows ?? true;
-		const externalApplicationBadgeMode = observableConfigValue(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, ExternalSessionApplicationBadgeMode.Off, configurationService);
-		const externalApplicationBadgeShowFrom = observableConfigValue(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, false, configurationService);
-		const reportExternalApplicationBadgeModeExperimentTrigger = () => logDefaultSettingExperimentTrigger(configurationService, telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING);
-		const reportExternalApplicationBadgeShowFromExperimentTrigger = () => logDefaultSettingExperimentTrigger(configurationService, telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING);
-
-		const renderedSessions = this.renderedSessions;
-		const sessionRenderer = new class extends SessionItemRenderer {
-			override renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, index: number, template: ISessionItemTemplate): void {
-				super.renderElement(node, index, template);
-				const session = node.element;
-				if (isSessionItem(session)) {
-					renderedSessions.set(session, template.container);
-					template.elementDisposables.add(toDisposable(() => renderedSessions.delete(session)));
-				}
-			}
-		}(
-			{
-				grouping: () => SessionsGrouping.Date,
-				isPinned: s => this._sessionsListModelService.isSessionPinned(s),
-				slotPanes: this._sessionsNavigationService.slotPanes,
-				getMultiSelectedSessions: s => [s],
-				showHover: this.options.showSessionHover ?? true,
-				onDidChangeHoverVisibility: this.options.onDidChangeSessionHoverVisibility,
-				useCompactQuickChatRows,
-				compact: () => false,
-				approvalRowMaxLines: this.options.approvalRowMaxLines ?? DEFAULT_APPROVAL_ROW_MAX_LINES,
-				// This list renders no nested chat rows, so the session row is the
-				// only place an approval on any of its chats can surface.
-				aggregateChatApprovals: true,
-				toolbarMenuId: this.options.toolbarMenuId ?? Menus.SessionItemToolbar,
-				toolbarTelemetrySource: this.options.toolbarTelemetrySource ?? 'sessionsFlatList.row',
-				inlineRename: false,
-				handleToolbarAction: this.options.onToolbarAction,
-				externalApplicationBadgeMode,
-				externalApplicationBadgeShowFrom,
-				reportExternalApplicationBadgeModeExperimentTrigger,
-				reportExternalApplicationBadgeShowFromExperimentTrigger,
-				getAdditionalContextKeys: this.options.getAdditionalContextKeys,
-				showMetadataWhileActive: this.options.showMetadataWhileActive,
-				showMetadataSeparators: this.options.showMetadataSeparators,
-				getCompletedStatusMessage: this.options.getCompletedStatusMessage,
-			},
+		const rowConfig: ISessionRowConfig = {
+			grouping: () => SessionsGrouping.Date,
+			isPinned: s => this._sessionsListModelService.isSessionPinned(s),
+			compact: () => false,
+			useCompactQuickChatRows: this.options.useCompactQuickChatRows ?? true,
+			deriveStatusFromMainChat: false,
 			approvalModel,
-			this.options.ciFixModel,
-			instantiationService,
-			contextKeyService,
-			configurationService,
-			markdownRendererService,
-			hoverService,
-			sessionsProvidersService,
-			this._sessionsManagementService,
-			agentHostConnectionsService,
-			openerService,
-			labelService,
-			agentSessionsService,
-			voicePlaybackService,
-			sessionAgentMergeService,
-			notificationService,
-		);
+			approvalRowMaxLines: this.options.approvalRowMaxLines ?? DEFAULT_APPROVAL_ROW_MAX_LINES,
+			// This list renders no nested chat rows, so the session row is the
+			// only place an approval on any of its chats can surface.
+			aggregateChatApprovals: true,
+			ciFixModel: this.options.ciFixModel,
+			externalApplicationBadgeMode: observableConfigValue(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, ExternalSessionApplicationBadgeMode.Off, configurationService),
+			externalApplicationBadgeShowFrom: observableConfigValue(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, false, configurationService),
+			reportExternalApplicationBadgeModeExperimentTrigger: () => logDefaultSettingExperimentTrigger(configurationService, telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING),
+			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(configurationService, telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
+			showMetadataWhileActive: this.options.showMetadataWhileActive,
+			getCompletedStatusMessage: this.options.getCompletedStatusMessage,
+		};
 
-		this._delegate = new SessionsTreeDelegate(approvalModel, () => false, () => false, session => session.status.get(), this.options.approvalRowMaxLines ?? DEFAULT_APPROVAL_ROW_MAX_LINES, this.options.ciFixModel, useCompactQuickChatRows, true /* aggregateChatApprovals */);
+		const sessionRenderer = instantiationService.createInstance(SessionItemRenderer, rowConfig, {
+			slotPanes: this._sessionsNavigationService.slotPanes,
+			getMultiSelectedSessions: s => [s],
+			showHover: this.options.showSessionHover ?? true,
+			onDidChangeHoverVisibility: this.options.onDidChangeSessionHoverVisibility,
+			toolbarMenuId: this.options.toolbarMenuId ?? Menus.SessionItemToolbar,
+			toolbarTelemetrySource: this.options.toolbarTelemetrySource ?? 'sessionsFlatList.row',
+			inlineRename: false,
+			handleToolbarAction: this.options.onToolbarAction,
+			getAdditionalContextKeys: this.options.getAdditionalContextKeys,
+			showMetadataSeparators: this.options.showMetadataSeparators,
+			onDidRenderElement: (session, element, disposables) => {
+				this.renderedSessions.set(session, element);
+				disposables.add(toDisposable(() => this.renderedSessions.delete(session)));
+			},
+		});
+
+		this._delegate = new SessionsTreeDelegate(rowConfig);
 
 		this.tree = this._register(instantiationService.createInstance(
 			WorkbenchObjectTree<SessionListItem, FuzzyScore>,
@@ -255,16 +193,7 @@ export class SessionsFlatList extends Disposable {
 			this._delegate,
 			[sessionRenderer],
 			{
-				accessibilityProvider: new SessionsAccessibilityProvider(undefined, {
-					grouping: () => SessionsGrouping.Date,
-					isPinned: session => this._sessionsListModelService.isSessionPinned(session),
-					includeQuickChatInAriaLabel: !useCompactQuickChatRows,
-					externalApplicationBadgeMode,
-					reportExternalApplicationBadgeModeExperimentTrigger,
-					reportExternalApplicationBadgeShowFromExperimentTrigger,
-					showMetadataWhileActive: this.options.showMetadataWhileActive,
-					getCompletedStatusMessage: this.options.getCompletedStatusMessage,
-				}),
+				accessibilityProvider: new SessionsAccessibilityProvider(rowConfig),
 				identityProvider: {
 					getId: (element: SessionListItem) => (element as ISession).resource.toString(),
 				},

@@ -18,7 +18,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { renderCustomizationDetailLink } from './aiCustomizationPresentation.js';
-import { ConnectorRowAction, getConnectorActionLabel, getConnectorRowPresentation } from './connectorPresentation.js';
+import { ConnectorRowAction, getConnectorActionLabel, getConnectorRowPresentation, isConnectorConnectAction } from './connectorPresentation.js';
 import { copilotConnectorsSourcePageUri, ICopilotConnector, ICopilotConnectorsService } from './copilotConnectorsService.js';
 
 const $ = DOM.$;
@@ -336,23 +336,20 @@ export class EmbeddedConnectorDetail extends Disposable {
 		this.pendingAction = pendingAction;
 		this.renderItem();
 		try {
-			switch (action) {
-				case 'check':
-					await this.connectorsService.checkConnection(cancellation.token);
-					break;
-				case 'connect':
-				case 'reconnect':
-				case 'sign_in':
-				case 'review':
-				case 'retry':
-					await this.connectorsService.connect(connector.name, cancellation.token);
-					break;
-				case 'refresh':
-					await this.connectorsService.refresh(cancellation.token);
-					break;
-				case 'disconnect':
-					await this.connectorsService.disconnect(connector.name, cancellation.token);
-					break;
+			if (isConnectorConnectAction(action)) {
+				await this.connectorsService.connect(connector.name, cancellation.token);
+			} else {
+				switch (action) {
+					case 'check':
+						await this.connectorsService.checkConnection(cancellation.token);
+						break;
+					case 'refresh':
+						await this.connectorsService.refresh(cancellation.token);
+						break;
+					case 'disconnect':
+						await this.connectorsService.disconnect(connector.name, cancellation.token);
+						break;
+				}
 			}
 			if (cancellation.token.isCancellationRequested) {
 				return;

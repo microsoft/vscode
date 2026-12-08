@@ -16,6 +16,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { withSessionComparisonMetadata } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { createSessionComparisonJudgePrompt } from '../../../../platform/agentHost/common/sessionComparisonPrompts.js';
 import { localize } from '../../../../nls.js';
@@ -51,6 +52,7 @@ export class SessionComparisonService extends Disposable implements ISessionComp
 	declare readonly _serviceBrand: undefined;
 
 	private static readonly STORAGE_KEY = 'sessions.comparisons';
+	private static readonly MERGED_INTO_APPLICATION_KEY = 'sessions.comparisons.mergedIntoApplication';
 	private static readonly ATTEMPT_TELEMETRY_STORAGE_KEY = 'sessions.comparisonAttemptTelemetry';
 	private readonly _comparisons = observableValue<readonly ISessionComparison[]>(this, []);
 	readonly comparisons = this._comparisons;
@@ -68,10 +70,12 @@ export class SessionComparisonService extends Disposable implements ISessionComp
 		@ILogService private readonly logService: ILogService,
 		@IChatService private readonly chatService: IChatService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this._loadAttemptTelemetryState();
-		const comparisons = this._load();
+		this._mergeProfileComparisons();
+		const comparisons = this._load(true);
 		this._comparisons.set(comparisons, undefined);
 		for (const comparison of comparisons) {
 			this._indexComparisonSessions(comparison);
@@ -82,6 +86,7 @@ export class SessionComparisonService extends Disposable implements ISessionComp
 			.map(comparison => comparison.id)));
 		this._ensureComparisonGroupMembership(this._comparisons.get());
 		this._migrateLegacyAttemptTitles(this._comparisons.get());
+		this._register(Event.filter(this.storageService.onDidChangeValue(StorageScope.APPLICATION, SessionComparisonService.STORAGE_KEY, this._store), e => !!e.external)(() => this._reload()));
 		this._register(this.sessionsManagementService.onDidChangeSessions(event => {
 			const comparisons = this._getComparisonsForSessionChanges(event);
 			const reconciled = comparisons.map(comparison => this._reconcileSessionAvailability(comparison, event));
@@ -1232,8 +1237,52 @@ export class SessionComparisonService extends Disposable implements ISessionComp
 		return updated;
 	}
 
-	private _load(): readonly ISessionComparison[] {
-		const raw = this.storageService.get(SessionComparisonService.STORAGE_KEY, StorageScope.PROFILE);
+	/**
+	 * Merges the comparisons that older builds kept in the Agents window's profile into the comparisons every window on
+	 * the device shares, once. The default profile's storage is the application's, so its comparisons are shared already;
+	 * other windows read the shared comparisons alone. Comparisons stay next to their groups, which every window shares.
+	 */
+	private _mergeProfileComparisons(): void {
+		if (!this.environmentService.isSessionsWindow || this.storageService.getBoolean(SessionComparisonService.MERGED_INTO_APPLICATION_KEY, StorageScope.PROFILE, false)) {
+			return;
+		}
+		const profileRaw = this.storageService.get(SessionComparisonService.STORAGE_KEY, StorageScope.PROFILE);
+		const raw = this.storageService.get(SessionComparisonService.STORAGE_KEY, StorageScope.APPLICATION);
+		if (profileRaw && profileRaw !== raw) {
+			try {
+				const shared = raw ? parse(raw) as readonly IStoredSessionComparison[] : [];
+				const sharedIds = new Set(shared.map(comparison => comparison.id));
+				const merged = [...shared, ...(parse(profileRaw) as readonly IStoredSessionComparison[]).filter(comparison => !sharedIds.has(comparison.id))];
+				this.storageService.store(SessionComparisonService.STORAGE_KEY, stringify(merged), StorageScope.APPLICATION, StorageTarget.MACHINE);
+			} catch (error) {
+				this.logService.error('[SessionComparisonService] Failed to merge the comparisons of the profile.', error);
+			}
+		}
+		this.storageService.store(SessionComparisonService.MERGED_INTO_APPLICATION_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
+	}
+
+	/** Takes the comparisons another window stored, without storing them again. */
+	private _reload(): void {
+		const comparisons = this._load(false);
+		const ids = new Set(comparisons.map(comparison => comparison.id));
+		for (const comparison of this._comparisons.get()) {
+			this._unindexComparisonSessions(comparison);
+			const reloaded = comparisons.find(candidate => candidate.id === comparison.id);
+			for (const participant of comparison.participants) {
+				if (!ids.has(comparison.id) || reloaded?.archivedAt !== undefined) {
+					this._movedParticipantModels.deleteAndDispose(`${comparison.id}/${participant.id}`);
+				}
+			}
+		}
+		for (const comparison of comparisons) {
+			this._indexComparisonSessions(comparison);
+		}
+		this._comparisons.set(comparisons, undefined);
+	}
+
+	/** The stored comparisons. On `restore`, attempts that were launching when the window closed are marked interrupted. */
+	private _load(restore: boolean): readonly ISessionComparison[] {
+		const raw = this.storageService.get(SessionComparisonService.STORAGE_KEY, StorageScope.APPLICATION);
 		if (!raw) {
 			return [];
 		}
@@ -1253,7 +1302,7 @@ export class SessionComparisonService extends Disposable implements ISessionComp
 					conflicts: comparison.verdict.conflicts,
 					attempts: comparison.verdict.attempts,
 				} : undefined,
-				launching: undefined,
+				launching: restore ? undefined : comparison.launching,
 				workspace: comparison.workspace ? URI.parse(comparison.workspace) : undefined,
 				sessionResource: comparison.sessionResource ? URI.parse(comparison.sessionResource) : undefined,
 				originatingChatResource: comparison.originatingChatResource ? URI.parse(comparison.originatingChatResource) : undefined,
@@ -1263,7 +1312,7 @@ export class SessionComparisonService extends Disposable implements ISessionComp
 					sessionResource: participant.sessionResource ? URI.parse(participant.sessionResource) : undefined,
 					chatResource: participant.chatResource ? URI.parse(participant.chatResource) : undefined,
 					// Launches do not resume after a reload, so an attempt that never received a session will not start.
-					...(comparison.launching && participant.role === SessionComparisonParticipantRole.Attempt && !participant.sessionResource && !participant.launchError
+					...(restore && comparison.launching && participant.role === SessionComparisonParticipantRole.Attempt && !participant.sessionResource && !participant.launchError
 						? { launchError: localize('sessionComparison.attemptInterrupted', "The attempt was interrupted before it started.") }
 						: {}),
 				})),
@@ -1288,7 +1337,7 @@ export class SessionComparisonService extends Disposable implements ISessionComp
 				chatResource: participant.chatResource?.toString(),
 			})),
 		}));
-		this.storageService.store(SessionComparisonService.STORAGE_KEY, stringify(stored), StorageScope.PROFILE, StorageTarget.MACHINE);
+		this.storageService.store(SessionComparisonService.STORAGE_KEY, stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
 	}
 
 	private _loadAttemptTelemetryState(): void {

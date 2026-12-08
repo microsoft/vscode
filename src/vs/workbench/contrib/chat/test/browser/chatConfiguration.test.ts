@@ -12,12 +12,12 @@ import { runWithFakedTimers } from '../../../../../base/test/common/virtualSched
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, getConfigurationExperimentName, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { ConfigurationMigration, ConfigurationMigrationWorkbenchContribution, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../../common/configuration.js';
-import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../common/constants.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { chatProgressConfigurationProperties, legacyChatThinkingConfigurationProperties } from '../../browser/chatProgressConfiguration.js';
 import { customizationMarketplaceConfigurationProperties, isAgentFinderPublicFeedAvailable, isCustomizationMarketplaceValueFromDefault } from '../../browser/aiCustomization/customizationMarketplaceConfiguration.js';
-import { AgentHostCopilotPolicyHelperSettingId, CopilotCliConfigKey, CopilotImageGenerationEnabledSettingId, CopilotImageGenerationModelSettingId } from '../../../../../platform/agentHost/common/copilotCliConfig.js';
+import { AgentHostCopilotPolicyHelperFailureModeSettingId, AgentHostCopilotPolicyHelperSettingId, CopilotCliConfigKey, CopilotImageGenerationEnabledSettingId, CopilotImageGenerationModelSettingId } from '../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING, AgentHostCopilotM365EnabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -26,6 +26,13 @@ import { copilotPolicyHelperConfigurationProperties } from '../../browser/copilo
 import { IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
 import { IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { chatCustomizationsConfigurationMigrations, chatCustomizationsConfigurationProperties } from '../../browser/aiCustomization/chatCustomizations.contribution.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { IContext } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
+import { AICustomizationManagementCommands } from '../../common/aiCustomizationWorkspaceService.js';
+import { ChatViewId } from '../../browser/chat.js';
 
 const configurationProperties = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties();
 const registeredAgentSessionsSettings = [
@@ -47,6 +54,72 @@ suite('Chat configuration', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('replaces customization location with a default-on chat input button setting', () => {
+		const setting = chatCustomizationsConfigurationProperties[ChatConfiguration.ChatCustomizationsShowInChatInput];
+		const legacySetting = chatCustomizationsConfigurationProperties['chat.customizations.location'];
+		assert.deepStrictEqual({
+			legacy: {
+				type: legacySetting.type,
+				scope: legacySetting.scope,
+				hasDeprecationMessage: !!legacySetting.deprecationMessage,
+				included: legacySetting.included,
+			},
+			type: setting.type,
+			default: setting.default,
+			scope: setting.scope,
+		}, {
+			legacy: {
+				type: 'string',
+				scope: ConfigurationScope.APPLICATION,
+				hasDeprecationMessage: true,
+				included: undefined,
+			},
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+		});
+	});
+
+	test('migrates explicit customization placements without overriding the new preference', async () => {
+		const migration = chatCustomizationsConfigurationMigrations.find(migration => migration.key === 'chat.customizations.location')!;
+		const removed = ['chat.customizations.location', { value: undefined }];
+		assert.deepStrictEqual({
+			application: migration.includeApplication,
+			placements: await Promise.all(['chatInput', 'chatToolbar', 'sidebar', 'sessionsHeader', 'auto', undefined, 'invalid'].map(value => migration.migrateFn(value, () => undefined))),
+			explicit: await Promise.all([true, false].map(value => migration.migrateFn('chatInput', (_key, target) => {
+				assert.strictEqual(target, ConfigurationTarget.APPLICATION);
+				return value;
+			}))),
+		}, {
+			application: true,
+			placements: [
+				[removed, [ChatConfiguration.ChatCustomizationsShowInChatInput, { value: true }]],
+				...[0, 1, 2].map(() => [removed, [ChatConfiguration.ChatCustomizationsShowInChatInput, { value: false }]]),
+				[removed], [removed], [removed],
+			],
+			explicit: [[removed], [removed]],
+		});
+	});
+
+	test('switches editor customizations between the input and toolbar while respecting AI visibility', () => {
+		assert.deepStrictEqual([true, false].flatMap(showInChatInput => [true, false].flatMap(aiEnabled => [true, false].map(isSessionsWindow => {
+			const values = new Map<string, boolean | string>([
+				[`config.${ChatConfiguration.ChatCustomizationsShowInChatInput}`, showInChatInput],
+				[ChatContextKeys.enabled.key, aiEnabled],
+				[ChatContextKeys.location.key, ChatAgentLocation.Chat],
+				[IsSessionsWindowContext.key, isSessionsWindow],
+				['view', ChatViewId],
+			]);
+			const context: IContext = { getValue: <T>(key: string) => values.get(key) as T | undefined };
+			return [MenuId.ChatExecute, MenuId.ViewTitle].map(menu =>
+				MenuRegistry.getMenuItems(menu).filter(isIMenuItem)
+					.some(item => item.command.id === AICustomizationManagementCommands.OpenEditor && item.when?.evaluate(context)));
+		}))), [
+			[false, false], [true, false], [false, false], [false, false],
+			[false, false], [false, true], [false, false], [false, false],
+		]);
+	});
+
 	test('defines a hidden machine-local policy helper with serializable removal', () => {
 		const setting = copilotPolicyHelperConfigurationProperties[AgentHostCopilotPolicyHelperSettingId];
 		assert.deepStrictEqual({
@@ -59,10 +132,11 @@ suite('Chat configuration', () => {
 			included: setting.included,
 			additionalProperties: setting.additionalProperties,
 			required: setting.required,
+			timeout: setting.properties?.timeoutMs,
 			key: setting.agentHost?.key,
 			hostScope: setting.agentHost?.scope,
 			transformed: [null, undefined, { path: '' }, { path: '   ' }, { path: 42 }, { path: 'helper', args: [42] },
-				{ path: 'helper' }, { path: 'helper', args: ['--mode'] }]
+				{ path: 'helper' }, { path: 'helper', args: ['--mode'], timeoutMs: 30_000 }, { path: 'helper', timeoutMs: 30_001 }]
 				.map(value => JSON.parse(JSON.stringify(setting.agentHost?.transform?.(value)))),
 		}, {
 			type: ['object', 'null'],
@@ -74,13 +148,91 @@ suite('Chat configuration', () => {
 			included: undefined,
 			additionalProperties: false,
 			required: ['path'],
+			timeout: {
+				type: 'integer',
+				minimum: 1,
+				maximum: 30_000,
+				description: 'Timeout for one helper run in milliseconds. If omitted, the runtime uses 5000 milliseconds.',
+			},
 			key: CopilotCliConfigKey.PolicyHelper,
 			hostScope: AgentHostConfigurationSyncScope.Local,
 			transformed: [
 				{ path: '' }, { path: '' }, { path: '' }, { path: '' }, { path: '' }, { path: '' },
-				{ path: 'helper', args: [] }, { path: 'helper', args: ['--mode'] },
+				{ path: 'helper', args: [] }, { path: 'helper', args: ['--mode'], timeoutMs: 30_000 }, { path: '' },
 			],
 		});
+	});
+
+	test('transports a hidden local policy helper failure mode and serializes its removal', () => {
+		const setting = copilotPolicyHelperConfigurationProperties[AgentHostCopilotPolicyHelperFailureModeSettingId];
+		assert.deepStrictEqual({
+			type: setting.type,
+			enum: setting.enum,
+			default: setting.default,
+			scope: setting.scope,
+			ignoreSync: setting.ignoreSync,
+			tags: setting.tags,
+			doNotSuggest: setting.doNotSuggest,
+			key: setting.agentHost?.key,
+			hostScope: setting.agentHost?.scope,
+			transformed: ['failClosed', 'ignore', null, undefined, 'invalid', '']
+				.map(value => JSON.parse(JSON.stringify(setting.agentHost?.transform?.(value)))),
+		}, {
+			type: ['string', 'null'],
+			enum: [null, 'ignore', 'failClosed'],
+			default: null,
+			scope: ConfigurationScope.APPLICATION,
+			ignoreSync: true,
+			tags: ['experimental', 'advanced'],
+			doNotSuggest: true,
+			key: CopilotCliConfigKey.PolicyHelperFailureMode,
+			hostScope: AgentHostConfigurationSyncScope.Local,
+			transformed: ['failClosed', 'ignore', '', '', '', ''],
+		});
+	});
+
+	test('mirrors policy helper settings only to the local host with serializable resets', async () => {
+		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		const configuration = {
+			id: 'test.policyHelper',
+			properties: Object.fromEntries(Object.entries(copilotPolicyHelperConfigurationProperties).filter(([key]) => !configurationProperties[key])),
+		};
+		registry.registerConfiguration(configuration);
+		try {
+			const targets = [
+				AgentHostConfigurationSyncTarget.Local,
+				AgentHostConfigurationSyncTarget.RemoteExtensionHost,
+				AgentHostConfigurationSyncTarget.Remote,
+			];
+			const service = new TestConfigurationService({
+				[AgentHostCopilotPolicyHelperSettingId]: { path: 'helper', timeoutMs: 30_000 },
+				[AgentHostCopilotPolicyHelperFailureModeSettingId]: 'failClosed',
+			});
+			const snapshot = () => targets.map(target => {
+				const patch = JSON.parse(JSON.stringify(resolveAgentHostConfigurationSyncPatch(service, target)));
+				return {
+					helper: patch[CopilotCliConfigKey.PolicyHelper],
+					mode: patch[CopilotCliConfigKey.PolicyHelperFailureMode],
+				};
+			});
+			const configured = snapshot();
+			await service.setUserConfiguration(AgentHostCopilotPolicyHelperSettingId, null);
+			await service.setUserConfiguration(AgentHostCopilotPolicyHelperFailureModeSettingId, null);
+			assert.deepStrictEqual({ configured, removed: snapshot() }, {
+				configured: [
+					{ helper: { path: 'helper', args: [], timeoutMs: 30_000 }, mode: 'failClosed' },
+					{ helper: undefined, mode: undefined },
+					{ helper: undefined, mode: undefined },
+				],
+				removed: [
+					{ helper: { path: '' }, mode: '' },
+					{ helper: undefined, mode: undefined },
+					{ helper: undefined, mode: undefined },
+				],
+			});
+		} finally {
+			registry.deregisterConfigurations([configuration]);
+		}
 	});
 
 	test('defaults to sticky progress instead of the input progress border', () => {

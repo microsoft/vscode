@@ -28,7 +28,8 @@ import { extUri } from '../../../../../../base/common/resources.js';
 import { TestWorkspace, testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IViewDescriptor, IViewDescriptorService, ViewContainer } from '../../../../../common/views.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
-import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/layoutService.js';
+import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, Parts } from '../../../../../services/layout/browser/layoutService.js';
+import { IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { IChatService } from '../../../../chat/common/chatService/chatService.js';
@@ -65,7 +66,7 @@ import { IManagedSettingsService, NullManagedSettingsService } from '../../../..
 import { EditorWindowChatPartService, IEditorWindowChatPartOptions, IEditorWindowChatPartService } from '../../../browser/agentsView/agentsChatPartContribution.js';
 import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
-import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
+import { NullAgentsModeService, IAgentsModeService, IAgentsModeWillChangeEvent } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { agentSessionsOrientationSubmenu, HideAgentSessionsSidebar, SetAgentSessionsOrientationSideBySideAction, SetAgentSessionsOrientationStackedAction, ShowAgentSessionsSidebar, ToggleAgentSessionsSidebar } from '../../../../chat/browser/agentSessions/agentSessionsActions.js';
 import { AgentsModeActive } from '../../../../chat/browser/agentSessions/agentsModeActions.js';
 import { AgentSessionsViewerOrientation } from '../../../../chat/browser/agentSessions/agentSessions.js';
@@ -182,6 +183,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			upcastPartial<IChatService>({ onDidDisposeSession: Event.None }),
 			workspaceContextService,
 			upcastPartial<IUriIdentityService>({ extUri }),
+			new NullAgentsModeService(),
 		));
 		instantiationService.stub(IAgentHostNewSessionFolderService, draftFolders);
 		const editorOpens: { resource: URI; target: unknown; revealIfOpened: boolean | undefined; pinned?: boolean }[] = [];
@@ -305,13 +307,39 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		};
 
 		let maximizeClaims = 0;
+		const partVisibilityChanged = store.add(new Emitter<IPartVisibilityChangeEvent>());
+		let focusedPart: Parts | undefined;
+		let editorPartVisible = true;
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({
 			hideAuxiliaryBarMaximize: () => { maximizeClaims++; return toDisposable(() => maximizeClaims--); },
+			onDidChangePartVisibility: partVisibilityChanged.event,
+			hasFocus: part => part === focusedPart,
+			isVisible: (part: Parts) => part !== Parts.EDITOR_PART || editorPartVisible,
 		}));
+		const editorAreaFocused: string[] = [];
+		instantiationService.stub(IEditorGroupsService, upcastPartial<IEditorGroupsService>({
+			mainPart: upcastPartial<IEditorGroupsService['mainPart']>({ activeGroup: upcastPartial<IEditorGroupsService['mainPart']['activeGroup']>({ focus: () => { editorAreaFocused.push(focusedPart ?? 'nothing'); } }) }),
+		}));
+		// The chat part hides, with the part that has focus then; where it filled the editor area's place, the editor area
+		// shows again only after it hid, once `focusBeforeEditorAreaShows` moved the focus, where it does
+		const hideChatPart = (focused: Parts | undefined, filledEditorArea?: { focusBeforeEditorAreaShows?: Parts }) => {
+			focusedPart = focused;
+			editorPartVisible = !filledEditorArea;
+			partVisibilityChanged.fire({ partId: Parts.CHAT_PART, visible: false });
+			if (filledEditorArea) {
+				// The layout reports the chat part hidden again, once the focus left it
+				focusedPart = undefined;
+				partVisibilityChanged.fire({ partId: Parts.CHAT_PART, visible: false });
+				focusedPart = filledEditorArea.focusBeforeEditorAreaShows ?? focusedPart;
+				editorPartVisible = true;
+				partVisibilityChanged.fire({ partId: Parts.EDITOR_PART, visible: true });
+			}
+		};
 
+		const agentsModeWillChange = store.add(new Emitter<IAgentsModeWillChangeEvent>());
 		const agentsModeChanged = store.add(new Emitter<boolean>());
 		let agentsModeActive = !!options.agentsMode;
-		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ get isActive() { return agentsModeActive; }, onDidChange: agentsModeChanged.event }));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ get isActive() { return agentsModeActive; }, onWillChange: agentsModeWillChange.event, onDidChange: agentsModeChanged.event }));
 
 		store.add(instantiationService.createInstance(ChatViewOpenInChatPartContribution));
 		const state = () => ({
@@ -327,10 +355,11 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		};
 		const setSetting = (value: boolean) => setLocation(openChatIn(value));
 		// As the window enters or leaves the mode, the mode's default of the setting changes before the mode reports the change
-		const setAgentsMode = async (active: boolean, options?: { setting: boolean }) => {
+		const setAgentsMode = async (active: boolean, options?: { setting: boolean | ChatViewSessionsOpenChatIn }) => {
+			agentsModeWillChange.fire({ active });
 			agentsModeActive = active;
 			if (options) {
-				await setSetting(options.setting);
+				await setLocation(typeof options.setting === 'boolean' ? openChatIn(options.setting) : options.setting);
 			}
 			agentsModeChanged.fire(active);
 		};
@@ -342,7 +371,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			}
 			activeEditorChanged.fire();
 		};
-		return { state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, reportView, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode, defaultFolder, composerFolder, foldersAtOpen, errors, instantiationService, storageService, chatSessionsService };
+		return { hideChatPart, editorAreaFocused, state, configurationService, contextKeyService, chatPartOptions, sessionsOnly, viewHostsNewChat, viewReason, reportView, registered, localChatAvailability, moveChatView, maximizeClaims: () => maximizeClaims, shown, handovers, widgets, setSetting, setLocation, hostReady, request, partComposer, presenters, editorOpens, bindings, closedEditors, activateChatEditor, setAgentsMode, defaultFolder, composerFolder, foldersAtOpen, errors, instantiationService, storageService, chatSessionsService };
 	}
 
 	for (const pick of [false, true]) {
@@ -380,6 +409,66 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			sessionsOnly: true,
 			retained,
 		});
+	});
+
+	test('in Agents mode, switching the Chat Area to Editor Area opens its shown chat in a pinned editor', async () => {
+		const session = URI.parse('agent-host-copilot:/session-1');
+		const fixture = setup({ setting: true, agentsMode: true });
+		fixture.shown.part.set(session, undefined);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await timeout(0);
+		assert.deepStrictEqual({ editors: fixture.editorOpens, handovers: fixture.handovers }, {
+			editors: [{ resource: session, target: ACTIVE_GROUP, pinned: true, revealIfOpened: true }],
+			handovers: ['view opens /session-1', 'part closes /session-1'],
+		});
+	});
+
+	test('as the focused chat part hides for Editor Area, the editor area takes the focus, so that chats do not open in the hidden chat part', async () => {
+		const run = async (location: ChatViewSessionsOpenChatIn, focused: Parts | undefined, filledEditorArea?: { focusBeforeEditorAreaShows?: Parts }) => {
+			const fixture = setup({ setting: true, agentsMode: true });
+			await fixture.setLocation(location);
+			fixture.hideChatPart(focused, filledEditorArea);
+			return fixture.editorAreaFocused;
+		};
+		assert.deepStrictEqual({
+			editorArea: await run(ChatViewSessionsOpenChatIn.EditorArea, Parts.CHAT_PART),
+			editorAreaShowsAfter: await run(ChatViewSessionsOpenChatIn.EditorArea, Parts.CHAT_PART, {}),
+			editorAreaShowsAfterFocusMovedOn: await run(ChatViewSessionsOpenChatIn.EditorArea, Parts.CHAT_PART, { focusBeforeEditorAreaShows: Parts.SIDEBAR_PART }),
+			editorAreaFocusElsewhere: await run(ChatViewSessionsOpenChatIn.EditorArea, Parts.SIDEBAR_PART),
+			chatPanel: await run(ChatViewSessionsOpenChatIn.ChatPanel, Parts.CHAT_PART),
+		}, {
+			editorArea: [Parts.CHAT_PART],
+			editorAreaShowsAfter: ['nothing'],
+			editorAreaShowsAfterFocusMovedOn: [],
+			editorAreaFocusElsewhere: [],
+			chatPanel: [],
+		});
+	});
+
+	test('entering or leaving Agents mode opens no editor, also as the mode switches the setting to Editor Area', async () => {
+		const session = URI.parse('agent-host-copilot:/session-1');
+		const entering = setup({ chatViewShows: session });
+		await entering.setAgentsMode(true, { setting: ChatViewSessionsOpenChatIn.EditorArea });
+		await timeout(0);
+		const leavingChatArea = setup({ setting: true, agentsMode: true });
+		leavingChatArea.shown.part.set(session, undefined);
+		await leavingChatArea.setAgentsMode(false, { setting: ChatViewSessionsOpenChatIn.EditorArea });
+		await timeout(0);
+		const leavingChatPanel = setup({ agentsMode: true, chatViewShows: session });
+		await leavingChatPanel.setAgentsMode(false, { setting: ChatViewSessionsOpenChatIn.EditorArea });
+		await timeout(0);
+		assert.deepStrictEqual({ entering: entering.editorOpens, leavingChatArea: leavingChatArea.editorOpens, leavingChatPanel: leavingChatPanel.editorOpens }, { entering: [], leavingChatArea: [], leavingChatPanel: [] });
+	});
+
+	test('leaving Agents mode cancels an Editor Area move that the user started in the mode and that still waits on the Chat Area handover', async () => {
+		const partClose = new DeferredPromise<void>();
+		const fixture = setup({ setting: true, agentsMode: true, partClose: partClose.p });
+		fixture.shown.part.set(URI.parse('agent-host-copilot:/session-1'), undefined);
+		await fixture.setLocation(ChatViewSessionsOpenChatIn.EditorArea);
+		await fixture.setAgentsMode(false);
+		await partClose.complete();
+		await timeout(0);
+		assert.deepStrictEqual(fixture.editorOpens, []);
 	});
 
 	test('switching to Editor Area opens the shown session as a pinned editor from either chat host', async () => {
@@ -543,21 +632,23 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		}, { opened: [SessionType.CopilotCloud], errors: [true] });
 	});
 
-	test('Editor Area reports unsupported folders and Dev Containers without opening a draft', async () => {
+	test('Editor Area reports unsupported folders, Dev Containers and chats without a workspace without opening a draft', async () => {
 		const fixture = setup({ chatOpenIn: 'editorArea' });
 		const presenter = fixture.presenters[0];
 		await presenter.openComposer({ folderUri: URI.file('/outside/worktree') });
 		await presenter.openComposer({ folderUri: fixture.composerFolder, requireDevContainer: true });
 		await presenter.openComposer({ folderUri: fixture.composerFolder, sessionTypeId: SessionType.CopilotCloud });
+		// A chat without a workspace, such as New Quick Chat's, which a chat editor cannot start
+		await presenter.openComposer({ noWorkspace: true });
 		assert.deepStrictEqual({
 			opens: fixture.editorOpens,
 			handovers: fixture.handovers,
 			errors: fixture.errors.map((message, index) => [
-				message.includes(index === 0 ? '/outside/worktree' : fixture.composerFolder.path),
+				index === 3 || message.includes(index === 0 ? '/outside/worktree' : fixture.composerFolder.path),
 				message.includes('Switch Show Chat In to Chat Area'),
-				message.includes(['not a workspace folder', 'do not support Dev Containers', 'does not accept a folder'][index]),
+				message.includes(['not a workspace folder', 'do not support Dev Containers', 'does not accept a folder', 'without a workspace'][index]),
 			]),
-		}, { opens: [], handovers: [], errors: [[true, true, true], [true, true, true], [true, true, true]] });
+		}, { opens: [], handovers: [], errors: [[true, true, true], [true, true, true], [true, true, true], [true, true, true]] });
 	});
 
 	test('editorArea shows the Chat view as chatArea does, only its sessions, and chatPanel keeps its chat', () => {
@@ -662,7 +753,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		assert.deepStrictEqual(steps, [true, false, true]);
 	});
 
-	test('in Agents mode it is on, with the Chat view showing only its sessions, also while the configured orientation is stacked', async () => {
+	test('entering or leaving Agents mode leaves it off while the configured orientation is stacked', async () => {
 		const { chatPartOptions, sessionsOnly, setAgentsMode } = setup({ setting: true, orientation: 'stacked' });
 		const state = () => ({ enabled: chatPartOptions[0].enabled.get(), sessionsOnly: sessionsOnly.get() });
 		const steps = [state()];
@@ -672,7 +763,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		steps.push(state());
 		assert.deepStrictEqual(steps, [
 			{ enabled: false, sessionsOnly: false },
-			{ enabled: true, sessionsOnly: true },
+			{ enabled: false, sessionsOnly: false },
 			{ enabled: false, sessionsOnly: false },
 		]);
 	});
@@ -803,7 +894,7 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			stub(IConfigurationService, configurationService);
 			stub<IProductService>(IProductService, { quality: 'insider' });
 			stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined, isSessionsWindow: false });
-			stub(IAgentsModeService, { isActive: false, onDidChange: Event.None });
+			stub(IAgentsModeService, { isActive: false, onWillChange: Event.None, onDidChange: Event.None });
 			stub(ILifecycleService, { when: () => new Promise<void>(() => { }) });
 			stub(IEditorWindowSessionsRuntime, { enable: () => toDisposable(() => { }) });
 			stub(IEditorWindowSessionsPresenterService, { registerPresenter: () => toDisposable(() => { }), registerComposerHolder: () => toDisposable(() => { }) });
@@ -1110,14 +1201,14 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			});
 		});
 
-		test('entering or leaving Agents mode with the setting as the user configured it: leaving with the chat part keeps the chat in it, and a later change outside the mode moves it', async () => {
+		test('entering or leaving Agents mode with the setting as the user configured it: a stacked orientation turns the chat part off also in the mode, leaving with the chat part keeps the chat in it, and a later change outside the mode moves it', async () => {
 			const setOrientation = async (fixture: ReturnType<typeof setup>, value: string) => {
 				await fixture.configurationService.setUserConfiguration(ChatConfiguration.ChatViewSessionsOrientation, value);
 				fixture.configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([ChatConfiguration.ChatViewSessionsOrientation]), affectsConfiguration: key => key === ChatConfiguration.ChatViewSessionsOrientation }));
 				await timeout(0);
 			};
 
-			// Configured to the chat part before the mode; stacked in the mode, which ignores it until the window leaves
+			// Configured to the chat part before the mode; stacked in the mode, which turns it off there as outside the mode
 			const stackedInMode = setup({ setting: true, chatViewShows: session });
 			await stackedInMode.setAgentsMode(true);
 			stackedInMode.shown.part.set(URI.parse('agent-host-copilotcli:/session-b'), undefined);
@@ -1133,12 +1224,12 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			await configuredInMode.setSetting(false);
 
 			assert.deepStrictEqual({ stackedInMode: stackedInMode.handovers, configuredInMode: configuredInMode.handovers }, {
-				stackedInMode: [],
+				stackedInMode: ['view opens /session-b', 'part closes /session-b'],
 				configuredInMode: ['part opens /session-a', 'view opens /session-b', 'part closes /session-b'],
 			});
 		});
 
-		test('leaving Agents mode with the chat part turned on after the window started, also with the configured orientation stacked: the chat stays in the chat part', async () => {
+		test('with the chat part turned on after the window started and the configured orientation stacked, entering and leaving Agents mode moves no chat', async () => {
 			const lateChatArea = setup({ chatViewShows: session, orientation: 'stacked' });
 			await lateChatArea.setSetting(true);
 			await lateChatArea.setAgentsMode(true);
@@ -1146,7 +1237,8 @@ suite('ChatViewOpenInChatPartContribution', () => {
 			await lateChatArea.setAgentsMode(false);
 			await timeout(0);
 
-			assert.deepStrictEqual(lateChatArea.handovers, ['part opens /session-a']);
+			// Stacked keeps the chat part off, in the mode as outside it
+			assert.deepStrictEqual(lateChatArea.handovers, []);
 		});
 
 		test('leaving Agents mode right after entering it, the move into the chat part that is still on its way stops; returning to the mode, the chat part shows again the chat that stayed in it, which leaving hid, unless the user opened another chat in the Chat view meanwhile', async () => {

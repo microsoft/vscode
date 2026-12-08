@@ -438,6 +438,10 @@ suite('Sessions - Panel Part', () => {
 			leftShoulder: targetWindow.getComputedStyle(secondIndicator, '::before').content,
 			leftShoulderBorderBottomColor: targetWindow.getComputedStyle(secondIndicator, '::before').borderBottomColor,
 			leftShoulderBorderBottomWidth: targetWindow.getComputedStyle(secondIndicator, '::before').borderBottomWidth,
+			leftShoulderBottom: targetWindow.getComputedStyle(secondIndicator, '::before').bottom,
+			leftShoulderBackground: targetWindow.getComputedStyle(secondIndicator, '::before').backgroundColor,
+			rightShoulderBottom: targetWindow.getComputedStyle(secondIndicator, '::after').bottom,
+			rightShoulderBackground: targetWindow.getComputedStyle(secondIndicator, '::after').backgroundColor,
 		};
 		secondActionItem.classList.remove('checked');
 		actionItem.classList.add('checked');
@@ -509,6 +513,10 @@ suite('Sessions - Panel Part', () => {
 				leftShoulder: '""',
 				leftShoulderBorderBottomColor: 'rgb(52, 86, 120)',
 				leftShoulderBorderBottomWidth: '1px',
+				leftShoulderBottom: '1px',
+				leftShoulderBackground: 'rgb(68, 85, 102)',
+				rightShoulderBottom: '1px',
+				rightShoulderBackground: 'rgb(68, 85, 102)',
 			},
 			compact: {
 				titleHeight: 28,

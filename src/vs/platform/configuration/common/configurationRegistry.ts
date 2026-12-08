@@ -65,10 +65,9 @@ export interface IAgentHostConfigurationSync {
 
 	/**
 	 * Additional root configuration keys written alongside {@link key}, each
-	 * computed from the mirrored value. Use to keep legacy keys that older agent
-	 * hosts still read in step with a setting that replaced them.
+	 * computed from the mirrored value and optional policy value.
 	 */
-	readonly derivedKeys?: Readonly<Record<string, (value: unknown) => unknown>>;
+	readonly derivedKeys?: Readonly<Record<string, (value: unknown, policyValue?: unknown) => unknown>>;
 
 	/** Which Agent Host targets receive this setting. Defaults to {@link AgentHostConfigurationSyncScope.All}. */
 	readonly scope?: AgentHostConfigurationSyncScope;
@@ -355,22 +354,6 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 		/**
 		 * When `true`, this setting is read-only in the Agents window
 		 * and cannot be changed by the user.
-		 */
-		readOnly?: boolean;
-	};
-
-	/**
-	 * Default overrides for Agents mode in an editor window, independent of Agents window overrides.
-	 */
-	agentsMode?: {
-		/**
-		 * Default value in Agents mode. This is metadata only: Agents mode's configuration service resolves it.
-		 */
-		default?: unknown;
-
-		/**
-		 * When `true`, this setting is read-only in Agents mode and cannot be changed by the user.
-		 * This is metadata only: Agents mode's configuration service enforces it.
 		 */
 		readOnly?: boolean;
 	};

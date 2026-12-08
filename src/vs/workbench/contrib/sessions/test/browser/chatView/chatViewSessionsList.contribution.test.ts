@@ -7,6 +7,7 @@ import assert from 'assert';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -32,7 +33,7 @@ import { FindAgentSessionInViewerAction, RefreshAgentSessionsViewerAction } from
 import { ChatViewPane } from '../../../../chat/browser/widgetHosts/viewPane/chatViewPane.js';
 import { ChatViewContainerId, ChatViewId } from '../../../../chat/browser/chat.js';
 import { IChatViewHostService, IChatViewHostShownSession } from '../../../../chat/browser/chatViewHost.js';
-import { constObservable, derived, ISettableObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, ISettableObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { extUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -159,7 +160,7 @@ suite('ChatViewSessionsGate', () => {
 		instantiationService.stub(IViewsService, upcastPartial<IViewsService>({ onDidChangeViewVisibility: viewVisibility.event, isViewVisible: () => false }));
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority }));
 		instantiationService.stub(ISessionsViewLocator, upcastPartial<ISessionsViewLocator>({ onDidChange: Event.None, getEmbeddedView: () => undefined }));
-		instantiationService.stub(IChatViewSessionsListService, new ChatViewSessionsListService(configurationService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority, isSessionsWindow: false })));
+		instantiationService.stub(IChatViewSessionsListService, new ChatViewSessionsListService(configurationService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority, isSessionsWindow: false }), new NullAgentsModeService()));
 		contextKeyService = new MockContextKeyService();
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({
@@ -258,7 +259,7 @@ suite('ChatViewSessionsGate', () => {
 				return new ChatViewSessionsListAccessibilityHelp(upcastPartial<IViewsService>({}), upcastPartial<ISessionsViewLocator>({}), new TestConfigurationService());
 			}) as IInstantiationService['createInstance'],
 		});
-		disposables.add(new ChatViewSessionsGate(configurationService, instantiationService, environmentService, new ChatViewSessionsListService(configurationService, environmentService), upcastPartial<IUserDataProfileService>({ currentProfile: upcastPartial<IUserDataProfile>({ id: 'default' }), onDidChangeCurrentProfile: Event.None })));
+		disposables.add(new ChatViewSessionsGate(configurationService, instantiationService, environmentService, new ChatViewSessionsListService(configurationService, environmentService, new NullAgentsModeService()), upcastPartial<IUserDataProfileService>({ currentProfile: upcastPartial<IUserDataProfile>({ id: 'default' }), onDidChangeCurrentProfile: Event.None })));
 
 		assert.deepStrictEqual({ ...registered(), reads: [...new Set(reads)], created }, { ...before, reads: [ChatConfiguration.ChatViewSessionsListEnabled], created: ['ChatViewSessionsListAccessibilityHelp', 'ChatViewSessionsGroupingState'] });
 	});
@@ -538,7 +539,7 @@ suite('ChatViewSessionsGate', () => {
 
 	test('surfaces every local agent host agent in a local editor window with the setting on, as the Agents window does, but not in a remote one, and does not read the Agents view\'s setting', () => {
 		const surfaces = (enabled: boolean, remoteAuthority?: string, isSessionsWindow = false) => {
-			const service = new ChatViewSessionsListService(new TestConfigurationService({ [ChatConfiguration.ChatViewSessionsListEnabled]: enabled, 'chat.sessionsView.enabled': true }), upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow, remoteAuthority }));
+			const service = new ChatViewSessionsListService(new TestConfigurationService({ [ChatConfiguration.ChatViewSessionsListEnabled]: enabled, 'chat.sessionsView.enabled': true }), upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow, remoteAuthority }), new NullAgentsModeService());
 			return `${service.enabled.get()}/${service.surfacesAllLocalAgentHostAgents.get()}`;
 		};
 
@@ -550,8 +551,23 @@ suite('ChatViewSessionsGate', () => {
 		}, { local: 'true/true', remote: 'true/false', off: 'false/false', agentsWindow: 'false/true' });
 	});
 
+	test('shows the Sessions list in Agents mode with the setting off, and follows the mode', () => {
+		const onDidChange = disposables.add(new Emitter<boolean>());
+		const agentsMode = { isActive: false, onDidChange: onDidChange.event };
+		const service = new ChatViewSessionsListService(new TestConfigurationService({ [ChatConfiguration.ChatViewSessionsListEnabled]: false }), upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }), upcastPartial<IAgentsModeService>(agentsMode));
+		const values: boolean[] = [];
+		disposables.add(autorun(reader => { values.push(service.enabled.read(reader)); }));
+
+		agentsMode.isActive = true;
+		onDidChange.fire(true);
+		agentsMode.isActive = false;
+		onDidChange.fire(false);
+
+		assert.deepStrictEqual(values, [false, true, false]);
+	});
+
 	test('lists every session from the providers wherever the Sessions list replaces the Chat view\'s list, but not in a remote window, whose Chat view keeps its own', () => {
-		const listsAll = (enabled: boolean, remoteAuthority?: string) => new ChatViewSessionsListService(new TestConfigurationService({ [ChatConfiguration.ChatViewSessionsListEnabled]: enabled }), upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false, remoteAuthority })).listsAllSessions.get();
+		const listsAll = (enabled: boolean, remoteAuthority?: string) => new ChatViewSessionsListService(new TestConfigurationService({ [ChatConfiguration.ChatViewSessionsListEnabled]: enabled }), upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false, remoteAuthority }), new NullAgentsModeService()).listsAllSessions.get();
 
 		assert.deepStrictEqual({
 			local: listsAll(true),
@@ -692,7 +708,7 @@ suite('ChatViewSessionsGate', () => {
 	test('the Chat view keeps its own chat input with the sessions list, for new chats and the chats it shows: the list provides only its control and header', () => {
 		const view = upcastPartial<SessionsView>({ element: document.createElement('div'), render: () => { }, setVisible: () => { }, dispose: () => { } });
 		const workspaceContextService = upcastPartial<IWorkspaceContextService>({ onDidChangeWorkspaceFolders: Event.None, onDidChangeWorkbenchScope: Event.None, getWorkbenchScope: () => URI.file('/workspace'), getWorkspace: () => upcastPartial<ReturnType<IWorkspaceContextService['getWorkspace']>>({ folders: [] }) });
-		const list = new ChatViewSessionsListProvider(workspaceContextService).create(document.createElement('div'), createListInstantiationService(view, upcastPartial<ISessionsManagementService>({})), { overrideStyles: {} });
+		const list = new ChatViewSessionsListProvider(workspaceContextService, new MockContextKeyService()).create(document.createElement('div'), createListInstantiationService(view, upcastPartial<ISessionsManagementService>({})), { overrideStyles: {} });
 		disposables.add(list.control);
 
 		assert.deepStrictEqual({ keys: Object.keys(list).sort(), hasHeader: list.hasHeader }, { keys: ['control', 'hasHeader'], hasHeader: true });
@@ -704,7 +720,7 @@ suite('ChatViewSessionsGate', () => {
 		const workspaceContextService = upcastPartial<IWorkspaceContextService>({ onDidChangeWorkspaceFolders: Event.None, onDidChangeWorkbenchScope: Event.None, getWorkbenchScope: () => URI.file('/workspace'), getWorkspace: () => upcastPartial<ReturnType<IWorkspaceContextService['getWorkspace']>>({ folders: [] }) });
 		const session = upcastPartial<ISession>({ resource: URI.parse('agent-host-copilot:/session') });
 		const sessionsManagementService = upcastPartial<ISessionsManagementService>({ getSessionForChatResource: resource => resource.path === '/peer' ? { session, chat: upcastPartial<IChat>({ resource }) } : undefined });
-		const list = new ChatViewSessionsListProvider(workspaceContextService).create(document.createElement('div'), createListInstantiationService(view, sessionsManagementService), { overrideStyles: {} });
+		const list = new ChatViewSessionsListProvider(workspaceContextService, new MockContextKeyService()).create(document.createElement('div'), createListInstantiationService(view, sessionsManagementService), { overrideStyles: {} });
 		disposables.add(list.control);
 
 		const results = { peer: list.control.reveal(URI.parse('agent-host-copilot:/peer')), unknown: list.control.reveal(URI.parse('agent-host-copilot:/untitled')) };

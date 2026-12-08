@@ -8,7 +8,8 @@ import type { CopilotServiceKind } from '../../../base/common/defaultAccount.js'
 export interface ICopilotServiceChoice {
 	readonly service: CopilotServiceKind;
 	readonly resource: string;
-	readonly selectionId: string;
+	/** The runtime's opaque identifier for this service account, used to select and confirm it. */
+	readonly accountId: string;
 	readonly host: string;
 	readonly accountName: string;
 }

@@ -5,6 +5,7 @@
 
 import * as dom from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
+import { BaseActionViewItem } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { DropdownMenuActionViewItem } from '../../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -46,11 +47,12 @@ import { localize } from '../../../../../nls.js';
 import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../../common/editor.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
-import { ISession } from '../../../../services/sessions/common/session.js';
+import { ISession, SESSION_WORKSPACE_GROUP_REMOTE, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ChatConfiguration } from '../../../chat/common/constants.js';
 import { SessionWorktreeCleanupEditorFocusedContext } from '../../common/contextkeys.js';
 import { ISessionsService } from '../sessionsService.js';
-import { AGENT_SESSIONS_STORAGE_CLEANUP_SUGGESTION_SETTING, CLEANUP_THRESHOLD_BYTES, CLEANUP_THRESHOLD_WORKTREES, getWorktreeCleanupDiskUsage, getWorktreeCleanupId, getWorktreeCleanupLastActivity, getWorktreeCleanupSessions, getWorktreeCleanupTitle, ISessionWorktree, ISessionWorktreeCleanupCandidate, ISessionWorktreeCleanupService, ISessionWorktreeMeasurementProgress, isWorktreeCleanupBranchSupported, SessionWorktreeCleanupProgress, SessionWorktreeCleanupState } from './sessionWorktreeCleanupService.js';
+import { ISessionsProvidersService } from '../sessionsProvidersService.js';
+import { AGENT_SESSIONS_STORAGE_CLEANUP_SUGGESTION_SETTING, CLEANUP_THRESHOLD_BYTES, CLEANUP_THRESHOLD_WORKTREES, getWorktreeCleanupDiskUsage, getWorktreeCleanupEnvironment, getWorktreeCleanupId, getWorktreeCleanupLastActivity, getWorktreeCleanupSessions, getWorktreeCleanupTitle, ISessionWorktree, ISessionWorktreeCleanupCandidate, ISessionWorktreeCleanupService, ISessionWorktreeMeasurementProgress, isWorktreeCleanupBranchSupported, SessionWorktreeCleanupProgress, SessionWorktreeCleanupState } from './sessionWorktreeCleanupService.js';
 import { SessionWorktreeCleanupEditorInput } from './sessionWorktreeCleanupEditorInput.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import './media/sessionWorktreeCleanupEditor.css';
@@ -60,7 +62,7 @@ const WORKTREE_ROW_HEIGHT = 60;
 const WORKTREE_HEADER_HEIGHT = 36;
 const WORKTREE_TABLE_MIN_WIDTH = 900;
 
-type WorktreeColumn = 'selection' | 'title' | 'workspace' | 'lastUsed' | 'storage' | 'status';
+type WorktreeColumn = 'selection' | 'title' | 'workspace' | 'machine' | 'lastUsed' | 'storage' | 'status';
 
 function getWorktreeStatusOrder(worktree: ISessionWorktree): number {
 	if (worktree.worktreeExists === false) {
@@ -107,6 +109,15 @@ function getWorktreeWorkspace(worktree: ISessionWorktree): { uri: URI; label: st
 	return { uri, label: basename(uri) };
 }
 
+function getWorktreeWorkspaceDisplayLabel(worktree: ISessionWorktree): string | undefined {
+	const workspace = worktree.session?.workspace.get();
+	const folderName = workspace?.folders[0]?.name;
+	if (workspace?.group === SESSION_WORKSPACE_GROUP_REMOTE && folderName && workspace.label.startsWith(`${folderName} [`) && workspace.label.endsWith(']')) {
+		return folderName;
+	}
+	return getWorktreeWorkspace(worktree)?.label;
+}
+
 interface IWorktreeCellTemplate {
 	readonly container: HTMLElement;
 	readonly disposables: DisposableStore;
@@ -128,6 +139,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 
 	private readonly editorDisposables = this._register(new DisposableStore());
 	private readonly loadDisposables = this._register(new DisposableStore());
+	private readonly stateDisposables = this._register(new DisposableStore());
 	private readonly renderedCells = new Map<string, Map<WorktreeColumn, IWorktreeCellTemplate>>();
 	private displayWorktreesById = new Map<string, ISessionWorktree>();
 	private mainWorktreeTable: WorkbenchTable<string> | undefined;
@@ -142,6 +154,15 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 	private controls: HTMLElement | undefined;
 	private hasWorkspaceFilter = false;
 	private workspaceOptions: { key: string; label: string }[] = [];
+	private machineOptions: { key: string; label: string }[] = [];
+	private selectedMachine = '';
+	private readonly machineFilterAction = this._register(new Action('worktreeCleanup.machine', localize('sessionWorktreeCleanup.filterByMachine', "Filter by Machine"), `${ThemeIcon.asClassName(Codicon.remote)} session-worktree-cleanup-machine`));
+	private readonly refreshAction = this._register(new Action('worktreeCleanup.refresh', localize('sessionWorktreeCleanup.refresh', "Refresh Worktrees"), ThemeIcon.asClassName(Codicon.refresh), true, async () => {
+		this.cleanupBatch.clear();
+		this.restoreCleanupOperations();
+		this.pinnedDisplayOrder = undefined;
+		await this.load(true, true);
+	}));
 	private readonly ageFilterAction = this._register(new Action('worktreeCleanup.age', localize('sessionWorktreeCleanup.filterByAge', "Filter by Inactivity"), `${ThemeIcon.asClassName(Codicon.filter)} session-worktree-cleanup-age`));
 	private readonly workspaceFilterAction = this._register(new Action('worktreeCleanup.workspace', localize('sessionWorktreeCleanup.filterByWorkspace', "Filter by Workspace"), `${ThemeIcon.asClassName(Codicon.folder)} session-worktree-cleanup-workspace`));
 	private readonly sortAction = this._register(new Action('worktreeCleanup.sort', localize('sessionWorktreeCleanup.sort', "Sort Worktrees"), `${ThemeIcon.asClassName(Codicon.sortPrecedence)} session-worktree-cleanup-sort`));
@@ -207,6 +228,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		@ILabelService private readonly labelService: ILabelService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
+		@ISessionsProvidersService private readonly sessionsProvidersService: ISessionsProvidersService,
 	) {
 		super(SessionWorktreeCleanupEditor.ID, group, telemetryService, themeService, storageService);
 		this._register(sessionsManagementService.onDidChangeSession(() => {
@@ -279,20 +301,22 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		this.controls = dom.append(summaryRow, dom.$('.session-worktree-cleanup-controls'));
 		this.controlsToolbar = this.editorDisposables.add(this.instantiationService.createInstance(WorkbenchToolBar, this.controls, {
 			ariaLabel: localize('sessionWorktreeCleanup.controlsLabel', "Worktree Filters and Sorting"),
-			actionViewItemProvider: (action, options) => new DropdownMenuActionViewItem(action, {
-				getActions: () => action === this.ageFilterAction ? this.getAgeActions() : action === this.workspaceFilterAction ? this.getWorkspaceActions() : this.getSortActions(),
+			focusOnlyEnabledItems: true,
+			actionViewItemProvider: (action, options) => action === this.refreshAction ? undefined : new DropdownMenuActionViewItem(action, {
+				getActions: () => action === this.ageFilterAction ? this.getAgeActions() : action === this.workspaceFilterAction ? this.getWorkspaceActions() : action === this.machineFilterAction ? this.getMachineActions() : this.getSortActions(),
 			}, this.contextMenuService, { ...options, classNames: action.class }),
 		}));
-		this.controlsToolbar.setActions([this.ageFilterAction, this.sortAction]);
+		this.controlsToolbar.setActions([this.ageFilterAction, this.machineFilterAction, this.sortAction, this.refreshAction]);
 		this.renderWorkspaceOptions();
 		this.cleanupButton = this.editorDisposables.add(new Button(summaryRow, defaultButtonStyles));
 		this.cleanupButton.label = localize('sessionWorktreeCleanup.cleanupButton', "Clean Up Worktrees");
 		this.cleanupButton.element.classList.add('session-worktree-cleanup-action');
-		this.cleanupButton.enabled = false;
+		this.setCleanupButtonEnabled(false);
 		this.editorDisposables.add(this.cleanupButton.onDidClick(() => void this.cleanupSelected()));
 
 		this.batchSummaryRow = dom.append(controlsContent, dom.$('.session-worktree-cleanup-summary-row.session-worktree-cleanup-batch.hidden'));
 		this.batchSummary = dom.append(this.batchSummaryRow, dom.$('span.session-worktree-cleanup-summary', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }));
+		dom.append(this.batchSummaryRow, dom.$('span', undefined, localize('sessionWorktreeCleanup.schedulingExplanation', "Scheduled cleanup runs in the background. Changes are saved before removal. Worktrees still in use wait until they are no longer needed.")));
 
 		const selectAll = this.selectAllCheckbox = this.editorDisposables.add(new TriStateCheckbox(
 			localize('sessionWorktreeCleanup.selectAll', "Select all worktrees that can be cleaned up"),
@@ -406,9 +430,24 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		}));
 	}
 
+	private getMachineActions(): IAction[] {
+		return [{ key: '', label: localize('sessionWorktreeCleanup.allMachines', "All Machines") }, ...this.machineOptions].map(({ key, label }) => toAction({
+			id: 'worktreeCleanup.filterMachine',
+			label,
+			checked: key === this.selectedMachine,
+			run: () => {
+				this.selectedMachine = key;
+				this.selectedSessionIds.clear();
+				this.explicitSelections.clear();
+				this.renderRows();
+			},
+		}));
+	}
+
 	private updateFilterLabels(): void {
 		this.ageFilterAction.label = localize('sessionWorktreeCleanup.ageFilterLabel', "Filter by Inactivity: {0}", this.getAgeLabel(this.minimumAgeDays));
 		this.workspaceFilterAction.label = localize('sessionWorktreeCleanup.workspaceFilterLabel', "Filter by Workspace: {0}", this.workspaceOptions.find(option => option.key === this.selectedWorkspace)?.label ?? localize('sessionWorktreeCleanup.allWorkspaces', "All Workspaces"));
+		this.machineFilterAction.label = localize('sessionWorktreeCleanup.machineFilterLabel', "Filter by Machine: {0}", this.machineOptions.find(option => option.key === this.selectedMachine)?.label ?? localize('sessionWorktreeCleanup.allMachines', "All Machines"));
 		this.sortAction.label = localize('sessionWorktreeCleanup.sortLabel', "Sort Worktrees: {0}", this.getSortActions().find(action => action.checked)!.label);
 		this.controls?.classList.toggle('age-filtered', this.minimumAgeDays !== 0);
 		this.controls?.classList.toggle('workspace-filtered', this.selectedWorkspace !== '');
@@ -451,6 +490,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		this.cleanupRenderScheduler.cancel();
 		this.updateMeasuredWorktrees = undefined;
 		this.loadDisposables.clear();
+		this.stateDisposables.clear();
 		this.clearRenderedRows();
 		this.displayWorktreesById.clear();
 		this.pinnedDisplayOrder = undefined;
@@ -459,9 +499,6 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 
 	private async load(forceRefresh = false, preserveDisplayOrder = false): Promise<void> {
 		const version = ++this.renderVersion;
-		if (!preserveDisplayOrder && this.cleanupBatch.size === 0) {
-			this.pinnedDisplayOrder = undefined;
-		}
 		this.pendingCleanupScheduler.cancel();
 		this.loadDisposables.clear();
 		const cancellation = new CancellationTokenSource();
@@ -473,12 +510,23 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 				return;
 			}
 			this.worktrees = worktrees;
+			this.stateDisposables.clear();
+			this.stateDisposables.add(autorun(reader => {
+				for (const worktree of worktrees) {
+					for (const session of getWorktreeCleanupSessions(worktree)) {
+						session.status.read(reader);
+					}
+				}
+				if (!this.cleanupRenderScheduler.isScheduled()) {
+					this.cleanupRenderScheduler.schedule();
+				}
+			}));
 			if (this.measurementProgress) {
 				const total = measurementProgress?.totalWorktrees ?? worktrees.reduce((count, worktree) => count + worktree.worktreeCount, 0);
 				const processed = measurementProgress?.scannedWorktrees ?? worktrees.reduce((count, worktree) => count + (worktree.isMeasuring ? 0 : worktree.worktreeCount), 0);
 				dom.setVisibility(processed < total, this.measurementProgress);
 				if (processed < total) {
-					this.measurementProgressBar?.infinite();
+					this.measurementProgressBar?.total(total).setWorked(processed);
 				} else {
 					this.measurementProgressBar?.stop();
 				}
@@ -526,12 +574,11 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		this.updateMeasuredWorktrees = scheduleUpdate;
 		this.ageFilterAction.enabled = false;
 		this.workspaceFilterAction.enabled = false;
-		if (this.cleanupButton) {
-			this.cleanupButton.enabled = false;
-		}
+		this.updateControlsTabStop();
+		this.setCleanupButtonEnabled(false);
 		this.summaryRow?.classList.remove('hidden');
 		this.list?.classList.remove('hidden');
-		if (!preserveDisplayOrder) {
+		if (!preserveDisplayOrder && this.displayedSessionIds.length === 0) {
 			this.clearRenderedRows();
 			this.emptyState?.classList.add('hidden');
 			if (this.measurementProgress) {
@@ -626,6 +673,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			{ label: '', weight: 0, minimumWidth: 40, maximumWidth: 40, templateId: 'selection', project: sessionId => sessionId },
 			{ label: localize('sessionWorktreeCleanup.sessionColumn', "Session"), weight: 0.6, minimumWidth: 260, templateId: 'title', project: sessionId => sessionId },
 			{ label: localize('sessionWorktreeCleanup.workspaceColumn', "Workspace"), weight: 0.15, minimumWidth: 100, templateId: 'workspace', project: sessionId => sessionId },
+			{ label: localize('sessionWorktreeCleanup.machineColumn', "Machine"), weight: 0.15, minimumWidth: 100, templateId: 'machine', project: sessionId => sessionId },
 			{ label: localize('sessionWorktreeCleanup.activityColumn', "Last Session Activity"), weight: 0.15, minimumWidth: 120, templateId: 'lastUsed', project: sessionId => sessionId },
 			{ label: localize('sessionWorktreeCleanup.diskUsageColumn', "Disk Usage"), weight: 0.15, minimumWidth: 100, templateId: 'storage', project: sessionId => sessionId },
 			{ label: localize('sessionWorktreeCleanup.statusColumn', "Status"), weight: 0.25, minimumWidth: 160, templateId: 'status', project: sessionId => sessionId },
@@ -747,9 +795,11 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 
 	private getWorktreeAriaLabel(worktree: ISessionWorktree): string {
 		const updatedAt = getWorktreeCleanupLastActivity(worktree);
-		return localize('sessionWorktreeCleanup.rowDiskUsageAndSessionLabel', "{0}, workspace {1}, last used {2}, disk usage {3}. {4}. {5} {6}",
-			localize('sessionWorktreeCleanup.titleAndPath', "{0}, worktree path {1}", getWorktreeCleanupTitle(worktree), getWorktreePath(worktree, this.labelService)),
-			getWorktreeWorkspace(worktree)?.label ?? localize('sessionWorktreeCleanup.unknownWorkspace', "Unknown workspace"),
+		return localize('sessionWorktreeCleanup.rowMachineAndDiskUsageLabel', "{0}, Machine: {1}, worktree path {2}, workspace {3}, last used {4}, disk usage {5}. {6}. {7} {8}",
+			getWorktreeCleanupTitle(worktree),
+			getWorktreeCleanupEnvironment(worktree, this.sessionsProvidersService).label,
+			getWorktreePath(worktree, this.labelService),
+			getWorktreeWorkspaceDisplayLabel(worktree) ?? localize('sessionWorktreeCleanup.unknownWorkspace', "Unknown workspace"),
 			updatedAt ? fromNow(updatedAt, true, true) : localize('sessionWorktreeCleanup.noActivity', "No session activity available"),
 			this.getWorktreeStorageLabel(worktree, true),
 			getWorktreeSessionLabel(worktree),
@@ -810,6 +860,14 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 	}
 
 	private renderWorkspaceOptions(): void {
+		const environments = new Map(this.getDisplayWorktrees().map(worktree => {
+			const environment = getWorktreeCleanupEnvironment(worktree, this.sessionsProvidersService);
+			return [environment.id, environment.label];
+		}));
+		this.machineOptions = [...environments].map(([key, label]) => ({ key, label })).sort((a, b) => a.label.localeCompare(b.label));
+		if (!environments.has(this.selectedMachine)) {
+			this.selectedMachine = '';
+		}
 		const workspaces = new Map(this.getDisplayWorktrees().flatMap(worktree => {
 			const workspace = getWorktreeWorkspace(worktree);
 			return workspace ? [[extUri.getComparisonKey(workspace.uri), workspace] as const] : [];
@@ -829,11 +887,15 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			return { key, label };
 		});
 		if (this.hasWorkspaceFilter !== (workspaces.size > 1)) {
-			const hadFocus = this.controls?.contains(dom.getActiveElement());
+			const activeElement = dom.getActiveElement();
+			const hadFocus = this.controls?.contains(activeElement);
+			const focusedAction = dom.isHTMLElement(activeElement) ? this.controlsToolbar?.getItemAction(activeElement) : undefined;
 			this.hasWorkspaceFilter = workspaces.size > 1;
-			this.controlsToolbar?.setActions(this.hasWorkspaceFilter ? [this.ageFilterAction, this.workspaceFilterAction, this.sortAction] : [this.ageFilterAction, this.sortAction]);
+			const actions = [this.ageFilterAction, ...(this.hasWorkspaceFilter ? [this.workspaceFilterAction] : []), this.machineFilterAction, this.sortAction, this.refreshAction];
+			this.controlsToolbar?.setActions(actions);
 			if (hadFocus) {
-				this.controlsToolbar?.focus();
+				const focusedIndex = actions.findIndex(action => action === focusedAction && action.enabled);
+				this.controlsToolbar?.focus(focusedIndex >= 0 ? focusedIndex : actions.findIndex(action => action.enabled));
 			}
 		}
 		this.updateFilterLabels();
@@ -854,12 +916,16 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		return this.getDisplayWorktrees().filter(worktree => {
 			const workspace = getWorktreeWorkspace(worktree);
 			return (!this.selectedWorkspace || (workspace && extUri.getComparisonKey(workspace.uri) === this.selectedWorkspace))
+				&& (!this.selectedMachine || getWorktreeCleanupEnvironment(worktree, this.sessionsProvidersService).id === this.selectedMachine)
 				&& (this.minimumAgeDays === 0 || !worktree.session || getWorktreeCleanupLastActivity(worktree)!.getTime() <= cutoff);
 		});
 	}
 
 	private getVisibleWorktrees(): readonly ISessionWorktree[] {
-		return this.getMatchingWorktrees().filter(worktree => worktree.cleanupUnavailableReason || (!this.hasRemovalIssue(worktree) && (worktree.isMeasuring || this.isWorktreeInProgress(worktree) || this.canScheduleCleanup(worktree))));
+		return this.getMatchingWorktrees().filter(worktree => {
+			const failed = worktree.cleanupStatus?.state === 'failed' || this.cleanupBatch.get(getWorktreeCleanupId(worktree))?.state === 'failed';
+			return worktree.cleanupUnavailableReason || failed || (!this.hasRemovalIssue(worktree) && (worktree.isMeasuring || this.isWorktreeInProgress(worktree) || this.canScheduleCleanup(worktree)));
+		});
 	}
 
 	private renderRows(): void {
@@ -889,7 +955,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		this.list.classList.toggle('hidden', isEmpty);
 		this.emptyState?.classList.toggle('hidden', !isEmpty);
 		if (this.emptyStateMessage) {
-			this.emptyStateMessage.textContent = this.minimumAgeDays === 0 && !this.selectedWorkspace
+			this.emptyStateMessage.textContent = this.minimumAgeDays === 0 && !this.selectedWorkspace && !this.selectedMachine
 				? localize('sessionWorktreeCleanup.noWorktrees', "No worktrees to clean up.")
 				: localize('sessionWorktreeCleanup.noMatchingWorktrees', "No worktrees match the selected filters.");
 		}
@@ -935,6 +1001,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			return (b.cleanupState === 'archived' ? -1 : b.sizeBytes ?? -1) - (a.cleanupState === 'archived' ? -1 : a.sizeBytes ?? -1);
 		});
 		this.displayedSessionIds = sortedVisible.map(getWorktreeCleanupId);
+		this.pinnedDisplayOrder = new Map(this.displayedSessionIds.map((id, index) => [id, index]));
 		const nextWorktrees = new Map(visible.map(worktree => [getWorktreeCleanupId(worktree), worktree]));
 		for (const [sessionId, worktree] of nextWorktrees) {
 			this.displayWorktreesById.set(sessionId, worktree);
@@ -1046,12 +1113,14 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 				dynamicDisposables.clear();
 				if (column === 'workspace') {
 					const workspace = getWorktreeWorkspace(worktree);
-					container.textContent = workspace?.label ?? localize('sessionWorktreeCleanup.unknownWorkspace', "Unknown workspace");
+					container.textContent = getWorktreeWorkspaceDisplayLabel(worktree) ?? localize('sessionWorktreeCleanup.unknownWorkspace', "Unknown workspace");
 					if (workspace) {
 						dynamicDisposables.add(this.hoverService.setupDelayedHoverAtMouse(container, {
 							content: localize('sessionWorktreeCleanup.workspacePath', "Repository: {0}", this.labelService.getUriLabel(workspace.uri)),
 						}, this.cellHoverOptions));
 					}
+				} else if (column === 'machine') {
+					container.textContent = getWorktreeCleanupEnvironment(worktree, this.sessionsProvidersService).label;
 				} else if (column === 'lastUsed') {
 					const updatedAt = getWorktreeCleanupLastActivity(worktree);
 					container.textContent = updatedAt ? fromNow(updatedAt, true, true) : localize('sessionWorktreeCleanup.noSessionActivity', "No session activity");
@@ -1104,7 +1173,9 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 
 	private renderWorktreeCell(template: IWorktreeCellTemplate, column: WorktreeColumn, worktree: ISessionWorktree): void {
 		template.worktree = worktree;
-		const signature = column === 'storage' ? this.getWorktreeStorageLabel(worktree) : this.getRenderedRowSignature(worktree);
+		const signature = column === 'storage' ? this.getWorktreeStorageLabel(worktree)
+			: column === 'machine' ? getWorktreeCleanupEnvironment(worktree, this.sessionsProvidersService).label
+				: this.getRenderedRowSignature(worktree);
 		if (template.signature !== signature) {
 			template.render(worktree);
 			template.signature = signature;
@@ -1154,6 +1225,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			getWorktreeCleanupTitle(worktree),
 			getWorktreeCleanupLastActivity(worktree)?.getTime(),
 			workspace?.label,
+			getWorktreeWorkspaceDisplayLabel(worktree),
 			workspace?.description,
 			workspace?.uri.toString(),
 			worktree.sizeBytes === undefined,
@@ -1260,6 +1332,44 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		checkbox.domNode.setAttribute('aria-checked', String(state));
 	}
 
+	private setCleanupButtonEnabled(enabled: boolean): void {
+		if (this.cleanupButton) {
+			this.cleanupButton.enabled = enabled;
+			this.cleanupButton.element.tabIndex = enabled ? 0 : -1;
+		}
+	}
+
+	private updateControlsTabStop(): void {
+		const toolbar = this.controlsToolbar;
+		if (!toolbar) {
+			return;
+		}
+		const activeElement = dom.getActiveElement();
+		const focusedAction = dom.isHTMLElement(activeElement) ? toolbar.getItemAction(activeElement) : undefined;
+		// eslint-disable-next-line eslint-js/no-restricted-syntax -- ToolBar does not expose its current tab stop.
+		const tabStop = this.controls?.querySelector<HTMLElement>('[tabindex="0"]');
+		const tabStopAction = focusedAction ?? (tabStop ? toolbar.getItemAction(tabStop) : undefined);
+		if (tabStopAction?.enabled) {
+			for (let index = 0; index < toolbar.getItemsLength(); index++) {
+				const item = toolbar.getItemViewItem(index);
+				if (item instanceof BaseActionViewItem) {
+					item.setFocusable(item.action === tabStopAction);
+				}
+			}
+			return;
+		}
+		toolbar.setFocusable(false);
+		toolbar.setFocusable(true);
+		if (focusedAction) {
+			for (let index = 0; index < toolbar.getItemsLength(); index++) {
+				if (toolbar.getItemAction(index)?.enabled) {
+					toolbar.focus(index);
+					break;
+				}
+			}
+		}
+	}
+
 	private updateCleanupButton(): void {
 		if (this.selectAllCheckbox) {
 			this.updateSelectAllCheckbox(this.selectAllCheckbox, this.getVisibleWorktrees().filter(worktree => this.isManuallySelectable(worktree)), this.selectedSessionIds);
@@ -1281,7 +1391,11 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			: selectedWorktrees === 1
 				? localize('sessionWorktreeCleanup.cleanupSelectionDiskUsageOneAccessible', "Clean Up 1 Worktree, estimated disk usage {0}", selectedSize)
 				: localize('sessionWorktreeCleanup.cleanupSelectionDiskUsageAccessible', "Clean Up {0} Worktrees, estimated disk usage {1}", selectedWorktrees, selectedSize));
-		this.cleanupButton.enabled = !this.isSchedulingCleanup && selected.length > 0;
+		this.setCleanupButtonEnabled(!this.isSchedulingCleanup && selected.length > 0);
+		if (this.refreshAction.enabled === this.isSchedulingCleanup) {
+			this.refreshAction.enabled = !this.isSchedulingCleanup;
+			this.updateControlsTabStop();
+		}
 	}
 
 	private getSelected(): ISessionWorktreeCleanupCandidate[] {
@@ -1291,14 +1405,17 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 	}
 
 	private isManuallySelectable(worktree: ISessionWorktree): boolean {
-		return !this.hasRemovalIssue(worktree) && this.canScheduleCleanup(worktree);
+		return this.canScheduleCleanup(worktree);
 	}
 
 	private canScheduleCleanup(worktree: ISessionWorktree): boolean {
 		const batch = this.cleanupBatch.get(getWorktreeCleanupId(worktree));
 		return !worktree.cleanupUnavailableReason && worktree.isListedByHost !== false && worktree.worktreeExists !== false && batch?.state !== 'queued' && batch?.state !== 'pending' && batch?.state !== 'removed'
+			&& !worktree.worktreeCheckError && !worktree.cleanupStatusError && !worktree.measurementFailed
+			&& worktree.cleanupStatus?.state !== 'inUse' && worktree.cleanupStatus?.state !== 'skipped'
+			&& !getWorktreeCleanupSessions(worktree).some(session => session.status.get() === SessionStatus.InProgress)
 			&& (worktree.unlinkedWorktree
-				? !!worktree.unlinkedWorktree.branch && !worktree.cleanupStatusError && !worktree.worktreeCheckError && worktree.cleanupStatus?.state !== 'inUse' && !this.hasPendingCleanup(worktree)
+				? !!worktree.unlinkedWorktree.branch && !this.hasPendingCleanup(worktree)
 				: worktree.cleanupState === 'archived'
 					? !!worktree.cleanupStatus && !this.hasPendingCleanup(worktree)
 					: !worktree.session.isArchived.get() && (worktree.cleanupState === 'eligible' || worktree.cleanupState === 'active' || worktree.cleanupState === 'needsInput'));
@@ -1369,21 +1486,26 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		}
 		let done = 0;
 		let pending = 0;
+		let failed = 0;
 		for (const entry of this.cleanupBatch.values()) {
 			const count = entry.candidate.worktreeCount;
 			switch (entry.state) {
 				case 'removed': done += count; break;
 				case 'queued':
 				case 'pending': pending += count; break;
+				case 'failed':
+				case 'attention': failed += count; break;
 			}
 		}
-		const total = done + pending;
+		const total = done + pending + failed;
 		this.batchSummaryRow.classList.toggle('hidden', total === 0);
-		const message = pending > 0
-			? localize('sessionWorktreeCleanup.batchProgress', "Cleanup: {0} of {1} worktrees removed, {2} pending.", done, total, pending)
-			: done === 1
-				? localize('sessionWorktreeCleanup.batchRemovedOne', "Cleanup: 1 worktree removed.")
-				: localize('sessionWorktreeCleanup.batchRemoved', "Cleanup: {0} worktrees removed.", done);
+		const message = failed > 0
+			? localize('sessionWorktreeCleanup.batchFailures', "Cleanup: {0} of {1} worktrees removed, {2} pending, {3} need attention.", done, total, pending, failed)
+			: pending > 0
+				? localize('sessionWorktreeCleanup.batchProgress', "Cleanup: {0} of {1} worktrees removed, {2} pending.", done, total, pending)
+				: done === 1
+					? localize('sessionWorktreeCleanup.batchRemovedOne', "Cleanup: 1 worktree removed.")
+					: localize('sessionWorktreeCleanup.batchRemoved', "Cleanup: {0} worktrees removed.", done);
 		if (this.batchSummary.textContent !== message) {
 			this.batchSummary.textContent = message;
 		}

@@ -112,6 +112,12 @@ export interface IDefaultAccount {
 
 	/** The Copilot service chosen for a remembered Microsoft account. */
 	readonly copilotService?: CopilotServiceKind;
+
+	/**
+	 * The GitHub account linked to a Microsoft account on GitHub Copilot, when it has one.
+	 * Read it through {@link asGitHubAccount}.
+	 */
+	readonly linkedGitHubAccount?: IGitHubDefaultAccount;
 }
 
 /** The fields of a default account that identify its GitHub account and the authentication session to use for it. */
@@ -121,13 +127,32 @@ export type IGitHubDefaultAccount = Pick<IDefaultAccount, 'authenticationProvide
 export const MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID = 'microsoft';
 
 /**
- * Returns the default account as a GitHub account, or `undefined` when there is no default account or the default
- * account is a Microsoft account. Code that makes GitHub requests for the default account reads it through here.
+ * Returns the default account as a GitHub account: a GitHub account itself, a Microsoft account's linked GitHub
+ * account, or `undefined` when there is no default account or a Microsoft account has no link. Code that makes
+ * GitHub requests for the default account reads it through here.
  * Callers that handle a missing default account differently from a Microsoft one must check the account itself.
  */
 export function asGitHubAccount(account: IDefaultAccount | null | undefined): IGitHubDefaultAccount | undefined {
-	if (!account || account.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID) {
+	if (!account) {
 		return undefined;
 	}
-	return account;
+	return account.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID ? account.linkedGitHubAccount : account;
+}
+
+/**
+ * Returns the account to show to a person for the default account: its GitHub account when it has one (see {@link asGitHubAccount}), otherwise the account itself.
+ * For display only: code that compares, looks up or stores an account reads the default account's own fields.
+ */
+export function asShownAccount(account: IDefaultAccount | null | undefined): Pick<IDefaultAccount, 'authenticationProvider' | 'accountName' | 'sessionId'> | undefined {
+	return asGitHubAccount(account) ?? account ?? undefined;
+}
+
+/** Parses the `key=value;...` fields that precede the signature of a `copilot_internal/v2/token` token. */
+export function parseCopilotTokenFields(token: string): Map<string, string> {
+	const result = new Map<string, string>();
+	for (const field of token.split(':')[0].split(';')) {
+		const [key, value] = field.split('=');
+		result.set(key, value);
+	}
+	return result;
 }

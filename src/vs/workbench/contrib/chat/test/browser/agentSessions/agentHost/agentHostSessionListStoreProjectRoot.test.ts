@@ -18,7 +18,6 @@ import { ROOT_STATE_URI, SessionStatus, withSessionMultiRootMetadata, withSessio
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../../platform/workspace/common/workspace.js';
-import { IAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 import { AgentHostSessionListStore, IAgentHostSessionListConnection } from '../../../../browser/agentSessions/agentHost/agentHostSessionListStore.js';
 
 suite('AgentHostSessionListStore - project root', () => {
@@ -34,8 +33,8 @@ suite('AgentHostSessionListStore - project root', () => {
 		...(workspaceFile ? { _meta: withSessionMultiRootMetadata(undefined, { workspaceFile: URI.file(workspaceFile).toString() }) } : {}),
 	});
 
-	/** The sessions list of a window on `folders`, of the workspace file `configuration` if any, in Agents mode if `agentsMode`, while matching by project root as `matchProjectRoot` says. */
-	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly string[]; readonly configuration?: string; readonly agentsMode?: boolean }) {
+	/** The sessions list of a window on `folders`, of the workspace file `configuration` if any, while matching by project root as `matchProjectRoot` says. */
+	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly string[]; readonly configuration?: string }) {
 		const matchProjectRoot = observableValue('matchProjectRoot', false);
 		const listAllSessions = observableValue('listAllSessions', false);
 		let calls = 0;
@@ -48,7 +47,6 @@ suite('AgentHostSessionListStore - project root', () => {
 			onDidChangeWorkspaceFolders: Event.None,
 			onDidChangeWorkbenchState: Event.None,
 		}));
-		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: !!options?.agentsMode }));
 		const onDidNotification = store.add(new Emitter<INotification>());
 		const connection: IAgentHostSessionListConnection = {
 			onDidNotification: onDidNotification.event,
@@ -71,6 +69,34 @@ suite('AgentHostSessionListStore - project root', () => {
 			},
 		};
 	}
+
+	test('matches a window\'s workspace by the workspace file its sessions record, not by shared folders: a folder window lists none of a workspace file, a workspace window only those of its own file', async () => {
+		const run = async (sessions: readonly IAgentSessionMetadata[], options: { readonly folders?: readonly string[]; readonly configuration?: string }) => {
+			const { matchProjectRoot, shown, settle } = createList(sessions, options);
+			await settle();
+			const byFolder = shown();
+			matchProjectRoot.set(true, undefined);
+			await settle();
+			return { byFolder, byProject: shown() };
+		};
+		const folderWindow = await run([
+			session('folder', '/work/vscode/src', '/work/vscode'),
+			// Created in a workspace file that includes the window's folder
+			session('workspace-of-folder', '/work/vscode/src', '/work/vscode', '/work/team.code-workspace'),
+		], { folders: ['/work/vscode'] });
+		const workspaceWindow = await run([
+			session('own-file', '/work/vscode/src', '/work/vscode', '/work/team.code-workspace'),
+			// Created in a member folder alone
+			session('member-folder', '/work/vscode/src', '/work/vscode'),
+			// Created in another workspace file that shares a folder
+			session('other-file', '/work/vscode/src', '/work/vscode', '/work/other.code-workspace'),
+		], { folders: ['/work/vscode', '/work/tools'], configuration: '/work/team.code-workspace' });
+
+		assert.deepStrictEqual({ folderWindow, workspaceWindow }, {
+			folderWindow: { byFolder: ['folder'], byProject: ['folder'] },
+			workspaceWindow: { byFolder: ['own-file'], byProject: ['own-file'] },
+		});
+	});
 
 	test('the new list owns scope over the complete inventory and restoring the legacy list narrows it again', async () => {
 		const { listAllSessions, matchProjectRoot, shown, settle, calls } = createList([
@@ -155,23 +181,6 @@ suite('AgentHostSessionListStore - project root', () => {
 
 		assert.deepStrictEqual(shown(), ['this-workspace']);
 	});
-	test('in Agents mode, whose workspace carries the Agents window\'s workspace file, lists every session without folders like an empty window, and by that workspace file with folders', async () => {
-		const sessions = [
-			session('agents-window', '/work/vscode/src', '/work/vscode', '/user/agent-sessions.code-workspace'),
-			session('other-workspace', '/work/vscode/src', '/work/vscode', '/work/other.code-workspace'),
-			session('folder', '/work/tools/src', '/work/tools'),
-		];
-		const withoutFolders = createList(sessions, { folders: [], configuration: '/user/agent-sessions.code-workspace', agentsMode: true });
-		const withFolder = createList(sessions, { folders: ['/work/vscode'], configuration: '/user/agent-sessions.code-workspace', agentsMode: true });
-		await withoutFolders.settle();
-		await withFolder.settle();
-
-		assert.deepStrictEqual({ withoutFolders: withoutFolders.shown(), withFolder: withFolder.shown() }, {
-			withoutFolders: ['agents-window', 'folder', 'other-workspace'],
-			withFolder: ['agents-window'],
-		});
-	});
-
 	test('while the window\'s folder is at one of its worktrees, still lists the sessions whose project is the folder\'s own location', async () => {
 		const { matchProjectRoot, shown, settle } = createList([
 			session('main-checkout', '/work/vscode', '/work/vscode'),

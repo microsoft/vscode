@@ -256,6 +256,36 @@ suite('EditorViewDecorationResolver', () => {
 		assert.strictEqual(cssResolver.resolve(decoration('missing-rule'), 3), undefined, 'unknown CSS');
 	});
 
+	test('resolves rules scoped to a focused editor in the focus state it is given', () => {
+		// As `.monaco-editor .focused .selectionHighlight` and its unfocused theme rule do.
+		const cssResolver = resolver(`
+			.monaco-editor .focus-scoped { background-color: rgba(0, 255, 0, 0.5); }
+			.monaco-editor .focused .focus-scoped { background-color: rgb(0, 255, 0); box-sizing: border-box; border: 1px solid rgb(0, 0, 255); }
+			.monaco-editor .focused .focus-only { box-sizing: border-box; border: 1px dotted rgb(0, 0, 255); }
+			.monaco-editor .unscoped { background-color: rgb(1, 2, 3); }
+		`);
+		const resolve = (className: string) => cssResolver.resolve(decoration(className), 1)?.map(item => [item.styleId, item.kind]);
+		const unfocused = { scoped: resolve('focus-scoped'), only: resolve('focus-only') };
+		cssResolver.setFocused(true);
+		const focused = { unscoped: resolve('unscoped'), scoped: resolve('focus-scoped'), only: resolve('focus-only') };
+		assert.deepStrictEqual({ unfocused, focused }, {
+			unfocused: { scoped: [[1, { kind: 'background', color: 0x00ff0080 }]], only: undefined },
+			focused: {
+				unscoped: [[2, { kind: 'background', color: 0x010203ff }]],
+				// A class keeps its style id, and so its paint order.
+				scoped: [[1, { kind: 'background', color: 0x00ff00ff }], [1, { kind: 'border', color: 0x0000ffff, style: 'solid', width: 1 }]],
+				only: [[3, { kind: 'border', color: 0x0000ffff, style: 'dotted', width: 1 }]],
+			},
+		});
+
+		// Each state keeps what it resolved.
+		styleElement.textContent = '';
+		cssResolver.setFocused(false);
+		assert.deepStrictEqual([resolve('focus-scoped'), cssResolver.ownsContentDecoration(decoration('focus-only'))], [unfocused.scoped, false]);
+		cssResolver.setFocused(true);
+		assert.deepStrictEqual([resolve('focus-scoped'), cssResolver.ownsContentDecoration(decoration('focus-only'))], [focused.scoped, true]);
+	});
+
 	test('resolves the text paint inline decorations apply to token spans', () => {
 		const inlineResolver = resolver(`
 			.monaco-editor .mtk1 { color: rgb(200, 200, 200); }
@@ -301,7 +331,7 @@ suite('EditorViewDecorationResolver', () => {
 		assert.strictEqual(inlineResolver.resolveInlineStyle('wins')?.foreground, 0x00ff00ff);
 	});
 
-	test('leaves inline decorations that need DOM rendering unresolved', () => {
+	test('keeps the paint of inline decorations the renderer can draw and leaves out the rest', () => {
 		const inlineResolver = resolver(`
 			.monaco-editor .chip { color: red; background-color: rgb(40, 40, 40); }
 			.monaco-editor .boxed { color: red; border: 1px solid red; }
@@ -314,10 +344,25 @@ suite('EditorViewDecorationResolver', () => {
 			.monaco-editor .semibold { font-weight: 600; }
 			.monaco-editor .block { color: red; display: inline-block; }
 			.monaco-editor .before::before { content: 'x'; }
+			.monaco-editor .short-ghost { color: rgba(255, 255, 255, 0.5); font-style: italic; text-decoration: underline dotted rgba(255, 255, 255, 0.5); text-underline-position: under; }
+			.monaco-editor .ghost-hidden { opacity: 0; font-size: 0; }
+			.monaco-editor .zero-size { font-size: 0; }
+			.monaco-editor .no-display { display: none; }
 		`);
-		for (const className of ['chip', 'boxed', 'padded', 'small', 'spaced', 'underlined', 'wavy', 'overlined', 'semibold', 'block', 'before']) {
-			assert.strictEqual(inlineResolver.resolveInlineStyle(className), undefined, className);
-		}
+		const style = (className: string) => {
+			const resolved = inlineResolver.resolveInlineStyle(className);
+			return resolved && { ...resolved, id: undefined };
+		};
+		const red = { id: undefined, foreground: 0xff0000ff };
+		const collapsed = { id: undefined, collapsed: true };
+		assert.deepStrictEqual(
+			['chip', 'boxed', 'padded', 'small', 'spaced', 'underlined', 'wavy', 'overlined', 'semibold', 'block', 'before', 'short-ghost', 'ghost-hidden', 'zero-size', 'no-display'].map(style),
+			[
+				red, red, red, { ...red, fontSize: 9 }, red, red, undefined, undefined, { id: undefined, bold: true }, red, undefined,
+				{ id: undefined, foreground: 0xffffff80, italic: true, lines: { underline: true, strikethrough: false, style: 'dotted' } },
+				collapsed, collapsed, collapsed,
+			],
+		);
 	});
 
 	test('resolves the underlines and line-throughs of deprecated symbols and links', () => {
@@ -407,25 +452,80 @@ suite('EditorViewDecorationResolver', () => {
 			.monaco-editor .hint { color: rgb(0, 0, 255); background-color: rgb(40, 40, 40); font-size: 14px; font-family: ${font.getMassagedFontFamily()}, monospace; padding: 1px 3px; border-radius: 3px; vertical-align: middle; }
 			.monaco-editor .other-font { background-color: rgb(40, 40, 40); font-family: Courier; }
 			.monaco-editor .smaller { background-color: rgb(40, 40, 40); font-size: 12px; }
+			.monaco-editor .bordered { background-color: rgb(40, 40, 40); border: 1px solid red; padding: 0 2px; }
+			.monaco-editor .mixed-border { border-left: 2px solid red; border-right: 3px dashed red; border-bottom: 4px double red; }
+			.monaco-editor .faded-box { background-color: rgb(40, 40, 40); opacity: 0.5; }
+			.monaco-editor .hidden-box { background-color: rgb(40, 40, 40); padding-left: 2px; visibility: hidden; }
 			.monaco-editor .gap { width: 4px; display: inline-block; }
 			.monaco-editor .swatch { box-sizing: border-box; width: 0.8em; margin: 0.1em 0.2em 0 0.2em; display: inline-block; border: 1px solid red; }
 		`);
 		inlineResolver.setFontInfo(font);
-		assert.strictEqual(inlineResolver.resolveInlineStyle('hint'), undefined, 'renderer without inline boxes');
+		assert.strictEqual(inlineResolver.resolveInlineStyle('bordered'), undefined, 'renderer without inline boxes');
 		assert.strictEqual(inlineResolver.resolveInlineWidth('gap'), undefined, 'renderer without inline boxes');
 
 		inlineResolver.inlineBoxes = true;
-		const hint = inlineResolver.resolveInlineStyle('hint');
-		assert.deepStrictEqual({ ...hint, id: undefined }, {
-			id: undefined,
-			foreground: 0x0000ffff,
-			box: { background: 0x282828ff, paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1, radii: [3, 3, 3, 3], verticalAlign: 'middle' },
+		const style = (className: string) => {
+			const resolved = inlineResolver.resolveInlineStyle(className);
+			return resolved && { ...resolved, id: undefined };
+		};
+		const box = { paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0, radii: [0, 0, 0, 0] };
+		assert.deepStrictEqual({
+			hint: style('hint'),
+			otherFont: style('other-font'),
+			smaller: style('smaller'),
+			bordered: style('bordered'),
+			mixedBorder: style('mixed-border'),
+			fadedBox: style('faded-box'),
+			hiddenBox: style('hidden-box'),
+		}, {
+			hint: {
+				id: undefined,
+				foreground: 0x0000ffff,
+				box: { background: 0x282828ff, paddingLeft: 3, paddingRight: 3, paddingTop: 1, paddingBottom: 1, radii: [3, 3, 3, 3], verticalAlign: 'middle' },
+			},
+			// Boxes on the baseline keep their text's font.
+			otherFont: { id: undefined, box: { ...box, background: 0x282828ff }, fontFamily: 'Courier' },
+			smaller: { id: undefined, box: { ...box, background: 0x282828ff }, fontSize: 12 },
+			// A solid border in one color is drawn, outside the padding.
+			bordered: { id: undefined, box: { ...box, background: 0x282828ff, paddingLeft: 2, paddingRight: 2, borderWidths: [1, 1, 1, 1], borderColor: 0xff0000ff } },
+			// Other borders only take their space.
+			mixedBorder: { id: undefined, box: { ...box, borderWidths: [0, 3, 4, 2] } },
+			fadedBox: { id: undefined, opacity: 0.5, box: { ...box, background: 0x28282880 } },
+			hiddenBox: { id: undefined, opacity: 0, box: { ...box, paddingLeft: 2 } },
 		});
-		assert.strictEqual(inlineResolver.resolveInlineStyle('other-font'), undefined);
-		assert.strictEqual(inlineResolver.resolveInlineStyle('smaller'), undefined);
 		assert.deepStrictEqual(
 			[inlineResolver.resolveInlineWidth('gap'), inlineResolver.resolveInlineWidth('swatch')?.toFixed(1)],
 			[4, (14 * 1.2).toFixed(1)],
 		);
+	});
+
+	test('resolves font family and size changes to token fonts', () => {
+		// TextMate `fontSize` rules scale `--editor-font-size`, which the editor sets.
+		editorRoot.style.setProperty('--editor-font-size', '10px');
+		const inlineResolver = resolver(`
+			.monaco-editor .heading { font-size: calc(var(--editor-font-size) * 2); color: rgb(255, 204, 0); }
+			.monaco-editor .serif { font-family: Georgia, serif; }
+			.monaco-editor .boxed { font-size: 20px; background-color: rgb(40, 40, 40); }
+			.monaco-editor .middle { font-size: 20px; background-color: rgb(40, 40, 40); vertical-align: middle; }
+		`);
+		inlineResolver.setFontInfo(createBareFontInfoFromRawSettings({ fontFamily: 'monospace', fontSize: 10, lineHeight: 20 }, 1, true));
+		inlineResolver.inlineBoxes = true;
+		const style = (className: string) => {
+			const resolved = inlineResolver.resolveInlineStyle(className);
+			return resolved && { ...resolved, id: undefined };
+		};
+		const box = { background: 0x282828ff, paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0, radii: [0, 0, 0, 0] };
+		assert.deepStrictEqual({
+			heading: style('heading'),
+			serif: style('serif'),
+			boxed: style('boxed'),
+			middle: style('middle'),
+		}, {
+			heading: { id: undefined, foreground: 0xffcc00ff, fontSize: 20 },
+			serif: { id: undefined, fontFamily: 'Georgia, serif' },
+			boxed: { id: undefined, box, fontSize: 20 },
+			// Middle alignment follows the editor's font, so the text keeps it.
+			middle: { id: undefined, box: { ...box, verticalAlign: 'middle' } },
+		});
 	});
 });

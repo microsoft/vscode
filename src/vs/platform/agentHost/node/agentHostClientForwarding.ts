@@ -21,7 +21,7 @@ import { ILogService } from '../../log/common/log.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { clientGitCredentialOperationValidator, type ClientForwardingDescription, type ClientForwardingSocket, type ClientGitConfig, type ClientGitCredentialOperation, type ClientGpgKeys } from '../common/clientForwardingProtocol.js';
 import { AgentHostClientForwardingEnvVar } from '../common/agentService.js';
-import { ClientForwardingTelemetry, getClientForwardingSetup, getGitCredentialOutcome, type ClientForwardingGitConfigSetup, type ClientForwardingGitIdentitySetup, type ClientForwardingSocketOutcome, type IClientForwardingSetupState } from './agentHostClientForwardingTelemetry.js';
+import { ClientForwardingTelemetry, getClientForwardingSetup, getGitCredentialErrorOutcome, getGitCredentialOutcome, getSocketErrorOutcome, type ClientForwardingGitConfigSetup, type ClientForwardingGitIdentitySetup, type ClientForwardingSocketErrorCategory, type ClientForwardingSocketOutcome, type IClientForwardingSetupState } from './agentHostClientForwardingTelemetry.js';
 import { parseGpgDirs, useKeyboxdPattern } from './clientForwardingHost.js';
 import { applyClientGitConfig, IClientGitConfigTarget } from './clientGitConfig.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
@@ -102,6 +102,13 @@ const gitCredentialRequestValidator = vObj({ operation: clientGitCredentialOpera
 
 const noForwarding: ClientForwardingDescription = { gitConfig: false, gitCredentials: false, sshAgent: false, gpgAgent: false, keyboxd: false };
 
+const forwardedServiceNames: Record<ClientForwardingSocket | 'git-credential-helper', string> = {
+	'ssh-agent': 'SSH agent',
+	'gpg-agent': 'GPG agent',
+	'keyboxd': 'GnuPG keyboxd',
+	'git-credential-helper': 'Git credentials',
+};
+
 /**
  * Appends to the configuration Git reads from the environment after its configuration files, which only this process
  * and its children see.
@@ -151,6 +158,8 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 	private readonly _servers = new Map<string, Server>();
 	private readonly _updates = new Sequencer();
 	private readonly _failedSockets = new Set<string>();
+	/** Why each service was last not forwarded, so each reason is logged once until it changes. */
+	private readonly _notForwardedReasons = new Map<ClientForwardingSocket | 'git-credential-helper', string>();
 	private readonly _pipePrefix = `\\\\.\\pipe\\vscode-ah-fwd-${generateUuid()}`;
 	private readonly _originalSshAgentSocket: string | undefined;
 	private readonly _environmentReady: Promise<void>;
@@ -199,8 +208,11 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 		this._environmentReady = this.enabled ? this._updates.queue(() => this._startEnvironment()).catch(error => this._logService.error('[AgentHostClientForwarding] Failed to start forwarding', error)) : Promise.resolve();
 		if (this.enabled) {
 			const closeIfSandboxed = () => {
-				if (this._hasSandboxedSession()) {
-					for (const connection of this._connections.values()) {
+				const open = [...this._connections.values()].filter(connection => !connection.sandboxed);
+				const sandboxedSession = open.length ? this._findSandboxedSession() : undefined;
+				if (sandboxedSession !== undefined) {
+					this._logService.info(`[AgentHostClientForwarding] Closing the connections to the client's agents, as session ${sandboxedSession} is sandboxed.`);
+					for (const connection of open) {
 						connection.sandboxed = true;
 						connection.socket.destroy();
 					}
@@ -309,26 +321,52 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 	}
 
 	/**
-	 * Whether a session of this agent host is sandboxed. Its processes share the environment of the others, so nothing
+	 * A session of this agent host that is sandboxed. Its processes share the environment of the others, so nothing
 	 * clients offer is forwarded then.
 	 */
-	private _hasSandboxedSession(): boolean {
+	private _findSandboxedSession(): string | undefined {
 		for (const session of this._stateManager.getSessionUris()) {
 			const state = this._stateManager.getSessionState(session);
 			if (this._configurationService.getSessionSandboxEnabled(session)
 				|| this._configurationService.getSessionConfigValues(session)?.[SessionConfigKey.SandboxEnabled] === 'on'
 				|| readSessionSandboxState(state)?.enabled
 				|| [...readChatSandboxStates(state).values()].some(chat => chat.enabled)) {
-				return true;
+				return session;
 			}
 		}
-		return false;
+		return undefined;
+	}
+
+	private _hasSandboxedSession(): boolean {
+		return this._findSandboxedSession() !== undefined;
 	}
 
 	/** The newest client offering something to forward, unless a session is sandboxed. */
-	private _findForwardingClient(offers: (description: ClientForwardingDescription) => boolean): { readonly client: IRegisteredClient | undefined; readonly sandboxed: boolean } {
-		const sandboxed = this._hasSandboxedSession();
-		return { client: sandboxed ? undefined : this._findClient(offers), sandboxed };
+	private _findForwardingClient(offers: (description: ClientForwardingDescription) => boolean): { readonly client: IRegisteredClient | undefined; readonly sandboxedSession: string | undefined } {
+		const sandboxedSession = this._findSandboxedSession();
+		return { client: sandboxedSession === undefined ? this._findClient(offers) : undefined, sandboxedSession };
+	}
+
+	/**
+	 * Logs why a service is not forwarded, which its users otherwise cannot tell from an agent or a credential helper
+	 * without anything to offer. Once per reason, until the reason changes or the service is forwarded again.
+	 * @param reason `undefined` when the service is forwarded.
+	 */
+	private _logNotForwarded(service: ClientForwardingSocket | 'git-credential-helper', reason: string | undefined): void {
+		if (reason === undefined) {
+			this._notForwardedReasons.delete(service);
+		} else if (this._notForwardedReasons.get(service) !== reason) {
+			this._notForwardedReasons.set(service, reason);
+			this._logService.info(`[AgentHostClientForwarding] ${reason}`);
+		}
+	}
+
+	/** Why the client's `service` is not forwarded: a sandboxed session, else no client offering it. */
+	private _getNotForwardedReason(service: ClientForwardingSocket | 'git-credential-helper', sandboxedSession: string | undefined, consequence: string): string {
+		const name = forwardedServiceNames[service];
+		return sandboxedSession !== undefined
+			? `Not forwarding the client's ${name} while session ${sandboxedSession} is sandboxed, ${consequence}.`
+			: `No client offers its ${name}, ${consequence}.`;
 	}
 
 	/** The client that use without a forwarding client is reported for. */
@@ -385,20 +423,26 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 			response.writeHead(400).end();
 			return;
 		}
-		const { client, sandboxed } = this._findForwardingClient(description => description.gitCredentials);
+		const { client, sandboxedSession } = this._findForwardingClient(description => description.gitCredentials);
 		const clientId = client?.client.clientId ?? this._getNewestClientId();
 		try {
 			// Without a client, Git asks its other helpers or the user.
 			const output = client ? await client.client.gitCredential(content.operation, content.input) : '';
 			// A session may have turned sandboxing on, or the client left, while a credential manager signed in.
 			const left = !client || !this._clients.includes(client) || this._store.isDisposed;
-			const withheld = sandboxed || !left && this._hasSandboxedSession();
-			response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ output: left || withheld ? '' : output }));
-			this._telemetry.reportGitCredentialUse(clientId, content.operation, content.input, withheld ? 'sandboxed' : left ? 'noClient' : getGitCredentialOutcome(content.operation, output));
+			const withheldFor = sandboxedSession ?? (left ? undefined : this._findSandboxedSession());
+			const outcome = withheldFor !== undefined ? 'sandboxed' : left ? 'noClient' : getGitCredentialOutcome(content.operation, output);
+			response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ output: left || withheldFor !== undefined ? '' : output }));
+			this._telemetry.reportGitCredentialUse(clientId, content.operation, content.input, outcome);
+			const consequence = 'Git asks its other credential helpers or the user';
+			const reason = outcome === 'sandboxed' || outcome === 'noClient' ? this._getNotForwardedReason('git-credential-helper', withheldFor, consequence)
+				: outcome === 'none' ? `The client has no Git credential for a request, ${consequence}.`
+					: undefined;
+			this._logNotForwarded('git-credential-helper', reason);
 		} catch (error) {
 			this._logService.warn('[AgentHostClientForwarding] Git credential request failed', error);
 			response.writeHead(502).end();
-			this._telemetry.reportGitCredentialUse(clientId, content.operation, content.input, 'error');
+			this._telemetry.reportGitCredentialUse(clientId, content.operation, content.input, getGitCredentialErrorOutcome(error));
 		}
 	}
 
@@ -413,12 +457,13 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 	/** Forwards to the newest client's SSH agent, else to the agent this agent host had, else answers without keys. */
 	private _forwardSshAgent(socket: Socket): void {
 		socket.on('error', () => { });
-		const { client, sandboxed } = this._findForwardingClient(description => description.sshAgent);
+		const { client, sandboxedSession } = this._findForwardingClient(description => description.sshAgent);
 		if (client) {
 			this._forward(socket, 'ssh-agent', client, true);
 			return;
 		}
-		this._telemetry.reportSocketUse(this._getNewestClientId(), 'ssh-agent', sandboxed ? 'sandboxed' : this._originalSshAgentSocket ? 'fallback' : 'emptyAgent');
+		this._telemetry.reportSocketUse(this._getNewestClientId(), 'ssh-agent', sandboxedSession !== undefined ? 'sandboxed' : this._originalSshAgentSocket ? 'fallback' : 'emptyAgent');
+		this._logNotForwarded('ssh-agent', this._getNotForwardedReason('ssh-agent', sandboxedSession, this._originalSshAgentSocket ? 'using the agent host\'s own SSH agent' : 'answering like an SSH agent without keys'));
 		if (this._originalSshAgentSocket) {
 			const upstream = netConnect(this._originalSshAgentSocket);
 			upstream.on('error', () => socket.destroy());
@@ -603,13 +648,14 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 	private _forwardAgent(socket: Socket, name: 'gpg-agent' | 'keyboxd'): void {
 		socket.on('error', () => { });
 		const reportUse = !this._importingGpgKeys;
-		const { client, sandboxed } = this._findForwardingClient(description => name === 'gpg-agent' ? description.gpgAgent : description.keyboxd);
+		const { client, sandboxedSession } = this._findForwardingClient(description => name === 'gpg-agent' ? description.gpgAgent : description.keyboxd);
 		if (client) {
 			this._forward(socket, name, client, reportUse);
 		} else {
 			if (reportUse) {
-				this._telemetry.reportSocketUse(this._getNewestClientId(), name, sandboxed ? 'sandboxed' : 'noClient');
+				this._telemetry.reportSocketUse(this._getNewestClientId(), name, sandboxedSession !== undefined ? 'sandboxed' : 'noClient');
 			}
+			this._logNotForwarded(name, this._getNotForwardedReason(name, sandboxedSession, 'closing the connection'));
 			socket.destroy();
 		}
 	}
@@ -620,9 +666,13 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 		const connection: IForwardedConnection = { socket, client, open: false, sandboxed: false, pending: [] };
 		this._connections.set(id, connection);
 		// A connection sandboxing closed while the client was connecting was not forwarded.
-		const report = (outcome: ClientForwardingSocketOutcome) => {
+		const report = (outcome: ClientForwardingSocketOutcome, errorCategory?: ClientForwardingSocketErrorCategory) => {
 			if (reportUse) {
-				this._telemetry.reportSocketUse(client.client.clientId, name, connection.sandboxed ? 'sandboxed' : outcome);
+				if (connection.sandboxed) {
+					this._telemetry.reportSocketUse(client.client.clientId, name, 'sandboxed');
+				} else {
+					this._telemetry.reportSocketUse(client.client.clientId, name, outcome, errorCategory);
+				}
 			}
 		};
 		socket.on('data', (data: Buffer) => {
@@ -642,6 +692,7 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 		});
 		client.client.open(id, name).then(() => {
 			report('success');
+			this._logNotForwarded(name, undefined);
 			if (this._connections.get(id) !== connection) {
 				client.client.sendClose(id);
 				return;
@@ -651,7 +702,8 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 				client.client.sendData(id, data);
 			}
 		}, error => {
-			report('error');
+			const { outcome, errorCategory } = getSocketErrorOutcome(error);
+			report(outcome, errorCategory);
 			// Every use of a missing agent fails the same way.
 			if (!this._failedSockets.has(name)) {
 				this._failedSockets.add(name);
