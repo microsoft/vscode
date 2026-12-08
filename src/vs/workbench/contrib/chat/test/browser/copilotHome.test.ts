@@ -240,6 +240,10 @@ suite('CopilotHome', () => {
 			override setupDelayedHover(): IDisposable {
 				return Disposable.None;
 			}
+			override showDelayedHover(): IHoverWidget | undefined {
+				// Keyboard focus on an action shows its name, which these tests don't look at
+				return undefined;
+			}
 			override showManagedHover(target: HTMLElement): void {
 				managedHovers.push(target);
 			}
