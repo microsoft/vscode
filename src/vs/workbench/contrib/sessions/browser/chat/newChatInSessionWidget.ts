@@ -21,11 +21,12 @@ import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ISessionsService } from '../sessionsService.js';
 import { ISessionHost } from '../../../../services/sessions/browser/sessionHost.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { INestedChatWorkspace, INestedChatWorkspaceSupport, NestedChatWorkspaceError } from '../../common/sessionsProvider.js';
 import { getChatHarness, IChat, isSessionCreated, SessionStatus, ISession } from '../../../../services/sessions/common/session.js';
 import { getNoWorkspaceChoicePresentation } from './noWorkspaceChoice.js';
-import { INestedChatFolderSources, isSameNestedChatWorkspace, NestedChatWorkspaceControls } from './nestedChatWorkspacePicker.js';
+import { getNestedChatSessionWorkspace, INestedChatFolderSources, isSameNestedChatWorkspace, NestedChatWorkspaceControls } from './nestedChatWorkspacePicker.js';
 import { ISessionsRecentWorkspacesService } from '../sessionsRecentWorkspacesService.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { FileSystemProviderErrorCode, IFileService, toFileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
@@ -115,6 +116,7 @@ export class NewChatInSessionWidget extends Disposable {
 		@IFileService private readonly fileService: IFileService,
 		@ISessionsChatViewStateService private readonly viewStateService: ISessionsChatViewStateService,
 		@ISessionHost private readonly sessionHost: ISessionHost,
+		@ISessionWorkspacesService private readonly sessionWorkspacesService: ISessionWorkspacesService,
 	) {
 		super();
 
@@ -152,6 +154,7 @@ export class NewChatInSessionWidget extends Disposable {
 				const workspace = session && this.sessionsProvidersService.getProvider(session.providerId, session.sessionId)?.resolveWorkspace(folder);
 				return workspace && { label: workspace.label, description: workspace.description };
 			},
+			sessionWorkspace: derived(reader => getNestedChatSessionWorkspace(this._session.read(reader)?.workspace.read(reader), this.sessionWorkspacesService, reader)),
 			folderExists: (folder, token) => this._folderExists(folder, token),
 			openLocalFolder: async () => (await this.fileDialogService.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false }))?.[0],
 		}));
