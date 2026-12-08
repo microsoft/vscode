@@ -104,7 +104,7 @@ import { IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, isHarnessPlug
 import { ContributionEnablementState, isContributionEnabled } from '../../../../contrib/chat/common/enablement.js';
 import { ICustomizationHarnessOperations } from '../../../../contrib/chat/common/customizationHarness/customizationHarness.js';
 import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../../contrib/chat/common/customizationHarness/customizationMarketplaceOperations.js';
-import { ICustomizationPlugin, ICustomizationPluginOperations } from '../../../../contrib/chat/common/customizationHarness/customizationPluginOperations.js';
+import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../../../contrib/chat/common/customizationHarness/customizationPluginOperations.js';
 import { AICustomizationManagementEditorInput } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -3584,7 +3584,18 @@ function makeMarketplacePluginItem(name: string, description: string): IHarnessM
 		marketplace,
 		entry,
 		pluginName: name,
-		harnessOperations: createFixtureHarnessOperations(LocalChatSessionUri.getNewSessionUri(), [], createFixtureMarketplaceOperations([marketplace], [entry])),
+		// Like the Local harness, reads what the plugin contains before it is installed.
+		harnessOperations: createFixtureHarnessOperations(LocalChatSessionUri.getNewSessionUri(), [], Object.assign(createFixtureMarketplaceOperations([marketplace], [entry]), {
+			resolvePluginContents: async (): Promise<ICustomizationPluginContents> => ({
+				agents: [{ name: 'Triage', description: 'Triages new issues by their stack traces' }],
+				skills: [{ name: 'Investigate Error', description: 'Finds the cause of an error' }],
+				commands: [],
+				instructions: [],
+				hooks: [],
+				mcpServers: [{ name: 'sentry' }],
+				automations: [],
+			}),
+		})),
 	};
 }
 

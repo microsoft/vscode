@@ -1013,6 +1013,8 @@ export class PluginListWidget extends Disposable {
 
 		// Empty state
 		this.emptyContainer = DOM.append(this.element, $('.mcp-empty-state'));
+		// Hidden until the list is rendered, so laying the list out first doesn't leave room for it.
+		this.emptyContainer.style.display = 'none';
 		const emptyHeader = DOM.append(this.emptyContainer, $('.empty-state-header'));
 		this.emptyText = DOM.append(emptyHeader, $('.empty-text'));
 		this.emptySubtext = DOM.append(this.emptyContainer, $('.empty-subtext'));
