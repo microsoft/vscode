@@ -51,8 +51,9 @@ suite('ModelSelection', () => {
 	});
 
 	test('names a configured value by the model it selects in each harness, presenting Auto as Copilot Fusion', () => {
-		const named = (base: ILanguageModelChatMetadataAndIdentifier, name: string, metadata: Partial<ILanguageModelChatMetadataAndIdentifier['metadata']> = {}): ILanguageModelChatMetadataAndIdentifier =>
-			({ ...base, metadata: { ...base.metadata, name, ...metadata } });
+		const named = (base: ILanguageModelChatMetadataAndIdentifier, name: string, metadata: Partial<ILanguageModelChatMetadataAndIdentifier['metadata']> = {}): ILanguageModelChatMetadataAndIdentifier => {
+			return { ...base, metadata: { ...base.metadata, name, ...metadata } };
+		};
 		const models = [
 			named(model('general:auto', 'auto'), 'Auto'),
 			named(model('host:auto', 'auto'), 'Copilot Fusion', { targetChatSessionType: 'host', autoModelFusion: true }),
