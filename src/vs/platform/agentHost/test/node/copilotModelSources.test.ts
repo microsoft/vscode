@@ -25,7 +25,7 @@ suite('Copilot model sources', () => {
 		requiresCredential: true,
 		models: [
 			{ id: 'gpt-x', name: 'GPT X', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, maxInputTokens: 100, reasoningEfforts: ['low', 'high'] },
-			{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' }, vision: true },
+			{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' }, vision: true, adaptiveThinking: true },
 			{ id: 'azure', endpoint: { type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai/v1', auth: 'bearer', headers: { 'X-Org': 'acme' } } },
 		],
 	};
@@ -49,7 +49,8 @@ suite('Copilot model sources', () => {
 			},
 			claude: {
 				provider: { name: undefined, type: 'anthropic', baseUrl: 'https://anthropic.example.test', apiKey: 'key-1' },
-				model: { id: 'claude', provider: undefined, modelId: 'claude', capabilities: { supports: { vision: true } } },
+				// Adaptive thinking even for an id the runtime knows with a fixed thinking budget.
+				model: { id: 'claude', provider: undefined, modelId: 'claude', capabilities: { supports: { vision: true, adaptive_thinking: 'required' } } },
 			},
 			// A sign-in token goes in `Authorization: Bearer` instead of the provider's key header.
 			azure: { name: undefined, type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai/v1', headers: { 'X-Org': 'acme' }, bearerToken: 'key-1' },

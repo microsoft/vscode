@@ -1431,6 +1431,31 @@ suite('getByokModelSources', () => {
 		});
 	});
 
+	test('a Messages model gets the thinking the extension asks it for, and one with thinking budgets keeps using the bridge', () => {
+		const messagesUrl = 'https://anthropic.example.test/v1/messages';
+		const ids = ['adaptive', 'thinking', 'budgets'];
+		const models: IFakeLanguageModels = {
+			groups: [{
+				name: 'Claude', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.claude}', models: [
+					{ id: 'adaptive', url: messagesUrl, adaptiveThinking: true },
+					{ id: 'thinking', url: messagesUrl, thinking: true },
+					{ id: 'budgets', url: messagesUrl, thinking: true, minThinkingBudget: 1024, maxThinkingBudget: 32000 },
+				]
+			}],
+			metadata: new Map(ids.map(id => [`customendpoint/Claude/${id}`, metadataOf('customendpoint', id)])),
+			resolvedVendors: new Set(['customendpoint']),
+			keys: new Map(),
+		};
+		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
+		const [source] = getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService());
+
+		assert.deepStrictEqual(source.definition.models.map(model => ({ id: model.id, adaptiveThinking: model.adaptiveThinking })), [
+			{ id: 'adaptive', adaptiveThinking: true },
+			// Without adaptive thinking or both budgets, the extension asks for no thinking, whatever `thinking` says.
+			{ id: 'thinking', adaptiveThinking: undefined },
+		]);
+	});
+
 	test('registers at most the models a definition holds, leaving the rest on the bridge', () => {
 		const ids = Array.from({ length: MAX_BYOK_ENDPOINTS_MODELS + 1 }, (_, index) => `vendor/model-${String(index).padStart(4, '0')}`);
 		const models: IFakeLanguageModels = {

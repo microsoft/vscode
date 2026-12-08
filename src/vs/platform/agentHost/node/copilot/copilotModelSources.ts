@@ -125,6 +125,8 @@ export function getCopilotModelSourceModels(source: IAgentModelSource): readonly
 			...(model.vision !== undefined ? { vision: model.vision } : {}),
 			...(model.toolCalling !== undefined ? { toolCalls: model.toolCalling } : {}),
 			...(model.reasoningEfforts?.length ? { reasoningEffort: true } : {}),
+			// `required` rather than `optional`, so the runtime thinks adaptively even for an id it knows with a fixed budget.
+			...(model.adaptiveThinking ? { adaptive_thinking: 'required' as const } : {}),
 		};
 		return {
 			modelSourceId: source.id,

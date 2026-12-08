@@ -16,7 +16,7 @@ import { join, relative } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../log/common/log.js';
 import { resolveCustomEndpointRuntimeEndpoint, type ICustomEndpointModelSettings } from '../../../common/byokCustomEndpoint.js';
-import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpoint } from '../../../common/byokModelSource.js';
+import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpoint, type IByokEndpointModel } from '../../../common/byokModelSource.js';
 import { GEMINI_BYOK_ENDPOINT, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT } from '../../../common/byokVendorEndpoints.js';
 import { createCopilotCliEnvironment } from '../../../node/copilot/copilotCliEnvironment.js';
 import { CopilotCompletionSessions } from '../../../node/copilot/copilotCompletionSessions.js';
@@ -135,7 +135,7 @@ async function startModelServer(reply: (request: IncomingMessage, body: IRequest
 }
 
 /** A registered model source with one model, as the agent host builds it from a provider group. */
-function createSourceModel(name: string, model: { readonly id: string; readonly endpoint: IByokEndpoint; readonly maxOutputTokens?: number }, credential: string | undefined): ICopilotModelSourceModel {
+function createSourceModel(name: string, model: IByokEndpointModel, credential: string | undefined): ICopilotModelSourceModel {
 	return getCopilotModelSourceModels({
 		id: `vscode.byok/copilotcli/${name}`,
 		format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT,
@@ -333,6 +333,46 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 				sessionStateWritten: true,
 				keyFiles: [],
 			});
+		} finally {
+			await server.close();
+		}
+	});
+
+	test('a Messages model gets the thinking VS Code\'s provider asks it for', async function () {
+		this.timeout(180_000);
+
+		const requests: unknown[] = [];
+		const server = await startModelServer((_request, body, response) => {
+			const outputConfig = body.output_config as { readonly effort?: unknown } | undefined;
+			requests.push({ model: body.model, thinking: body.thinking, effort: outputConfig?.effort });
+			response.writeHead(200, { 'content-type': 'text/event-stream' });
+			response.end(anthropicMessageToSse({ content: [{ type: 'text', text: 'hello' }], stopReason: 'end_turn' }));
+		});
+
+		try {
+			const source = (id: string, settings: Omit<ICustomEndpointModelSettings, 'url'>, reasoningEfforts?: string[]) => {
+				const resolution = resolveCustomEndpointRuntimeEndpoint({ url: `${server.base}/v1/messages`, ...settings });
+				assert.ok(resolution.endpoint, `${id} is not routed directly`);
+				return createSourceModel(`customendpoint/${id}`, { id, endpoint: resolution.endpoint, ...(resolution.adaptiveThinking ? { adaptiveThinking: true } : {}), ...(reasoningEfforts ? { reasoningEfforts } : {}) }, API_KEYS.messages);
+			};
+			// An id the runtime knows with a fixed thinking budget, so the model's settings decide.
+			const adaptive = source('claude-sonnet-4-5', { adaptiveThinking: true }, ['low', 'high']);
+			const thinkingOnly = source('my-claude', { thinking: true });
+			const options = { github: { capi: { enabled: false } }, events: { streaming: true }, tools: { availableTools: [] } } as const;
+			await withRuntime(async client => {
+				await withSession(client, { model: adaptive.id, inference: sessionConfig([adaptive]), ...options }, async session => {
+					await session.setModel(adaptive.id, { reasoningEffort: 'low' });
+					await session.sendAndWait({ prompt: 'Reply with a greeting.' }, 60_000);
+				});
+				await withSession(client, { model: thinkingOnly.id, inference: sessionConfig([thinkingOnly]), ...options }, session => session.sendAndWait({ prompt: 'Reply with a greeting.' }, 60_000));
+			});
+
+			assert.deepStrictEqual(requests, [
+				// Adaptive thinking at the chosen effort, as the extension asks a model set up with `adaptiveThinking`.
+				{ model: 'claude-sonnet-4-5', thinking: { type: 'adaptive', display: 'summarized' }, effort: 'low' },
+				// The extension asks for no thinking without adaptive thinking or both budgets.
+				{ model: 'my-claude', thinking: undefined, effort: undefined },
+			]);
 		} finally {
 			await server.close();
 		}
