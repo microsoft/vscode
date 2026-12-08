@@ -11,6 +11,7 @@ import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/runWithFakedTimers.js';
 import { IGitHubAccountClient } from '../../../../../../platform/github/common/account/account.js';
 import { PaginationLimitError } from '../../../../../../platform/github/common/client/pagination.js';
 import { CoreClient } from '../../../../../../platform/github/common/core/coreClient.js';
@@ -55,6 +56,7 @@ class MockApiClient extends mock<GitHubApiClient>() {
 		search: upcastPartial<IGitHubAccountClient['search']>({
 			repositories: (query, _signal, options) => this.respond('search.repositories', query, options),
 			issues: (query, _signal, options) => this.respond('search.issues', query, options),
+			issuesAndPullRequests: (query, _signal, options) => this.respond('search.issuesAndPullRequests', query, options),
 			pullRequests: (query, _signal, options) => this.respond('search.pullRequests', query, options),
 		}),
 		pullRequests: upcastPartial<IGitHubAccountClient['pullRequests']>({
@@ -264,25 +266,52 @@ suite('GitHubRepositoryFetcher', () => {
 		);
 	});
 
-	test('lists accessible repositories in server-provided recent order without prompting', async () => {
+	test('lists accessible repositories in server order, with the ones the viewer recently opened pull requests in first', () => runWithFakedTimers({ startTime: 1_000 }, async () => {
 		const token = store.add(new CancellationTokenSource()).token;
-		mockApi.setNextResponse([
-			{ name: 'recent', full_name: 'owner/recent', owner: { login: 'owner' }, default_branch: 'main', private: true, description: null },
-			{ name: 'older', full_name: 'owner/older', owner: { login: 'owner' }, default_branch: 'main', private: false, description: 'Older repository' },
-		]);
+		mockApi.setResponses(
+			[
+				{ name: 'recent', full_name: 'owner/recent', owner: { login: 'owner' }, default_branch: 'main', private: true, description: null },
+				{ name: 'older', full_name: 'owner/older', owner: { login: 'owner' }, default_branch: 'main', private: false, description: 'Older repository' },
+				{ name: 'Worked', full_name: 'Org/Worked', owner: { login: 'Org' }, default_branch: 'main', private: false, description: null },
+			],
+			{
+				items: [
+					{ repository_url: 'https://api.github.com/repos/org/worked' },
+					{ repository_url: 'https://api.github.com/repos/someone/inaccessible' },
+					{ repository_url: 'https://api.github.com/repos/Org/Worked' },
+				],
+			},
+		);
+
+		const repositories = await fetcher.getRepositories('', token);
 
 		assert.deepStrictEqual({
-			repositories: await fetcher.getRepositories('', token),
+			repositories: repositories.map(repository => repository.fullName),
 			calls: mockApi.calls,
 			tokens: mockApi.tokens,
 		}, {
-			repositories: [
-				{ owner: 'owner', name: 'recent', fullName: 'owner/recent', defaultBranch: 'main', isPrivate: true, description: '' },
-				{ owner: 'owner', name: 'older', fullName: 'owner/older', defaultBranch: 'main', isPrivate: false, description: 'Older repository' },
+			repositories: ['Org/Worked', 'owner/recent', 'owner/older'],
+			calls: [
+				{ method: 'repositories.listForAuthenticatedUser', args: [{ caller: 'githubRepositoryFetcher', query: { per_page: 100, sort: 'updated', affiliation: 'owner,collaborator,organization_member' } }] },
+				{ method: 'search.issuesAndPullRequests', args: ['is:pr author:@me', { caller: 'githubRepositoryFetcher', deadline: 6_000, query: { sort: 'updated', order: 'desc', per_page: 100 } }] },
 			],
-			calls: [{ method: 'repositories.listForAuthenticatedUser', args: [{ caller: 'githubRepositoryFetcher', query: { per_page: 100, sort: 'updated', affiliation: 'owner,collaborator,organization_member' } }] }],
 			tokens: [token],
 		});
+	}));
+
+	test('keeps the server order when the pull request search fails', async () => {
+		mockApi.setResponses(
+			[
+				{ name: 'recent', full_name: 'owner/recent', owner: { login: 'owner' }, default_branch: 'main', private: true, description: null },
+				{ name: 'older', full_name: 'owner/older', owner: { login: 'owner' }, default_branch: 'main', private: false, description: 'Older repository' },
+			],
+			new GitHubRequestError('Search rate limit exceeded', 'rateLimit', 403),
+		);
+
+		assert.deepStrictEqual(await fetcher.getRepositories('', CancellationToken.None), [
+			{ owner: 'owner', name: 'recent', fullName: 'owner/recent', defaultBranch: 'main', isPrivate: true, description: '' },
+			{ owner: 'owner', name: 'older', fullName: 'owner/older', defaultBranch: 'main', isPrivate: false, description: 'Older repository' },
+		]);
 	});
 
 	test('scopes repository searches to the user and organizations, including private repositories and forks', async () => {
