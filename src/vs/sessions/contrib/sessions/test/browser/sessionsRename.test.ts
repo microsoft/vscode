@@ -93,7 +93,7 @@ suite('Sessions rename', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	suite('list interaction', () => {
-		test('group double-click follows the appearance setting and preserves subgroup creation', async () => {
+		test('group double-click opens the group editor, falls back to inline rename with the appearance setting, and preserves subgroup creation', async () => {
 			const group = { id: 'group', name: 'Group', createdAt: 1 };
 			const results = [];
 			for (const [appearanceEnabled, editorAvailable] of [[true, true], [true, false], [false, true], [false, false]]) {
@@ -142,7 +142,7 @@ suite('Sessions rename', () => {
 
 			const newSubgroup = { commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] };
 			assert.deepStrictEqual(results, [
-				{ appearanceEnabled: true, editorAvailable: true, toolbarOpenedEditor: false, toolbarStartedRename: false, inputValue: 'Group', inputFocused: true, inputSurvivedDoubleClick: true, renamed: [{ groupId: group.id, name: 'Renamed' }], commands: [newSubgroup] },
+				{ appearanceEnabled: true, editorAvailable: true, toolbarOpenedEditor: false, toolbarStartedRename: false, inputValue: undefined, inputFocused: false, inputSurvivedDoubleClick: false, renamed: [], commands: [{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] }, newSubgroup] },
 				{ appearanceEnabled: true, editorAvailable: false, toolbarOpenedEditor: false, toolbarStartedRename: false, inputValue: 'Group', inputFocused: true, inputSurvivedDoubleClick: true, renamed: [{ groupId: group.id, name: 'Renamed' }], commands: [] },
 				{ appearanceEnabled: false, editorAvailable: true, toolbarOpenedEditor: false, toolbarStartedRename: false, inputValue: undefined, inputFocused: false, inputSurvivedDoubleClick: false, renamed: [], commands: [{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] }, newSubgroup] },
 				{ appearanceEnabled: false, editorAvailable: false, toolbarOpenedEditor: false, toolbarStartedRename: false, inputValue: undefined, inputFocused: false, inputSurvivedDoubleClick: false, renamed: [], commands: [] },
