@@ -599,6 +599,25 @@ suite('simulateEntitlementsData', () => {
 			expected(ChatEntitlement.Enterprise, false, true),
 		]);
 	});
+
+	test('a simulated plan out of credits has used up its limited allowances, but keeps unlimited ones', () => {
+		const remaining = (entitlement: ChatEntitlement.Free | ChatEntitlement.ProPlus, outOfCredits: boolean) => {
+			const quotas = parseQuotas(simulateEntitlementsData(entitlement, undefined, outOfCredits));
+			return { chat: quotas.chat?.percentRemaining, premiumChat: quotas.premiumChat?.percentRemaining, premiumChatUnlimited: quotas.premiumChat?.unlimited };
+		};
+
+		assert.deepStrictEqual({
+			free: remaining(ChatEntitlement.Free, false),
+			freeOutOfCredits: remaining(ChatEntitlement.Free, true),
+			proPlus: remaining(ChatEntitlement.ProPlus, false),
+			proPlusOutOfCredits: remaining(ChatEntitlement.ProPlus, true),
+		}, {
+			free: { chat: 75, premiumChat: undefined, premiumChatUnlimited: undefined },
+			freeOutOfCredits: { chat: 0, premiumChat: undefined, premiumChatUnlimited: undefined },
+			proPlus: { chat: 100, premiumChat: 75, premiumChatUnlimited: false },
+			proPlusOutOfCredits: { chat: 100, premiumChat: 0, premiumChatUnlimited: false },
+		});
+	});
 });
 
 suite('ChatEntitlementService', () => {
