@@ -9,6 +9,7 @@ import { CancellationError, getErrorMessage } from '../../../../../base/common/e
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, derived, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -272,7 +273,12 @@ class LocalPluginOperations extends Disposable implements ICustomizationPluginOp
 			throw new Error(localize('localHarness.plugin.notInMarketplace', "The marketplace doesn't contain a plugin named '{0}'.", source.plugin));
 		}
 		await this._pluginInstallService.installPlugin(plugin, token);
-		return this._pluginInstallService.getPluginInstallUri(plugin).toString();
+		// installPlugin reports its failures and a declined confirmation itself, without rejecting.
+		const uri = this._pluginInstallService.getPluginInstallUri(plugin);
+		if (!this._marketplaceService.installedPlugins.get().some(candidate => isEqual(candidate.pluginUri, uri))) {
+			throw new Error(localize('localHarness.plugin.installIncomplete', "The plugin could not be installed. Review the installation error and try again."));
+		}
+		return uri.toString();
 	}
 
 	validateSource(source: string): string | undefined {

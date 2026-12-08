@@ -29,7 +29,7 @@ import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPlug
 import { parseAutomationBlueprint } from '../../../common/automations/automationBlueprint.js';
 import { IMarketplaceReference, parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
 import { IInstallPluginFromSourceResult, IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
-import { IFetchMarketplacePluginsOptions, IMarketplacePlugin, IPluginMarketplaceService, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
+import { IFetchMarketplacePluginsOptions, IMarketplaceInstalledPlugin, IMarketplacePlugin, IPluginMarketplaceService, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
 import { createCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService, IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
 import { HookType } from '../../../common/promptSyntax/hookTypes.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
@@ -345,14 +345,16 @@ suite('LocalCustomizationHarness', () => {
 
 	test('installs from a source or a marketplace, resolves with the installed plugin\'s ID, and validates sources', async () => {
 		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
-		const marketplacePlugin = new class extends mock<IMarketplacePlugin>() {
-			override readonly name = 'tools';
+		const createMarketplacePlugin = (name: string) => new class extends mock<IMarketplacePlugin>() {
+			override readonly name = name;
 			override readonly marketplaceReference = marketplaceReference;
 		}();
+		const installedPlugins = observableValue<readonly IMarketplaceInstalledPlugin[]>('installedPlugins', []);
 		const calls: string[] = [];
 		const reference = createHarness({
 			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
-				override async fetchMarketplacePlugins() { return [marketplacePlugin]; }
+				override readonly installedPlugins = installedPlugins;
+				override async fetchMarketplacePlugins() { return [createMarketplacePlugin('tools'), createMarketplacePlugin('broken')]; }
 			}(),
 			installService: new class extends mock<IPluginInstallService>() {
 				override async installPluginFromSource(source: string): Promise<IInstallPluginFromSourceResult> {
@@ -361,6 +363,10 @@ suite('LocalCustomizationHarness', () => {
 				}
 				override async installPlugin(plugin: IMarketplacePlugin) {
 					calls.push(`installPlugin ${plugin.name}`);
+					// Like the real service, it resolves without recording a plugin that failed to install.
+					if (plugin.name !== 'broken') {
+						installedPlugins.set([...installedPlugins.get(), { pluginUri: this.getPluginInstallUri(plugin), plugin }], undefined);
+					}
 				}
 				override getPluginInstallUri(plugin: IMarketplacePlugin) {
 					return URI.file(`/plugins/${plugin.name}`);
@@ -376,13 +382,14 @@ suite('LocalCustomizationHarness', () => {
 			await plugins.install({ kind: 'source', source: 'owner/plugin' }, CancellationToken.None),
 			await plugins.install({ kind: 'marketplace', marketplaceId: marketplaceReference.canonicalId, plugin: 'tools' }, CancellationToken.None),
 		];
+		await assert.rejects(plugins.install({ kind: 'marketplace', marketplaceId: marketplaceReference.canonicalId, plugin: 'broken' }, CancellationToken.None), /could not be installed/);
 		const validation = [plugins.validateSource?.('invalid'), plugins.validateSource?.('owner/plugin')];
 		reference.dispose();
 
 		assert.deepStrictEqual({ ids, validation, calls }, {
 			ids: [URI.file('/plugins/from-source').toString(), URI.file('/plugins/tools').toString()],
 			validation: ['Invalid source', undefined],
-			calls: ['installPluginFromSource owner/plugin', 'installPlugin tools'],
+			calls: ['installPluginFromSource owner/plugin', 'installPlugin tools', 'installPlugin broken'],
 		});
 	});
 
