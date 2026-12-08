@@ -17,7 +17,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { IDefaultAccountProvider, IDefaultAccountService, MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
-import { COPILOT_ALLOWED_HARNESSES_KEY, COPILOT_AUTO_TIER_KEY, COPILOT_DEFAULT_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY, COPILOT_ENABLED_PLUGINS_KEY, COPILOT_OTEL_CAPTURE_IDENTITY_KEY, COPILOT_PERMISSION_RULES_KEYS, COPILOT_SANDBOX_ENABLED_KEY, COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, hasManagedPermissionDenials, INativeManagedSettingsService, IFileManagedSettingsService, RawManagedSettingsData, managedDefaultConfigurationValue, managedSettingsDisabledValue, managedSettingValue, normalizeManagedSettings, requiresCopilotAgentHost, TemporaryDefaultToLocalHarnessSettingId, thirdPartyAgentEnabledValue } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { COPILOT_ALLOWED_HARNESSES_KEY, COPILOT_AUTO_TIER_KEY, COPILOT_DEFAULT_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY, COPILOT_ENABLED_PLUGINS_KEY, COPILOT_OTEL_CAPTURE_IDENTITY_KEY, COPILOT_PERMISSION_RULES_KEYS, COPILOT_SANDBOX_ENABLED_KEY, COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, hasManagedPermissionDenials, INativeManagedSettingsService, IFileManagedSettingsService, RawManagedSettingsData, managedDefaultConfigurationValue, managedSettingsDisabledValue, managedSettingValue, normalizeManagedSettings, requiresCopilotAgentHost, TemporaryDefaultToLocalHarnessSettingId, NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS, thirdPartyAgentEnabledValue } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IManagedSettingsFreshness, ManagedSettingsFreshnessFailure, ManagedSettingsFreshnessState } from '../../../../../platform/policy/common/managedSettingsFreshness.js';
 import { AbstractPolicyService, IPolicyService, PolicyDefinition, PolicyValue, PolicyValueSource } from '../../../../../platform/policy/common/policy.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
@@ -840,7 +840,7 @@ suite('AccountPolicyService', () => {
 		]);
 	});
 
-	test('allowed harnesses resolve for diagnostics without overriding client harness policy', async () => {
+	test('harness permissions deny on the client only when native MDM delivers them', async () => {
 		const key = COPILOT_ALLOWED_HARNESSES_KEY;
 		const warnings: string[] = [];
 		const logger = new class extends NullLogService {
@@ -882,8 +882,8 @@ suite('AccountPolicyService', () => {
 			};
 			changed.fire(provider.policyData);
 			await policyService.updatePolicyDefinitions({
-				Claude: { type: 'boolean', value: thirdPartyAgentEnabledValue },
-				Codex: { type: 'boolean', value: thirdPartyAgentEnabledValue },
+				Claude: { type: 'boolean', value: thirdPartyAgentEnabledValue('claude'), managedSettings: NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS },
+				Codex: { type: 'boolean', value: thirdPartyAgentEnabledValue('codex'), managedSettings: NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS },
 				Presence: { type: 'boolean', value: managedSettingsDisabledValue },
 			});
 			results.push({
@@ -897,12 +897,12 @@ suite('AccountPolicyService', () => {
 				{ effective: undefined, claude: undefined, codex: undefined, presence: false },
 				{ effective: '["claude"]', claude: undefined, codex: undefined, presence: false },
 				{ effective: '["codex"]', claude: undefined, codex: undefined, presence: false },
-				{ effective: '[]', claude: undefined, codex: undefined, presence: false },
-				{ effective: '"private-value"', claude: undefined, codex: undefined, presence: false },
-				{ effective: '["private-value","codex"]', claude: undefined, codex: undefined, presence: false },
+				{ effective: '[]', claude: false, codex: false, presence: false },
+				{ effective: '"private-value"', claude: false, codex: false, presence: false },
+				{ effective: '["private-value","codex"]', claude: false, codex: undefined, presence: false },
 				{ effective: '["claude","codex"]', claude: false, codex: false, presence: false },
 				{ effective: '["claude"]', claude: undefined, codex: undefined, presence: undefined },
-				{ effective: undefined, claude: undefined, codex: undefined, presence: undefined },
+				{ effective: undefined, claude: false, codex: false, presence: undefined },
 				{ effective: undefined, claude: undefined, codex: undefined, presence: undefined },
 			],
 			warnings: [

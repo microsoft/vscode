@@ -579,13 +579,35 @@ export function isManagedGovernanceActiveInLayers(layers: readonly IManagedSetti
 	});
 }
 
+const thirdPartyAgentEnabledValueCallbacks = new Map<ManagedThirdPartyHarness, (policyData: IPolicyData) => boolean | undefined>();
+
 /**
- * Account preview-features restriction shared by `Claude3PIntegration` and `Codex3PIntegration`.
- * The Agent Host decides managed-settings availability separately.
+ * `value` callback for `Claude3PIntegration` and `Codex3PIntegration`: applies the account
+ * preview-features restriction and the harness permissions delivered by native MDM. The Agent
+ * Host decides managed-settings availability from server and file settings, but the Copilot
+ * runtime does not accept the `vscode` block from native MDM, so the client still applies those
+ * two keys when native MDM supplies them (their policies declare them `nativeMdmOnly`).
+ * Governance presence is left to the host.
+ *
+ * Memoized per harness so repeated calls return the same reference, matching the identity contract
+ * {@link managedSettingValue} relies on for `isSamePolicyDefinition`.
  */
-export function thirdPartyAgentEnabledValue(policyData: IPolicyData): boolean | undefined {
-	return policyData.chat_preview_features_enabled === false ? false : undefined;
+export function thirdPartyAgentEnabledValue(harness: ManagedThirdPartyHarness): (policyData: IPolicyData) => boolean | undefined {
+	let callback = thirdPartyAgentEnabledValueCallbacks.get(harness);
+	if (!callback) {
+		callback = policyData => policyData.chat_preview_features_enabled === false
+			|| isThirdPartyHarnessDeniedByManagedSettings(harness, policyData.managedSettings, false)
+			? false : undefined;
+		thirdPartyAgentEnabledValueCallbacks.set(harness, callback);
+	}
+	return callback;
 }
+
+/** Harness permissions the client applies only when native MDM delivers them. */
+export const NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS: IManagedSettingsPolicyDefinitions = {
+	[COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY]: { type: 'boolean', nativeMdmOnly: true },
+	[COPILOT_ALLOWED_HARNESSES_KEY]: { type: 'string', nativeMdmOnly: true },
+};
 
 export const INativeManagedSettingsService = createDecorator<INativeManagedSettingsService>('nativeManagedSettingsService');
 
@@ -675,13 +697,14 @@ export function hasManagedSettingsDefinitions(policyDefinitions: IStringDictiona
  * coerced, so a key declared as `string` keeps its string value untouched.
  *
  * This keeps the server endpoint and native MDM delivery aligned on the same
- * declaration-driven key set and value types.
+ * declaration-driven key set and value types. With `resolutions`, a key declared
+ * `nativeMdmOnly` is kept only when native MDM supplied its effective value.
  */
-export function projectManagedSettings(values: ManagedSettingsData, definitions: IManagedSettingsPolicyDefinitions, onWarn?: (msg: string) => void): ManagedSettingsData {
+export function projectManagedSettings(values: ManagedSettingsData, definitions: IManagedSettingsPolicyDefinitions, onWarn?: (msg: string) => void, resolutions?: ReadonlyMap<string, IManagedSettingResolution>): ManagedSettingsData {
 	const projected: Record<string, ManagedSettingValue> = {};
 	for (const key in definitions) {
 		const value = values[key];
-		if (value === undefined) {
+		if (value === undefined || (resolutions && definitions[key].nativeMdmOnly && resolutions.get(key)?.source !== 'nativeMdm')) {
 			continue;
 		}
 		if (typeof value === definitions[key].type) {

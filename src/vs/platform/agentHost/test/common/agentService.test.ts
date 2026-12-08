@@ -184,7 +184,7 @@ suite('shouldSurfaceLocalAgentHostProvider', () => {
 	});
 
 	test('preview-feature denial suppresses both harnesses on every surface', () => {
-		const enabled = thirdPartyAgentEnabledValue({ chat_preview_features_enabled: false }) ?? true;
+		const enabled = thirdPartyAgentEnabledValue('claude')({ chat_preview_features_enabled: false }) ?? true;
 		const configurationService = new TestConfigurationService({
 			[AgentHostClaudeAgentEnabledSettingId]: enabled,
 			[AgentHostCodexAgentEnabledSettingId]: enabled,
