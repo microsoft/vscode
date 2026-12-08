@@ -222,27 +222,48 @@ export class CopilotCompletionSessions extends Disposable {
 	 * @throws {@link AgentModelResponseError} when the model fails or calls a tool it wasn't offered.
 	 */
 	async runModelResponse(githubToken: string | undefined, request: IAgentModelResponseRequest, onAction: (action: AgentModelResponseOutputAction) => void, token: CancellationToken): Promise<ModelResponseCompletedLifecycleState> {
+		const started = Date.now();
+		const timing: Record<string, number> = {};
+		const mark = (phase: string) => timing[phase] ??= Date.now() - started;
 		const conversation = toCopilotModelResponseConversation(request.messages);
 		const tools = getOfferedModelResponseTools(request.tools, request.toolMode);
-		const stream = new CopilotModelResponseStream(new Set(tools.map(tool => tool.name)), onAction);
-		await this._run({ sessionId: generateUuid() }, token, {
-			createSession: (client, sessionId) => this._createSession(client, getModelResponseSessionConfig(sessionId, request.model, githubToken, conversation.system, tools, this._configDirectory)),
-			onEvent: event => stream.handle(event),
-			send: async session => {
-				await session.rpc.history.importConversation({ events: conversation.events });
-				stream.arm();
-				// The runtime waits for the results of external tool calls: stop the turn once the model asked for them.
-				void stream.toolCallsRequested.then(() => session.abort()).catch(error => this._logService.trace(`[Copilot] Failed to stop a model response at its tool calls: ${error instanceof Error ? error.message : String(error)}`));
-				try {
-					await session.rpc.sendMessages({ messages: [], wait: true });
-				} catch (error) {
-					// Aborting at the tool calls ends the turn as interrupted, which isn't a failure here.
-					if (!stream.hasToolCalls) {
-						throw error;
-					}
-				}
-			},
+		const stream = new CopilotModelResponseStream(new Set(tools.map(tool => tool.name)), action => {
+			mark('firstOutput');
+			onAction(action);
 		});
+		try {
+			await this._run({ sessionId: generateUuid() }, token, {
+				createSession: async (client, sessionId) => {
+					const session = await this._createSession(client, getModelResponseSessionConfig(sessionId, request.model, githubToken, conversation.system, tools, this._configDirectory));
+					mark('session');
+					return session;
+				},
+				onEvent: event => {
+					if (event.type === 'assistant.turn_start') {
+						mark('turnStart');
+					}
+					stream.handle(event);
+				},
+				send: async session => {
+					await session.rpc.history.importConversation({ events: conversation.events });
+					mark('imported');
+					stream.arm();
+					// The runtime waits for the results of external tool calls: stop the turn once the model asked for them.
+					void stream.toolCallsRequested.then(() => session.abort()).catch(error => this._logService.trace(`[Copilot] Failed to stop a model response at its tool calls: ${error instanceof Error ? error.message : String(error)}`));
+					try {
+						await session.rpc.sendMessages({ messages: [], wait: true });
+					} catch (error) {
+						// Aborting at the tool calls ends the turn as interrupted, which isn't a failure here.
+						if (!stream.hasToolCalls) {
+							throw error;
+						}
+					}
+				},
+			});
+		} finally {
+			mark('done');
+			this._logService.trace(`[Copilot] Model response on ${request.model.id}, ms since start: ${Object.entries(timing).map(([phase, ms]) => `${phase}=${ms}`).join(' ')}`);
+		}
 		return stream.complete();
 	}
 
