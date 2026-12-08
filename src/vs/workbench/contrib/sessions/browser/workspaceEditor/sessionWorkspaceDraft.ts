@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { basename } from '../../../../../base/common/resources.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { basename, IExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionWorkspaceChanges } from '../../common/sessionsTelemetry.js';
@@ -176,4 +177,39 @@ export class SessionWorkspaceDraftModel {
 	private isSameFolders(a: readonly URI[], b: readonly URI[]): boolean {
 		return a.length === b.length && a.every((folder, index) => this.isEqual(folder, b[index]));
 	}
+}
+
+/**
+ * The key a folder is compared by: without its trailing separators, also a file share root's, which `extUri` keeps; a
+ * drive root keeps its own. Its casing is ignored where `extUri` ignores it.
+ */
+function getFolderKey(folder: URI, extUri: IExtUri): string {
+	for (let trimmed = extUri.removeTrailingPathSeparator(folder); trimmed !== folder; trimmed = extUri.removeTrailingPathSeparator(folder)) {
+		folder = trimmed;
+	}
+	if (folder.scheme === Schemas.file && folder.authority && /^\/[^/]+\/$/.test(folder.path)) {
+		folder = folder.with({ path: folder.path.slice(0, -1) });
+	}
+	return extUri.getComparisonKey(folder);
+}
+
+/**
+ * The first of the workspaces, other than the one at `exclude` and those whose file is missing, whose folders are the given
+ * folders, in any order: a folder matches whatever its trailing separators, and its casing where `extUri` ignores it. No
+ * folders match no workspace.
+ */
+export function findWorkspaceWithSameFolders<T extends { readonly uri: URI; readonly folders: readonly URI[]; readonly missing?: boolean }>(folders: readonly URI[], workspaces: readonly T[], extUri: IExtUri, exclude?: URI): T | undefined {
+	const toKeys = (uris: readonly URI[]) => new Set(uris.map(uri => getFolderKey(uri, extUri)));
+	const keys = toKeys(folders);
+	if (!keys.size) {
+		return undefined;
+	}
+	return workspaces.find(workspace => {
+		// The workspace picker cannot open a workspace whose file is missing or cannot be read
+		if (workspace.missing || (exclude && extUri.isEqual(workspace.uri, exclude))) {
+			return false;
+		}
+		const candidate = toKeys(workspace.folders);
+		return candidate.size === keys.size && [...candidate].every(key => keys.has(key));
+	});
 }
