@@ -46,6 +46,7 @@ import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationE
 import { AgentHostClientProxyCapabilityMetaKey, servesAgentHostClientProxy } from '../common/meta/agentHostClientProxyMeta.js';
 import { AgentHostClientForwardingCapabilityMetaKey } from '../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../common/meta/agentHostClientRecentFoldersMeta.js';
+import { ClientAssignmentContextChangedNotification, servesAgentHostClientAssignmentContext, type IClientAssignmentContextChangedParams } from '../common/meta/agentHostClientAssignmentContextMeta.js';
 import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, ClientGitCredentialExtensionMethod, clientGitCredentialParamsValidator, ClientGpgKeysExtensionMethod, DescribeClientForwardingExtensionMethod, OpenClientForwardingExtensionMethod, openClientForwardingParamsValidator, type IAgentHostClientForwardingProvider, type IClientForwardingConnection } from '../common/clientForwardingProtocol.js';
 import { AgentHostMultipleChatProvidersMetaKey } from '../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { localize } from '../../../nls.js';
@@ -55,9 +56,10 @@ import { FileSystemProviderErrorCode, toFileSystemProviderErrorCode } from '../.
 import { ConfigurationTarget, ConfigurationTargetToString, IConfigurationService } from '../../configuration/common/configuration.js';
 import { AgentPolicyError, type AgentProvider, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, type AgentExtensionMode, type AgentExtensionSource, type AgentExtensionStatus, IAgentCreateChatRequestOptions, IAgentCreateChatWorkspace, IAgentCreateSessionConfig, type IAgentExtensionInventory, IAgentResolveSessionConfigParams, IAgentSessionConfigCompletionsParams, IAgentSessionMetadata, AuthenticateParams, AuthenticateResult, IMcpNotification } from '../common/agent.js';
 import { isPolicyResolutionErrorData } from '../common/meta/errorMeta.js';
-import { AGENT_HOST_DEBUG_LOGS_CHUNK_BYTES, AGENT_HOST_DEBUG_LOGS_MAX_ENTRIES, IAgentConnection, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IMissionControlCredentialSealingRequest, type IAgentImportSessionOptions } from '../common/agentService.js';
+import { AGENT_HOST_DEBUG_LOGS_CHUNK_BYTES, AGENT_HOST_DEBUG_LOGS_MAX_ENTRIES, IAgentConnection, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IAgentHostModelSourceRegistration, type IMissionControlCredentialSealingRequest, type IAgentImportSessionOptions } from '../common/agentService.js';
 import { readAgentHostAuthenticationEncryption, type IAgentHostAuthenticationEncryption } from '../common/meta/agentHostAuthenticationEncryption.js';
 import { sealAgentHostCredential } from './agentHostCredentialSealing.js';
+import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
 import { supportsAgentHostDebugLogsCancellation } from '../common/meta/agentHostDebugLogsMeta.js';
 import { AcknowledgeAutomationDeletionExtensionMethod, AnswerShellAuthenticationExtensionMethod, CancelWorktreeDiskUsageExtensionMethod, MeasureWorktreeDiskUsageExtensionMethod, AgentHostSessionMoveUnsupportedError, MoveAgentHostSessionExtensionMethod, supportsAgentHostSessionMove, CompleteSavedChatContinuationExtensionMethod, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, ListAgentExtensionsExtensionMethod, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, SetAgentExtensionEnabledExtensionMethod, SetAgentHostDetachedWorktreeArchivedExtensionMethod, SetChatWorkspaceExtensionMethod, StopBackgroundWorkExtensionMethod, DeleteAutomationExtensionMethod, supportsAgentHostChatStateFile, supportsAgentHostCreateChatWorkspace, supportsAgentHostDevContainerEngines, supportsAgentHostDevContainers, type IAgentHostExtensionCommandMap, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, ReadSavedChatExtensionMethod, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, type IAgentHostGitHubEnvironmentRegistration, AskDecisionsExtensionMethod, supportsAgentHostDecisions } from '../common/agentHostExtensionProtocol.js';
 import { agentHostGitHubEnvironmentStatusValidator, getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
@@ -100,6 +102,7 @@ import { ILoadEstimator } from '../../../base/parts/ipc/common/ipc.net.js';
 import { ProtocolLivenessMonitor } from '../common/protocolLivenessMonitor.js';
 import { ITelemetryService, TelemetryLevel, TELEMETRY_CRASH_REPORTER_SETTING_ID, TELEMETRY_OLD_SETTING_ID, TELEMETRY_SETTING_ID } from '../../telemetry/common/telemetry.js';
 import { getTelemetryLevel } from '../../telemetry/common/telemetryUtils.js';
+import { IAssignmentService } from '../../assignment/common/assignment.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostWorkspaceTrustConfigKey, GLOBAL_AUTO_APPROVE_SETTING_ID, TERMINAL_AUTO_APPROVE_ENABLED_SETTING_ID, DISABLE_REPO_INFO_TELEMETRY_SETTING_ID, telemetryLevelToAgentHostConfigValue } from '../common/agentHostSchema.js';
 import { addAgentHostConfigurationSyncValue, formatAgentHostConfigurationSyncValueForLog, getAgentHostConfigurationSyncEntries, getAgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch, resolveAgentHostConfigurationSyncValue } from '../common/agentHostConfigurationSync.js';
 import { AgentMergeSettingId } from '../common/agentMerge.js';
@@ -203,6 +206,7 @@ interface IRemoteAgentHostExtensionNotificationMap {
 	'setClientManagedSettingsPermissions': { params: { permissions: IAgentHostManagedSettingsPermissions } };
 	[ClientForwardingDataNotification]: { params: { connection: number; data: string } };
 	[ClientForwardingCloseNotification]: { params: { connection: number } };
+	[ClientAssignmentContextChangedNotification]: { params: IClientAssignmentContextChangedParams };
 }
 
 interface IPendingRequest {
@@ -433,6 +437,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _initializeResult = observableValue<IAgentHostExtensionInitializeResult | undefined>('agentHostInitializeResult', undefined);
 	private readonly _gitHubEnvironment = observableValueOpts<IAgentHostGitHubEnvironmentStatus | undefined>({ owner: this, debugName: 'agentHostGitHubEnvironment', equalsFn: structuralEquals }, undefined);
 	private _authenticationHandshake: Pick<InitializeResult, '_meta'> | undefined;
+	/** This window's experiment assignment context, or `undefined` until it is known. */
+	private _assignmentContext: string | undefined;
+	/** The assignment context the host last received from this client, through a handshake or a notification. */
+	private _hostAssignmentContext: string | undefined;
+	private _assignmentContextRequest = 0;
 	readonly sandboxCertificateInstallationSupported = derived(this, reader => supportsSandboxCertificateInstallation(this._initializeResult.read(reader)));
 	readonly sandboxCertificateRotationSupported = derived(this, reader => supportsSandboxCertificateRotation(this._initializeResult.read(reader)));
 	readonly sandboxCertificateRemovalSupported = derived(this, reader => supportsSandboxCertificateRemoval(this._initializeResult.read(reader)));
@@ -657,6 +666,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		@IWorkspaceTrustEnablementService private readonly _workspaceTrustEnablementService: IWorkspaceTrustEnablementService,
 		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IWorkspaceTrustRequestService private readonly _workspaceTrustRequestService: IWorkspaceTrustRequestService,
+		@IAssignmentService private readonly _assignmentService: IAssignmentService,
 	) {
 		super();
 		this._resourceIdentity = identity;
@@ -723,7 +733,14 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._register(this.onDidChangeConnectionState(() => this._maybeReinitializeForChatProviders()));
 
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (this._state.kind !== AgentHostClientState.Connected || this._isWebPubSubRelay()) {
+			const affectsTelemetryLevel = e.affectsConfiguration(TELEMETRY_SETTING_ID) || e.affectsConfiguration(TELEMETRY_OLD_SETTING_ID) || e.affectsConfiguration(TELEMETRY_CRASH_REPORTER_SETTING_ID);
+			if (affectsTelemetryLevel) {
+				// An assignment context that changed while telemetry was below `all` has not been sent.
+				this._syncAssignmentContext();
+			}
+			// Changes after the handshake's config push count too: a remote window rescopes the proxy settings once it
+			// knows the remote environment, which can be while the handshake still authenticates.
+			if ((this._state.kind !== AgentHostClientState.Connected && !this._canSendHandshakeConfig) || this._isWebPubSubRelay()) {
 				return;
 			}
 			const patch: Record<string, unknown> = {};
@@ -737,7 +754,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 					}
 					const value = resolveAgentHostConfigurationSyncValue(this._configurationService, entry);
 					if (value !== undefined) {
-						for (const key of addAgentHostConfigurationSyncValue(patch, entry, value)) {
+						for (const key of addAgentHostConfigurationSyncValue(this._configurationService, patch, entry, value)) {
 							mirrored.push(`${key}=${formatAgentHostConfigurationSyncValueForLog(entry.settingId, patch[key])} (${entry.settingId})`);
 						}
 					}
@@ -754,7 +771,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (e.affectsConfiguration(GLOBAL_AUTO_APPROVE_SETTING_ID)) {
 				this._updateAutoApprovePolicyRestriction();
 			}
-			if (e.affectsConfiguration(TELEMETRY_SETTING_ID) || e.affectsConfiguration(TELEMETRY_OLD_SETTING_ID) || e.affectsConfiguration(TELEMETRY_CRASH_REPORTER_SETTING_ID)) {
+			if (affectsTelemetryLevel) {
 				this._updateTelemetryLevel();
 			}
 			if (e.affectsConfiguration(TERMINAL_AUTO_APPROVE_ENABLED_SETTING_ID)) {
@@ -788,6 +805,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			// Passive transports are already connected when constructed.
 			this._resetLivenessTimers();
 		}
+
+		this._register(this._assignmentService.onDidRefetchAssignments(() => void this._refreshAssignmentContext()));
+		void this._refreshAssignmentContext();
 	}
 
 	/**
@@ -1757,9 +1777,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._authenticationRestorePending = false;
 	}
 
+	/** Builds the handshake meta, so it also records the assignment context the handshake gives the host. */
 	private _clientMeta(): Record<string, unknown> {
 		const telemetryLevel = this._effectiveTelemetryLevel();
 		const sendIdentity = telemetryLevel >= TelemetryLevel.USAGE;
+		this._hostAssignmentContext = sendIdentity ? this._assignmentContext : undefined;
 		return {
 			...(this._clientCertificates?.isEnabled() ? { [AgentHostClientCertificatesCapabilityMetaKey]: true } : {}),
 			...(this._clientProxy?.isEnabled() ? { [AgentHostClientProxyCapabilityMetaKey]: true } : {}),
@@ -1770,8 +1792,43 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				telemetryLevel,
 				sendIdentity ? this._telemetryService.machineId : undefined,
 				sendIdentity ? this._telemetryService.devDeviceId : undefined,
+				this._hostAssignmentContext,
 			), [AgentHostSessionUrisCapabilityMetaKey]: true, [AgentHostChatUrisCapabilityMetaKey]: true, [AgentHostClientRecentFoldersCapabilityMetaKey]: true,
 		};
+	}
+
+	private async _refreshAssignmentContext(): Promise<void> {
+		const request = ++this._assignmentContextRequest;
+		let experiments: string[] | undefined;
+		try {
+			experiments = await this._assignmentService.getCurrentExperiments();
+		} catch (error) {
+			this._logService.debug('[AgentHostProtocolClient] Failed to read the assignment context', error);
+			return;
+		}
+		if (request !== this._assignmentContextRequest || this._store.isDisposed || experiments === undefined) {
+			return;
+		}
+		this._assignmentContext = experiments.join(';');
+		this._syncAssignmentContext();
+	}
+
+	/**
+	 * Tells a host that accepts it this client's current assignment context, under the same
+	 * telemetry-level rule as the client identity in the handshake meta.
+	 */
+	private _syncAssignmentContext(): void {
+		// Until a handshake completes, the next handshake's meta or its catch-up carries the context.
+		if (this._state.kind !== AgentHostClientState.Connected && !this._canSendHandshakeConfig) {
+			return;
+		}
+		const assignmentContext = this._effectiveTelemetryLevel() >= TelemetryLevel.USAGE ? this._assignmentContext : undefined;
+		if (assignmentContext === undefined || assignmentContext === this._hostAssignmentContext || !servesAgentHostClientAssignmentContext(this._initializeResult.get())) {
+			return;
+		}
+		this._hostAssignmentContext = assignmentContext;
+		// Right after a handshake, this goes ahead of queued traffic, so queued turns are attributed too.
+		this._sendExtensionNotification(ClientAssignmentContextChangedNotification, { assignmentContext }, this._canSendHandshakeConfig);
 	}
 
 	private _applyInitializeResult(result: IAgentHostExtensionInitializeResult, forwardClientConfig = true): Promise<void> | undefined {
@@ -1814,6 +1871,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 * settings contributed by an extension rather than by core.
 	 */
 	private _forwardClientConfig(includeManagedSettings = true): Promise<void> | undefined {
+		// The assignment context may have changed after the handshake meta was built.
+		this._syncAssignmentContext();
 		if (this._isWebPubSubRelay()) {
 			return undefined;
 		}
@@ -3049,16 +3108,28 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		});
 	}
 
-	private _encryptAuthentication(params: CommandMap['authenticate']['params']): CommandMap['authenticate']['params'] | Promise<CommandMap['authenticate']['params']> {
+	private _encryptAuthentication(params: CommandMap['authenticate']['params'], modelSource?: IAgentHostModelSourceRegistration): CommandMap['authenticate']['params'] | Promise<CommandMap['authenticate']['params']> {
 		if (!params.token || params.token.startsWith('copilot-sealed.')) {
 			return params;
 		}
 		if (isModelSourceAuthenticateTarget(params.target)) {
-			// Model source keys go only to hosts that serve this client directly, unsealed.
-			if (this._isWebPubSubRelay()) {
-				throw new AuthenticationEncryptionError('Model source credentials are not sent through a relay.');
+			if (!this._isWebPubSubRelay()) {
+				return params;
 			}
-			return params;
+			// Through a relay, a model source's key travels only sealed to a host key this client trusts independently,
+			// bound to the source and registration this client means it for.
+			try {
+				const encryption = this._readModelSourceEncryption();
+				if (!encryption || !this._trustedAuthenticationTokenSealer) {
+					throw new Error('Model source credentials are sent through a relay only sealed to an independently trusted host key.');
+				}
+				if (!modelSource) {
+					throw new Error('Model source credentials are sent through a relay only bound to the registration they are for.');
+				}
+				return this._sealAuthentication(params, encryption, this._trustedAuthenticationTokenSealer, modelSource);
+			} catch (error) {
+				throw new AuthenticationEncryptionError(getErrorMessage(error));
+			}
 		}
 		try {
 			const value = this.rootState.value;
@@ -3075,16 +3146,36 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (this._isWebPubSubRelay() && !this._trustedAuthenticationTokenSealer) {
 				throw new Error('Relay credentials must be sealed using an independently trusted recipient key.');
 			}
-			return this._sealAuthentication(params, encryption);
+			return this._sealAuthentication(params, encryption, this._trustedAuthenticationTokenSealer ?? this._authenticationTokenSealer ?? sealAgentHostCredential);
 		} catch (error) {
 			throw new AuthenticationEncryptionError(getErrorMessage(error));
 		}
 	}
 
-	private async _sealAuthentication(params: CommandMap['authenticate']['params'], encryption: IAgentHostAuthenticationEncryption): Promise<CommandMap['authenticate']['params']> {
+	canSendModelSourceCredentials(): boolean {
+		if (!this._isWebPubSubRelay()) {
+			return true;
+		}
 		try {
-			const token = await (this._trustedAuthenticationTokenSealer ?? this._authenticationTokenSealer ?? sealAgentHostCredential)({
+			return !!this._trustedAuthenticationTokenSealer && !!this._readModelSourceEncryption();
+		} catch {
+			return false;
+		}
+	}
+
+	/** The host's model source recipient key, with the connection challenge a model source key must be bound to. */
+	private _readModelSourceEncryption(): IAgentHostAuthenticationEncryption | undefined {
+		const value = this.rootState.value;
+		const encryption = readAgentHostAuthenticationEncryption(value instanceof Error ? undefined : value, this._authenticationHandshake, 'model-source-token');
+		return encryption?.challenge !== undefined ? encryption : undefined;
+	}
+
+	private async _sealAuthentication(params: CommandMap['authenticate']['params'], encryption: IAgentHostAuthenticationEncryption, seal: (request: IMissionControlCredentialSealingRequest) => Promise<string>, modelSource?: IAgentHostModelSourceRegistration): Promise<CommandMap['authenticate']['params']> {
+		try {
+			const registration = modelSource && isModelSourceAuthenticateTarget(params.target) ? await getModelSourceRegistrationDigest(params.target.modelSourceId, modelSource) : undefined;
+			const token = await seal({
 				token: params.token, resource: params.resource, key: encryption.key, challenge: encryption.challenge,
+				...(registration ? { registration } : {}),
 			});
 			if (!/^copilot-sealed\.v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
 				throw new Error('Local credential encryption returned an invalid sealed token.');
@@ -3098,7 +3189,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 	}
 
-	async authenticate(params: AuthenticateParams): Promise<AuthenticateResult> {
+	async authenticate(params: AuthenticateParams, modelSource?: IAgentHostModelSourceRegistration): Promise<AuthenticateResult> {
 		const transport = this._transport;
 		const normalizedParams = this._normalizeAuthenticationParams(params);
 		const key = this._authenticationKey(normalizedParams);
@@ -3113,7 +3204,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			channel: ROOT_STATE_URI,
 			...normalizedParams,
 			scopes: normalizedParams.scopes ? [...normalizedParams.scopes] : undefined,
-		}, { authenticationToken: operation.token });
+		}, { authenticationToken: operation.token, modelSource });
 		if (operation.token.isCancellationRequested) {
 			throw new CancellationError();
 		}
@@ -4356,7 +4447,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private async _dispatchRequest<TResult>(
 		method: string,
 		params: unknown,
-		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly authenticationToken?: CancellationToken } = {},
+		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly authenticationToken?: CancellationToken; readonly modelSource?: IAgentHostModelSourceRegistration } = {},
 	): Promise<TResult> {
 		if (options.authenticationToken?.isCancellationRequested) {
 			throw new CancellationError();
@@ -4419,7 +4510,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		if (method === 'authenticate') {
 			const transport = this._transport;
 			const handshake = this._authenticationHandshake;
-			const encryption = this._encryptAuthentication(params as CommandMap['authenticate']['params']);
+			const encryption = this._encryptAuthentication(params as CommandMap['authenticate']['params'], options.modelSource);
 			if (encryption instanceof Promise) {
 				const encrypted = await this._raceClose(raceCancellationError(encryption, options.authenticationToken ?? CancellationToken.None), transport);
 				if (transport !== this._transport || handshake !== this._authenticationHandshake || current !== this._state

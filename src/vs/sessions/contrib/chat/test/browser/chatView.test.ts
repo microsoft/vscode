@@ -69,6 +69,7 @@ import { ISessionsManagementService } from '../../../../../workbench/contrib/ses
 import { ChatInteractivity, IChat, ISession, ISessionPreparationProgress, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService, observeSessionSandboxToggle } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { ISessionHost } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { SessionsChatBackgroundRenderer, SessionsChatBackgroundReplica } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundRenderer.js';
@@ -2681,6 +2682,7 @@ suite('Sessions - Chat View', () => {
 			new class extends mock<IFileService>() { }(),
 			new SessionsChatViewStateService(),
 			upcastPartial<ISessionHost>({}),
+			new class extends mock<ISessionWorkspacesService>() { }(),
 		));
 		const beforeChat = inputOptions?.chat?.get();
 		const view: NewChatView = Object.assign(Object.create(NewChatView.prototype), { _widget: widget });
@@ -2729,6 +2731,7 @@ suite('Sessions - Chat View', () => {
 					new class extends mock<IFileService>() { }(),
 					viewStateService,
 					upcastPartial<ISessionHost>({}),
+					new class extends mock<ISessionWorkspacesService>() { }(),
 				));
 				return {
 					widget,
