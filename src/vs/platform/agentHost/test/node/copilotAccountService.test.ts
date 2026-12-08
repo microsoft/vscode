@@ -68,10 +68,9 @@ suite('Copilot account resource authentication', () => {
 							cancel: async () => { },
 						},
 						getActive: async () => ({
-							account: { ...state.accounts.find(choice => choice.accountId === state.selected)!, active: true, supportsInference: true, derivedFrom: 'runtime-base' },
+							...state.accounts.find(choice => choice.accountId === state.selected)!, supportsInference: true, derivedFrom: 'runtime-base',
 						}),
-						list: async () => [],
-						switchActive: async () => { throw new Error('Verification must not change the active account'); },
+						setActive: async () => { throw new Error('Verification must not change the active account'); },
 					}),
 				});
 			}
@@ -150,16 +149,13 @@ suite('Copilot account resource authentication', () => {
 							},
 							cancel: async () => { calls.push('cancel'); },
 						},
-						getActive: async () => ({
-							account: scenario === 'missing-active' ? null : {
-								...(scenario === 'wrong-active-service' ? offered[1] : selected),
-								...(scenario === 'wrong-active-handle' ? { accountId: 'other-flow-selection' } : {}),
-								...(scenario === 'wrong-active-login' ? { login: 'other-flow-login' } : {}),
-								active: true, supportsInference: true, derivedFrom: 'conversation-specific-lineage',
-							},
+						getActive: async () => scenario === 'missing-active' ? null : ({
+							...(scenario === 'wrong-active-service' ? offered[1] : selected),
+							...(scenario === 'wrong-active-handle' ? { accountId: 'other-flow-selection' } : {}),
+							...(scenario === 'wrong-active-login' ? { login: 'other-flow-login' } : {}),
+							supportsInference: true, derivedFrom: 'conversation-specific-lineage',
 						}),
-						list: async () => [],
-						switchActive: async () => { assert.fail('Restoration must never switch account'); },
+						setActive: async () => { assert.fail('Restoration must never switch account'); },
 					}),
 				});
 			}
@@ -294,6 +290,39 @@ suite('Copilot account resource authentication', () => {
 		assert.deepStrictEqual({ challenged, accepted, retried, selectionUnchanged: f.context.state.get() === context }, {
 			challenged: { kind: 'unavailable' }, accepted: { authenticated: true },
 			retried: { kind: 'token', accountId: 'entra-identity', accessToken: 'synthetic-only' }, selectionUnchanged: true,
+		});
+	});
+
+	test('a context ready on Microsoft 365 Copilot declines the GitHub Copilot credential without asking a client for it', async () => {
+		const published = (f: ReturnType<typeof fixture>) => f.context.getProtectedResources().map(resource => ({ resource: resource.resource, name: resource.resource_name }));
+		const requestToken = (f: ReturnType<typeof fixture>, service: 'github' | 'm365', skipCachedAccessToken = false) => f.context.authenticationOptions!.tokenProvider!({
+			kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+			audience: service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience, scopes: [...f.credential(service).scopes!], skipCachedAccessToken,
+		}, CancellationToken.None as Parameters<EntraTokenProvider>[1]);
+
+		// A client supplies the GitHub Copilot credential while both services are being discovered, so the host holds it.
+		const m365 = fixture();
+		m365.state.discovery = new DeferredPromise<LoginStep>();
+		const discovering = m365.authenticate();
+		await m365.state.started.p;
+		const discoveryToken = requestToken(m365, 'github');
+		await m365.authenticate(m365.credential('github'));
+		await discoveryToken;
+		m365.state.discovery.complete(both);
+		await discovering;
+		await m365.authenticate(m365.credential('m365'));
+		const publishedBefore = published(m365);
+		const readyOnM365 = { github: await requestToken(m365, 'github'), githubRejected: await requestToken(m365, 'github', true), m365: await requestToken(m365, 'm365') };
+
+		const github = fixture();
+		await github.authenticate();
+		await github.authenticate(github.credential('github'));
+
+		const token = { kind: 'token', accountId: 'entra-identity', accessToken: 'synthetic-only' };
+		assert.deepStrictEqual({ readyOnM365, publishedUnchanged: published(m365), readyOnGitHub: { github: await requestToken(github, 'github') } }, {
+			readyOnM365: { github: { kind: 'unavailable' }, githubRejected: { kind: 'unavailable' }, m365: token },
+			publishedUnchanged: publishedBefore,
+			readyOnGitHub: { github: token },
 		});
 	});
 

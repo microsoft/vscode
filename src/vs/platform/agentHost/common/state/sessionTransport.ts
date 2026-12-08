@@ -57,6 +57,12 @@ export interface ITransportCloseDetails {
 	readonly wasClean?: boolean;
 }
 
+/** `authenticate` parameters a relay opened. */
+export interface IRelayAuthenticatedParams extends AuthenticateParams {
+	/** For a model source credential: the sealed registration digest, to check against the host's. */
+	readonly modelSourceRegistration?: string;
+}
+
 /**
  * A bidirectional transport for protocol messages. Implementations handle
  * serialization, framing, and connection management.
@@ -76,7 +82,7 @@ export interface IProtocolTransport extends IDisposable {
 	/** Captures the current credential lifetime for checks after awaited work. */
 	relayCaptureAuthorization?(): () => void;
 	readonly onDidRelayAuthenticationExpire?: Event<void>;
-	relayAuthenticate?(params: AuthenticateParams): Promise<AuthenticateParams>;
+	relayAuthenticate?(params: AuthenticateParams): Promise<IRelayAuthenticatedParams>;
 	/** Diagnostic metadata can arrive after onClose has already reported a transport failure. */
 	readonly onDidCloseDetails?: Event<ITransportCloseDetails>;
 	/** Physical transport accepted by the agent host. */
