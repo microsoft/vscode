@@ -191,7 +191,7 @@ export class KeybindingResolver {
 				result.push(rule);
 				for (const alias of aliases) {
 					if (rule.command === alias.source) {
-						result.push(new ResolvedKeybindingItem(rule.resolvedKeybinding, alias.command, undefined, alias.when, true, rule.extensionId, rule.isBuiltinExtension));
+						result.push(new ResolvedKeybindingItem(rule.resolvedKeybinding, alias.command, undefined, alias.when, true, rule.extensionId, rule.isBuiltinExtension, false, undefined, rule.isUserDefined));
 					}
 				}
 			}

@@ -6,7 +6,7 @@ import assert from 'assert';
 import { timeout } from '../../../../base/common/async.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { OS } from '../../../../base/common/platform.js';
+import { OperatingSystem, OS } from '../../../../base/common/platform.js';
 import Severity from '../../../../base/common/severity.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../commands/common/commands.js';
@@ -614,24 +614,15 @@ suite('AbstractKeybindingService', () => {
 		};
 
 		test('for a second, which each repeat restarts, the last chord alone runs a keybinding that repeats again, or another of the same chords before and modifiers, where this holds', async () => {
-			const [realNow, realDateNow] = [performance.now, Date.now];
-			const start = realNow.call(performance);
-			let elapsed = 0;
-			// On the monotonic clock, to the millisecond, whatever the wall clock does, without timers, which a busy renderer runs late.
-			const at = (time: number) => () => elapsed = time;
-			performance.now = () => start + elapsed;
-			try {
-				assert.deepStrictEqual(
-					await press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, at(999), KeyCode.RightArrow, at(1998), KeyCode.LeftArrow, () => Date.now = () => 0, at(2998), KeyCode.RightArrow]),
-					['moveRight', 'moveLeft', 'moveRight', 'moveLeft', 'cursorRight']);
-			} finally {
-				[performance.now, Date.now] = [realNow, realDateNow];
-			}
+			// To the millisecond, without timers, which a busy renderer runs late.
+			const at = (time: number) => (s: TestKeybindingService) => s.time = time;
 			assert.deepStrictEqual({
+				timing: await press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, at(999), KeyCode.RightArrow, at(1998), KeyCode.LeftArrow, at(2998), KeyCode.RightArrow]),
 				otherModifiers: await press([chord, KeyMod.CtrlCmd | KeyCode.RightArrow, KeyCode.LeftArrow]),
 				doesNotRepeat: await press([chord, KeyCode.UpArrow, KeyCode.RightArrow]),
 				doesNotHold: await press([chord, KeyCode.RightArrow, () => currentContextValue = createContext({ suggestWidgetVisible: true }), KeyCode.LeftArrow]),
 			}, {
+				timing: ['moveRight', 'moveLeft', 'moveRight', 'moveLeft', 'cursorRight'],
 				otherModifiers: ['focusRight', 'cursorLeft'],
 				doesNotRepeat: ['moveUp', 'cursorRight'],
 				doesNotHold: ['moveRight', 'cursorLeft'],
@@ -645,25 +636,31 @@ suite('AbstractKeybindingService', () => {
 					[chord, KeyCode.RightArrow, KeyCode.LeftArrow, KeyCode.KeyX, chord, KeyCode.RightArrow, KeyCode.RightArrow, chord, KeyMod.CtrlCmd | KeyCode.RightArrow, KeyMod.CtrlCmd | KeyCode.LeftArrow],
 					userItem([KeyCode.LeftArrow, KeyCode.KeyX], 'userChord'), userItem(KeyCode.RightArrow, 'userRight'), extensionItem,
 				),
+				// A default that the user's keybinding of its alias's source gives it.
+				alias: await press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, KeyCode.KeyX], ...KeybindingResolver.applyAliases([], [userItem([KeyCode.LeftArrow, KeyCode.KeyX], 'source')], [{ command: 'alias', source: 'source', when: ContextKeyExpr.true() }]).overrides),
 				userChords: await press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, chord, KeyCode.DownArrow, KeyCode.RightArrow], userItem([chord, KeyCode.LeftArrow], '-moveLeft'), userItem([chord, KeyCode.DownArrow], 'moveDown')),
 			}, {
 				winners: ['moveRight', 'userChord', 'moveRight', 'userRight', 'focusRight', 'extensionCommand'],
+				alias: ['moveRight', 'alias'],
 				userChords: ['moveRight', 'cursorLeft', 'moveDown', 'cursorRight'],
 			});
 		});
 
-		test('it starts when its keybinding is dispatched, before the command completes, soft dispatch resolves it as dispatch does, and any other dispatch ends it: `shift shift`, a click, or a menu\'s key', async () => {
+		test('it starts when its keybinding is dispatched, before the command completes, soft dispatch resolves it as dispatch does, and any other dispatch ends it: a modifier that its keys do not hold, `shift shift`, a click, or a menu\'s key, which does not start it either', async () => {
 			let soft: ResolutionResult | undefined;
+			const ctrlCmd = KeyMod.CtrlCmd | (OS === OperatingSystem.Macintosh ? KeyCode.Meta : KeyCode.Ctrl);
 			assert.deepStrictEqual({
+				modifiers: await press([chord, KeyCode.RightArrow, KeyMod.Shift | KeyCode.Shift, KeyCode.LeftArrow, chord, KeyMod.CtrlCmd | KeyCode.RightArrow, ctrlCmd, KeyMod.CtrlCmd | KeyCode.LeftArrow]),
 				shiftShift: await press([chord, KeyCode.RightArrow, s => s.testKeyUp(KeyCode.Shift), s => s.testKeyUp(KeyCode.Shift), KeyCode.RightArrow], kbItem(KeyChord(KeyMod.Shift | KeyCode.Shift, KeyMod.Shift | KeyCode.Shift), 'shiftShift')),
 				// A click while the commands still wait, as for an extension to activate.
 				click: await press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, s => s.testCancelRepeat(), () => timeout(0), KeyCode.RightArrow]),
-				menu: await press([chord, KeyCode.RightArrow, s => soft = s.testSoftDispatch(KeyCode.LeftArrow), KeyCode.LeftArrow, s => s.dispatchByUserSettingsLabel('left', null!)]),
+				menu: await press([chord, KeyCode.RightArrow, s => soft = s.testSoftDispatch(KeyCode.LeftArrow), KeyCode.LeftArrow, s => s.dispatchByUserSettingsLabel('left', null!), chord, s => s.dispatchByUserSettingsLabel('right', null!), KeyCode.LeftArrow]),
 				soft: soft?.kind === ResultKind.KbFound && soft.commandId,
 			}, {
+				modifiers: ['moveRight', 'cursorLeft', 'focusRight', 'focusLeft'],
 				shiftShift: ['moveRight', 'shiftShift', 'cursorRight'],
 				click: ['moveRight', 'moveLeft', 'cursorRight'],
-				menu: ['moveRight', 'moveLeft', 'cursorLeft'],
+				menu: ['moveRight', 'moveLeft', 'cursorLeft', 'moveRight', 'cursorLeft'],
 				soft: 'moveLeft',
 			});
 		});

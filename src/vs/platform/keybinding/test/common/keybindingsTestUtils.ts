@@ -36,6 +36,8 @@ export function createUSLayoutResolvedKeybinding(encodedKeybinding: number | num
 /** A keybinding service that dispatches the keys that a test presses through `resolver`, on the US layout of `os`. */
 export class TestKeybindingService extends AbstractKeybindingService {
 	private _resolver: KeybindingResolver;
+	/** The time of the clock that ends repeats. */
+	public time = 0;
 
 	constructor(
 		resolver: KeybindingResolver,
@@ -54,6 +56,10 @@ export class TestKeybindingService extends AbstractKeybindingService {
 
 	protected _documentHasFocus(): boolean {
 		return true;
+	}
+
+	protected override _now(): number {
+		return this.time;
 	}
 
 	public resolveKeybinding(kb: Keybinding): ResolvedKeybinding[] {

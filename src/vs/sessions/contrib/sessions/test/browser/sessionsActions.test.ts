@@ -44,7 +44,7 @@ import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions
 import { IEditorGroup, IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IPaneCompositePartService } from '../../../../../workbench/services/panecomposite/browser/panecomposite.js';
-import { CloseEditorTabAction } from '../../../../../workbench/browser/parts/editor/editorActions.js';
+import { CloseEditorTabAction, MoveGroupLeftAction } from '../../../../../workbench/browser/parts/editor/editorActions.js';
 import { NAVIGATE_VIEW_COMMANDS } from '../../../../../workbench/browser/actions/navigationActions.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
@@ -1646,7 +1646,8 @@ suite('Sessions - Actions', () => {
 	}
 
 	for (const os of [OperatingSystem.Macintosh, OperatingSystem.Windows, OperatingSystem.Linux]) {
-		test(`the chords of Focus, Move and Dock Session repeat with their last key alone, without arguments, and not once a user removed them (${os})`, () => {
+		test(`the chords of Focus, Move and Dock Session repeat with their last key alone, without arguments, and not once a user removed them, nor as those of editor groups (${os})`, () => {
+			disposables.add(registerAction2(MoveGroupLeftAction));
 			const gridCommands: readonly string[] = [SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SESSION_GRID_DOCK_COMMANDS].flatMap(commands => Object.values(commands));
 			const chord = KeyMod.CtrlCmd | KeyCode.KeyK;
 			// The chat input of a session pane beside others has focus.
@@ -1656,11 +1657,12 @@ suite('Sessions - Actions', () => {
 			for (const key of ['sessionsFocus', 'multipleSessionsVisible', 'inputFocus', 'textInputFocus']) {
 				context.createKey(key, true);
 			}
-			// Presses `keys` with the keybindings of the session grid and `overrides`, and returns the commands they run.
+			// Presses `keys` with the keybindings of the session grid, those of editor groups that it blocks, and `overrides`, and
+			// returns the commands they run.
 			const press = (keys: number[], ...overrides: ResolvedKeybindingItem[]) => {
 				const ran: string[] = [];
 				const commandService = upcastPartial<ICommandService>({ executeCommand: async (command: string) => { ran.push(command); return undefined; } });
-				const keybindingService = new TestKeybindingService(createKeybindingResolver(os, gridCommands, overrides), context, commandService, new TestNotificationService(), os);
+				const keybindingService = new TestKeybindingService(createKeybindingResolver(os, [...gridCommands, '', 'workbench.action.moveActiveEditorGroupLeft'], overrides), context, commandService, new TestNotificationService(), os);
 				keys.forEach(key => keybindingService.testDispatch(key));
 				keybindingService.dispose();
 				return ran;

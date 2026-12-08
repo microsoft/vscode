@@ -27,8 +27,10 @@ export class ResolvedKeybindingItem {
 	public readonly systemWide: boolean;
 	/** Where the last chord of this default keybinding repeats it, see `IKeybindingRule.repeat`. */
 	public readonly repeat: ContextKeyExpression | undefined;
+	/** Whether a user defined this keybinding, also through a keybinding alias of a user's keybinding, which is a default. */
+	public readonly isUserDefined: boolean;
 
-	constructor(resolvedKeybinding: ResolvedKeybinding | undefined, command: string | null, commandArgs: any, when: ContextKeyExpression | undefined, isDefault: boolean, extensionId: string | null, isBuiltinExtension: boolean, systemWide: boolean = false, repeat?: ContextKeyExpression) {
+	constructor(resolvedKeybinding: ResolvedKeybinding | undefined, command: string | null, commandArgs: any, when: ContextKeyExpression | undefined, isDefault: boolean, extensionId: string | null, isBuiltinExtension: boolean, systemWide: boolean = false, repeat?: ContextKeyExpression, isUserDefined = !isDefault) {
 		this.resolvedKeybinding = resolvedKeybinding;
 		this.chords = resolvedKeybinding ? toEmptyArrayIfContainsNull(resolvedKeybinding.getDispatchChords()) : [];
 		if (resolvedKeybinding && this.chords.length === 0) {
@@ -44,6 +46,7 @@ export class ResolvedKeybindingItem {
 		this.isBuiltinExtension = isBuiltinExtension;
 		this.systemWide = systemWide;
 		this.repeat = repeat;
+		this.isUserDefined = isUserDefined;
 	}
 }
 

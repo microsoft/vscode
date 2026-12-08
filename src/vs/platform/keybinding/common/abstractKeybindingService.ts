@@ -66,7 +66,7 @@ export abstract class AbstractKeybindingService extends Disposable implements IK
 	private _ignoreSingleModifiers: KeybindingModifierSet;
 	private _currentSingleModifier: SingleModifierChord | null;
 	private _currentSingleModifierClearTimeout: TimeoutTimer;
-	/** After a keybinding that repeats ran from its chords, the chords before its last, the modifiers of its last, and when this ends on the monotonic clock, see `IKeybindingRule.repeat`. */
+	/** After a keybinding that repeats ran from its chords, the chords before its last, the modifiers of its last, and when this ends, see `IKeybindingRule.repeat`. */
 	private _repeat: { readonly chords: string[]; readonly modifiers: ResolvedChord; readonly end: number } | undefined;
 	protected _currentlyDispatchingCommandId: string | null;
 
@@ -183,13 +183,13 @@ export abstract class AbstractKeybindingService extends Disposable implements IK
 	 * Resolves `keypress` after `currentChords`, for soft and real dispatch alike. Like tmux's `bind -r`, right after a
 	 * keybinding that repeats ran from its chords, a key with the modifiers of their last reaches the keybinding of the chords
 	 * before that and this key, if that repeats here too, over a built-in keybinding of this key, but not over a user's or an
-	 * extension's.
+	 * extension's, and only if the key `canRepeat`.
 	 */
-	private _resolve(contextValue: IContext, currentChords: string[], keypress: string, userKeypress: ResolvedKeybinding): ResolutionResult {
+	private _resolve(contextValue: IContext, currentChords: string[], keypress: string, userKeypress: ResolvedKeybinding, canRepeat = true): ResolutionResult {
 		const result = this._getResolver().resolve(contextValue, currentChords, keypress);
 		const winner = result.kind === ResultKind.NoMatchingKb ? undefined : result.item;
-		const repeat = this._repeat;
-		if (!repeat || performance.now() >= repeat.end || (winner && (!winner.isDefault || winner.extensionId)) || !haveSameModifiers(userKeypress.getChords()[0], repeat.modifiers)) {
+		const repeat = canRepeat ? this._repeat : undefined;
+		if (!repeat || this._now() >= repeat.end || (winner && (winner.isUserDefined || winner.extensionId)) || !haveSameModifiers(userKeypress.getChords()[0], repeat.modifiers)) {
 			return result;
 		}
 		const repeated = this._getResolver().resolve(contextValue, repeat.chords, keypress);
@@ -253,19 +253,24 @@ export abstract class AbstractKeybindingService extends Disposable implements IK
 		this._repeat = undefined;
 	}
 
+	/** The monotonic clock that ends repeats. */
+	protected _now(): number {
+		return performance.now();
+	}
+
 	public dispatchByUserSettingsLabel(userSettingsLabel: string, target: IContextKeyServiceTarget): void {
 		this._log(`/ Dispatching keybinding triggered via menu entry accelerator - ${userSettingsLabel}`);
-		// A menu dispatches without the keydown that ends a repeat after a key that a widget stopped, so it never repeats.
-		this._cancelRepeat();
 		const keybindings = this.resolveUserBinding(userSettingsLabel);
 		if (keybindings.length === 0) {
 			this._log(`\\ Could not resolve - ${userSettingsLabel}`);
 		} else {
-			this._doDispatch(keybindings[0], target, /*isSingleModiferChord*/false);
+			// A menu's key, which comes without the keydown that ends a repeat after a key that a widget stopped, neither runs nor starts one.
+			this._doDispatch(keybindings[0], target, /*isSingleModiferChord*/false, /*canRepeat*/false);
 		}
 	}
 
-	protected _dispatch(e: IKeyboardEvent, target: IContextKeyServiceTarget): boolean {
+	/** Dispatches `e`, which, unless it `canRepeat`, like a key that a widget handled, ends a repeat without running or starting one. */
+	protected _dispatch(e: IKeyboardEvent, target: IContextKeyServiceTarget, canRepeat = true): boolean {
 		if (isKeyInComposition(e)) {
 			// The keystroke belongs to the IME, which owns Enter (commit), Space and the arrows
 			// (candidate selection) and Escape (cancel) for the duration of the composition.
@@ -275,7 +280,7 @@ export abstract class AbstractKeybindingService extends Disposable implements IK
 			this._cancelRepeat();
 			return false;
 		}
-		return this._doDispatch(this.resolveKeyboardEvent(e), target, /*isSingleModiferChord*/false);
+		return this._doDispatch(this.resolveKeyboardEvent(e), target, /*isSingleModiferChord*/false, canRepeat);
 	}
 
 	protected _singleModifierDispatch(e: IKeyboardEvent, target: IContextKeyServiceTarget): boolean {
@@ -335,7 +340,7 @@ export abstract class AbstractKeybindingService extends Disposable implements IK
 		return false;
 	}
 
-	private _doDispatch(userKeypress: ResolvedKeybinding, target: IContextKeyServiceTarget, isSingleModiferChord = false): boolean {
+	private _doDispatch(userKeypress: ResolvedKeybinding, target: IContextKeyServiceTarget, isSingleModiferChord = false, canRepeat = true): boolean {
 		let shouldPreventDefault = false;
 
 		if (userKeypress.hasMultipleChords()) { // warn - because user can press a single chord at a time
@@ -360,6 +365,10 @@ export abstract class AbstractKeybindingService extends Disposable implements IK
 
 		if (userPressedChord === null) {
 			this._log(`\\ Keyboard event cannot be dispatched in keydown phase.`);
+			// A modifier that a widget handled, or that the keys of a repeat do not hold, ends it.
+			if (!canRepeat || (this._repeat && !haveSameModifiers(userKeypress.getChords()[0], this._repeat.modifiers))) {
+				this._cancelRepeat();
+			}
 			// cannot be dispatched, probably only modifier keys
 			return shouldPreventDefault;
 		}
@@ -367,7 +376,7 @@ export abstract class AbstractKeybindingService extends Disposable implements IK
 		const contextValue = this._contextKeyService.getContext(target);
 		const keypressLabel = userKeypress.getLabel();
 
-		const resolveResult = this._resolve(contextValue, currentChords, userPressedChord, userKeypress);
+		const resolveResult = this._resolve(contextValue, currentChords, userPressedChord, userKeypress, canRepeat);
 		// Any key, such as `shift shift`, ends a repeat, which a keybinding that repeats starts again.
 		this._cancelRepeat();
 
@@ -423,8 +432,8 @@ export abstract class AbstractKeybindingService extends Disposable implements IK
 
 					// Before its command runs, which may wait for extensions to activate, so that a click meanwhile ends it.
 					const item = resolveResult.item;
-					if (item?.repeat && item.chords.length > 1) {
-						this._repeat = { chords: item.chords.slice(0, -1), modifiers: userKeypress.getChords()[0], end: performance.now() + 1000 };
+					if (canRepeat && item?.repeat && item.chords.length > 1) {
+						this._repeat = { chords: item.chords.slice(0, -1), modifiers: userKeypress.getChords()[0], end: this._now() + 1000 };
 					}
 
 					this._log(`+ Invoking command ${resolveResult.commandId}.`);

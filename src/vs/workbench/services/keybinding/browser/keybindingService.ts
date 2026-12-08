@@ -174,27 +174,22 @@ otherMacNumpadMapping.set(ScanCode.Numpad0, KeyCode.Digit0);
 
 /**
  * Ends the second in which the last chord of a keybinding that repeats runs it alone (see `IKeybindingRule.repeat`) on input
- * of `window` that its keybinding service does not dispatch: a key that a widget stopped, or handled before it bubbled to the
- * window, a key in a contenteditable field, a key that a webview forwards once its iframe handled it, a click, focus leaving
- * the window, or the window closing. Register it before the listener that dispatches keys.
+ * of `window` that its keybinding service does not dispatch: a key that a widget stopped, a key in a contenteditable field,
+ * AltGr, a click, focus leaving the window, or the window closing. Register it before the listener that dispatches keys.
  */
 export function endKeybindingRepeatOnInput(window: Window, end: () => void): IDisposable {
 	// Whether the last key has yet to bubble to the window, which it never does once a widget stopped it.
 	let keyUnseen = false;
 	return combinedDisposable(
 		dom.addDisposableListener(window, dom.EventType.KEY_DOWN, e => {
-			// After a key that a widget stopped, or for a key in a contenteditable field other than an editor's, which `inputFocus` misses.
-			if (keyUnseen || (dom.isHTMLElement(e.target) && e.target.isContentEditable && !e.target.editContext)) {
+			// After a key that a widget stopped, for a key in a contenteditable field other than an editor's, which `inputFocus`
+			// misses, or for AltGr, which on Linux sets no modifier.
+			if (keyUnseen || e.key === 'AltGraph' || (dom.isHTMLElement(e.target) && e.target.isContentEditable && !e.target.editContext)) {
 				end();
 			}
 			keyUnseen = true;
 		}, true),
-		dom.addDisposableListener(window, dom.EventType.KEY_DOWN, e => {
-			keyUnseen = false;
-			if (e.defaultPrevented || (dom.isHTMLElement(e.target) && e.target.tagName === 'IFRAME')) {
-				end();
-			}
-		}),
+		dom.addDisposableListener(window, dom.EventType.KEY_DOWN, () => keyUnseen = false),
 		dom.addDisposableListener(window, dom.EventType.POINTER_DOWN, end, true),
 		dom.addDisposableListener(window, dom.EventType.BLUR, end),
 		toDisposable(end),
@@ -314,7 +309,8 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 			const keyEvent = new StandardKeyboardEvent(e);
 			this._log(`/ Received  keydown event - ${printKeyboardEvent(e)}`);
 			this._log(`| Converted keydown event - ${printStandardKeyboardEvent(keyEvent)}`);
-			const shouldPreventDefault = this._dispatch(keyEvent, keyEvent.target);
+			// A key that a widget handled, or that a webview forwards once it handled it, neither runs nor starts a repeat.
+			const shouldPreventDefault = this._dispatch(keyEvent, keyEvent.target, !e.defaultPrevented && keyEvent.target.tagName !== 'IFRAME');
 			if (shouldPreventDefault) {
 				keyEvent.preventDefault();
 			}
