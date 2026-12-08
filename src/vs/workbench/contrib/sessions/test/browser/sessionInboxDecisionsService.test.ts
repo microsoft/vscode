@@ -47,6 +47,7 @@ suite('SessionInboxDecisionsService', () => {
 		readonly title: ISettableObservable<string>;
 		readonly updatedAt: ISettableObservable<Date>;
 		readonly lastTurnEnd: ISettableObservable<Date | undefined>;
+		readonly isRead: ISettableObservable<boolean>;
 		/** Undefined while the session's chat history cannot load. */
 		lastMessage: string | undefined;
 		/** Whether loading the session's chat history never finishes. */
@@ -65,6 +66,7 @@ suite('SessionInboxDecisionsService', () => {
 		const title = observableValue('title', `Session ${id}`);
 		const updatedAt = observableValue('updatedAt', new Date(100));
 		const lastTurnEnd = observableValue<Date | undefined>('lastTurnEnd', undefined);
+		const isRead = observableValue('isRead', false);
 		const chat = upcastPartial<IChat>({ resource: URI.parse(`test:///chat/${id}`), lastTurnEnd: observableValue('chatLastTurnEnd', new Date(100)), updatedAt: observableValue('chatUpdatedAt', new Date(100)) });
 		const chats = observableValue<readonly IChat[]>('chats', [chat]);
 		const session = upcastPartial<ISession>({
@@ -75,10 +77,11 @@ suite('SessionInboxDecisionsService', () => {
 			updatedAt,
 			lastTurnEnd,
 			isArchived: observableValue('isArchived', false),
+			isRead,
 			mainChat: observableValue('mainChat', chat),
 			chats,
 		});
-		return { session, title, updatedAt, lastTurnEnd, lastMessage };
+		return { session, title, updatedAt, lastTurnEnd, isRead, lastMessage };
 	}
 
 	function addPeerChat(session: ITestSession, lastMessage: string): void {
@@ -1154,6 +1157,33 @@ suite('SessionInboxDecisionsService', () => {
 			asked: [['needsYou']],
 			decisions: [['a', { needsYou: true }]],
 			triggers: [`config.${SESSIONS_LIST_NEEDS_YOU_SETTING}`],
+		});
+	}));
+
+	test('asks only whether unread sessions need the user, and stops raising one once it is read', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const unread = createSession('unread', 'Keep one draft and delete the rest.');
+		const read = createSession('read', 'Keep one draft and delete the rest.');
+		read.isRead.set(true, undefined);
+		const fixture = createFixture([unread, read], undefined, async () => ({
+			model: 'm',
+			answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }],
+		}), { needsYou: true, priorities: false, inbox: false });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('unread'));
+		await timeout(1_000);
+		const beforeRead = [...fixture.service.decisions.get()];
+
+		unread.isRead.set(true, undefined);
+		await timeout(1_000);
+
+		assert.deepStrictEqual({
+			asked: fixture.requests.get().map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.title : undefined),
+			beforeRead,
+			afterRead: [...fixture.service.decisions.get()],
+		}, {
+			// A session the user already read, such as one finished before the setting was on, is neither asked about nor raised.
+			asked: ['Session unread'],
+			beforeRead: [['unread', { needsYou: true }]],
+			afterRead: [],
 		});
 	}));
 

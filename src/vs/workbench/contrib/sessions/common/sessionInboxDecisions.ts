@@ -15,7 +15,7 @@ export const ISessionInboxDecisionsService = createDecorator<ISessionInboxDecisi
 
 /** What a decision model answered about a session, for its current activity. */
 export interface ISessionInboxDecision {
-	/** The last message of a finished session without a notification likely needs the user, such as a question. */
+	/** The last message of a finished, unread session without a notification likely needs the user, such as a question. */
 	readonly needsYou: boolean;
 	/** The name of the `inbox.md` priority the session likely matches. */
 	readonly focusArea?: string;

@@ -82,17 +82,18 @@ interface IStoredClaim {
 
 interface ICandidate {
 	readonly session: ISession;
-	/** Finished and untriaged without a notification, so only its last message can tell whether it needs the user. */
+	/** Finished, untriaged and unread without a notification, so only its last message can tell whether it needs the user. */
 	readonly canNeedYou: boolean;
 }
 
 /**
  * Asks the local Agent Host's decision model about sessions, one at a time, and remembers each answer. Each question has
- * its own experiment-controlled setting: whether a finished session without a notification needs the user, in any
- * grouping of the sessions list, until its activity changes; and, with Inbox, which of the user's `inbox.md` priorities a
- * session in any Inbox section matches, until its title or the priorities change. A failure pauses asking for as long as
- * the service asks, so a user without decisions doesn't send a request per session. Nothing is asked while signed out,
- * and windows of a profile claim a session in storage while asking about it, so they don't ask about it at the same time.
+ * its own experiment-controlled setting: whether a finished, unread session without a notification needs the user, in
+ * any grouping of the sessions list, until its activity changes or the user reads it; and, with Inbox, which of the
+ * user's `inbox.md` priorities a session in any Inbox section matches, until its title or the priorities change. A
+ * failure pauses asking for as long as the service asks, so a user without decisions doesn't send a request per session.
+ * Nothing is asked while signed out, and windows of a profile claim a session in storage while asking about it, so they
+ * don't ask about it at the same time.
  */
 export class SessionInboxDecisionsService extends Disposable implements ISessionInboxDecisionsService {
 	declare readonly _serviceBrand: undefined;
@@ -343,7 +344,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 
 	/**
 	 * A session that any Inbox section lists, so its priorities can order it there, working and triaged ones included. Only a
-	 * finished, untriaged one can need the user.
+	 * finished, untriaged, unread one can need the user: once the user has read its last message, raising it again is noise.
 	 */
 	private getCandidate(session: ISession, reader?: IReader): ICandidate | undefined {
 		const status = session.status.read(reader);
@@ -358,7 +359,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		if (state?.kind === 'done' && state.isHistoricalCompletion) {
 			return undefined;
 		}
-		return { session, canNeedYou: !state && status === SessionStatus.Completed && getSessionInboxPriority(session, attention, reader) === InboxNotificationPriority.Later };
+		return { session, canNeedYou: !state && status === SessionStatus.Completed && !session.isRead.read(reader) && getSessionInboxPriority(session, attention, reader) === InboxNotificationPriority.Later };
 	}
 
 	private async ask(session: ISession, activity: string, title: string, questions: IInboxDecisionQuestions, areasKey: string): Promise<void> {
