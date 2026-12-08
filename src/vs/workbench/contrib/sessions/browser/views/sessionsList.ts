@@ -1442,10 +1442,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			if (isSessionSection(element) && element.workspace?.known && this.canOpenWorkspaceEditor()) {
 				this.commandService.executeCommand(EDIT_SESSION_WORKSPACE_COMMAND_ID, element.workspace.uri, 'sessionsList' satisfies SessionWorkspaceActionSource);
 			} else if (isSessionGroupItem(element) && !element.comparison) {
-				if (this.appearanceCustomization.enabled) {
-					this.beginRenameGroup(element.group.id);
-				} else if (this.canOpenWorkspaceEditor()) {
+				if (this.canOpenWorkspaceEditor()) {
 					this.commandService.executeCommand(EDIT_SESSION_GROUP_COMMAND_ID, element.group.id, 'sessionsList' satisfies SessionWorkspaceActionSource);
+				} else if (this.appearanceCustomization.enabled) {
+					this.beginRenameGroup(element.group.id);
 				}
 			}
 		}));
@@ -4976,7 +4976,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private showGroupContextMenu(groupItem: ISessionGroupItem, anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], entryPoint: 'pointerContext' | 'keyboardContext'): void {
 		const comparison = groupItem.comparison;
-		const appearanceEnabled = this.appearanceCustomization.enabled;
+		// The Group editor edits a group's name, icon and color together where it opens; elsewhere, the menu does
+		const canEditGroup = this.canOpenWorkspaceEditor();
+		const appearanceEnabled = this.appearanceCustomization.enabled && !canEditGroup;
 		// With the appearance items, the menu shows the keybindings of the focused group, such as Rename's F2
 		const focusedGroupKeys: [string, boolean][] = appearanceEnabled ? [[SessionsListFocusedGroupContext.key, !comparison], [InputFocusedContextKey, false]] : [];
 		const contextKeyService = (appearanceEnabled ? this.tree.contextKeyService : this.contextKeyService).createOverlay([
@@ -5042,7 +5044,16 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			groups.push(['2_organize', organize]);
 		}
-		if (!comparison && appearanceEnabled) {
+		if (!comparison && canEditGroup) {
+			groups.push(['4_manage', [
+				toAction({
+					id: 'sessions.editGroupAction',
+					label: localize('editGroupAction', "Edit Group..."),
+					run: () => this.commandService.executeCommand(EDIT_SESSION_GROUP_COMMAND_ID, groupItem.group.id, 'sessionsList' satisfies SessionWorkspaceActionSource),
+				}),
+				this.getDeleteGroupAction(groupItem),
+			]]);
+		} else if (!comparison && appearanceEnabled) {
 			const appearanceActions = this.getAppearanceActions(() => {
 				const group = this._sessionGroupsService.getGroup(groupItem.group.id) ?? groupItem.group;
 				return {
@@ -5060,16 +5071,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 					id: RENAME_SESSION_GROUP_ACTION_ID,
 					label: localize('renameGroupAction', "Rename..."),
 					run: () => this.beginRenameGroup(groupItem.group.id),
-				}),
-				this.getDeleteGroupAction(groupItem),
-			]]);
-		} else if (!comparison && this.canOpenWorkspaceEditor()) {
-			// The Workspace editor edits a group's name, icon and color together
-			groups.push(['4_manage', [
-				toAction({
-					id: 'sessions.editGroupAction',
-					label: localize('editGroupAction', "Edit Group..."),
-					run: () => this.commandService.executeCommand(EDIT_SESSION_GROUP_COMMAND_ID, groupItem.group.id, 'sessionsList' satisfies SessionWorkspaceActionSource),
 				}),
 				this.getDeleteGroupAction(groupItem),
 			]]);

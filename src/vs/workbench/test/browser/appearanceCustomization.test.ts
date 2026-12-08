@@ -10,6 +10,8 @@ import { ContextView, ContextViewDOMPosition } from '../../../base/browser/ui/co
 import { IMenuStyles, Menu, unthemedMenuStyles } from '../../../base/browser/ui/menu/menu.js';
 import { ensureCodeWindow, mainWindow } from '../../../base/browser/window.js';
 import { Action, IAction } from '../../../base/common/actions.js';
+import { DeferredPromise, timeout } from '../../../base/common/async.js';
+import { CancellationToken } from '../../../base/common/cancellation.js';
 import { KeyCodeUtils } from '../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { isMacintosh, isWeb, isWindows } from '../../../base/common/platform.js';
@@ -18,18 +20,29 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/comm
 import { AccessibleContentProvider, AccessibleViewType, AccesibleViewContentProvider, IAccessibleViewService } from '../../../platform/accessibility/browser/accessibleView.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
+import { IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 import { IContextViewDelegate, IContextViewService } from '../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { InstantiationService } from '../../../platform/instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../platform/instantiation/common/serviceCollection.js';
 import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import { ResolutionResult, ResultKind } from '../../../platform/keybinding/common/keybindingResolver.js';
+import { MockContextKeyService } from '../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
+import { ColorScheme } from '../../../platform/theme/common/theme.js';
+import { INotificationService } from '../../../platform/notification/common/notification.js';
+import { InMemoryStorageService, IStorageService } from '../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { TestColorTheme, TestThemeService } from '../../../platform/theme/test/common/testThemeService.js';
 import { AppearanceCustomization } from '../../browser/appearanceCustomization/appearanceCustomization.js';
+import { AppearanceEditor, AppearanceEditorInput } from '../../browser/appearanceCustomization/appearanceEditor.js';
 import { AppearanceCustomizationModel, AppearanceCustomizationProperty, IAppearanceCustomizationPatch, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { AppearanceCombinedPanel, IAppearanceEmojiPicker } from '../../browser/appearanceCustomization/appearanceCustomizationWidget.js';
 import { getPickableIcons } from '../../services/userDataProfile/browser/iconPicker.js';
+import { IEditorGroup } from '../../services/editor/common/editorGroupsService.js';
+import { Codicon } from '../../../base/common/codicons.js';
+import '../../browser/media/style.css';
 
 /** A menu that disposes its items when it is disposed. */
 class OwningMenu extends Menu {
@@ -53,6 +66,114 @@ suite('AppearanceCustomization', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const palette = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].map(name => ({ id: `terminal.ansi${name}`, label: name }));
 	const otherColors = palette.map(color => ({ id: color.id.replace('terminal.ansi', 'terminal.ansiBright'), label: `Bright ${color.label}` }));
+
+	test('shared editor retains a failed draft and reports only saved changes', async () => {
+		const { host, options, services, summaries, providers, theme } = setup();
+		const errors: string[] = [];
+		const storage = store.add(new InMemoryStorageService());
+		const child = store.add(services.createChild(new ServiceCollection(
+			[IStorageService, storage],
+			[ITelemetryService, NullTelemetryService],
+			[INotificationService, new class extends mock<INotificationService>() {
+				override error(error: string | Error) { errors.push(String(error)); }
+			}()],
+		)));
+		const group = new class extends mock<IEditorGroup>() {
+			override async closeEditor() { editor.clearInput(); return true; }
+		}();
+		const editor = store.add(child.createInstance(AppearanceEditor, group));
+		editor.create(host);
+		const saved: string[] = [];
+		let fail = true;
+		const input = store.add(new AppearanceEditorInput({
+			title: 'Edit Terminal Tab',
+			namePlaceholder: 'Terminal name',
+			nameAriaLabel: 'Terminal Name',
+			defaultIcon: Codicon.terminal,
+			appearance: options,
+			save: async state => {
+				if (fail) {
+					fail = false;
+					throw new Error('Save failed');
+				}
+				saved.push(`${state.name}:${String(state.color)}`);
+			},
+		}));
+		await editor.setInput(input, undefined, {}, CancellationToken.None);
+		editor.layout(new dom.Dimension(396, 600));
+		const name = host.querySelector<HTMLInputElement>('.appearance-editor-name-field input')!;
+		name.focus();
+		press(name, 'F1', 112, { altKey: true });
+		const help = providers[0];
+		assert.ok(help.provideContent().includes('Use Tab to move through the form'));
+		help.onClose();
+		await Promise.resolve();
+		help.dispose();
+		name.value = 'Updated';
+		name.dispatchEvent(new Event('input'));
+		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
+		theme.setTheme(new TestColorTheme({ 'input.background': '#ffffff', 'terminal.ansiRed': '#ff0000' }, ColorScheme.LIGHT));
+		const lightNameColor = name.style.color;
+		theme.setTheme(new TestColorTheme({ 'input.background': '#000000', 'terminal.ansiRed': '#ff0000' }, ColorScheme.DARK));
+		const darkNameColor = name.style.color;
+		const save = () => Array.from(host.querySelectorAll<HTMLElement>('.appearance-editor-footer .monaco-button')).find(button => button.textContent === 'Save')!;
+		save().click();
+		await timeout(0);
+		const afterFailure = { name: name.value, open: !!editor.input, errors: [...errors] };
+		save().click();
+		await timeout(0);
+		assert.deepStrictEqual({ lightNameColor, darkNameColor, afterFailure, saved, closed: !editor.input, changedParts: summaries[0]?.changedParts }, {
+			lightNameColor: '',
+			darkNameColor: 'var(--vscode-terminal-ansiRed)',
+			afterFailure: { name: 'Updated', open: true, errors: ['Error: Save failed'] },
+			saved: ['Updated:terminal.ansiRed'],
+			closed: true,
+			changedParts: ['name', 'color'],
+		});
+	});
+
+	test('shared editor discards canceled drafts and waits for an in-flight save', async () => {
+		const { host, options, services, summaries } = setup();
+		const storage = store.add(new InMemoryStorageService());
+		const child = store.add(services.createChild(new ServiceCollection(
+			[IStorageService, storage],
+			[ITelemetryService, NullTelemetryService],
+			[INotificationService, new class extends mock<INotificationService>() {
+				override error(error: string | Error) { throw error; }
+			}()],
+		)));
+		const group = new class extends mock<IEditorGroup>() {
+			override async closeEditor() { editor.clearInput(); return true; }
+		}();
+		const editor = store.add(child.createInstance(AppearanceEditor, group));
+		editor.create(host);
+		const pending = new DeferredPromise<void>();
+		const input = store.add(new AppearanceEditorInput({
+			title: 'Edit Terminal Tab',
+			namePlaceholder: 'Terminal name',
+			nameAriaLabel: 'Terminal Name',
+			defaultIcon: Codicon.terminal,
+			appearance: options,
+			save: () => pending.p,
+		}));
+		const button = (label: string) => Array.from(host.querySelectorAll<HTMLElement>('.appearance-editor-footer .monaco-button')).find(element => element.textContent === label)!;
+		await editor.setInput(input, undefined, {}, CancellationToken.None);
+		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
+		button('Cancel').click();
+		const canceled = summaries.map(summary => summary.hadChanges);
+		await editor.setInput(input, undefined, {}, CancellationToken.None);
+		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
+		button('Save').click();
+		editor.clearInput();
+		const beforeCompletion = summaries.length;
+		await pending.complete();
+		await timeout(0);
+		assert.deepStrictEqual({ canceled, beforeCompletion, completed: summaries.map(summary => summary.hadChanges) }, {
+			canceled: [false],
+			beforeCompletion: 1,
+			completed: [false, true],
+		});
+	});
 
 	function setup(overrides: Partial<IAppearanceMenuOptions> = {}, container: HTMLElement = document.body) {
 		const host = dom.append(container, dom.$('div'));
@@ -113,6 +234,7 @@ suite('AppearanceCustomization', () => {
 			}()],
 			[IThemeService, theme],
 			[IConfigurationService, new TestConfigurationService()],
+			[IContextKeyService, store.add(new MockContextKeyService())],
 		), true));
 		const controller = store.add(services.createInstance(TestAppearanceCustomization));
 
@@ -139,6 +261,17 @@ suite('AppearanceCustomization', () => {
 		return event;
 	}
 
+	/** Runs an action that moves focus, firing the focus event an unfocused test window omits. */
+	function movingFocus<T>(action: () => T): T {
+		const before = dom.getActiveElement();
+		const result = action();
+		const after = dom.getActiveElement();
+		if (after !== before && dom.isHTMLElement(after) && !after.ownerDocument.hasFocus()) {
+			after.dispatchEvent(new FocusEvent(dom.EventType.FOCUS));
+		}
+		return result;
+	}
+
 	function click(element: HTMLElement, pointer?: boolean): void {
 		element.dispatchEvent(new MouseEvent(dom.EventType.CLICK, { bubbles: true, cancelable: true, detail: pointer ? 1 : 0 }));
 	}
@@ -152,6 +285,43 @@ suite('AppearanceCustomization', () => {
 		return elements.flatMap((element, index) => element.getAttribute('aria-checked') === 'true' ? [index] : []);
 	}
 
+	test('embedded pickers expand under their own labels, replace icon presets without hidden keyboard stops, and leave dismissal to the form', () => {
+		const { controller, host, options, query, queryAll } = setup();
+		const embedded = store.add(controller.embed(host, options, () => { }));
+		const colorMore = query('.appearance-swatches .appearance-more')!;
+		const iconMore = query('.appearance-icon-presets .appearance-more')!;
+		const swatchGroup = query('.appearance-swatches .appearance-preset-group')!;
+		const alignedPresets = swatchGroup.lastElementChild!.getBoundingClientRect().right === swatchGroup.getBoundingClientRect().right;
+		click(colorMore);
+		const colorSection = query('.appearance-color-section')!;
+		const colorOrder = colorSection.previousElementSibling === query('.appearance-swatches') && colorSection.nextElementSibling === query('.appearance-icon-presets');
+		const colorPreset = query<HTMLElement>('.appearance-swatch')!;
+		colorPreset.focus();
+		press(colorPreset, 'ArrowDown', 40);
+		const downToHex = dom.getActiveElement() === query('.appearance-hex-header');
+		click(iconMore);
+		embedded.layout();
+		press(iconMore, 'Home', 36);
+		const visibleStop = dom.getActiveElement() === iconMore;
+		press(iconMore, 'ArrowDown', 40);
+		const downToSearch = dom.getActiveElement() === query('.appearance-icon-search input');
+		press(query('.appearance-icon-search input')!, 'ArrowUp', 38);
+		const upToDisclosure = dom.getActiveElement() === iconMore;
+		const escape = press(iconMore, 'Escape', 27);
+		assert.deepStrictEqual({
+			alignedPresets, colorOrder, downToHex, visibleStop, downToSearch, upToDisclosure,
+			presetsHidden: query<HTMLElement>('.appearance-icon-presets .appearance-preset-group')!.style.display === 'none',
+			gridHeight: query<HTMLElement>('.appearance-icons .icon-select-box-container > .monaco-scrollable-element')?.style.height,
+			resets: queryAll('.appearance-reset').length,
+			disclosureChecked: iconMore.hasAttribute('aria-checked'),
+			escapePrevented: escape.defaultPrevented,
+			connected: embedded.domNode.isConnected,
+		}, {
+			alignedPresets: true, colorOrder: true, downToHex: true, visibleStop: true, downToSearch: true, upToDisclosure: true,
+			presetsHidden: true, gridHeight: '204px', resets: 0, disclosureChecked: false, escapePrevented: false, connected: true,
+		});
+	});
+
 	test('a clicked swatch takes focus, so Enter afterwards repeats it rather than the previously focused swatch', () => {
 		const { openMenu, panel, swatches, patches } = setup();
 		const menu = openMenu();
@@ -163,6 +333,97 @@ suite('AppearanceCustomization', () => {
 		const open = !!panel();
 		menu.dispose();
 		assert.deepStrictEqual({ focused, open, patches }, { focused: true, open: true, patches: [{ color: 'terminal.ansiYellow' }] });
+	});
+
+	test('embedded preset focus selects the draft and keeps disclosures as separate tab stops', () => {
+		const { controller, host, options, query, patches } = setup();
+		store.add(controller.embed(host, options, () => { }));
+		const first = query<HTMLElement>('.appearance-swatch')!;
+		const more = query<HTMLElement>('.appearance-swatches .appearance-more')!;
+		movingFocus(() => first.focus());
+		movingFocus(() => press(first, 'ArrowRight', 39));
+		const focused = dom.getActiveElement() as HTMLElement;
+		press(more, 'Enter', 13);
+		assert.deepStrictEqual({
+			patches,
+			checked: focused.getAttribute('aria-checked'),
+			moreTabIndex: more.tabIndex,
+			radioTabIndex: focused.tabIndex,
+			expanded: more.getAttribute('aria-expanded'),
+			panelTabIndex: query('.appearance-panel')!.hasAttribute('tabindex'),
+		}, {
+			patches: [{ color: 'terminal.ansiBlack' }, { color: 'terminal.ansiRed' }],
+			checked: 'true', moreTabIndex: 0, radioTabIndex: 0, expanded: 'true', panelTabIndex: false,
+		});
+	});
+
+	test('embedded icon grid selects the focused icon, while search results are only focused', () => {
+		const { controller, host, options, query, patches } = setup({ appearance: { icon: undefined, color: undefined } });
+		store.add(controller.embed(host, options, () => { }));
+		query<HTMLElement>('.appearance-icon-presets .appearance-more')!.click();
+		const grid = query<HTMLElement>('.icon-select-icons-container')!;
+		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+		press(input, 'ArrowDown', 40);
+		const fromSearch = patches.length;
+		grid.focus();
+		press(grid, 'ArrowRight', 39);
+		assert.deepStrictEqual({ fromSearch, fromGrid: patches.length - fromSearch > 0 }, { fromSearch: 0, fromGrid: true });
+	});
+
+	test('the color field and hue strip are keyboard-operable sliders that update the draft', () => {
+		const { controller, host, options, query, patches } = setup({ appearance: { icon: undefined, color: '#808080' } });
+		store.add(controller.embed(host, options, () => { }));
+		query<HTMLElement>('.appearance-swatches .appearance-more')!.click();
+		const field = query<HTMLElement>('[role="slider"][aria-label="Saturation and brightness"]')!;
+		const hue = query<HTMLElement>('[role="slider"][aria-label="Hue"]')!;
+		field.focus();
+		press(field, 'ArrowRight', 39);
+		press(field, 'ArrowDown', 40);
+		hue.focus();
+		press(hue, 'ArrowUp', 38);
+		assert.deepStrictEqual({
+			tabStops: [field.tabIndex, hue.tabIndex],
+			hidden: field.closest('[aria-hidden="true"]') !== null,
+			changed: patches.length,
+			saturation: field.getAttribute('aria-valuenow'),
+			brightness: field.getAttribute('aria-valuetext'),
+			hue: hue.getAttribute('aria-valuenow'),
+		}, {
+			tabStops: [0, 0], hidden: false, changed: 2,
+			saturation: '1', brightness: '1% saturation, 49% brightness', hue: '1',
+		});
+	});
+
+	test('embedded color controls use a standard focus stroke separated from their fill', function () {
+		if (!mainWindow.document.hasFocus()) {
+			this.skip();
+		}
+		const { controller, host, options, query } = setup({ appearance: { icon: undefined, color: '#123456' } });
+		host.classList.add('monaco-workbench');
+		host.style.setProperty('--vscode-strokeThickness', '1px');
+		host.style.setProperty('--vscode-focusBorder', 'rgb(0, 0, 255)');
+		store.add(controller.embed(host, options, () => { }));
+		query<HTMLElement>('.appearance-swatches .appearance-more')!.click();
+		const themes = ['vs-dark', 'vs', 'hc-black', 'hc-light'];
+		const actual = themes.map(theme => {
+			host.classList.remove(...themes);
+			host.classList.add(theme);
+			const paint = (selector: string) => {
+				const element = query<HTMLElement>(selector)!;
+				element.focus();
+				const style = dom.getWindow(element).getComputedStyle(element);
+				return [element.matches(':focus-visible'), style.outlineStyle, style.outlineWidth, style.outlineOffset];
+			};
+			const header = paint('.appearance-hex-header');
+			const field = paint('[aria-label="Saturation and brightness"]');
+			const hue = paint('[aria-label="Hue"]');
+			press(query('.appearance-hex-header')!, 'Enter', 13);
+			const input = paint('.appearance-hex-input');
+			press(query('.appearance-hex-input')!, 'Escape', 27);
+			return { header, field, hue, input };
+		});
+		const ring = [true, 'solid', '1px', '1px'];
+		assert.deepStrictEqual(actual, themes.map(() => ({ header: ring, field: ring, hue: ring, input: ring })));
 	});
 
 	test('the keyboard opens Appearance on the current swatch, moves between swatches, and Left on the first swatch returns to the item with the menu open', () => {
@@ -251,18 +512,21 @@ suite('AppearanceCustomization', () => {
 			const swatch = swatches().map(element => paint(element));
 			expand('color');
 			const hex = paint(query('.appearance-hex-header')!);
+			press(query('.appearance-hex-header')!, 'Enter', 13);
+			const hexInput = paint(query('.appearance-hex-input')!);
+			press(query('.appearance-hex-input')!, 'Escape', 27);
 			expand('icon');
 			const search = paint(query('.icon-select-input-container input')!);
 			const grid = query('.icon-select-icons-container')!;
 			const icon = paint(grid, query('.icon-container.focused')!);
 			press(panel()!, 'Escape', 27);
-			return { theme, swatch, hex, search, icon };
+			return { theme, swatch, hex, hexInput, search, icon };
 		});
 		const ring = [true, 'solid', '1px', 'rgb(0, 0, 255)', '-1px'];
 		// Choices keep their focus ring just outside the target; the hex header has an extra offset.
 		const outerRing = [true, 'solid', '1px', 'rgb(0, 0, 255)', '0px'];
 		assert.deepStrictEqual(actual, themes.map(theme => ({
-			theme, swatch: Array.from({ length: 8 }, () => outerRing), hex: [true, 'solid', '1px', 'rgb(0, 0, 255)', '1px'], search: ring, icon: outerRing,
+			theme, swatch: Array.from({ length: 8 }, () => outerRing), hex: [true, 'solid', '1px', 'rgb(0, 0, 255)', '1px'], hexInput: [true, 'solid', '1px', 'rgb(0, 0, 255)', '1px'], search: ring, icon: outerRing,
 		})));
 	});
 
@@ -270,6 +534,7 @@ suite('AppearanceCustomization', () => {
 		const { expand, host, openMenu, query, queryAll, swatches, panel } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
 		host.classList.add('monaco-workbench');
 		host.style.setProperty('--vscode-inputOption-activeBorder', 'rgb(0, 128, 0)');
+		host.style.setProperty('--vscode-foreground', 'rgb(255, 255, 255)');
 		const menu = openMenu();
 		const marker = (element: HTMLElement) => {
 			const style = dom.getWindow(element).getComputedStyle(element, '::after');
@@ -293,7 +558,7 @@ suite('AppearanceCustomization', () => {
 			press(panel()!, 'Escape', 27);
 			return { color, filtered, icon };
 		});
-		const selected = ['8px', '3px', '0px', 'rgb(0, 128, 0)', 'none'];
+		const selected = ['12px', '3px', '0px', 'rgb(255, 255, 255)', 'none'];
 		assert.deepStrictEqual(actual, themes.map(() => ({
 			color: { selected, other: undefined, checked: [1] },
 			filtered: 0,
@@ -728,7 +993,7 @@ suite('AppearanceCustomization', () => {
 
 	function renderIconPanel(services: InstantiationService, host: HTMLElement, options: IAppearanceMenuOptions, emojiPicker: IAppearanceEmojiPicker | undefined) {
 		const model = new AppearanceCustomizationModel(options);
-		const panel = store.add(services.invokeFunction(accessor => new AppearanceCombinedPanel(dom.append(host, dom.$('div')), model, { showAccessibleView: () => { }, getAccessibleViewType: () => undefined, emojiPicker }, { close: () => { }, closeAll: () => { } }, { hoverService: accessor.get(IHoverService), themeService: accessor.get(IThemeService) })));
+		const panel = store.add(services.invokeFunction(accessor => new AppearanceCombinedPanel(dom.append(host, dom.$('div')), model, { showAccessibleView: () => { }, getAccessibleViewType: () => undefined, emojiPicker }, { close: () => { }, closeAll: () => { } }, { hoverService: accessor.get(IHoverService), themeService: accessor.get(IThemeService), contextKeyService: accessor.get(IContextKeyService) })));
 		click(panel.domNode.querySelector<HTMLElement>('.appearance-icon-presets .appearance-more')!, true);
 		const input = panel.domNode.querySelector<HTMLInputElement>('.icon-select-input-container input')!;
 		const hint = panel.domNode.querySelector<HTMLElement>('.appearance-emoji-hint');
@@ -748,7 +1013,7 @@ suite('AppearanceCustomization', () => {
 			noEmojiPicker: renderIconPanel(services, host, options, undefined).search,
 			terminal: renderIconPanel(services, host, terminal, picker).search,
 		}, {
-			emojiPicker: { placeholder: 'Search icons or enter an emoji', ariaLabel: 'Search icons', hint: 'Press Shortcut to open the emoji picker.', describedByHint: true, hintFocusable: false },
+			emojiPicker: { placeholder: 'Search icons or enter an emoji', ariaLabel: 'Search icons', hint: 'Emoji picker: Shortcut', describedByHint: true, hintFocusable: false },
 			noEmojiPicker: { placeholder: 'Search icons or enter an emoji', ariaLabel: 'Search icons', hint: undefined, describedByHint: false, hintFocusable: false },
 			terminal: { placeholder: 'Search icons', ariaLabel: 'Search icons', hint: undefined, describedByHint: false, hintFocusable: false },
 		});
@@ -772,7 +1037,7 @@ suite('AppearanceCustomization', () => {
 		const hint = query('.appearance-emoji-hint')?.textContent;
 		menu.dispose();
 		const desktop = !isWeb && (isWindows || isMacintosh);
-		assert.strictEqual(hint, !desktop ? undefined : isMacintosh ? 'Press \u2303\u2318Space to open the emoji picker.' : 'Press Windows+. to open the emoji picker.');
+		assert.strictEqual(hint, !desktop ? undefined : isMacintosh ? 'Emoji picker: \u2303\u2318Space' : 'Emoji picker: Windows+.');
 	});
 
 	test('standalone panels restore focus in their own document on Escape and disposal, without stealing external focus', () => {
@@ -892,7 +1157,7 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
-	test('browses the workbench catalog while retaining and searching exact alias IDs without a write on open', () => {
+	test('browses the workbench catalog while retaining and searching exact alias IDs, which also match the codicon they alias, without a write on open', () => {
 		const { expand, openMenu, query, queryAll, patches } = setup({ appearance: { icon: 'plus', color: undefined } });
 		openMenu().trigger(0);
 		expand('icon');
@@ -906,7 +1171,7 @@ suite('AppearanceCustomization', () => {
 		click(query('[role="option"][aria-label="repo-create"]')!);
 		type(input, '');
 		assert.deepStrictEqual({ catalog: original, current, searched, before, patches, changed: query('[aria-current="true"]')?.ariaLabel }, {
-			catalog: [...getPickableIcons().map(icon => icon.id), 'plus'], current: 'plus', searched: ['repo-create'], before: [], patches: [{ icon: 'repo-create' }], changed: 'repo-create',
+			catalog: [...getPickableIcons().map(icon => icon.id), 'plus'], current: 'plus', searched: ['add', 'repo-create'], before: [], patches: [{ icon: 'repo-create' }], changed: 'repo-create',
 		});
 	});
 
@@ -1314,6 +1579,33 @@ suite('AppearanceCustomization', () => {
 				fromIcon: `icon ${presetIcons.length}`,
 				expanded: { divider: true, color: false, icon: true, colorExpanded: 'false', iconExpanded: 'true', open: true, focus: 'search' },
 				open: false, focus: true, summaries: 2,
+			});
+		});
+
+		test('an embedded panel is a group in its host\'s form: choices apply without closing it, Escape leaves it to the host, More Icons expands in place and searches icon metadata', () => {
+			const { controller, options, host, query, colorRow, iconRow, more, summaries, patches } = combined();
+			const container = dom.append(host, dom.$('div'));
+			let heightChanges = 0;
+			const embedded = controller.embed(container, options, () => heightChanges++);
+			const shape = { inForm: container.contains(embedded.domNode), role: embedded.domNode.getAttribute('role'), embedded: embedded.domNode.classList.contains('embedded'), popups: !!query('.context-view .appearance-panel') };
+			movingFocus(() => embedded.focus('icon'));
+			const focusedRow = dom.getActiveElement()?.getAttribute('aria-label');
+			click(colorRow().find(cell => cell.getAttribute('aria-label') === 'Red')!, true);
+			press(dom.getActiveElement() as HTMLElement, 'Escape', 27);
+			const afterEscape = { inForm: container.contains(embedded.domNode), focus: dom.getActiveElement()?.getAttribute('aria-label') };
+			click(more('icon')!, true);
+			const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+			type(input, 'suggestion');
+			const found = Array.from(embedded.domNode.querySelectorAll<HTMLElement>('[role="option"]')).map(option => option.ariaLabel);
+			embedded.update({ icon: 'bell', color: undefined });
+			const synced = iconRow().filter(cell => cell.getAttribute('aria-checked') === 'true').map(cell => cell.getAttribute('aria-label'));
+			embedded.dispose();
+			assert.deepStrictEqual({ shape, focusedRow, afterEscape, expanded: heightChanges > 0, foundLightbulb: found.includes('lightbulb'), synced, patches, summaries: summaries.length }, {
+				shape: { inForm: true, role: 'group', embedded: true, popups: false },
+				focusedRow: presetIcons[0],
+				afterEscape: { inForm: true, focus: 'Red' },
+				expanded: true, foundLightbulb: true, synced: ['bell'],
+				patches: [{ icon: 'github-alt' }, { color: 'terminal.ansiRed' }], summaries: 0,
 			});
 		});
 

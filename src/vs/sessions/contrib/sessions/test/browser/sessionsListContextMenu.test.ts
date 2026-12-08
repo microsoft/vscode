@@ -822,19 +822,31 @@ suite('Sessions list context menus', () => {
 		});
 	});
 
-	test('where the window has the Workspace editor, group header Appearance row precedes Rename... and Delete Group', () => {
-		const { container, contextMenuService, contextKeyService } = createList(true, false);
+	test('with the appearance setting, a window with the Group editor offers Edit Group from the menu and double-click instead of the Appearance flyout', async () => {
+		const { container, contextMenuService, contextKeyService, commandService } = createList(true, false);
 		for (const key of [SessionWorkspaceEditorAvailableContext, ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
 			key.bindTo(contextKeyService).set(true);
 		}
-		const groupHeader = container.querySelector<HTMLElement>('.session-group');
-		assert.ok(groupHeader);
-
+		const groupHeader = [...container.querySelectorAll<HTMLElement>('.session-group')]
+			.find(header => header.querySelector('.session-section-label')?.textContent === group.name)!;
 		dispatchContextMenu(groupHeader);
+		const actions = contextMenuService.delegate!.getActions();
+		await actions.find(action => action.id === 'sessions.editGroupAction')!.run();
+		contextMenuService.delegate!.onHide?.(false);
+		groupHeader.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
 
-		assert.deepStrictEqual(snapshotActions(contextMenuService.delegate!.getActions()), {
-			ids: ['sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'appearanceCustomization.appearance', 'vs.actions.separator', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
-			disposableIds: ['appearanceCustomization.appearance'],
+		assert.deepStrictEqual({
+			actions: snapshotActions(actions),
+			commands: commandService.calls,
+		}, {
+			actions: {
+				ids: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'sessions.editGroupAction', 'sessions.deleteGroupAction'],
+				disposableIds: [],
+			},
+			commands: [
+				{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] },
+				{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] },
+			],
 		});
 	});
 
@@ -864,26 +876,23 @@ suite('Sessions list context menus', () => {
 	});
 
 	test('reopening a group menu reflects changes to the appearance setting', () => {
-		const { container, contextMenuService, contextKeyService, setAppearanceEnabled } = createList(true, false);
-		for (const key of [SessionWorkspaceEditorAvailableContext, ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
-			key.bindTo(contextKeyService).set(true);
-		}
+		const { container, contextMenuService, setAppearanceEnabled } = createList(true, false);
 		const header = container.querySelector<HTMLElement>('.session-group')!;
 		const menu = (enabled: boolean) => {
 			setAppearanceEnabled(enabled);
 			dispatchContextMenu(header);
 			const delegate = contextMenuService.delegate!;
 			const ids = delegate.getActions().map(action => action.id).filter(id => [
-				'appearanceCustomization.appearance', 'sessions.editGroupAction', RENAME_SESSION_GROUP_ACTION_ID,
+				'appearanceCustomization.appearance', 'sessions.changeGroupIcon', 'sessions.changeGroupColor', RENAME_SESSION_GROUP_ACTION_ID,
 			].includes(id));
 			delegate.onHide?.(false);
 			return ids;
 		};
 
 		assert.deepStrictEqual([menu(false), menu(true), menu(false)], [
-			['sessions.editGroupAction'],
+			['sessions.changeGroupIcon', 'sessions.changeGroupColor', RENAME_SESSION_GROUP_ACTION_ID],
 			['appearanceCustomization.appearance', RENAME_SESSION_GROUP_ACTION_ID],
-			['sessions.editGroupAction'],
+			['sessions.changeGroupIcon', 'sessions.changeGroupColor', RENAME_SESSION_GROUP_ACTION_ID],
 		]);
 	});
 
@@ -1119,7 +1128,7 @@ suite('Sessions list context menus', () => {
 			disabledWithEditor: menu(false, true),
 			disabledWithoutEditor: menu(false, false),
 		}, {
-			enabledWithEditor: ['appearanceCustomization.appearance', RENAME_SESSION_GROUP_ACTION_ID],
+			enabledWithEditor: ['sessions.editGroupAction'],
 			enabledWithoutEditor: ['appearanceCustomization.appearance', RENAME_SESSION_GROUP_ACTION_ID],
 			disabledWithEditor: ['sessions.editGroupAction'],
 			disabledWithoutEditor: ['sessions.changeGroupIcon', 'sessions.changeGroupColor', RENAME_SESSION_GROUP_ACTION_ID],

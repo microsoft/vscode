@@ -132,6 +132,18 @@ export class AppearanceCustomizationModel {
 		this._onDidChange.fire();
 	}
 
+	/** Takes values the host changed itself, without applying them again. */
+	sync(appearance: { readonly icon: AppearanceCustomizationValue; readonly color: AppearanceCustomizationValue; readonly name?: string }): void {
+		if (appearance.icon !== this.icon || appearance.color !== this.color || (appearance.name !== undefined && appearance.name !== this.name)) {
+			this.icon = appearance.icon;
+			this.color = appearance.color;
+			if (appearance.name !== undefined) {
+				this.name = appearance.name;
+			}
+			this._onDidChange.fire();
+		}
+	}
+
 	isDefaultProperty(property: AppearanceCustomizationProperty): boolean {
 		return this.options.resetProperty ? this[property] === undefined : this.isDefault;
 	}
