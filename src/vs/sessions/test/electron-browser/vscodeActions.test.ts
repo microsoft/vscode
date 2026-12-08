@@ -14,14 +14,14 @@ import { constObservable } from '../../../base/common/observable.js';
 import { isEqual } from '../../../base/common/resources.js';
 import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
-import { getChatSessionToOpenInEditor, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor } from '../../electron-browser/actions/vscodeActions.js';
+import { getChatSessionToOpenInEditor, OpenSessionInVSCodeAction, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor } from '../../electron-browser/actions/vscodeActions.js';
 import { IChat, ISession, ISessionFolder, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionsProvidersService } from '../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType } from '../../../platform/agentHost/common/remoteAgentHostService.js';
 import { Codicon } from '../../../base/common/codicons.js';
-import { agentHostAuthority, agentHostLabelFormatter, toAgentHostUri } from '../../../platform/agentHost/common/agentHostUri.js';
+import { agentHostAuthority, agentHostConnectionLabelFormatter, agentHostLabelFormatter, toAgentHostUri } from '../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentHostSessionsProvider } from '../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { LabelService } from '../../../workbench/services/label/common/labelService.js';
@@ -41,6 +41,7 @@ import { NullGitHubEnvironmentDevTunnelService } from '../../../platform/agentHo
 import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 import { IProgressService } from '../../../platform/progress/common/progress.js';
 import { JSON_RPC_INTERNAL_ERROR, ProtocolError } from '../../../platform/agentHost/common/state/sessionProtocol.js';
+import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
 
 suite('VS Code Actions', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -48,6 +49,7 @@ suite('VS Code Actions', () => {
 	let instantiationService: TestInstantiationService;
 	let labelService: LabelService;
 	let notifications: string[];
+	let handoffEvents: unknown[];
 
 	setup(() => {
 		instantiationService = workbenchInstantiationService(undefined, disposables);
@@ -63,6 +65,14 @@ suite('VS Code Actions', () => {
 		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		notifications = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => { notifications.push(String(message)); } }));
+		handoffEvents = [];
+		instantiationService.stub(ITelemetryService, upcastPartial<ITelemetryService>({
+			publicLog2: (eventName, data) => {
+				if (eventName === 'missionControlEditorHandoff') {
+					handoffEvents.push(data);
+				}
+			},
+		}));
 	});
 
 	test('shows return action only when there is no other main window', () => {
@@ -397,6 +407,95 @@ suite('VS Code Actions', () => {
 				calls: [{ toOpen: { remoteAuthority: null }, options: undefined }],
 				session: 'test:/unsupported',
 				folders: folders.map(folder => folder.toString()),
+			});
+		});
+	}
+
+	function stubGitHubEnvironment(): { authority: string; calls: { toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[]; options?: IOpenWindowOptions }[] } {
+		const address = 'cloudsandbox:environment';
+		const calls: { toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[]; options?: IOpenWindowOptions }[] = [];
+		const provider: ISessionsProvider = upcastPartial<IAgentHostSessionsProvider>({ id: 'agenthost-test', remoteAddress: address });
+		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async getWindows(): Promise<IOpenedMainWindow[]> {
+				return [];
+			}
+			override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions): Promise<void> {
+				calls.push({ toOpen, options });
+			}
+		}());
+		instantiationService.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>() => provider as T });
+		instantiationService.stub(IRemoteAgentHostService, {
+			getEntryByAddress: () => ({
+				name: 'Windows dev box',
+				connection: { type: RemoteAgentHostEntryType.CloudSandbox, address, environmentId: 'environment', environmentKind: 'user-local' },
+			}),
+		});
+		return { authority: agentHostAuthority(address), calls };
+	}
+
+	function openThroughAction(session: ISession, chat = session.mainChat.get()): Promise<void> {
+		return instantiationService.invokeFunction(accessor => new OpenSessionInVSCodeAction().run(accessor, { session, chat }));
+	}
+
+	test('explains instead of opening an empty editor window for a folderless GitHub Environment chat', async () => {
+		const { authority, calls } = stubGitHubEnvironment();
+
+		await openThroughAction(createSession('no-workspace', true));
+		await openThroughAction(createSession('parent', true, [toAgentHostUri(URI.file('/remote/project'), authority)]), createSession('nested', true, []).mainChat.get());
+
+		const noFolder = { outcome: 'noFolder', folderCount: 0, openedWorkspaceFile: false, sessionIncluded: false };
+		assert.deepStrictEqual({ calls, notifications, handoffEvents }, {
+			calls: [],
+			notifications: ['This chat has no folder to open in an editor window.', 'This chat has no folder to open in an editor window.'],
+			handoffEvents: [noFolder, noFolder],
+		});
+	});
+
+	test('opens a GitHub Environment chat with its folder in an editor window that connects to the environment', async () => {
+		const { authority, calls } = stubGitHubEnvironment();
+		const folder = toAgentHostUri(URI.from({ scheme: 'file', path: '/c:/Users/test/project' }), authority);
+		const resource = URI.from({ scheme: remoteAgentHostSessionTypeId(authority, 'copilotcli'), path: '/remote', fragment: 'chat' });
+		disposables.add(labelService.registerFormatter(agentHostConnectionLabelFormatter(authority, 'Windows dev box', PathStyle.Windows)));
+		instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({
+			resolveSessionResourceIdentity: () => ({ connectionAuthority: authority, backendSession: resource.with({ scheme: 'copilotcli', fragment: '' }) }),
+		}));
+		const session = createSession('environment', true, [folder]);
+
+		await openThroughAction(session, upcastPartial<IChat>({ resource, workspace: session.mainChat.get().workspace }));
+
+		assert.deepStrictEqual({
+			calls: calls.map(call => ({
+				folders: Array.isArray(call.toOpen) ? call.toOpen.filter(isFolderToOpen).map(openable => ({ uri: openable.folderUri.toString(), label: openable.label })) : call.toOpen,
+				forceNewWindow: call.options?.forceNewWindow,
+				chatSessionToOpen: call.options?.chatSessionToOpen?.toString(),
+			})),
+			notifications,
+			handoffEvents,
+		}, {
+			calls: [{
+				folders: [{ uri: folder.toString(), label: 'C:\\Users\\test\\project [Windows dev box]' }],
+				forceNewWindow: true,
+				chatSessionToOpen: resource.toString(),
+			}],
+			notifications: [],
+			handoffEvents: [{ outcome: 'opened', folderCount: 1, openedWorkspaceFile: false, sessionIncluded: true }],
+		});
+	});
+
+	for (const folders of [
+		[toAgentHostUri(URI.file('/remote/project'), agentHostAuthority('cloudsandbox:environment')), URI.file('/local/project')],
+		[toAgentHostUri(URI.file('/remote/project'), agentHostAuthority('cloudsandbox:other'))],
+	]) {
+		test(`does not open a GitHub Environment chat's folders as they are when one is not on the environment (${folders.length} folders)`, async () => {
+			const { calls } = stubGitHubEnvironment();
+
+			await openThroughAction(createSession('elsewhere', true, folders));
+
+			// The Dev Tunnel flow instead, which opens an empty editor window as the computer can't be shared through one
+			assert.deepStrictEqual({ calls, notifications, handoffEvents }, {
+				calls: [{ toOpen: { remoteAuthority: null }, options: undefined }],
+				notifications: [],
+				handoffEvents: [],
 			});
 		});
 	}
