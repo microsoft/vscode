@@ -5360,6 +5360,58 @@ suite('AgentService (node dispatcher)', () => {
 		});
 	});
 
+	test('a worktree session for all folders starts each other folder\'s worktree from the branch picked for it, else from its repository\'s default branch', async () => {
+		const app = URI.file('/work/app');
+		const picked = URI.file('/work/picked');
+		const remote = URI.file('/work/remote');
+		const local = URI.file('/work/local');
+		const worktreeOf = (checkout: URI) => URI.file(`${checkout.fsPath}.worktrees/task`);
+		let primaryWorktree: URI | undefined;
+		const created: Record<string, unknown> = {};
+		const gitService: IAgentHostGitService = {
+			...createNoopGitService(),
+			getRepositoryRoot: async directory => [app, picked, remote, local].find(checkout => isEqualOrParent(directory, checkout)),
+			getCurrentBranch: async () => 'feature',
+			// A repository without a default branch, as without `origin/HEAD`, keeps the branch checked out in it
+			getDefaultBranch: async directory => isEqual(directory, local) ? undefined : { name: 'main', startPoint: 'origin/main' },
+		};
+		const service = disposables.add(createTestAgentService(new NullLogService(), fileService, createPerSessionDataService().service, { _serviceBrand: undefined } as IProductService, gitService));
+		setTestAgentHostWorktreeIsolation(service, createTestAgentHostWorktreeIsolation({
+			isWorkingDirectoryPending: () => !primaryWorktree,
+			resolveOnFirstSend: async () => {
+				primaryWorktree = worktreeOf(app);
+				return primaryWorktree;
+			},
+			getResolvedWorktree: () => primaryWorktree,
+			createDetachedWorktree: async request => {
+				created[request.workingDirectory!.path] = request.config?.[SessionConfigKey.Branch];
+				return { handle: generateUuid(), worktree: worktreeOf(request.workingDirectory!) };
+			},
+			claimDetachedWorktree: async () => { },
+		}));
+		const sent = new DeferredPromise<void>();
+		class ProvisionalAgent extends MockAgent {
+			override readonly chats: IAgentChats = withChatOverrides(getChatSurface(this), base => ({
+				createChat: (chat, context, options) => createProvisionalChat(base, chat, context, options),
+				sendMessage: async (chat, prompt, workingDirectories, attachments, turnId, ...rest) => {
+					await base.sendMessage(chat, prompt, workingDirectories, attachments, turnId, ...rest);
+					sent.complete();
+				},
+			}));
+		}
+		const agent = new ProvisionalAgent('copilot', { multipleWorkingDirectories: { immutablePrimary: true } });
+		disposables.add(toDisposable(() => agent.dispose()));
+		registerTestAgentProvider(service, agent);
+
+		const session = await service.createSession({ legacyChatUris: true, provider: agent.id, workingDirectories: [app, picked, remote, local] });
+		getStateManager(service).setSessionConfig(session.toString(), { schema: { type: 'object', properties: {} }, values: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all', [SessionConfigKey.WorktreeFolderBranches]: { [picked.toString()]: 'release' } } });
+		const chat = buildDefaultChatUri(session.toString());
+		service.dispatchAction(chat, { type: ActionType.ChatTurnStarted, turnId: 'turn-1', startedAt: '2025-01-01T00:00:00.000Z', message: { text: 'first', origin: { kind: MessageKind.User } } }, 'client-1', 1);
+		await sent.p;
+
+		assert.deepStrictEqual(created, { [picked.path]: 'release', [remote.path]: 'origin/main', [local.path]: 'feature' });
+	});
+
 	/** A New Worktree for All Folders session of `folders` whose first send creates the primary worktree when `primaryCreated` opens. */
 	function createAllFoldersSession(checkouts: readonly URI[], primaryCreated?: Barrier) {
 		const worktreeOf = (checkout: URI) => URI.file(`${checkout.fsPath}.worktrees/task`);
