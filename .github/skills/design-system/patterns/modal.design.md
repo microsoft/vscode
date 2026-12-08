@@ -168,6 +168,8 @@ Reuse complete component treatments instead of assembling a visual language per 
 
 Use the [modal editor host](../../../../src/vs/workbench/browser/parts/editor/modalEditorPart.ts), not an imitation backdrop. Separate host responsibilities from feature-owned data, drafts, validation, and operations.
 
+Build the content inside the host with the [management modal component](../../../../src/vs/workbench/browser/managementModal/management-modal.design.md). It provides navigation, collection tools, a sortable table, pages, and details; the feature supplies data, columns, and menus.
+
 The [Customizations input](../../../../src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.ts) and [remote environments input](../../../../src/vs/workbench/contrib/sessions/providers/remoteAgentHost/browser/remotesEditorInput.ts) request a compact header and disallow moving into the editor area. Reuse those [host options](../../../../src/vs/platform/editor/common/editor.ts) for this surface family rather than rebuilding its chrome.
 
 The current [Automations view](../../../../src/vs/sessions/contrib/sessions/browser/views/automationsView.ts) provides feature context, not evidence that the new modal design has shipped. Feature owners still need to validate adoption of the shared contract.
