@@ -289,6 +289,7 @@ interface IRepositoryBranch {
 	/** The branch checked out in the repository, as the host last reported it. */
 	readonly branchName: string | undefined;
 	readonly defaultBranchName: string | undefined;
+	readonly defaultRemoteBranchName: string | undefined;
 	readonly uncommittedChanges: number | undefined;
 	/** Whether the repository is that of the session's default folder, whose branch is the session's base branch. */
 	readonly isDefault: boolean;
@@ -629,6 +630,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 						name: getSessionRepositoryName(repository, folder, extUri),
 						branchName: repository.gitRepository?.branchName ?? folder.gitRepository?.branchName,
 						defaultBranchName: repository.gitRepository?.defaultBranchName ?? folder.gitRepository?.defaultBranchName,
+						defaultRemoteBranchName: repository.gitRepository?.defaultRemoteBranchName ?? folder.gitRepository?.defaultRemoteBranchName,
 						uncommittedChanges: repository.gitRepository?.uncommittedChanges ?? folder.gitRepository?.uncommittedChanges,
 						isDefault: folder === defaultFolder,
 					});
@@ -1084,7 +1086,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				return { title: withRepositoryName(schema.title, repositoryName), ariaValue: label, description: withRepositoryName(schema.description ?? schema.title, repositoryName), otherRepositories: 0 };
 			}
 			const otherRepositories = repositories.filter(repository => !repository.isDefault);
-			const otherBranches = otherRepositories.map(repository => localize({ key: 'agentHostSessionConfig.repositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0}: {1}", repository.name, repository.branchName ?? '?'));
+			const otherBranches = otherRepositories.map(repository => localize({ key: 'agentHostSessionConfig.repositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0}: {1}", repository.name, this._getRepositoryBaseBranch(sessionId, repository) ?? '?'));
 			const branches = [localize({ key: 'agentHostSessionConfig.defaultRepositoryBranch', comment: ['{0} is a repository, {1} its branch'] }, "{0} (default): {1}", repositoryName, label), ...otherBranches];
 			// As the chip reads: the repository and its badge, then the branch, then the branches of the repositories the badge counts
 			const countedRepositoryName = otherRepositories.length === 1
@@ -1442,15 +1444,40 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		return !isolation || this._getPickerValue(provider, sessionId, isolation.key, isolation.schema, config.values[isolation.key] ?? isolation.schema.default) !== 'worktree';
 	}
 
+	/**
+	 * Whether the new session `sessionId` creates a worktree for each of its Git repositories (New Worktree for All
+	 * Folders), each from a base branch of its own: when the host takes those branches, else from the branch checked out.
+	 */
+	private _picksWorktreeFolderBranches(provider: IAgentHostSessionsProvider, sessionId: string): boolean {
+		const config = this._getSessionConfig(provider, sessionId);
+		const isolation = config && getSessionWorkspaceProperties(config.schema).isolation;
+		return !!isolation && (config.values[isolation.key] ?? isolation.schema.default) === 'worktree' && config.values[SessionConfigKey.WorktreeFolders] === 'all'
+			&& isSessionConfigWritable(config.schema.properties[SessionConfigKey.WorktreeFolderBranches], true);
+	}
+
+	/**
+	 * The branch the session starts from in `repository`, a repository other than the default one: with a worktree of its
+	 * own from a base branch of its own, the branch picked for it, else its default branch, as for the default
+	 * repository's worktree; else the branch checked out in it.
+	 */
+	private _getRepositoryBaseBranch(sessionId: string, repository: IRepositoryBranch): string | undefined {
+		const session = this._session.get();
+		const provider = session?.sessionId === sessionId ? this._getProvider(session.providerId, sessionId) : undefined;
+		return provider && this._picksWorktreeFolderBranches(provider, sessionId)
+			? provider.getWorktreeFolderBranch(sessionId, repository.folder) ?? repository.defaultRemoteBranchName ?? repository.defaultBranchName ?? repository.branchName
+			: repository.branchName;
+	}
+
 	/** The first step of the base branch picker of a session of several repositories: its repositories, with their branches. */
 	private _showRepositoryList(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement, repositories: readonly IRepositoryBranch[]): void {
 		const config = this._getSessionConfig(provider, sessionId);
 		const defaultValue = config?.values[property] ?? schema.default;
 		const defaultBranch = this._getLabel(sessionId, property, schema, defaultValue);
 		const items = repositories.map((repository): IActionListItem<IConfigPickerItem> => {
-			const detail = repository.isDefault ? defaultBranch : repository.branchName ?? '';
+			const baseBranch = repository.isDefault ? undefined : this._getRepositoryBaseBranch(sessionId, repository);
+			const detail = repository.isDefault ? defaultBranch : baseBranch ?? '';
 			// The branch is decorated as on the chip: with uncommitted changes when it is the one checked out and they exist
-			const branch = repository.isDefault ? (typeof defaultValue === 'string' ? defaultValue : undefined) : repository.branchName;
+			const branch = repository.isDefault ? (typeof defaultValue === 'string' ? defaultValue : undefined) : baseBranch;
 			const uncommittedChanges = branch !== undefined ? getBranchUncommittedChanges(branch, repository.branchName, repository.uncommittedChanges) : undefined;
 			const branchIcon = getConfigIcon(SessionConfigKey.Branch, branch, uncommittedChanges !== undefined) ?? Codicon.gitBranch;
 			// [branch] name as on the chip, and a chevron, as choosing the repository lists its branches
@@ -1497,17 +1524,23 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		}, { kind: ActionListItemKind.Separator }];
 	}
 
-	/** The branches of a repository other than the default one; picking one checks it out in that repository. */
+	/**
+	 * The branches of a repository other than the default one. Picking one sets the base branch of the repository's
+	 * worktree when it gets one of its own, else checks the branch out in the repository.
+	 */
 	private async _showRepositoryBranches(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema, trigger: HTMLElement, repository: IRepositoryBranch): Promise<void> {
 		const completions = await provider.getSessionConfigCompletions(sessionId, property, undefined, repository.folder);
 		if (!this._isCurrentSession(provider, sessionId) || this._actionWidgetService.isVisible) {
 			return;
 		}
-		const toItems = (query?: string) => toActionItems(SessionConfigKey.Branch, filterBranchPickerItems(completions, query).map(item => this._fromCompletionItem(item)), repository.branchName, false, {
+		const isWorktree = this._picksWorktreeFolderBranches(provider, sessionId);
+		const baseBranch = this._getRepositoryBaseBranch(sessionId, repository);
+		const toItems = (query?: string) => toActionItems(SessionConfigKey.Branch, filterBranchPickerItems(completions, query).map(item => this._fromCompletionItem(item)), baseBranch, false, {
 			branchName: repository.branchName,
 			defaultBranchName: repository.defaultBranchName,
+			defaultRemoteBranchName: repository.defaultRemoteBranchName,
 			uncommittedChanges: repository.uncommittedChanges,
-			isWorktree: false,
+			isWorktree,
 			query,
 		});
 		const filterPlaceholder = localize('agentHostSessionConfig.filter', "Filter options...");
@@ -1518,18 +1551,23 @@ export class AgentHostSessionConfigPicker extends Disposable {
 					item.run();
 					return;
 				}
-				if (item.value !== repository.branchName && this._isCurrentSession(provider, sessionId)) {
-					this._checkoutRepositoryBranch(sessionId, repository, item.value).catch(error => {
-						if (!isCancellationError(error)) {
-							this._notificationService.error(error);
-						}
-					});
+				if (item.value === baseBranch || !this._isCurrentSession(provider, sessionId)) {
+					return;
 				}
+				const chat = isWorktree ? this._getChat(provider, sessionId) : undefined;
+				const pick = !isWorktree
+					? this._checkoutRepositoryBranch(sessionId, repository, item.value)
+					: chat ? provider.setWorktreeFolderBranch(sessionId, chat, repository.folder, item.value) : Promise.resolve();
+				pick.catch(error => {
+					if (!isCancellationError(error)) {
+						this._notificationService.error(error);
+					}
+				});
 			},
 			onFilter: async query => toItems(query),
 		}, withRepositoryName(schema.title, repository.name), getBranchPickerListOptions(completions.length, filterPlaceholder));
-		if (repository.branchName) {
-			this._actionWidgetService.focusItemById(repository.branchName);
+		if (baseBranch) {
+			this._actionWidgetService.focusItemById(baseBranch);
 		}
 	}
 
