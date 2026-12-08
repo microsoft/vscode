@@ -9294,7 +9294,7 @@ suite('CopilotAgent', () => {
 		await agent.authenticate('https://api.github.com', 'model-token');
 		await waitForState(agent.models, models => models.length > 0);
 
-		assert.deepStrictEqual(client.modelListRequests, [{ gitHubToken: 'model-token' }]);
+		assert.deepStrictEqual(client.modelListRequests, [{ gitHubToken: 'model-token', includeUtilityModels: true }]);
 	});
 
 	test('restarts an authenticated GitHub Enterprise client after a token change', async () => {
@@ -9342,7 +9342,7 @@ suite('CopilotAgent', () => {
 			enterpriseHosts: ['example.ghe.com', 'example.ghe.com'],
 			clientStarts: 2,
 			clientStops: 1,
-			modelListRequests: [{}, {}],
+			modelListRequests: [{ includeUtilityModels: true }, { includeUtilityModels: true }],
 			authenticationRequired: undefined,
 		});
 	});
@@ -9703,7 +9703,7 @@ suite('CopilotAgent', () => {
 					resources: agent.getProtectedResources().map(resource => resource.resource),
 				}, {
 					launches: ['create', 'resume'].map(kind => ({ kind, token: enterprise ? undefined : 'ordinary-token' })),
-					modelRequests: [enterprise ? {} : { gitHubToken: 'ordinary-token' }],
+					modelRequests: [enterprise ? { includeUtilityModels: true } : { gitHubToken: 'ordinary-token', includeUtilityModels: true }],
 					startupTokens: [enterprise ? 'ordinary-token' : undefined],
 					resources: [endpoints.getCopilotResource().resource, endpoints.getRepoResource().resource, copilotEntraDiscoveryResource],
 				});
@@ -12922,9 +12922,9 @@ suite('CopilotAgent', () => {
 			assert.deepStrictEqual({ catalogs, requests: client.modelListRequests }, {
 				catalogs: [['gpt-4o'], ['gpt-4o']],
 				requests: [
-					{ gitHubToken: 'token' },
-					{ gitHubToken: 'replacement-token' },
-					{ gitHubToken: 'replacement-token' },
+					{ gitHubToken: 'token', includeUtilityModels: true },
+					{ gitHubToken: 'replacement-token', includeUtilityModels: true },
+					{ gitHubToken: 'replacement-token', includeUtilityModels: true },
 				],
 			});
 		} finally {
@@ -13024,7 +13024,7 @@ suite('CopilotAgent', () => {
 			requests: client.modelListRequests,
 			modelNames: agent.models.get().map(m => m.name),
 		}, {
-			requests: [{ gitHubToken: 'token' }],
+			requests: [{ gitHubToken: 'token', includeUtilityModels: true }],
 			modelNames: ['GPT-4o'],
 		});
 	});

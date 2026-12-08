@@ -54,6 +54,7 @@ import {
 	type AnnotationsState,
 	type AutomationState,
 	type AutomationRunState,
+	type ModelResponseState,
 	type URI as ProtocolURI,
 	type RootState,
 	type SessionState,
@@ -88,7 +89,11 @@ export {
 	type ConfigSchema,
 	type ContentRef, type Customization, type CustomizationDegradedState,
 	type CustomizationErrorState, type CustomizationLoadedState, type CustomizationLoadingState, type CustomizationLoadState, type DirectoryCustomization, type ErrorInfo, type HookCustomization, type FileEdit as ISessionFileDiff, type ToolResultEmbeddedResourceContent as IToolResultBinaryContent, type MarkdownResponsePart, type McpServerCustomization, type MessageAttachment,
-	type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type ModelSelection, type PendingMessage, type PluginCustomization, type ProjectInfo, type PromptCustomization, type ReasoningResponsePart,
+	type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type ModelSelection, type PendingMessage,
+	ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason,
+	type ModelAssistantMessage, type ModelAssistantPart, type ModelDataPart, type ModelMessage, type ModelResponseLifecycleState, type ModelResponseState,
+	type ModelResponsesCapability, type ModelSystemMessage, type ModelTextPart, type ModelToolCall, type ModelToolCallResponsePart, type ModelToolResultContent,
+	type ModelToolResultPart, type ModelUserMessage, type ModelUserPart, type PluginCustomization, type ProjectInfo, type PromptCustomization, type ReasoningResponsePart,
 	type ErrorResponsePart, type ResponsePart,
 	type RootState, type RuleCustomization, type SessionActiveClient,
 	type AutomationState, type AutomationRunState,
@@ -485,6 +490,17 @@ export function isAhpResourceWatchChannel(uri: string): boolean {
 	}
 }
 
+/** Scheme of model response channels (`ahp-model-response:/<id>`), which a client creates with `createModelResponse`. */
+export const AHP_MODEL_RESPONSE_SCHEME = 'ahp-model-response';
+
+/**
+ * Returns `true` when `uri` identifies a model response channel. Such a channel is private to the connection that
+ * created it and never survives the loss of that connection, so it is never part of `reconnect`.
+ */
+export function isAhpModelResponseChannel(uri: string): boolean {
+	return uri.startsWith(`${AHP_MODEL_RESPONSE_SCHEME}:`);
+}
+
 /**
  * Returns `true` when `uri` identifies the root channel, regardless of
  * whether the caller passes the canonical wire form (`'ahp-root://'`) or a
@@ -873,6 +889,7 @@ export const enum StateComponents {
 	AutomationCatalog,
 	AutomationRun,
 	Canvas,
+	ModelResponse,
 }
 
 export type ComponentToState = {
@@ -885,6 +902,7 @@ export type ComponentToState = {
 	[StateComponents.AutomationCatalog]: AutomationState;
 	[StateComponents.AutomationRun]: AutomationRunState;
 	[StateComponents.Canvas]: CanvasState;
+	[StateComponents.ModelResponse]: ModelResponseState;
 };
 
 // ---- Default chat URI helpers ----------------------------------------------

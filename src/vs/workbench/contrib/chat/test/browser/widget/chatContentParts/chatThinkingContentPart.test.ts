@@ -45,6 +45,7 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
 import { chatSessionResourceToId } from '../../../../common/model/chatUri.js';
 import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
+import { IAgentHostService } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { getCompactCodicon } from '../../../../browser/chatIcons.js';
 import { resolveResponseSelection } from '../../../../browser/responseSelectionResolver.js';
 import '../../../../browser/widget/media/chat.css';
@@ -173,6 +174,7 @@ suite('ChatThinkingContentPart', () => {
 			computeTokenLength: async () => 0
 		} as unknown as ILanguageModelsService;
 		instantiationService.stub(ILanguageModelsService, mockLanguageModelsService);
+		instantiationService.stub(IAgentHostService, new class extends mock<IAgentHostService>() { }());
 		instantiationService.stub(IChatUtilityModelService, store.add(instantiationService.createInstance(ChatUtilityModelService)));
 	});
 

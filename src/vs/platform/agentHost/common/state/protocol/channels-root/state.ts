@@ -264,7 +264,28 @@ export interface SessionModelInfo {
 	 * {@link provider}.
 	 */
 	modelSourceId?: string;
+	/**
+	 * Present when the host can run model responses on this model with
+	 * `createModelResponse`, with tools. The model takes images when
+	 * {@link supportsVision} is `true`.
+	 *
+	 * A host omits this for any model it can't call with tools.
+	 *
+	 * @stability 1.0
+	 * @see {@link /specification/model-response-channel | Model Response Channel}
+	 */
+	modelResponses?: ModelResponsesCapability;
 }
+
+/**
+ * Presence-only capability for {@link SessionModelInfo.modelResponses}. On the
+ * wire it is an empty object, `{}`, which can take options later.
+ *
+ * @category Root State
+ * @stability 1.0
+ * @see {@link /specification/model-response-channel | Model Response Channel}
+ */
+export interface ModelResponsesCapability { }
 
 /**
  * A model selection: the chosen model ID together with any model-specific

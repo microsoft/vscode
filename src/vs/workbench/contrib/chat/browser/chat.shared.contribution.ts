@@ -1642,6 +1642,12 @@ configurationRegistry.registerConfiguration({
 			// Turning it off ends turns on its models, so an assignment only takes effect on startup.
 			experiment: { mode: 'startup' },
 		},
+		[ChatConfiguration.AgentHostUtilityRequestsEnabled]: {
+			type: 'boolean',
+			markdownDescription: nls.localize('chat.agentHost.utilityRequests.enabled', "When enabled, utility requests such as thinking titles, goal summaries and tool risk assessments run on the connected agent host as model responses when one of its agents offers the utility model, instead of on a language model in this window."),
+			default: false,
+			tags: ['experimental', 'advanced'],
+		},
 		[AgentHostAgentDebugLogEnabledSettingId]: {
 			type: 'boolean',
 			markdownDescription: nls.localize('chat.agentHost.agentDebugLog.enabled', "Enable agent debug logging for agent host sessions: surface their debug events in the agent debug panel. Takes effect immediately; only sessions that run while this is enabled are captured."),

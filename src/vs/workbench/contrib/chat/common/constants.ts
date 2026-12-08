@@ -205,6 +205,7 @@ export enum ChatConfiguration {
 	ToolRiskAssessmentModel = 'chat.tools.riskAssessment.model',
 	DefaultNewSessionMode = 'chat.newSession.defaultMode',
 	AgentHostDebugLogsDefaultExportLocation = 'chat.agentHost.debugLogs.defaultExportLocation',
+	AgentHostUtilityRequestsEnabled = 'chat.agentHost.utilityRequests.enabled',
 	EditorPreferCopilotHarness = 'chat.editor.preferCopilotHarness',
 	DefaultToCopilotHarness = 'chat.defaultToCopilotHarness',
 	TemporaryDefaultToLocalHarness = 'chat.temporaryDefaultToLocalHarness',

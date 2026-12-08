@@ -22,6 +22,7 @@ import type { OtlpExportLogsParams, OtlpExportTracesParams, OtlpExportMetricsPar
 import type { AhpError } from './errors.js';
 import type { TcpDataParams, TcpEofParams, TcpResetParams } from '../channels-tcp/notifications.js';
 import type { CreateTcpConnectionParams, CreateTcpConnectionResult } from '../channels-tcp/commands.js';
+import type { CreateModelResponseParams, CreateModelResponseResult } from '../channels-model-response/commands.js';
 
 // ─── JSON-RPC Base Types ─────────────────────────────────────────────────────
 
@@ -97,6 +98,7 @@ export interface CommandMap {
 	'createTerminal': { params: CreateTerminalParams; result: null };
 	'disposeTerminal': { params: DisposeTerminalParams; result: null };
 	'createResourceWatch': { params: CreateResourceWatchParams; result: CreateResourceWatchResult };
+	'createModelResponse': { params: CreateModelResponseParams; result: CreateModelResponseResult };
 	'listSessions': { params: ListSessionsParams; result: ListSessionsResult };
 	'resourceRead': { params: ResourceReadParams; result: ResourceReadResult };
 	'resourceWrite': { params: ResourceWriteParams; result: ResourceWriteResult };

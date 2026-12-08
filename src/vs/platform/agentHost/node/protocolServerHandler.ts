@@ -122,7 +122,7 @@ import {
 	type DispatchActionParams,
 } from '../common/state/sessionProtocol.js';
 import { isShapedChatUri } from '../common/agentHostChatIdentity.js';
-import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary } from '../common/state/sessionState.js';
+import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, isAhpModelResponseChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary } from '../common/state/sessionState.js';
 import { getArtifactChangeOwner } from './shared/sessionArtifacts.js';
 import type { IProtocolServer, IProtocolTransport } from '../common/state/sessionTransport.js';
 import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
@@ -894,7 +894,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _handleNewConnection(transport: IProtocolTransport): void {
 		const disposables = new DisposableStore();
 		this._connectionDisposables.set(transport, disposables);
-		const channels = disposables.add(new AgentHostConnectionChannels(transport, this._tcpBudget, () => this._stateManager.serverSeq, this._logService, this._telemetryService));
+		const channels = disposables.add(new AgentHostConnectionChannels(transport, this._tcpBudget, () => this._stateManager.serverSeq, this._stateManager, this._logService, this._telemetryService));
 		this._connectionChannels.set(transport, channels);
 		disposables.add(toDisposable(() => this._connectionChannels.delete(transport)));
 		let client: IConnectedClient | undefined;
@@ -1825,10 +1825,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		views?: ReadonlyMap<string, ChatHistoryView>,
 		sameViewPrincipal = false,
 	): Promise<ReconnectResult> {
+		// TCP and model response channels never survive the loss of their connection.
 		const missing = [...new Set([
 			...params.subscriptions,
 			...(params.windows?.items.map(item => item.channel) ?? []),
-		].filter(channel => channel.startsWith('ahp-tcp:')))];
+		].filter(channel => channel.startsWith('ahp-tcp:') || isAhpModelResponseChannel(channel)))];
 		const negotiatedWindows = new Map<string, ChannelFlowControl>();
 		for (const item of params.windows?.items ?? []) {
 			if (!params.subscriptions.includes(item.channel) || negotiatedWindows.has(item.channel) || views?.has(item.channel)) {
@@ -1847,7 +1848,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const pendingSubscriptions: { readonly pending: ChannelSubscription; readonly active: ChannelSubscription }[] = [];
 		const snapshots = await Promise.all(params.subscriptions.map(async sub => {
 			const key = sub.toString();
-			if (key.startsWith('ahp-tcp:')) {
+			if (key.startsWith('ahp-tcp:') || isAhpModelResponseChannel(key)) {
 				return undefined;
 			}
 			const classified = classifyChannel(key);
@@ -2581,9 +2582,22 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			return client.channels.tcp.create(params);
 		},
+		createModelResponse: async (client, params) => {
+			const createModelResponse = this._agentService.createModelResponse?.bind(this._agentService);
+			if (!createModelResponse) {
+				throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Method not found: createModelResponse');
+			}
+			if (!this._servesModelResponses(client.transport)) {
+				throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model responses are not available to this connection');
+			}
+			return client.channels.modelResponses.create(params, () => createModelResponse(params));
+		},
 		subscribe: async (client, params) => {
 			if (params.channel.startsWith('ahp-tcp:')) {
 				return client.channels.tcp.subscribe(params);
+			}
+			if (isAhpModelResponseChannel(params.channel)) {
+				return client.channels.modelResponses.subscribe(params);
 			}
 			const classified = classifyChannel(params.channel);
 			if (!classified) {
@@ -4145,6 +4159,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _servesDecisions(transport: IConnectedClient['transport']): boolean {
 		return !!this._agentService.askDecisions
 			&& !this._config.relayRoots && !this._config.relayRootMeta
+			&& transport.relayClientId === undefined && !transport.relayPassive;
+	}
+
+	/**
+	 * A model response runs any prompt with the host's model credentials outside any session, so, as with decisions,
+	 * only direct clients may create one: relayed clients may be limited to particular sessions.
+	 */
+	private _servesModelResponses(transport: IConnectedClient['transport']): boolean {
+		return !this._config.relayRoots && !this._config.relayRootMeta
 			&& transport.relayClientId === undefined && !transport.relayPassive;
 	}
 
