@@ -849,6 +849,11 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.search?.focus();
 	}
 
+	/** The search box's input, such as a place for focus to fall back to. */
+	get searchInputElement(): HTMLElement | undefined {
+		return this.search?.inputElement;
+	}
+
 	// --- Collection
 
 	/** The rows the table shows, in their sorted order. */
