@@ -211,7 +211,20 @@
  * specificity. */
 .monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-container {
 	background-color: var(--vscode-agentsChatInput-background);
-	border-radius: var(--vscode-cornerRadius-xLarge);
+}
+
+/* The input owns the composer's radius and the stack republishes it, so a docked
+ * notice rounds with the input and the input squares its top under the notice. */
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .interactive-input-part {
+	--chat-input-radius: var(--vscode-cornerRadius-xLarge);
+}
+
+/* The dismiss keeps its 44px target, centred on the first line of text and
+ * reaching into the notice's padding, so it neither drops below the text nor
+ * makes a one-line notice taller. */
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-notification-widget .chat-input-notice-action {
+	margin-block: calc((var(--chat-input-notification-line-height) - var(--mobile-target)) / 2);
+	margin-inline-end: calc(-1 * var(--vscode-spacing-size120));
 }
 
 .monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-container {
