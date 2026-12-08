@@ -9,6 +9,9 @@ import * as os from 'os';
 import * as path from 'path';
 import { workspace, extensions, Uri, commands } from 'vscode';
 import { findPullRequestTemplates, pickPullRequestTemplate } from '../pushErrorHandler.js';
+import { getLink } from '../links.js';
+import type { API, Repository } from '../typings/git.d.ts';
+import { RefType } from '../typings/git.constants.js';
 
 suite('github smoke test', function () {
 	const cwd = workspace.workspaceFolders![0].uri;
@@ -76,5 +79,41 @@ suite('github smoke test', function () {
 		await commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
 
 		assert.ok(await pick === undefined);
+	});
+
+	suite('getLink', function () {
+		function createGitAPI(): { gitAPI: API; statusCalls: Uri[] } {
+			const statusCalls: Uri[] = [];
+			const rootUri = Uri.file('/repo');
+			const repository = {
+				rootUri,
+				state: {
+					HEAD: { type: RefType.Head, name: 'main', commit: 'abc123', upstream: { remote: 'origin', name: 'main' } },
+					remotes: [{ name: 'origin', fetchUrl: 'https://github.com/microsoft/vscode.git', isReadOnly: false }],
+					workingTreeChanges: [],
+					indexChanges: []
+				},
+				status: async () => { statusCalls.push(rootUri); }
+			} as unknown as Repository;
+			return { gitAPI: { repositories: [repository] } as unknown as API, statusCalls };
+		}
+
+		test('returns no link for resources that are not files in a repository', async () => {
+			const { gitAPI, statusCalls } = createGitAPI();
+			const links = [];
+			for (const uri of [Uri.parse('agent-host-copilotcli:/untitled-1234'), Uri.parse('untitled:Untitled-1'), Uri.parse('vscode-userdata:/settings.json')]) {
+				links.push(await getLink(gitAPI, true, true, 'https://vscode.dev/github', 'headlink', uri));
+			}
+
+			assert.deepStrictEqual({ links, statusCalls: statusCalls.length }, { links: [undefined, undefined, undefined], statusCalls: 0 });
+		});
+
+		test('returns a link for a file in a repository', async () => {
+			const { gitAPI } = createGitAPI();
+
+			const link = await getLink(gitAPI, true, true, 'https://vscode.dev/github', 'headlink', Uri.file('/repo/src/a.ts'));
+
+			assert.strictEqual(link, 'https://vscode.dev/github/microsoft/vscode/blob/main/src/a.ts');
+		});
 	});
 });

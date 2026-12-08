@@ -14,6 +14,16 @@ export function isFileInRepo(repository: Repository, file: vscode.Uri): boolean 
 			file.path.substring(repository.rootUri.path.length).startsWith('/'));
 }
 
+const SUPPORTED_LINK_SCHEMES: ReadonlySet<string> = new Set(['file', 'vscode-remote', 'vscode-notebook-cell']);
+
+/**
+ * Whether a link to GitHub or vscode.dev can be built for the resource.
+ * Other resources, such as untitled files or chat editors, are not files in a repository.
+ */
+export function isSupportedLinkResource(uri: vscode.Uri): boolean {
+	return SUPPORTED_LINK_SCHEMES.has(uri.scheme);
+}
+
 export function getRepositoryForFile(gitAPI: GitAPI, file: vscode.Uri): Repository | undefined {
 	for (const repository of gitAPI.repositories) {
 		if (isFileInRepo(repository, file)) {
@@ -61,7 +71,8 @@ function getFileAndPosition(context: LinkContext): IFilePosition | INotebookPosi
 	let range: vscode.Range | undefined;
 
 	const { fileUri, lineNumber } = extractContext(context);
-	const uri = fileUri ?? vscode.window.activeTextEditor?.document.uri;
+	const activeUri = vscode.window.activeTextEditor?.document.uri;
+	const uri = fileUri ?? (activeUri && isSupportedLinkResource(activeUri) ? activeUri : undefined);
 
 	if (uri) {
 		if (uri.scheme === 'vscode-notebook-cell' && vscode.window.activeNotebookEditor?.notebook.uri.fsPath === uri.fsPath) {
@@ -132,6 +143,11 @@ export function encodeURIComponentExceptSlashes(path: string) {
 
 export async function getLink(gitAPI: GitAPI, useSelection: boolean, shouldEnsurePublished: boolean, hostPrefix?: string, linkType: 'permalink' | 'headlink' = 'permalink', context?: LinkContext, useRange?: boolean): Promise<string | undefined> {
 	hostPrefix = hostPrefix ?? 'https://github.com';
+	const contextUri = extractContext(context).fileUri;
+	if (contextUri && !isSupportedLinkResource(contextUri)) {
+		return undefined;
+	}
+
 	const fileAndPosition = getFileAndPosition(context);
 	const fileUri = fileAndPosition?.uri;
 
