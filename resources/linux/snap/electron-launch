@@ -6,6 +6,7 @@
 # We need to handle that case and reset $SNAP
 SNAP=$(echo "$SNAP" | sed -e "s|/var/lib/snapd||g")
 
+# Read the declared base so the launcher can select the matching runtime helpers.
 if [ ! -r "$SNAP/meta/snap.yaml" ]; then
   echo "Cannot read VS Code snap metadata: $SNAP/meta/snap.yaml" >&2
   exit 1
@@ -244,6 +245,7 @@ fi
 snap_base="/snap/$SNAP_BASE/current"
 base_lib="$snap_base/usr/lib/$ARCH"
 if [ "$SNAP_BASE" = core22 ]; then
+  # Core22 exposes the architecture-specific loader directly instead of /usr/bin/ld.so.
   gtk_module_dir=libgtk-3-0
   case "$SNAP_ARCH" in
     amd64) base_loader="$base_lib/ld-linux-x86-64.so.2" ;;
@@ -251,6 +253,7 @@ if [ "$SNAP_BASE" = core22 ]; then
     *) echo "Unsupported VS Code snap architecture: $SNAP_ARCH" >&2; exit 1 ;;
   esac
 else
+  # The newer base's stage package uses Ubuntu's time64 GTK package name.
   gtk_module_dir=libgtk-3-0t64
   base_loader="$snap_base/usr/bin/ld.so"
 fi

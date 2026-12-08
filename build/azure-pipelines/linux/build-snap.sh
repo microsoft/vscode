@@ -33,6 +33,7 @@ if [ -n "${VSCODE_SNAP_BASE:-}" ] && [ "$SNAP_BASE" != "$VSCODE_SNAP_BASE" ]; th
   exit 1
 fi
 
+# Validate the host-built client, then re-enter a builder matching the Snap base and architecture.
 if [ "${VSCODE_SNAP_BUILD_CONTAINER:-}" != true ]; then
   SNAP_NAME=$(awk '/^name: / { print $2; exit }' "${SNAP_SOURCE[0]}/snap/snapcraft.yaml")
   binaryInfo=$(file -b "${SNAP_SOURCE[0]}/usr/share/$SNAP_NAME/$SNAP_NAME")
@@ -53,6 +54,7 @@ if [ "${VSCODE_SNAP_BUILD_CONTAINER:-}" != true ]; then
       fi
       ;;
     core26)
+      # No verified multi-architecture core26 image exists, so require a native host.
       if [ ! -r /etc/os-release ]; then
         echo "Cannot determine the host release for a core26 Snap build." >&2
         exit 1
@@ -153,8 +155,9 @@ esac
   snapcraftLog=$(mktemp)
   trap 'rm -f "$snapcraftLog"' EXIT
 
-  # A partially built project cannot safely be retried as a fresh Store initialization.
+  # Retry only Store initialization throttling; once parts exist, packing is no longer a fresh attempt.
   for delay in 30 60 120 0; do
+    # Snapcraft 9 requires the output inside the project, so move it after packing.
     if run_as_root env "PATH=$SNAPCRAFT_PATH" snapcraft pack --destructive-mode "${SNAPCRAFT_TARGET_ARGS[@]}" --output "$SNAP_FILENAME" 2>&1 | tee "$snapcraftLog"; then
       break
     else
