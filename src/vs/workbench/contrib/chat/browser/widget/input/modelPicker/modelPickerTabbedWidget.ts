@@ -111,6 +111,8 @@ export interface ITabbedModelPickerContext {
 	readonly onCreateModelRouter?: () => void;
 	/** Opens the model router that a file defines, where routers are changed. When set, a router's details link there rather than to its file. */
 	readonly onEditModelRouter?: (file: URI) => void;
+	/** Whether {@link onEditModelRouter} opens the router that `file` defines. When absent, it opens every router. One it does not open links to its file. */
+	readonly canEditModelRouter?: (file: URI) => boolean;
 	readonly onDidToggleOtherModels: (collapsed: boolean) => void;
 	/** Reports that the user opened search or typed a search query. */
 	readonly onDidSearch: () => void;
@@ -1521,7 +1523,7 @@ export class TabbedModelPicker extends Disposable {
 		const hydraFusionTiers = this._hydraFusionTiers(context);
 		const ownTiers = hydraFusionTiers.includes(model) ? hydraFusionTiers : [];
 		const routerFile = model.metadata.detailsResource ? URI.revive(model.metadata.detailsResource) : undefined;
-		const editModelRouter = context.onEditModelRouter;
+		const editModelRouter = routerFile && context.canEditModelRouter?.(routerFile) === false ? undefined : context.onEditModelRouter;
 		const cardOptions: IModelCardOptions = {
 			model,
 			// A model router's details also list its routes, say whether it switches between them, and link to where it is changed.

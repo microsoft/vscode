@@ -16,10 +16,13 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
+import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
@@ -345,6 +348,8 @@ type ConfigureListHarness = (instantiationService: TestInstantiationService) => 
 export function createListHarness(disposables: Pick<DisposableStore, 'add'>, sessions: ISession[], optionsOrConfigure: IListHarnessOptions | ConfigureListHarness = {}): IListHarness {
 	const store = disposables.add(new DisposableStore());
 	const instantiationService = workbenchInstantiationService(undefined, store);
+	// The list offers the Appearance flyout by default; tests of the separate icon and color items turn it off
+	(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
 	// Created on first use, from the session providers stubbed by then
 	instantiationService.set(ISessionAgentMergeService, new SyncDescriptor(SessionAgentMergeService) as unknown as ISessionAgentMergeService);
 	const managementService = new TestSessionsManagementService(sessions);
@@ -496,13 +501,14 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		override readonly onDidChange = appearanceChanges.event;
 		override getSectionAppearance(sectionId: string) { return sectionAppearances.get(sectionId); }
 		override setSectionIcon(sectionId: string, icon: string | undefined) {
-			this.setSectionAppearance(sectionId, { ...sectionAppearances.get(sectionId), icon });
+			this.setSectionAppearance(sectionId, { icon });
 		}
 		override setSectionColor(sectionId: string, color: string | undefined) {
-			this.setSectionAppearance(sectionId, { ...sectionAppearances.get(sectionId), color });
+			this.setSectionAppearance(sectionId, { color });
 		}
-		private setSectionAppearance(sectionId: string, appearance: ISessionGroupAppearance): void {
+		override setSectionAppearance(sectionId: string, patch: ISessionGroupAppearance): void {
 			const previous = sectionAppearances.get(sectionId);
+			const appearance = { ...previous, ...patch };
 			if (previous?.icon === appearance.icon && previous?.color === appearance.color) {
 				return;
 			}
@@ -515,11 +521,14 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		}
 		override getGroups() { return [...groups]; }
 		override setGroupColor(groupId: string, color: string | undefined): void {
+			this.setGroupAppearance(groupId, { color });
+		}
+		override setGroupAppearance(groupId: string, patch: ISessionGroupAppearance): void {
 			const index = groups.findIndex(group => group.id === groupId);
 			if (index < 0) {
 				throw new Error(`Unknown test group: ${groupId}`);
 			}
-			groups[index] = { ...groups[index], color };
+			groups[index] = { ...groups[index], ...patch };
 			appearanceChanges.fire({ groupsChanged: true, membershipChanged: new Set() });
 		}
 		override getTree() { return new SessionGroupTree(groups); }

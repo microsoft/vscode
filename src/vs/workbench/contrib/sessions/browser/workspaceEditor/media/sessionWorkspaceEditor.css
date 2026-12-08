@@ -20,8 +20,17 @@
 	padding: var(--vscode-spacing-size120) 0;
 }
 
-.session-workspace-editor-label {
+/* A row's label, with the row's actions at the end of its line */
+.session-workspace-editor-row-header {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
 	padding-bottom: var(--vscode-spacing-size40);
+}
+
+.session-workspace-editor-label {
+	flex: 1;
+	min-width: 0;
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
@@ -29,10 +38,6 @@
 .session-workspace-editor-required {
 	margin-left: var(--vscode-spacing-size20);
 	color: var(--vscode-errorForeground);
-}
-
-.session-workspace-editor-description {
-	color: var(--vscode-descriptionForeground);
 }
 
 /* A workspace whose file is missing: what is wrong, and how to repair it */
@@ -276,7 +281,7 @@
 	}
 }
 
-/* Folders: a table of their Name and Path, as the Profiles editor's Folders & Workspaces, then Add Folder */
+/* Folders: Add Folder at the end of their label's line, then a table of their Name and Path, as the Profiles editor's Folders & Workspaces */
 .session-workspace-editor-folders-table {
 	position: relative;
 	margin-top: var(--vscode-spacing-size40);
@@ -349,11 +354,13 @@
 		min-width: 0;
 	}
 
-	/* The default folder's tag: text, not a control, right after the name */
+	/* The default folder's tag, right after the name: a badge, as the Call Stack view shows a session's state */
 	.session-workspace-editor-default-tag {
 		flex-shrink: 0;
-		color: var(--vscode-descriptionForeground);
-		font-size: var(--vscode-fontSize-label1);
+		font-size: var(--vscode-fontSize-label3);
+		text-transform: uppercase;
+		color: var(--vscode-foreground);
+		background-color: color-mix(in srgb, var(--vscode-foreground) 15%, transparent);
 
 		&[hidden] {
 			display: none;
@@ -376,38 +383,27 @@
 	}
 }
 
-/* Set as Default: a small secondary button's pill, as a text action, with the focus ring on keyboard focus only */
-.session-workspace-editor-folders-table .monaco-action-bar:not(.vertical) .action-label.session-workspace-editor-set-default {
-	padding: 0 var(--vscode-spacing-size80);
-	border: var(--vscode-strokeThickness) solid var(--vscode-button-secondaryBorder, transparent);
-	border-radius: var(--vscode-cornerRadius-circle);
-	font-size: var(--vscode-fontSize-label1);
-	line-height: 18px;
-	color: var(--vscode-button-secondaryForeground);
-	background-color: var(--vscode-button-secondaryBackground);
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-default-tag {
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder);
+}
 
-	&:not(.disabled):hover {
-		background-color: var(--vscode-button-secondaryHoverBackground);
-	}
+/* Add Folder: the New Folder icon, then its label */
+.session-workspace-editor-add-folder {
+	flex-shrink: 0;
 
-	&:focus:not(:focus-visible) {
-		outline: none;
-	}
-
-	&:focus-visible {
-		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-		outline-offset: var(--vscode-strokeThickness);
+	.monaco-action-bar .action-label {
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+		padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+		font-size: inherit;
+		color: var(--vscode-foreground);
 	}
 }
 
-.session-workspace-editor-add-folder {
-	display: flex;
-	margin-top: var(--vscode-spacing-size80);
-
-	> .monaco-button {
-		width: auto;
-		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
-	}
+/* Add Folder keeps its keyboard focus ring while the pointer is over it: this outranks the toolbars' hover outline, which would replace it */
+.monaco-workbench .session-workspace-editor .session-workspace-editor-add-folder .monaco-action-bar:not(.vertical) .action-item .action-label:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 /* The buttons under the fields, in view while the fields scroll: Cancel, and Create for a new workspace or group or Save for an existing one. The fields' bottom padding is the space above them */

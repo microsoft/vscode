@@ -8,7 +8,7 @@ import * as nodePath from 'path';
 import * as vscode from 'vscode';
 import { Uri } from 'vscode';
 import { IVSCodeExtensionContext } from '../../../platform/extContext/common/extensionContext';
-import { IFileSystemService } from '../../../platform/filesystem/common/fileSystemService';
+import { IFileSystemService, isFileNotFoundError } from '../../../platform/filesystem/common/fileSystemService';
 import { FileType } from '../../../platform/filesystem/common/fileTypes';
 import { ILogService } from '../../../platform/log/common/logService';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry';
@@ -389,12 +389,6 @@ async function writeFileExclusively(path: string, content: Uint8Array, fileSyste
 
 function getErrorCode(error: unknown): unknown {
 	return error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-}
-
-/** Whether an error from the file system service or Node means the path does not exist. */
-function isFileNotFoundError(error: unknown): boolean {
-	const code = getErrorCode(error);
-	return code === 'FileNotFound' || code === 'ENOENT' || (error instanceof Error && error.message.startsWith('ENOENT'));
 }
 
 /**

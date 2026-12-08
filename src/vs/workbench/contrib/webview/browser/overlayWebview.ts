@@ -193,6 +193,7 @@ export class OverlayWebview extends Disposable implements IOverlayWebview {
 
 		this._owner = undefined;
 		if (this._overlayLayout) {
+			this._overlayLayout.preserveSize();
 			this._overlayLayout.content.style.visibility = 'hidden';
 		}
 

@@ -268,6 +268,16 @@ suite('Workbench - TerminalInstance', () => {
 			deepStrictEqual({ result, icon: instance.icon }, { result: undefined, icon: Codicon.rocket });
 		});
 
+		test('reset color does not resurrect a restored terminal tint', async () => {
+			const instance = await createTerminalInstance();
+			instance.shellLaunchConfig.attachPersistentProcess = {
+				id: 1, pid: 1, title: 'Build', titleSource: TitleEventSource.Api, cwd: '/test',
+				shellIntegrationNonce: '', color: 'terminal.ansiRed',
+			};
+			await instance.changeColor(undefined, true);
+			deepStrictEqual(instance.color, undefined);
+		});
+
 		for (const reset of [true, false]) {
 			test(`terminal color picker uses neutral selection and supports ${reset ? 'reset' : 'cancellation'}`, async () => {
 				const instantiationService = createTerminalInstantiationService();

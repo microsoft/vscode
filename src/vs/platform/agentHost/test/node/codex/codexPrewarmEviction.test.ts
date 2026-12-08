@@ -32,7 +32,7 @@ import { ITelemetryService, type ITelemetryData } from '../../../../telemetry/co
 import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../telemetry/common/telemetryUtils.js';
 import { PluginFormat, type IParsedPlugin } from '../../../../agentPlugins/common/pluginParsers.js';
 import { McpServerType } from '../../../../mcp/common/mcpPlatformTypes.js';
-import { AgentSession, type AgentSignal, type IAgentChatContext, type IAgentCreateChatOptions, type IAgentCreateChatResult, fixedChatOwnerRef } from '../../../common/agent.js';
+import { AgentSession, type AgentSignal, type IAgentChatContext, type IAgentCreateChatOptions, type IAgentCreateChatResult, type IAgentPermissionResponseContext, fixedChatOwnerRef } from '../../../common/agent.js';
 import { IAgentPluginManager } from '../../../common/agentPluginManager.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
@@ -4793,6 +4793,60 @@ suite('CodexAgent prewarm eviction', () => {
 				executions: scenario.approved === false ? [] : [{ chatUri: defaultChatOf(session).toString(), toolName: tool.name }],
 				success: scenario.approved !== false,
 				approvalPending: false,
+			});
+		});
+	}
+
+	const serverToolSkipCases: readonly { readonly name: string; readonly context: IAgentPermissionResponseContext; readonly skipped: boolean }[] = [
+		{ name: 'Skip', context: { decisionSource: 'human_response', selectedOptionId: 'skip' }, skipped: true },
+		{ name: 'Skip All', context: { decisionSource: 'human_response' }, skipped: true },
+		{ name: 'an automatic denial', context: { decisionSource: 'unattended_fallback' }, skipped: false },
+	];
+	for (const { name, context, skipped } of serverToolSkipCases) {
+		test(`${name} of a server tool with a skip result ${skipped ? 'completes the call with that result' : 'stays a failure'}`, async () => {
+			const agent = await createAgent(disposables, { sessionConfig: {} });
+			const tool = sessionServerToolDefinitions.find(definition => definition.name === SessionServerToolName.SetWorkspace)!;
+			const executions: string[] = [];
+			agent.setServerToolHost({
+				definitions: [tool],
+				toolNames: [tool.name],
+				advertise: () => { },
+				getDefinitionsForSession: () => [tool],
+				canRequireConfirmation: () => true,
+				requiresConfirmation: () => true,
+				getConfirmationDisplay: () => undefined,
+				getSkippedResult: () => 'Nothing was moved. Continue the task in place.',
+				executeTool: (_chatUri, toolName) => {
+					executions.push(toolName);
+					return 'Workspace change scheduled';
+				},
+			});
+			const { session } = await createSession(agent, { model: { id: COPILOT_TEST_MODEL } });
+			const entry = agent['_sessions'].get(AgentSession.id(session))!;
+			entry.threadId = 'server-tool-skip-thread';
+			agent['_sessionIdByThreadId'].set(entry.threadId, entry.sessionId);
+			entry.mapState.itemToToolCall.set('call-1', { toolCallId: 'tool-1', turnId: 'turn-1', toolName: tool.name, output: '' });
+			disposables.add(agent.onDidChatProgress(signal => {
+				if (signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && signal.action.confirmationTitle) {
+					agent.respondToPermissionRequest(signal.action.toolCallId, false, context);
+				}
+			}));
+
+			const response = await agent['_handleDynamicToolCallRpc']({
+				threadId: entry.threadId,
+				turnId: 'turn-1',
+				callId: 'call-1',
+				namespace: null,
+				tool: tool.name,
+				arguments: { workspaceFolder: '/workspace/app', isolation: true },
+			});
+
+			assert.deepStrictEqual({ result: response.result, executions }, skipped ? {
+				result: { contentItems: [{ type: 'inputText', text: 'Nothing was moved. Continue the task in place.' }], success: true },
+				executions: [],
+			} : {
+				result: { contentItems: [{ type: 'inputText', text: `Server tool ${tool.name} was not approved` }], success: false },
+				executions: [],
 			});
 		});
 	}

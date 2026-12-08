@@ -10,7 +10,6 @@ import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js
 import { constObservable, IObservable } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { localize } from '../../../../../nls.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -23,7 +22,8 @@ import { isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
 import { ICreateNewSessionOptions, IRecentlyOpenedSessions, ISessionsManagementService, IToggleSessionStickinessEvent } from '../../common/sessionsManagement.js';
 import { ISessionOpenTelemetryService, SESSION_OPEN_TIMEOUT_MS } from '../sessionOpenTelemetryService.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
-import { ICloseChatOptions, IOpenChatOptions, IOpenNewChatInSessionOptions, IOpenNewComposerOptions, IOpenNewSessionOptions, IOpenNewSessionResult, IOpenSessionOptions, IOpenSessionsOptions, ISessionNavigationRequest, ISessionsService, SessionGridDirection } from '../sessionsService.js';
+import { getNewSessionTrustRequest, ICloseChatOptions, IOpenChatOptions, IOpenNewChatInSessionOptions, IOpenNewComposerOptions, IOpenNewSessionOptions, IOpenNewSessionResult, IOpenSessionOptions, IOpenSessionsOptions, ISessionNavigationRequest, ISessionsService, SessionGridDirection } from '../sessionsService.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { getEditorWindowComposerTarget, IEditorWindowSessionsPresenterService } from '../editorWindow/editorWindowSessionsPresenter.js';
 import { INewSessionTarget } from '../parts/chatView.js';
 import { IAgentsViewProvidersService } from './agentsViewProviders.js';
@@ -58,6 +58,7 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 		@ISessionOpenTelemetryService private readonly _sessionOpenTelemetryService: ISessionOpenTelemetryService,
 		@IAgentsViewProvidersService private readonly _providers: IAgentsViewProvidersService,
 		@IEditorService private readonly _editorService: IEditorService,
+		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 	}
@@ -290,8 +291,7 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 			const resolved = this._sessionsManagementService.resolveWorkspace(folderUri, options?.providerId);
 			if (resolved?.workspace.requiresWorkspaceTrust) {
 				const trusted = await this._workspaceTrustRequestService.requestResourcesTrust({
-					uri: folderUri,
-					message: localize('editorWindowSessions.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
+					...getNewSessionTrustRequest(folderUri, options, this._environmentService),
 					remoteHostLabel: this._sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
 				});
 				if (token.isCancellationRequested || !trusted) {
