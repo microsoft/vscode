@@ -351,7 +351,9 @@ export class ChatInputModelSelectionController extends Disposable {
 			&& this._runtime.isEmpty()
 			&& this._runtime.getOrganizationFallbackModelValue?.()
 			&& !this.configuredDefaultToSeed()) {
-			this._selectionReason = ModelSelectionReason.FirstAvailable;
+			// Already on the model it would start over on, which it keeps, recorded as that model is.
+			const intended = this._intendedModel;
+			this._selectionReason = intended && this._isSelected(intended.modelId) ? intended.reason : ModelSelectionReason.FirstAvailable;
 		}
 	}
 

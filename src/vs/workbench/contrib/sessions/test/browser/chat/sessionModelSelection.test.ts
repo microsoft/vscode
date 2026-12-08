@@ -13,7 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
-import { NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, ManagedSettingsData, NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { NullOpenerService } from '../../../../../../platform/opener/test/common/nullOpenerService.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
@@ -384,6 +384,44 @@ suite('SessionModelSelection', () => {
 			});
 		});
 	}
+
+	test('in last-used mode a new chat leaves an enforced default once its policy is removed, after managed settings report the new mode', () => {
+		const session = createSession('provider', SessionStatus.Untitled);
+		const provider = disposables.add(createProvider('provider', (id, source) => session.modelId.set(id, undefined, source)));
+		const storage = disposables.add(new InMemoryStorageService());
+		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, first.identifier);
+		let policyValue: string | undefined = second.metadata.id;
+		const configurationChanged = disposables.add(new Emitter<IConfigurationChangeEvent>());
+		const configurationService = {
+			getValue: key => key === ChatConfiguration.DefaultModel ? policyValue : undefined,
+			inspect: key => key === ChatConfiguration.DefaultModel ? { value: policyValue, policyValue } : { value: undefined },
+			onDidChangeConfiguration: configurationChanged.event,
+		} as IConfigurationService;
+		let managedSettings: ManagedSettingsData = { [COPILOT_TOP_LEVEL_MODEL_KEY]: second.metadata.id };
+		const managedSettingsChanged = disposables.add(new Emitter<void>());
+		const selection = disposables.add(new SessionModelSelection(
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', session.session)),
+			{}, createProvidersService([provider]), storage, configurationService, disposables.add(new NullLogService()),
+			new class extends NullManagedSettingsService {
+				override readonly onDidChangeManagedSettings = managedSettingsChanged.event;
+				override getManagedSettings(): ManagedSettingsData { return managedSettings; }
+			}(),
+		));
+		const current = () => selection.state.get().currentModel?.identifier;
+		const enforced = current();
+		// Managed settings report the new mode before the policy that enforced the old one is removed.
+		managedSettings = { ...managedSettings, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'last-used' };
+		managedSettingsChanged.fire();
+		const policyStillSet = current();
+		policyValue = undefined;
+		configurationChanged.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === ChatConfiguration.DefaultModel }));
+		assert.deepStrictEqual({ enforced, policyStillSet, policyRemoved: current(), writes: provider.writes }, {
+			enforced: second.identifier,
+			policyStillSet: second.identifier,
+			policyRemoved: first.identifier,
+			writes: [second.identifier, first.identifier],
+		});
+	});
 
 	test('managed models seed new chats, preserve available existing choices and replace unavailable ones', () => {
 		const managed = { ...second, metadata: { ...second.metadata, managedModelDefaults: { model: true, keys: [] } } };

@@ -188,6 +188,8 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 		}));
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration(ChatConfiguration.DefaultModel)) {
+				// A policy is removed after managed settings report the organization's new default mode.
+				this._controller.releaseSupersededConfiguredDefault();
 				this._refresh('configuration');
 			}
 		}));

@@ -297,12 +297,15 @@ suite('ChatInputModelSelectionController', () => {
 		assert.deepStrictEqual({
 			lastChosen: start(lastUsed.identifier, lastUsedModeArrives),
 			nothingChosen: start(undefined, lastUsedModeArrives),
+			// Already on the model last chosen, which it keeps.
+			configuredIsLastChosen: start(configured.identifier, lastUsedModeArrives),
 			withHistory: start(lastUsed.identifier, state => { lastUsedModeArrives(state); state.isEmpty = false; }),
 			// Outside last-used mode, a default that goes away leaves an open empty chat where it is, as before.
 			defaultCleared: start(lastUsed.identifier, state => { state.configuredModel = undefined; }),
 		}, {
 			lastChosen: `${configured.identifier} -> ${lastUsed.identifier} (${ModelSelectionReason.Remembered})`,
 			nothingChosen: `${configured.identifier} -> ${organization.identifier} (${ModelSelectionReason.FirstAvailable})`,
+			configuredIsLastChosen: `${configured.identifier} -> ${configured.identifier} (${ModelSelectionReason.Remembered})`,
 			withHistory: `${configured.identifier} -> ${configured.identifier} (${ModelSelectionReason.ConfiguredDefault})`,
 			defaultCleared: `${configured.identifier} -> ${configured.identifier} (${ModelSelectionReason.ConfiguredDefault})`,
 		});
