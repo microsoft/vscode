@@ -14,6 +14,7 @@ import { readSessionRepositories } from '../../../../../../platform/agentHost/co
 import { readFolderScopeGitState, readSessionMultiRootMetadata, readWorkingDirectoryKey, readWorkingDirectoryScopeId, withSessionMultiRootMetadata, type ISessionGitState, type SessionMeta } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ISessionChangesetFolderFailure, ISessionFolder, ISessionGitRepository, ISessionRepository, ISessionWorkspace, ISessionWorkspaceConfig, SessionRepositoryKind } from '../../../../../services/sessions/common/session.js';
 import { withFolderGitState } from '../../../common/agentHostSessionWorkspace.js';
+import { getRequestedSessionFolders } from '../../../common/sessionFolders.js';
 
 /** Maps a URI between the client's and the host's URI space, with the owning connection's mapper. */
 export type AgentHostUriSpaceMapper = (uri: URI) => URI;
@@ -53,17 +54,13 @@ export function withSessionWorkspaceConfig(meta: Record<string, unknown> | undef
 }
 
 /**
- * The folders a session is created in, the default folder first: `folders` when they start with the default folder,
- * else the workspace configuration's folders when it starts with it, else the default folder alone.
+ * The folders a session is created in, each once: those requested (see {@link getRequestedSessionFolders}), of which
+ * `folders` and the workspace configuration's count only when they start with the default folder.
  */
 export function getSessionWorkingDirectories(defaultFolder: URI, workspaceConfig: ISessionWorkspaceConfig | undefined, folders: readonly URI[] | undefined): readonly URI[] {
-	if (folders?.length && extUriBiasedIgnorePathCase.isEqual(folders[0], defaultFolder)) {
-		return distinct(folders, folder => extUriBiasedIgnorePathCase.getComparisonKey(folder));
-	}
-	if (workspaceConfig?.folders.length && extUriBiasedIgnorePathCase.isEqual(workspaceConfig.folders[0], defaultFolder)) {
-		return distinct(workspaceConfig.folders, folder => extUriBiasedIgnorePathCase.getComparisonKey(folder));
-	}
-	return [defaultFolder];
+	const startingWithDefaultFolder = (candidate: readonly URI[] | undefined) => candidate?.length && extUriBiasedIgnorePathCase.isEqual(candidate[0], defaultFolder) ? candidate : undefined;
+	const requested = getRequestedSessionFolders(defaultFolder, startingWithDefaultFolder(folders), startingWithDefaultFolder(workspaceConfig?.folders));
+	return distinct(requested, folder => extUriBiasedIgnorePathCase.getComparisonKey(folder));
 }
 
 /**
