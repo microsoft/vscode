@@ -1090,6 +1090,13 @@ suite('SettingsTree', () => {
 				category: 'OCaml › Server',
 				label: 'Extended Hover'
 			});
+
+		assert.deepStrictEqual(
+			settingKeyToDisplayFormat('codepen.agentInstructions'),
+			{
+				category: 'CodePen',
+				label: 'Agent Instructions'
+			});
 	});
 
 	test('parseQuery', () => {
