@@ -1351,4 +1351,45 @@ suite('SessionWorkspacesService', () => {
 			ignorePathCase: { owned: true, ownedOtherCase: true, inHome: false, nested: false, user: false },
 		});
 	});
+
+	test('finds a workspace by its file before by another workspace\'s former file, and by a former file compared as the URI identity service compares files', async () => {
+		const lookup = async (comparer: IExtUri) => {
+			const fileService = await createFileService({ ignorePathCase: comparer === extUriIgnorePathCase });
+			const { service } = await createService({ fileService, extUri: comparer });
+			const agents = await service.createWorkspace('Agents', [vscode, chat]);
+			const platform = await service.updateWorkspace(agents.uri, { name: 'Platform' });
+			const byFormerFileOtherCase = service.getWorkspace(agents.uri.with({ path: agents.uri.path.toUpperCase() }))?.name;
+			await fileService.writeFile(agents.uri, VSBuffer.fromString(JSON.stringify({ folders: [{ path: vscode.fsPath }, { path: docs.fsPath }], name: 'Agents again' })));
+			await service.openWorkspace(agents.uri);
+			return { byFormerFileOtherCase, byFile: service.getWorkspace(platform.uri)?.name, byFileThatWasAnothersFormerFile: service.getWorkspace(agents.uri)?.name };
+		};
+
+		assert.deepStrictEqual({ caseSensitive: await lookup(extUri), ignorePathCase: await lookup(extUriIgnorePathCase) }, {
+			caseSensitive: { byFormerFileOtherCase: undefined, byFile: 'Platform', byFileThatWasAnothersFormerFile: 'Agents again' },
+			ignorePathCase: { byFormerFileOtherCase: 'Platform', byFile: 'Platform', byFileThatWasAnothersFormerFile: 'Agents again' },
+		});
+	});
+
+	test('a refresh takes folders reordered elsewhere, and keeps folders that differ only in case where paths ignore case', async () => {
+		const fileService = await createFileService({ ignorePathCase: true });
+		const { service } = await createService({ fileService, extUri: extUriIgnorePathCase });
+		const workspace = await service.createWorkspace('Agents', [vscode, chat]);
+		const write = (folders: readonly string[]) => fileService.writeFile(workspace.uri, VSBuffer.fromString(JSON.stringify({ name: 'Agents', folders: folders.map(path => ({ path })) })));
+
+		await write([chat.fsPath, vscode.fsPath]);
+		await service.refresh();
+		const reordered = service.managedWorkspaces.get()[0];
+		await write([chat.fsPath.toUpperCase(), vscode.fsPath]);
+		await service.refresh();
+
+		assert.deepStrictEqual({
+			reordered: reordered.folders.map(pathOf),
+			otherCase: service.managedWorkspaces.get()[0].folders.map(pathOf),
+			keptObject: service.managedWorkspaces.get()[0] === reordered,
+		}, {
+			reordered: ['/work/vscode-copilot-chat', '/work/vscode'],
+			otherCase: ['/work/vscode-copilot-chat', '/work/vscode'],
+			keptObject: true,
+		});
+	});
 });

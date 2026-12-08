@@ -2286,4 +2286,30 @@ suite('SessionWorkspaceEditor', () => {
 		await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID)!.handler(accessor));
 		assert.deepStrictEqual(offered, ['Agents']);
 	});
+
+	test('the draft compares folders in their order, with the comparer it is given', () => {
+		const ignoreCase = (a: URI, b: URI) => extUriIgnorePathCase.isEqual(a, b);
+		const otherCaseVscode = URI.file('/WORK/VSCODE');
+		const applied = { name: 'Agents', folders: [vscode, docs] };
+		const reordered = new SessionWorkspaceDraftModel({ name: 'Agents', folders: [docs, vscode] }, true, isEqual);
+		const otherCase = new SessionWorkspaceDraftModel({ name: 'Agents', folders: [otherCaseVscode, docs] }, true, ignoreCase);
+		const rebased = new SessionWorkspaceDraftModel(applied, true, isEqual);
+		const rebasedChanged = rebased.rebase(applied, { ...applied, folders: [docs, vscode] });
+
+		assert.deepStrictEqual({
+			reorderedUpdate: reordered.getUpdate(applied)?.folders?.map(folder => folder.path),
+			reorderedHasChanges: reordered.hasChanges(applied),
+			otherCaseUpdate: otherCase.getUpdate(applied),
+			otherCaseHasChanges: otherCase.hasChanges(applied),
+			otherCaseWithCase: new SessionWorkspaceDraftModel({ name: 'Agents', folders: [otherCaseVscode, docs] }, true, isEqual).hasChanges(applied),
+			rebased: { changed: rebasedChanged, folders: rebased.folders.map(folder => folder.path) },
+		}, {
+			reorderedUpdate: ['/work/vscode-docs', '/work/vscode'],
+			reorderedHasChanges: true,
+			otherCaseUpdate: undefined,
+			otherCaseHasChanges: false,
+			otherCaseWithCase: true,
+			rebased: { changed: true, folders: ['/work/vscode-docs', '/work/vscode'] },
+		});
+	});
 });
