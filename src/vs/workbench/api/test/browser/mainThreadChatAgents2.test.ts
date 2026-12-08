@@ -8,11 +8,11 @@ import * as sinon from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
-import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
+import { ExtensionIdentifier, IExtensionDescription } from '../../../../platform/extensions/common/extensions.js';
 import { TestInstantiationService } from '../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../platform/log/common/log.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -26,7 +26,8 @@ import { IChatModel } from '../../../contrib/chat/common/model/chatModel.js';
 import { IChatAgentImplementation, IChatAgentData, IChatAgentRequest, IChatAgentService } from '../../../contrib/chat/common/participants/chatAgents.js';
 import { IAgentPluginService } from '../../../contrib/chat/common/plugins/agentPluginService.js';
 import { IPromptsService } from '../../../contrib/chat/common/promptSyntax/service/promptsService.js';
-import { ICustomizationHarnessService } from '../../../contrib/chat/common/customizationHarnessService.js';
+import { ICustomizationHarnessService, IHarnessDescriptor } from '../../../contrib/chat/common/customizationHarnessService.js';
+import { AICustomizationManagementSection } from '../../../contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { ILanguageModelToolsService } from '../../../contrib/chat/common/tools/languageModelToolsService.js';
 import { MockChatService } from '../../../contrib/chat/test/common/chatService/mockChatService.js';
 import { MockChatSessionsService } from '../../../contrib/chat/test/common/mockChatSessionsService.js';
@@ -51,11 +52,13 @@ suite('MainThreadChatAgents2', function () {
 	let errors: sinon.SinonSpy;
 	let toolsService: ILanguageModelToolsService;
 	let resolveInvoke: (result: unknown) => void;
+	let registeredHarnesses: IHarnessDescriptor[];
 
 	setup(async function () {
 		disposables = new DisposableStore();
 		instantiationService = new TestInstantiationService();
 		warnings = [];
+		registeredHarnesses = [];
 		errors = sinon.spy();
 
 		// `$invokeAgent` is kept pending so the `_pendingProgress` entry registered at
@@ -100,7 +103,9 @@ suite('MainThreadChatAgents2', function () {
 			override warn(message: string) { warnings.push(message); }
 			override error = errors;
 		});
-		instantiationService.stub(IExtensionService, new TestExtensionService());
+		const extensionService: IExtensionService = new TestExtensionService();
+		extensionService.getExtension = async () => new class extends mock<IExtensionDescription>() { };
+		instantiationService.stub(IExtensionService, extensionService);
 		instantiationService.stub(IUriIdentityService, new class extends mock<IUriIdentityService>() { });
 		instantiationService.stub(IPromptsService, new class extends mock<IPromptsService>() {
 			override onDidChangeCustomAgents = Event.None;
@@ -115,7 +120,12 @@ suite('MainThreadChatAgents2', function () {
 			override async updateToolStream() { }
 		};
 		instantiationService.stub(ILanguageModelToolsService, toolsService);
-		instantiationService.stub(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() { });
+		instantiationService.stub(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
+			override registerExternalHarness(descriptor: IHarnessDescriptor) {
+				registeredHarnesses.push(descriptor);
+				return Disposable.None;
+			}
+		});
 		instantiationService.stub(ITelemetryService, new class extends mock<ITelemetryService>() { });
 		instantiationService.stub(IAgentPluginService, new class extends mock<IAgentPluginService>() {
 			override readonly plugins = observableValue('plugins', []);
@@ -170,6 +180,27 @@ suite('MainThreadChatAgents2', function () {
 		await invoke;
 		return forwarded;
 	}
+
+	test('hides the Tools section for harnesses that extensions register', async function () {
+		const extensionId = new ExtensionIdentifier('test.ext');
+		await mainThread.$registerChatSessionCustomizationProvider(1, 'ext-all', { label: 'All' }, extensionId);
+		await mainThread.$registerChatSessionCustomizationProvider(2, 'ext-skills', { label: 'Skills', supportedTypes: ['skill'] }, extensionId);
+
+		assert.deepStrictEqual(registeredHarnesses.map(harness => ({ id: harness.id, hiddenSections: harness.hiddenSections })), [
+			{ id: 'ext-all', hiddenSections: [AICustomizationManagementSection.Tools] },
+			{
+				id: 'ext-skills',
+				hiddenSections: [
+					AICustomizationManagementSection.Tools,
+					AICustomizationManagementSection.Agents,
+					AICustomizationManagementSection.Instructions,
+					AICustomizationManagementSection.Prompts,
+					AICustomizationManagementSection.Hooks,
+					AICustomizationManagementSection.Plugins,
+				],
+			},
+		]);
+	});
 
 	test('forwards usage to the progress callback for a subagent request', async function () {
 		const sessionResource = URI.parse('vscode-chat:/subagent-session');

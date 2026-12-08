@@ -13,7 +13,7 @@ import { IsWebContext } from '../../../../platform/contextkey/common/contextkeys
 import { ExtensionsLocalizedLabel } from '../../../../platform/extensionManagement/common/extensionManagement.js';
 import { IAICustomizationItemsModel, ItemsModelSection } from '../../chat/browser/aiCustomization/aiCustomizationItemsModel.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
-import { AGENT_HOST_COPILOT_CLI_SESSION_TYPE, countEnabledCustomizationTools, IAgentHostToolSetEnablementService } from '../../chat/browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
+import { countEnabledCustomizationTools, IAgentHostToolSetEnablementService } from '../../chat/browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { getCustomizationToolSets } from '../../chat/browser/agentSessions/agentHost/copilotCliBuiltinToolSet.js';
 import { agentIcon, instructionsIcon, mcpServerIcon, pluginIcon, skillIcon, hookIcon, toolsIcon } from '../../chat/browser/aiCustomization/aiCustomizationIcons.js';
 import { extensionsViewIcon } from '../../extensions/browser/extensionsIcons.js';
@@ -61,6 +61,7 @@ export function readCustomizationCount(
 	mcpServerCountService: IAICustomizationMcpServerCountService,
 	toolsService: ILanguageModelToolsService,
 	toolEnablementService: IAgentHostToolSetEnablementService,
+	harnessService: ICustomizationHarnessService,
 ): number {
 	if (config.modelSection) {
 		return itemsModel.getCount(config.modelSection).read(reader);
@@ -72,8 +73,9 @@ export function readCustomizationCount(
 		return itemsModel.getPluginCount().read(reader);
 	}
 	if (config.isTools) {
-		const state = toolEnablementService.observe(AGENT_HOST_COPILOT_CLI_SESSION_TYPE).read(reader);
-		return countEnabledCustomizationTools(getCustomizationToolSets(toolsService.toolSets.read(reader)), state, reader);
+		const sessionType = harnessService.activeHarness.read(reader);
+		const state = toolEnablementService.observe(sessionType).read(reader);
+		return countEnabledCustomizationTools(getCustomizationToolSets(toolsService.toolSets.read(reader), sessionType), state, sessionType, reader);
 	}
 	return 0;
 }
@@ -94,7 +96,7 @@ export function readTotalCustomizationCount(
 		if (config.section && hiddenSections.has(config.section)) {
 			continue;
 		}
-		total += readCustomizationCount(config, reader, itemsModel, mcpServerCountService, toolsService, toolEnablementService);
+		total += readCustomizationCount(config, reader, itemsModel, mcpServerCountService, toolsService, toolEnablementService, harnessService);
 	}
 	return total;
 }

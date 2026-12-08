@@ -40,7 +40,7 @@ import { InMemoryStorageService, IStorageService } from '../../../../../platform
 import { IAICustomizationItemsModel, ItemsModelSection } from '../../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationItemsModel.js';
 import { CustomizationMigrationCategoryId } from '../../../../../workbench/contrib/chat/browser/aiCustomization/customizationMigrationCategories.js';
 import { getCustomizationMigrationGroupIgnoreKey, storeIgnoredCustomizationMigrationGroupKeys } from '../../../../../workbench/contrib/chat/browser/aiCustomization/customizationMigrationIgnoredGroups.js';
-import { IAgentHostToolSetEnablementService } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
+import { AGENT_HOST_COPILOT_CLI_SESSION_TYPE, IAgentHostToolSetEnablementService } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { getCopilotCliBuiltinToolSet } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/copilotCliBuiltinToolSet.js';
 import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService, IHarnessDescriptor } from '../../../../../workbench/contrib/chat/common/customizationHarnessService.js';
@@ -269,16 +269,22 @@ suite('Customizations toolbar', () => {
 			}
 		};
 
-		const count = derived(reader => readCustomizationCount(
+		const countFor = (sessionType: string) => derived(reader => readCustomizationCount(
 			{ id: 'tools', label: 'Tools', icon: Codicon.tools, isTools: true },
 			reader,
 			new class extends mock<IAICustomizationItemsModel>() { },
 			new class extends mock<IAICustomizationMcpServerCountService>() { },
 			toolsService,
 			enablementService,
+			new class extends mock<ICustomizationHarnessService>() {
+				override readonly activeHarness = constObservable(sessionType);
+			},
 		)).get();
 
-		assert.strictEqual(count, 1 + copilotCliToolCount);
+		// Only Copilot CLI counts its read-only built-in tools.
+		assert.deepStrictEqual(
+			{ copilot: countFor(AGENT_HOST_COPILOT_CLI_SESSION_TYPE), claude: countFor('agent-host-claude') },
+			{ copilot: 1 + copilotCliToolCount, claude: 1 });
 	});
 
 	test('gates Canvases on desktop and the shared enablement setting', () => {
@@ -549,7 +555,7 @@ suite('Customizations toolbar', () => {
 			},
 		}, {
 			enabledState: {
-				totalCount: 9 + copilotCliToolCount,
+				totalCount: 9,
 				migrationAvailable: true,
 				badge: 'Skills to review.',
 			},
@@ -589,6 +595,7 @@ suite('Customizations toolbar', () => {
 			new class extends mock<IAICustomizationMcpServerCountService>() { },
 			new class extends mock<ILanguageModelToolsService>() { },
 			new class extends mock<IAgentHostToolSetEnablementService>() { },
+			new class extends mock<ICustomizationHarnessService>() { },
 			NullHoverService,
 			telemetryInstantiationService(() => activationCount++),
 		));
@@ -633,13 +640,14 @@ suite('Customizations toolbar', () => {
 			}
 		};
 		const instantiationService = telemetryInstantiationService();
-		instantiationService.stub(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
+		const harnessService = new class extends mock<ICustomizationHarnessService>() {
 			override readonly activeHarness = constObservable('test');
 			override readonly availableHarnesses = hiddenSections.map(hidden => [upcastPartial<IHarnessDescriptor>({ id: 'test', hiddenSections: hidden })]);
 			override findHarnessById(id: string) {
 				return this.availableHarnesses.get().find(harness => harness.id === id);
 			}
-		});
+		};
+		instantiationService.stub(ICustomizationHarnessService, harnessService);
 		instantiationService.stub(IAICustomizationWorkspaceService, new class extends mock<IAICustomizationWorkspaceService>() {
 			override readonly managementSections = [section];
 		});
@@ -651,6 +659,7 @@ suite('Customizations toolbar', () => {
 			new class extends mock<IAICustomizationMcpServerCountService>() { },
 			new class extends mock<ILanguageModelToolsService>() { },
 			new class extends mock<IAgentHostToolSetEnablementService>() { },
+			harnessService,
 			hoverService,
 			instantiationService,
 		));
@@ -823,6 +832,7 @@ suite('Customizations toolbar', () => {
 			new class extends mock<IAICustomizationMcpServerCountService>() { },
 			new class extends mock<ILanguageModelToolsService>() { },
 			new class extends mock<IAgentHostToolSetEnablementService>() { },
+			new class extends mock<ICustomizationHarnessService>() { },
 			NullHoverService,
 			telemetryInstantiationService(),
 		);

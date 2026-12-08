@@ -62,9 +62,9 @@ import { COPILOT_AGENT_HOST_ONLY_TOOL_TAG } from '../../../browser/agentSessions
 import { AgentHostActiveClientService, IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { AgentHostMcpAppToolsService, IAgentHostMcpAppToolsService } from '../../../browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
-import { AGENT_HOST_COPILOT_CLI_SESSION_TYPE, IAgentHostToolSetEnablementService, IToolEnablementState } from '../../../browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
+import { AGENT_HOST_COPILOT_CLI_SESSION_TYPE, AgentHostToolSetEnablementService, IAgentHostToolSetEnablementService, IToolEnablementState } from '../../../browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
-import { TestChatEntitlementService, TestFileService } from '../../../../../test/common/workbenchTestServices.js';
+import { TestChatEntitlementService, TestFileService, TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { MockLabelService } from '../../../../../services/label/test/common/mockLabelService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
@@ -131,6 +131,7 @@ suite('AgentHostClientTools', () => {
 		mcpOptions?: { remoteAuthority?: string; servers: readonly IMcpServer[] },
 		registeredTools?: readonly IToolData[],
 		fullReferenceNames?: ReadonlyMap<string, string>,
+		toolSetEnablementService?: IAgentHostToolSetEnablementService,
 	) {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, TestFileService);
@@ -200,7 +201,7 @@ suite('AgentHostClientTools', () => {
 				return tool => fullReferenceNames?.get(tool.id) ?? tool.id;
 			},
 		} as Partial<ILanguageModelToolsService> as ILanguageModelToolsService);
-		instantiationService.stub(IAgentHostToolSetEnablementService, {
+		instantiationService.stub(IAgentHostToolSetEnablementService, toolSetEnablementService ?? {
 			observe: () => constObservable<IToolEnablementState>({ toolSets: new Map(), tools: new Map() }),
 			getState: () => ({ toolSets: new Map(), tools: new Map() }),
 			setToolSetEnabled: () => { },
@@ -511,7 +512,7 @@ suite('AgentHostClientTools', () => {
 		inputSchema: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' } } },
 	};
 
-	async function publishedTools(tools: readonly IToolData[], sessionType: string) {
+	async function publishedTools(tools: readonly IToolData[], sessionType: string, toolSetEnablementService?: IAgentHostToolSetEnablementService) {
 		const searchToolSet = new class extends mock<IToolSet>() {
 			override readonly id = 'search';
 			override readonly deprecated = true;
@@ -522,11 +523,35 @@ suite('AgentHostClientTools', () => {
 			override readonly deprecated = false;
 			override getTools(): Iterable<IToolData> { return tools.filter(tool => tool.id !== CLIENT_SEMANTIC_SEARCH_TOOL_ID); }
 		};
-		const client = createActiveClientService(constObservable(tools), constObservable([searchToolSet, enabledToolSet]));
+		const client = createActiveClientService(constObservable(tools), constObservable([searchToolSet, enabledToolSet]), undefined, undefined, undefined, toolSetEnablementService);
 		const scope = disposables.add(client.service.acquireScope(sessionType, []));
 		await scope.whenResolved();
 		return scope.tools.get().map(tool => [tool.name, tool.title]);
 	}
+
+	test('applies each harness\'s Tools switches to its local and remote sessions', async () => {
+		const connections = new class extends mock<IAgentHostConnectionsService>() {
+			override readonly onDidChangeSessionResolution = Event.None;
+			override readonly connections = [{ authority: 'devbox', address: 'devbox', name: 'devbox', isAmbient: false, connection: undefined }];
+		}();
+		const enablement = disposables.add(new AgentHostToolSetEnablementService(disposables.add(new InMemoryStorageService()), new TestUserDataProfileService(), connections));
+		enablement.setToolEnabled(AGENT_HOST_COPILOT_CLI_SESSION_TYPE, 'enabled', readFileTool.id, false);
+		enablement.setToolEnabled('agent-host-claude', 'enabled', createPullRequestTool.id, false);
+		const tools = [readFileTool, createPullRequestTool];
+		const withoutReadFile = [['create_pull_request', 'Create a GitHub pull request']];
+		const withoutPullRequest = [['readFile', 'Read File']];
+		assert.deepStrictEqual({
+			localCopilot: await publishedTools(tools, AGENT_HOST_COPILOT_CLI_SESSION_TYPE, enablement),
+			remoteCopilot: await publishedTools(tools, REMOTE_COPILOT_CLI_SESSION_TYPE, enablement),
+			localClaude: await publishedTools(tools, 'agent-host-claude', enablement),
+			remoteClaude: await publishedTools(tools, 'remote-devbox-claude', enablement),
+		}, {
+			localCopilot: withoutReadFile,
+			remoteCopilot: withoutReadFile,
+			localClaude: withoutPullRequest,
+			remoteClaude: withoutPullRequest,
+		});
+	});
 
 	test('publishes and reserves semantic search for Copilot sessions', async () => {
 		const tools = [collidingCodebaseTool, collidingSemanticSearchTool, semanticSearchTool, readFileTool];
