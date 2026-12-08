@@ -1,0 +1,408 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
+import { Emitter } from '../../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../../../base/common/observable.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { mock } from '../../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { cloudSandboxAddress, CloudSandboxRequestError } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { IMissionControlEnvironmentService, IMissionControlHost, MissionControlConnectBlockedError, MissionControlConnectBlockedReason } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { PathStyle } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
+import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
+import { EditorActivation, IEditorOptions } from '../../../../../../platform/editor/common/editor.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILabelService, ResourceLabelFormatter } from '../../../../../../platform/label/common/label.js';
+import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { INotificationHandle, INotificationService, IPromptChoice, IPromptOptions, NotificationMessage, Severity } from '../../../../../../platform/notification/common/notification.js';
+import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
+import { ErrorPlaceholderEditor } from '../../../../../browser/parts/editor/editorPlaceholder.js';
+import { IVisibleEditorPane } from '../../../../../common/editor.js';
+import { EditorInput } from '../../../../../common/editor/editorInput.js';
+import { IAgentHostFileSystemService } from '../../../../../services/agentHost/common/agentHostFileSystemService.js';
+import { IEditorGroup } from '../../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { IPreferencesService, ISettingsEditorOptions } from '../../../../../services/preferences/common/preferences.js';
+import { GitHubEnvironmentWorkspaceService } from '../../../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
+
+const environmentId = '8c27c272-c3b5-4bdb-8e6f-c7638669f52b';
+const address = cloudSandboxAddress(environmentId);
+const authority = agentHostAuthority(address);
+/** The longest pause, with jitter, before a retry without Retry-After. */
+const MAX_TRANSIENT_DELAY_MS = 1_250;
+
+function folderUri(path: string, folderAuthority = authority): URI {
+	return URI.from({ scheme: AGENT_HOST_SCHEME, authority: folderAuthority, path });
+}
+
+function host(status: string): IMissionControlHost {
+	return { id: environmentId, name: 'DEVBOX 2 GH ENV', kind: 'user-local', status };
+}
+
+suite('GitHubEnvironmentWorkspaceService', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('connects once to the environment of the window\'s folders and remembers its label', async () => {
+		const context = fixture({
+			folders: [
+				folderUri('/C:/Users/me/repo'),
+				folderUri('/C:/Users/me/other'),
+				folderUri('/home/me/repo', agentHostAuthority('tunnel:abc')),
+				URI.file('/local/repo'),
+			],
+		});
+		const connected = context.service.whenConnected(authority, CancellationToken.None);
+		await context.succeed();
+		assert.deepStrictEqual({ log: context.log, connected: await connected }, {
+			log: [
+				`reserve ${authority} 90000`,
+				`connect ${environmentId}`,
+				'telemetry startup success none',
+				`cacheLabel ${authority} DEVBOX 2 \\`,
+			],
+			connected: true,
+		});
+	});
+
+	test('does nothing in the Agents window', async () => {
+		const context = fixture({ sessionsWindow: true });
+		assert.deepStrictEqual({ log: context.log, connected: await context.service.whenConnected(authority, CancellationToken.None) }, { log: [], connected: false });
+	});
+
+	test('explains why it could not connect, with the action that fixes it', async () => {
+		const reasons: MissionControlConnectBlockedReason[] = ['signedOut', 'disabled', 'policyDisabled', 'unavailable', 'notFound'];
+		const results: Record<string, unknown> = {};
+		for (const reason of reasons) {
+			const context = fixture({ hosts: [host('offline')] });
+			const connected = context.service.whenConnected(authority, CancellationToken.None);
+			await context.fail(new MissionControlConnectBlockedError(reason));
+			context.prompts.at(-1)?.choices[0]?.run();
+			results[reason] = { log: context.log.slice(2), connected: await connected };
+		}
+		assert.deepStrictEqual(results, {
+			signedOut: {
+				log: ['release', 'telemetry startup blocked signedOut', `prompt Warning remoteAgentHost.githubEnvironment.connectError [Sign In] Sign in to GitHub to open the files of this window's folder on the GitHub Environment 'DEVBOX 2 GH ENV'.`, 'signIn'],
+				connected: false,
+			},
+			disabled: {
+				log: ['release', 'telemetry startup blocked disabled', `prompt Warning remoteAgentHost.githubEnvironment.connectError [Open Settings] Turn on GitHub Environments to open the files of this window's folder on 'DEVBOX 2 GH ENV'.`, 'openSettings @id:chat.agentHost.githubEnvironments.enabled,chat.remoteAgentHostsEnabled,chat.disableAIFeatures'],
+				connected: false,
+			},
+			policyDisabled: {
+				log: ['release', 'telemetry startup blocked policyDisabled', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] Your organization has turned off GitHub Environments, so this window can't open the files of its folder on 'DEVBOX 2 GH ENV'.`],
+				connected: false,
+			},
+			unavailable: {
+				log: ['release', 'telemetry startup blocked unavailable', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] GitHub Environments aren't available for your account, so this window can't open the files of its folder on 'DEVBOX 2 GH ENV'.`],
+				connected: false,
+			},
+			notFound: {
+				log: ['release', 'telemetry startup blocked notFound', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] The signed-in GitHub account has no GitHub Environment 'DEVBOX 2 GH ENV', so this window can't open the files of its folder.`],
+				connected: false,
+			},
+		});
+	});
+
+	test('offers Retry after a failure and refreshes the explorer once connected', async () => {
+		const context = fixture({ hosts: [host('offline')] });
+		await context.fail(new Error('relay unreachable'));
+		context.prompts.at(-1)!.choices[0].run();
+		await context.succeed();
+		assert.deepStrictEqual(context.log.slice(2), [
+			'release',
+			'telemetry startup failure none',
+			`prompt Error remoteAgentHost.githubEnvironment.connectError [Retry] Couldn't connect to the GitHub Environment 'DEVBOX 2 GH ENV' that this window's folder is on: relay unreachable`,
+			'closeNotification',
+			`reserve ${authority} 90000`,
+			`connect ${environmentId}`,
+			'telemetry retry success none',
+			`cacheLabel ${authority} DEVBOX 2 \\`,
+			'command workbench.files.action.refreshFilesExplorer',
+		]);
+	});
+
+	test('connects again by itself once after a temporary service failure only', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const busy = () => new CloudSandboxRequestError(503, 'Mission Control connect failed: HTTP 503 code=environment_connection_unavailable', undefined, { code: 'environment_connection_unavailable' });
+		const transient = fixture({ hosts: [host('online')] });
+		await transient.fail(busy());
+		await timeout(MAX_TRANSIENT_DELAY_MS);
+		await transient.fail(busy());
+		const unreachable = fixture({ hosts: [host('online')] });
+		await unreachable.fail(new CloudSandboxRequestError(503, 'unreachable', undefined, { code: 'environment_unreachable' }));
+		assert.deepStrictEqual({ transient: transient.log, unreachable: unreachable.log.slice(2, 4) }, {
+			transient: [
+				`reserve ${authority} 90000`,
+				`connect ${environmentId}`,
+				`reserve ${authority} 90000`,
+				'release',
+				`connect ${environmentId}`,
+				'release',
+				'telemetry startup failure none retried',
+				`prompt Error remoteAgentHost.githubEnvironment.connectError [Retry] Couldn't connect to the GitHub Environment 'DEVBOX 2 GH ENV' that this window's folder is on: Mission Control connect failed: HTTP 503 code=environment_connection_unavailable`,
+			],
+			unreachable: ['release', 'telemetry startup failure none'],
+		});
+	}));
+
+	test('retries when the environment comes online after a failed attempt only', async () => {
+		const context = fixture({ hosts: [host('offline')] });
+		// Coming online during an attempt does not start another one.
+		context.hosts.set([host('online')], undefined);
+		context.hosts.set([host('offline')], undefined);
+		await context.fail(new Error('offline'));
+		context.hosts.set([host('online')], undefined);
+		await context.succeed();
+		context.hosts.set([host('offline')], undefined);
+		context.hosts.set([host('online')], undefined);
+		assert.deepStrictEqual(context.log.filter(entry => entry.startsWith('connect') || entry.startsWith('telemetry')), [
+			`connect ${environmentId}`,
+			'telemetry startup failure none',
+			`connect ${environmentId}`,
+			'telemetry hostOnline success none',
+		]);
+	});
+
+	test('opens again, without focusing them, the editors on the environment that could not open before it connected', async () => {
+		const context = fixture({ hosts: [host('offline')] });
+		const errorEditorId = ErrorPlaceholderEditor.DESCRIPTOR.typeId;
+		context.editors.push(
+			context.editorPane(folderUri('/C:/Users/me/repo/failed.txt'), errorEditorId),
+			context.editorPane(folderUri('/C:/Users/me/repo/open.txt'), 'workbench.editors.files.textFileEditor'),
+			context.editorPane(folderUri('/home/me/tunnel.txt', agentHostAuthority('tunnel:abc')), errorEditorId),
+			context.editorPane(URI.file('/local/file.txt'), errorEditorId),
+		);
+		await context.fail(new Error('offline'));
+		const afterFailure = context.log.filter(entry => entry.startsWith('reopen'));
+		context.hosts.set([host('online')], undefined);
+		await context.succeed();
+		assert.deepStrictEqual({ afterFailure, afterConnect: context.log.filter(entry => entry.startsWith('reopen')) }, {
+			afterFailure: [],
+			afterConnect: [`reopen ${folderUri('/C:/Users/me/repo/failed.txt')} {"pinned":true,"preserveFocus":true,"activation":${EditorActivation.PRESERVE}}`],
+		});
+	});
+
+	test('asks before reconnecting after the connection is lost', async () => {
+		const context = fixture();
+		await context.succeed();
+		context.log.length = 0;
+		context.setStatus(RemoteAgentHostConnectionStatus.reconnecting);
+		const whileReconnecting = [...context.log];
+		context.setStatus(RemoteAgentHostConnectionStatus.disconnected);
+		const lost = [...context.log];
+		context.prompts.at(-1)!.choices[0].run();
+		await context.succeed();
+		assert.deepStrictEqual({ whileReconnecting, lost, reconnect: context.log.slice(lost.length) }, {
+			whileReconnecting: [],
+			lost: [`prompt Warning remoteAgentHost.githubEnvironment.connectionLost [Reconnect] Lost the connection to the GitHub Environment 'DEVBOX 2' that this window's folder is on.`],
+			reconnect: [
+				'closeNotification',
+				`reserve ${authority} 90000`,
+				'release',
+				`connect ${environmentId}`,
+				'telemetry retry success none',
+				`cacheLabel ${authority} DEVBOX 2 \\`,
+				'command workbench.files.action.refreshFilesExplorer',
+			],
+		});
+	});
+
+	test('treats an environment that another part of the window connected to as connected', async () => {
+		const context = fixture();
+		context.connections = [{ address, name: 'Managed', status: RemoteAgentHostConnectionStatus.connected }];
+		await context.fail(new MissionControlConnectBlockedError('notFound'));
+		assert.deepStrictEqual(context.log, [
+			`reserve ${authority} 90000`,
+			`connect ${environmentId}`,
+			'telemetry startup success none',
+			`cacheLabel ${authority} Managed /`,
+		]);
+	});
+
+	test('stays silent when the attempt is cancelled', async () => {
+		const context = fixture();
+		await context.fail(new CancellationError());
+		assert.deepStrictEqual(context.log.slice(2), ['release', 'telemetry startup cancelled none']);
+	});
+
+	test('whenConnected answers false for other authorities and cancelled waits', async () => {
+		const context = fixture();
+		const cancellation = store.add(new CancellationTokenSource());
+		const cancelled = context.service.whenConnected(authority, cancellation.token);
+		const connected = context.service.whenConnected(authority, CancellationToken.None);
+		cancellation.cancel();
+		await context.succeed();
+		assert.deepStrictEqual({
+			cancelled: await cancelled,
+			connected: await connected,
+			otherEnvironment: await context.service.whenConnected(agentHostAuthority(cloudSandboxAddress('other')), CancellationToken.None),
+			tunnel: await context.service.whenConnected(agentHostAuthority('tunnel:abc'), CancellationToken.None),
+		}, { cancelled: false, connected: true, otherEnvironment: false, tunnel: false });
+	});
+
+	test('cancels the attempt when the folder leaves the workspace', async () => {
+		const context = fixture();
+		const connected = context.service.whenConnected(authority, CancellationToken.None);
+		context.setFolders([]);
+		assert.deepStrictEqual({
+			log: context.log,
+			attemptCancelled: context.connects[0].token.isCancellationRequested,
+			connected: await connected,
+		}, {
+			log: [`reserve ${authority} 90000`, `connect ${environmentId}`, 'release'],
+			attemptCancelled: true,
+			connected: false,
+		});
+	});
+
+	function fixture(options: { folders?: URI[]; sessionsWindow?: boolean; hosts?: IMissionControlHost[] } = {}) {
+		const log: string[] = [];
+		const prompts: { severity: Severity; choices: IPromptChoice[] }[] = [];
+		const connects: { token: CancellationToken; result: DeferredPromise<void> }[] = [];
+		const hosts = observableValue<readonly IMissionControlHost[]>('hosts', options.hosts ?? []);
+		const connectionsChanged = store.add(new Emitter<void>());
+		const foldersChanged = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
+		let folders = (options.folders ?? [folderUri('/C:/Users/me/repo')]).map(toWorkspaceFolder);
+		const instantiation = store.add(new TestInstantiationService());
+		const context = {
+			log,
+			prompts,
+			connects,
+			hosts,
+			connections: [] as IRemoteAgentHostConnectionInfo[],
+			editors: [] as IVisibleEditorPane[],
+			service: undefined! as GitHubEnvironmentWorkspaceService,
+			editorPane(resource: URI, typeId: string): IVisibleEditorPane {
+				return new class extends mock<IVisibleEditorPane>() {
+					override readonly input = new class extends mock<EditorInput>() {
+						override get typeId() { return typeId; }
+						override get resource() { return resource; }
+					};
+					override readonly options = { pinned: true };
+					override readonly group = new class extends mock<IEditorGroup>() {
+						override async openEditor(editor: EditorInput, editorOptions?: IEditorOptions) {
+							log.push(`reopen ${editor.resource} ${JSON.stringify(editorOptions)}`);
+							return undefined;
+						}
+					};
+					override getId() { return typeId; }
+				};
+			},
+			async succeed(): Promise<void> {
+				context.connections = [{ address, name: 'DEVBOX 2', status: RemoteAgentHostConnectionStatus.connected, pathStyle: PathStyle.Windows }];
+				connects.at(-1)!.result.complete();
+				await timeout(0);
+			},
+			async fail(error: unknown): Promise<void> {
+				connects.at(-1)!.result.error(error);
+				await timeout(0);
+			},
+			setStatus(status: RemoteAgentHostConnectionStatus): void {
+				context.connections = context.connections.map(connection => ({ ...connection, status }));
+				connectionsChanged.fire();
+			},
+			setFolders(uris: URI[]): void {
+				folders = uris.map(toWorkspaceFolder);
+				foldersChanged.fire({ added: [], removed: [], changed: [] });
+			},
+		};
+
+		instantiation.stub(IWorkbenchEnvironmentService, new class extends mock<IWorkbenchEnvironmentService>() {
+			override readonly isSessionsWindow = !!options.sessionsWindow;
+		});
+		instantiation.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() {
+			override readonly onDidChangeWorkspaceFolders = foldersChanged.event;
+			override getWorkspace(): IWorkspace {
+				return { id: 'test', uri: undefined, folders };
+			}
+		});
+		instantiation.stub(IAgentHostFileSystemService, new class extends mock<IAgentHostFileSystemService>() {
+			override reserveAuthority(reserved: string, timeoutMs: number) {
+				log.push(`reserve ${reserved} ${timeoutMs}`);
+				return toDisposable(() => log.push('release'));
+			}
+		});
+		instantiation.stub(IMissionControlEnvironmentService, new class extends mock<IMissionControlEnvironmentService>() {
+			override readonly hosts = hosts;
+			override connect(id: string, token: CancellationToken): Promise<void> {
+				log.push(`connect ${id}`);
+				const result = new DeferredPromise<void>();
+				connects.push({ token, result });
+				return result.p;
+			}
+		});
+		instantiation.stub(IRemoteAgentHostService, new class extends mock<IRemoteAgentHostService>() {
+			override readonly onDidChangeConnections = connectionsChanged.event;
+			override get connections() { return context.connections; }
+			override getDisplayNameOverride() { return undefined; }
+		});
+		instantiation.stub(INotificationService, new class extends mock<INotificationService>() {
+			override prompt(severity: Severity, message: NotificationMessage, choices: IPromptChoice[], promptOptions?: IPromptOptions): INotificationHandle {
+				prompts.push({ severity, choices });
+				log.push(`prompt ${Severity[severity]} ${promptOptions?.telemetry} [${choices.map(choice => choice.label).join(', ')}] ${message}`);
+				return new class extends mock<INotificationHandle>() {
+					override close() {
+						log.push('closeNotification');
+					}
+				};
+			}
+		});
+		instantiation.stub(IDefaultAccountService, new class extends mock<IDefaultAccountService>() {
+			override async signIn() {
+				log.push('signIn');
+				return null;
+			}
+		});
+		instantiation.stub(IPreferencesService, new class extends mock<IPreferencesService>() {
+			override async openSettings(settingsOptions: ISettingsEditorOptions) {
+				log.push(`openSettings ${settingsOptions.query}`);
+				return undefined;
+			}
+		});
+		instantiation.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(id: string): Promise<R | undefined> {
+				log.push(`command ${id}`);
+				return undefined;
+			}
+		});
+		// Stands in for the formatter that a registered connection contributes.
+		const hostLabels = new Map<string, string>();
+		instantiation.stub(ILabelService, new class extends mock<ILabelService>() {
+			override getHostLabel(_scheme: string, hostAuthority?: string) {
+				return hostLabels.get(hostAuthority ?? '') ?? '';
+			}
+			override registerCachedFormatter(formatter: ResourceLabelFormatter) {
+				log.push(`cacheLabel ${formatter.authority} ${formatter.formatting.workspaceSuffix} ${formatter.formatting.separator}`);
+				hostLabels.set(formatter.authority!, formatter.formatting.workspaceSuffix!);
+				return toDisposable(() => { });
+			}
+		});
+		instantiation.stub(IEditorService, new class extends mock<IEditorService>() {
+			override get visibleEditorPanes() { return context.editors; }
+		});
+		instantiation.stub(ILogService, new NullLogService());
+		instantiation.stub(ITelemetryService, new class extends mock<ITelemetryService>() {
+			override publicLog2(eventName: string, data?: ITelemetryData) {
+				if (eventName === 'missionControlEditorWorkspaceRestore') {
+					const event = data as { trigger: string; outcome: string; reason: string; retried: boolean };
+					log.push(`telemetry ${event.trigger} ${event.outcome} ${event.reason}${event.retried ? ' retried' : ''}`);
+				}
+			}
+		});
+
+		context.service = store.add(instantiation.createInstance(GitHubEnvironmentWorkspaceService));
+		return context;
+	}
+});

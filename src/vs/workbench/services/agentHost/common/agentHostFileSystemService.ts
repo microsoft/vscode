@@ -13,7 +13,8 @@ import { IBrowserResourceService } from '../../../../platform/files/common/brows
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
-import { ISearchService, SearchProviderType } from '../../search/common/search.js';
+import { localize } from '../../../../nls.js';
+import { ISearchComplete, ISearchResultProvider, ISearchService, SearchProviderType, TextSearchCompleteMessageType } from '../../search/common/search.js';
 import { FileSystemFileSearchProvider } from '../../search/common/fileSystemFileSearchProvider.js';
 
 export { SYNCED_CUSTOMIZATION_DISPLAY_NAME, SYNCED_CUSTOMIZATION_SCHEME };
@@ -46,7 +47,36 @@ export interface IAgentHostFileSystemService {
 	ensureSyncedCustomizationProvider(): void;
 }
 
-class AgentHostFileSystemService extends Disposable implements IAgentHostFileSystemService {
+/**
+ * Ends text searches in Agent Host folders right away with a message. Without
+ * a text search provider for the scheme, the search service waits for one
+ * forever. Reading every file over the connection to search it is too slow.
+ */
+class AgentHostTextSearchProvider implements ISearchResultProvider {
+
+	async getAIName(): Promise<string | undefined> {
+		return undefined;
+	}
+
+	async textSearch(): Promise<ISearchComplete> {
+		return {
+			results: [],
+			limitHit: false,
+			messages: [{
+				type: TextSearchCompleteMessageType.Warning,
+				text: localize('agentHostTextSearchUnsupported', "Searching file contents is not supported yet in folders on an agent host, such as a GitHub Environment. In those folders, only open editors were searched."),
+			}],
+		};
+	}
+
+	async fileSearch(): Promise<ISearchComplete> {
+		throw new Error('Agent Host text search provider does not provide file search');
+	}
+
+	async clearCache(): Promise<void> { }
+}
+
+export class AgentHostFileSystemService extends Disposable implements IAgentHostFileSystemService {
 	declare readonly _serviceBrand: undefined;
 
 	private readonly _fsProvider: AgentHostFileSystemProvider;
@@ -66,6 +96,7 @@ class AgentHostFileSystemService extends Disposable implements IAgentHostFileSys
 		this._register(browserResourceService.registerScheme(AGENT_HOST_SCHEME));
 		const searchProvider = this._register(instantiationService.createInstance(FileSystemFileSearchProvider));
 		this._register(searchService.registerSearchResultProvider(AGENT_HOST_SCHEME, SearchProviderType.file, searchProvider));
+		this._register(searchService.registerSearchResultProvider(AGENT_HOST_SCHEME, SearchProviderType.text, new AgentHostTextSearchProvider()));
 
 		this._register(labelService.registerFormatter(AGENT_HOST_LABEL_FORMATTER));
 	}
