@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { suite, test } from 'node:test';
 import { load } from 'js-yaml';
-import { checkBump, checkLockfileChange, checkManifestChange, checkRegistrySignature, checkRelease, compareVersions, detect, findBumpPullRequest, ISSUE_AUTHOR, ISSUE_LABEL, parseBumpPlan, parseIntegrities, PLATFORMS, publish, releaseNotesMarkdown, releasesInRange, saveBumpPlan, saveReleaseNotes, SDK, SDK_PACKAGES, setRuntimeVersion, type IBumpPlan, type IPackument, type IRegistryKey } from '../../../.github/actions/copilot-sdk-bump/copilotSdkBump.ts';
+import { checkBump, checkLockfileChange, checkManifestChange, checkRegistrySignature, checkRelease, compareVersions, detect, findBumpPullRequest, ISSUE_AUTHOR, ISSUE_LABEL, listReleases, parseBumpPlan, parseIntegrities, PLATFORMS, publish, releaseNotesMarkdown, releasesInRange, saveBumpPlan, saveReleaseNotes, SDK, SDK_PACKAGES, setRuntimeVersion, type IBumpPlan, type IPackument, type IRegistryKey } from '../../../.github/actions/copilot-sdk-bump/copilotSdkBump.ts';
 
 const root = path.join(import.meta.dirname, '../../..');
 
@@ -534,6 +534,19 @@ suite('Copilot SDK bump', () => {
 		} finally {
 			rmSync(folder, { recursive: true, force: true });
 		}
+	});
+
+	test('lists releases past a backport at or below the starting version, up to the page cap', async () => {
+		// GitHub lists releases by date: a backport to 1.0.118 can come before 1.0.120-0 on a later page.
+		const tags = (names: readonly string[]) => names.map(tag => ({ tag_name: tag, html_url: `https://example.com/${tag}`, body: `Notes for ${tag}.` }));
+		const pages = [tags(['v1.0.121', 'v1.0.118', ...Array.from({ length: 98 }, (_, i) => `v1.0.121-${i}`)]), tags(['v1.0.120', 'v1.0.120-0'])];
+		const pages2 = { calls: [] as number[], async request<T>(_route: string, parameters: Record<string, unknown> = {}) { const page = Number(parameters.page); this.calls.push(page); return { data: (pages[page - 1] ?? []) as T }; } };
+		const releases = await listReleases(pages2, 'github', 'copilot-cli');
+		assert.deepEqual(pages2.calls, [1, 2]);
+		assert.deepEqual(releasesInRange(releases, '1.0.119', '1.0.120').map(release => release.tag_name), ['v1.0.120-0', 'v1.0.120']);
+		const full = { calls: [] as number[], async request<T>(_route: string, parameters: Record<string, unknown> = {}) { this.calls.push(Number(parameters.page)); return { data: tags(Array.from({ length: 100 }, (_, i) => `v0.0.${i}`)) as T }; } };
+		await listReleases(full, 'github', 'copilot-cli');
+		assert.deepEqual(full.calls, [1, 2, 3, 4, 5]);
 	});
 
 	test('the compiled workflow keeps the agent away from the manifests, the token and other pull requests', () => {

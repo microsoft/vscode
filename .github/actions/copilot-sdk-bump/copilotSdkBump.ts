@@ -862,17 +862,16 @@ export const anonymousGitHub: IGitHub = {
 	},
 };
 
-/** The newest releases of `owner/repo`, back to the first one at or before `from`. */
-export async function listReleases(github: IGitHub, owner: string, repo: string, from: string): Promise<IRelease[]> {
+/**
+ * The newest releases of `owner/repo`, up to `MAX_RELEASE_PAGES` pages. GitHub lists releases by date, not by
+ * version, so a backport at or below the bump's starting version can come before releases in its range.
+ */
+export async function listReleases(github: IGitHub, owner: string, repo: string): Promise<IRelease[]> {
 	const releases: IRelease[] = [];
 	for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
 		const { data } = await github.request<readonly IRelease[]>('GET /repos/{owner}/{repo}/releases', { owner, repo, per_page: 100, page });
 		releases.push(...data);
-		const reachedFrom = data.some(release => {
-			const version = releaseVersion(release);
-			return version !== undefined && compareVersions(version, from) <= 0;
-		});
-		if (data.length < 100 || reachedFrom) {
+		if (data.length < 100) {
 			break;
 		}
 	}
@@ -894,7 +893,7 @@ export async function saveReleaseNotes(github: IGitHub, core: ICore, env: NodeJS
 		}
 		for (const client of [github, anonymous]) {
 			try {
-				return await listReleases(client, owner, repo, from);
+				return await listReleases(client, owner, repo);
 			} catch (error) {
 				core.info(`Couldn't list the releases of ${owner}/${repo}${client === github ? ' with the job token' : ''}: ${error instanceof Error ? error.message : String(error)}`);
 			}
