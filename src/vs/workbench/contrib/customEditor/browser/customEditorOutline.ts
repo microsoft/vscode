@@ -48,9 +48,10 @@ export class CustomEditorOutline extends Disposable {
 		this._onDidChange.fire(symbols ? {} : { affectOnlyActiveElement: true });
 	}
 
-	async revealSymbol(symbol: ICustomEditorOutlineSymbol, preserveFocus: boolean): Promise<void> {
+	async revealSymbol(symbol: ICustomEditorOutlineSymbol, preserveFocus: boolean, beforeReveal: () => void): Promise<void> {
 		// Not the symbols of an earlier version, e.g. in a picker that was open when they changed
 		if (this.allSymbols.includes(symbol)) {
+			beforeReveal();
 			await this._reveal(this._version, symbol.id, preserveFocus);
 		}
 	}
@@ -142,9 +143,9 @@ export class CustomEditorOutlineModel extends Disposable implements IOutline<ICu
 		return this._outline.activeSymbol;
 	}
 
-	async reveal(symbol: ICustomEditorOutlineSymbol, options: IEditorOptions): Promise<void> {
-		this._willReveal(options);
-		await this._outline.revealSymbol(symbol, !!options.preserveFocus);
+	async reveal(symbol: ICustomEditorOutlineSymbol, options: IEditorOptions, sideBySide: boolean): Promise<void> {
+		// The symbol shows in this editor, which a request to open it to the side doesn't pin
+		await this._outline.revealSymbol(symbol, !!options.preserveFocus, () => this._willReveal(sideBySide ? { ...options, pinned: false } : options));
 	}
 
 	preview(): IDisposable {

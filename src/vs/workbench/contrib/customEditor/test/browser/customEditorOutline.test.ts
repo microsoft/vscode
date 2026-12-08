@@ -38,9 +38,9 @@ suite('CustomEditorOutline', () => {
 		const active = model.activeElement?.name;
 		// The document reloads while a picker shows the symbols of the first version
 		outline.update(2, [{ id: 0, name: 'Abstract', kind: SymbolKind.String }], -1);
-		await model.reveal(background, { preserveFocus: true });
-		await model.reveal(outline.symbols[0], { pinned: true });
-		await model.reveal(outline.symbols[0], { preserveFocus: true });
+		await model.reveal(background, { pinned: true }, false);
+		await model.reveal(outline.symbols[0], { pinned: true }, false);
+		await model.reveal(outline.symbols[0], { pinned: true, preserveFocus: true }, true);
 
 		assert.deepStrictEqual({ quickPick, breadcrumbs, withoutStrings, active, events, revealed, willReveal }, {
 			quickPick: [
@@ -53,7 +53,7 @@ suite('CustomEditorOutline', () => {
 			active: 'Introduction',
 			events: [{}, { affectOnlyActiveElement: true }, {}],
 			revealed: [{ version: 2, id: 0, preserveFocus: false }, { version: 2, id: 0, preserveFocus: true }],
-			willReveal: [{ preserveFocus: true }, { pinned: true }, { preserveFocus: true }],
+			willReveal: [{ pinned: true }, { pinned: false, preserveFocus: true }],
 		});
 	});
 });
