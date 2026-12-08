@@ -59,6 +59,7 @@ import { CapturingTelemetryService } from '../../../telemetry/test/common/testTe
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService, type IAgentServiceNextActionPrediction } from '../../common/agentService.js';
 import type { IAgentHostNextActionPredictionSnapshot } from '../../common/agentHostNextActionPrediction.js';
+import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../../common/agentHostCustomChannel.js';
 import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult, NextActionPredictionOpenExtensionMethod, NextActionPredictionUpdateExtensionMethod, NextActionPredictionCloseExtensionMethod, NextActionPredictionSuggestionsNotification } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
@@ -2084,6 +2085,69 @@ suite('ProtocolServerHandler', () => {
 				{ connection: 'relay transport', ...unserved, responses: [denied, denied, denied] },
 			],
 			calls: ['register account token nov16', 'unregister account'],
+		});
+	});
+
+	test('serves a custom channel to each client that may see what it shows, until it unsubscribes or disconnects', async () => {
+		const log: string[] = [];
+		const emitters = new Map<string, Emitter<IAgentHostCustomChannelAction>>();
+		(agentService as { customChannels?: ReadonlyMap<string, IAgentHostCustomChannelProvider> }).customChannels = new Map([['x-test', {
+			open: (channel, clientId) => {
+				const key = `${channel} ${clientId}`;
+				const onDidAction = disposables.add(new Emitter<IAgentHostCustomChannelAction>());
+				emitters.set(key, onDidAction);
+				log.push(`open ${key}`);
+				return {
+					resource: channel === 'x-test:/hidden' ? 'ahp-session:/hidden' : undefined,
+					state: { clientId },
+					onDidAction: onDidAction.event,
+					dispatch: action => log.push(`dispatch ${key} ${action.type}`),
+					dispose: () => log.push(`close ${key}`),
+				};
+			},
+		}]]);
+		const direct = connectClient('custom-direct');
+		const legacy = connectClient('custom-legacy', undefined, editorWindowAgentHostClientInfo);
+		const passive = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'custom-passive', true));
+		server.simulateConnection(passive);
+		passive.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'custom-passive' }));
+		const subscribe = async (transport: MockProtocolTransport, id: number, channel: string) => {
+			const response = waitForResponse(transport, id);
+			transport.simulateMessage(request(id, 'subscribe', { channel }));
+			const result = await response;
+			return hasKey(result, { error: true }) ? result.error.code : (result as { result: SubscribeResult }).result.snapshot?.state;
+		};
+		const fromSeq = stateManager.serverSeq;
+		const subscribed = [
+			await subscribe(direct, 2, 'x-test:/a'),
+			await subscribe(legacy, 2, 'x-test:/hidden'),
+			await subscribe(passive, 2, 'x-test:/a'),
+		];
+		const actions = (transport: MockProtocolTransport) => findNotifications(transport.sent, 'action').map(({ params }) => {
+			const envelope = params as ActionEnvelope;
+			return `${envelope.channel} ${envelope.action.type} ${envelope.serverSeq > fromSeq}`;
+		});
+		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/changed' });
+		for (const transport of [direct, passive]) {
+			transport.simulateMessage(notification('dispatchAction', { channel: 'x-test:/a', clientSeq: 1, action: { type: 'x-test/ping' } }));
+		}
+		direct.simulateMessage(notification('unsubscribe', { channel: 'x-test:/a' }));
+		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/changed' });
+		passive.simulateClose();
+		const initialize = findResponse(direct.sent, 1) as { readonly result: InitializeResult };
+		assert.deepStrictEqual({ meta: initialize.result._meta?.['vscode.customChannels'], subscribed, direct: actions(direct), passive: actions(passive), log }, {
+			meta: ['x-test'],
+			subscribed: [{ clientId: 'custom-direct' }, AHP_SESSION_NOT_FOUND, { clientId: 'custom-passive' }],
+			direct: ['x-test:/a x-test/changed true'],
+			passive: [],
+			log: [
+				'open x-test:/a custom-direct',
+				'open x-test:/hidden custom-legacy', 'close x-test:/hidden custom-legacy',
+				'open x-test:/a custom-passive',
+				'dispatch x-test:/a custom-direct x-test/ping',
+				'close x-test:/a custom-direct',
+				'close x-test:/a custom-passive',
+			],
 		});
 	});
 

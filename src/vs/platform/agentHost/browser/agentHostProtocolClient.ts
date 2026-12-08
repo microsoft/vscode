@@ -64,6 +64,7 @@ import { supportsAgentHostDebugLogsCancellation } from '../common/meta/agentHost
 import { AcknowledgeAutomationDeletionExtensionMethod, AnswerShellAuthenticationExtensionMethod, CancelWorktreeDiskUsageExtensionMethod, MeasureWorktreeDiskUsageExtensionMethod, AgentHostSessionMoveUnsupportedError, MoveAgentHostSessionExtensionMethod, supportsAgentHostSessionMove, CompleteSavedChatContinuationExtensionMethod, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, ListAgentExtensionsExtensionMethod, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, SetAgentExtensionEnabledExtensionMethod, SetAgentHostDetachedWorktreeArchivedExtensionMethod, SetChatWorkspaceExtensionMethod, StopBackgroundWorkExtensionMethod, DeleteAutomationExtensionMethod, supportsAgentHostChatStateFile, supportsAgentHostCreateChatWorkspace, supportsAgentHostDevContainerEngines, supportsAgentHostDevContainers, type IAgentHostExtensionCommandMap, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, ReadSavedChatExtensionMethod, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, type IAgentHostGitHubEnvironmentRegistration, NextActionPredictionSuggestionsNotification, NextActionPredictionOpenExtensionMethod, NextActionPredictionUpdateExtensionMethod, NextActionPredictionReportExtensionMethod, NextActionPredictionCloseExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions } from '../common/agentHostExtensionProtocol.js';
 import { agentHostGitHubEnvironmentStatusValidator, getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { agentHostNextActionPredictionSnapshotValidator, type IAgentHostNextActionPredictionChannelSnapshot } from '../common/agentHostNextActionPrediction.js';
+import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelSubscription } from '../common/agentHostCustomChannel.js';
 import { supportsAgentHostAutomationHistory } from '../common/meta/agentHostAutomationsMeta.js';
 import { supportsAgentHostCopilotExtensions } from '../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../common/meta/agentHostSavedChatMeta.js';
@@ -2436,6 +2437,78 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._sendNotification('unsubscribe', { channel });
 		this._windowedChannels.deleteAndDispose(channel);
 		this._windowedStateChannels.delete(channel);
+	}
+
+	subscribeCustomChannel(channel: string): IAgentHostCustomChannelSubscription {
+		const store = new DisposableStore();
+		const onDidSnapshot = store.add(new Emitter<unknown>());
+		const onDidAction = store.add(new Emitter<IAgentHostCustomChannelAction>());
+		let generation = 0;
+		// Actions before the snapshot wait for it, and only those after it apply.
+		let fromSeq: number | undefined;
+		let buffered: ActionEnvelope[] = [];
+		const reset = () => {
+			generation++;
+			fromSeq = undefined;
+			buffered = [];
+		};
+		const subscribe = () => {
+			reset();
+			const current = generation;
+			this._sendRequest('subscribe', { channel }).then(({ snapshot }) => {
+				if (current !== generation) {
+					return;
+				}
+				if (!snapshot) {
+					throw new Error(`subscribe to ${channel} returned no snapshot`);
+				}
+				fromSeq = snapshot.fromSeq;
+				const pending = buffered;
+				buffered = [];
+				onDidSnapshot.fire(snapshot.state);
+				for (const envelope of pending) {
+					if (current === generation && envelope.serverSeq > snapshot.fromSeq) {
+						onDidAction.fire(envelope.action as unknown as IAgentHostCustomChannelAction);
+					}
+				}
+			}).catch(error => {
+				if (current === generation) {
+					this._logService.warn(`[RemoteAgentHostProtocol] subscribe to ${channel} failed`, error);
+				}
+			});
+		};
+		store.add(this.onDidAction(envelope => {
+			if (envelope.channel !== channel) {
+				return;
+			}
+			if (fromSeq === undefined) {
+				buffered.push(envelope);
+			} else if (envelope.serverSeq > fromSeq) {
+				onDidAction.fire(envelope.action as unknown as IAgentHostCustomChannelAction);
+			}
+		}));
+		// The host closes custom channels with the connection that carried them.
+		store.add(this.onDidChangeConnectionState(state => state === AgentHostClientState.Connected ? subscribe() : reset()));
+		if (this._state.kind === AgentHostClientState.Connected) {
+			subscribe();
+		}
+		return {
+			onDidSnapshot: onDidSnapshot.event,
+			onDidAction: onDidAction.event,
+			dispatch: action => {
+				if (fromSeq !== undefined && this._state.kind === AgentHostClientState.Connected) {
+					this._sendNotificationMessage('dispatchAction', { channel, clientSeq: this.nextClientSeq(), action });
+				}
+			},
+			dispose: () => {
+				if (!store.isDisposed) {
+					store.dispose();
+					if (this._state.kind === AgentHostClientState.Connected) {
+						this._sendNotification('unsubscribe', { channel });
+					}
+				}
+			},
+		};
 	}
 
 	/**

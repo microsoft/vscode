@@ -29,6 +29,7 @@ import type { IAgentHostAuthenticationScope, IAgentHostCredentialSource } from '
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { AgentHostClientConnectionKind, IAgentHostClientTelemetryContext, IAgentHostSessionSubscribeTelemetryContext } from './agentHostTelemetry.js';
 import type { IAgentHostTcpConnection } from './agentHostTcpConnection.js';
+import type { IAgentHostCustomChannelProvider, IAgentHostCustomChannelSubscription } from './agentHostCustomChannel.js';
 import type { IAgentHostFirstResponseDiagnostic } from './otel/agentHostTiming.js';
 import type { IChatUserInteractionTiming } from '../../otel/common/chatUserInteraction.js';
 import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.js';
@@ -1162,6 +1163,8 @@ export interface IAgentService {
 	/** Stops a chat's background work entry. Resolves false when it had already finished or is not tracked. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
 	readonly nextActionPrediction?: IAgentServiceNextActionPrediction;
+	/** Serves custom channels, by scheme, over `subscribe`, `dispatchAction` and `unsubscribe`. */
+	readonly customChannels?: ReadonlyMap<string, IAgentHostCustomChannelProvider>;
 	/**
 	 * Removes the multi-root workspace record (`_meta.multiRoot`) from every session, loaded or stored, whose record is
 	 * one of `workspaceFiles` (host URI space), persists that and publishes it to every client. The sessions keep their
@@ -1504,6 +1507,8 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	readonly onDidReceiveOtlpLogs?: Event<OtlpExportLogsParams>;
 	subscribeStateless?(resource: URI): Promise<void>;
 	unsubscribe?(resource: URI): void;
+	/** Subscribes to a channel the host serves with a scheme of its own, listed in `InitializeResult._meta['vscode.customChannels']`. */
+	subscribeCustomChannel?(channel: string): IAgentHostCustomChannelSubscription;
 
 	/** Optional provider-owned management APIs; unsupported hosts remain read-only. */
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
