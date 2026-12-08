@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/* Every rule starts at the root class, so nothing here can match outside a management modal. */
+/* Every rule sits under the root class, so nothing here can match outside a management modal. :where() keeps most of them as light as one class, so a consumer's own rules can adjust them. */
 
 /* The top border is the divider under the modal's compact header. */
 .management-modal {
@@ -18,7 +18,7 @@
 
 /* Navigation */
 
-.management-modal .management-modal-nav {
+:where(.management-modal) .management-modal-nav {
 	display: flex;
 	flex-direction: column;
 	flex: 0 0 216px;
@@ -30,7 +30,7 @@
 	overflow-y: auto;
 }
 
-.management-modal .management-modal-nav-item {
+:where(.management-modal) .management-modal-nav-item {
 	display: flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size80);
@@ -47,32 +47,32 @@
 	cursor: pointer;
 }
 
-.management-modal .management-modal-nav-item:hover {
+:where(.management-modal) .management-modal-nav-item:hover {
 	background-color: var(--vscode-list-hoverBackground);
 }
 
-.management-modal .management-modal-nav-item[aria-pressed="true"] {
+:where(.management-modal) .management-modal-nav-item[aria-pressed="true"] {
 	background-color: var(--vscode-list-inactiveSelectionBackground);
 	color: var(--vscode-list-inactiveSelectionForeground, var(--vscode-foreground));
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.management-modal .management-modal-nav-item:focus-visible {
+:where(.management-modal) .management-modal-nav-item:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: -1px;
 }
 
-.hc-black .management-modal .management-modal-nav-item[aria-pressed="true"],
-.hc-light .management-modal .management-modal-nav-item[aria-pressed="true"] {
+.hc-black :where(.management-modal) .management-modal-nav-item[aria-pressed="true"],
+.hc-light :where(.management-modal) .management-modal-nav-item[aria-pressed="true"] {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
 	outline-offset: -1px;
 }
 
-.management-modal .management-modal-nav-item > .codicon {
+:where(.management-modal) .management-modal-nav-item > .codicon {
 	flex: 0 0 auto;
 }
 
-.management-modal .management-modal-nav-label {
+:where(.management-modal) .management-modal-nav-label {
 	flex: 1 1 auto;
 	min-width: 0;
 	overflow: hidden;
@@ -80,14 +80,14 @@
 	text-overflow: ellipsis;
 }
 
-.management-modal .management-modal-nav-count {
+:where(.management-modal) .management-modal-nav-count {
 	flex: 0 0 auto;
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-label2, 11px);
 	font-weight: var(--vscode-fontWeight-regular);
 }
 
-.management-modal .management-modal-nav-separator {
+:where(.management-modal) .management-modal-nav-separator {
 	height: var(--vscode-strokeThickness);
 	margin: var(--vscode-spacing-size60) var(--vscode-spacing-size80);
 	background-color: var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
@@ -95,7 +95,7 @@
 
 /* Main column */
 
-.management-modal .management-modal-main {
+:where(.management-modal) .management-modal-main {
 	position: relative;
 	display: flex;
 	flex: 1 1 auto;
@@ -105,7 +105,7 @@
 }
 
 /* Filters and search, the same height as the details header beside them. */
-.management-modal .management-modal-filters {
+:where(.management-modal) .management-modal-filters {
 	display: flex;
 	flex: 0 0 auto;
 	align-items: center;
@@ -116,7 +116,7 @@
 	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
 }
 
-.management-modal .management-modal-segments {
+:where(.management-modal) .management-modal-segments {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size20);
@@ -128,11 +128,11 @@
 	background-color: var(--vscode-input-background);
 }
 
-.management-modal .management-modal-filters[hidden] {
+:where(.management-modal) .management-modal-filters[hidden] {
 	display: none;
 }
 
-.management-modal .management-modal-segment {
+:where(.management-modal) .management-modal-segment {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size60);
@@ -147,33 +147,33 @@
 	cursor: pointer;
 }
 
-.management-modal .management-modal-segment:hover {
+:where(.management-modal) .management-modal-segment:hover {
 	background-color: var(--vscode-toolbar-hoverBackground);
 }
 
-.management-modal .management-modal-segment[aria-checked="true"] {
+:where(.management-modal) .management-modal-segment[aria-checked="true"] {
 	background-color: var(--vscode-toolbar-activeBackground, var(--vscode-list-inactiveSelectionBackground));
 	box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
 }
 
-.hc-black .management-modal .management-modal-segment[aria-checked="true"],
-.hc-light .management-modal .management-modal-segment[aria-checked="true"] {
+.hc-black :where(.management-modal) .management-modal-segment[aria-checked="true"],
+.hc-light :where(.management-modal) .management-modal-segment[aria-checked="true"] {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
 	outline-offset: -1px;
 }
 
-.management-modal .management-modal-segment:focus-visible {
+:where(.management-modal) .management-modal-segment:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: -1px;
 }
 
-.management-modal .management-modal-segment-count {
+:where(.management-modal) .management-modal-segment-count {
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-label2, 11px);
 }
 
 /* Notices about the collection, each with how to recover on hover, in the space between the filters and search. */
-.management-modal .management-modal-notices {
+:where(.management-modal) .management-modal-notices {
 	display: flex;
 	flex: 1 1 auto;
 	align-items: center;
@@ -181,7 +181,7 @@
 	min-width: 0;
 }
 
-.management-modal .management-modal-notice-items {
+:where(.management-modal) .management-modal-notice-items {
 	display: flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size120);
@@ -189,7 +189,7 @@
 	overflow: hidden;
 }
 
-.management-modal .management-modal-notice {
+:where(.management-modal) .management-modal-notice {
 	display: inline-flex;
 	flex: 0 1 auto;
 	align-items: center;
@@ -200,23 +200,23 @@
 	white-space: nowrap;
 }
 
-.management-modal .management-modal-notice > .codicon {
+:where(.management-modal) .management-modal-notice > .codicon {
 	flex: 0 0 auto;
 }
 
-.management-modal .management-modal-notice.warning > .codicon {
+:where(.management-modal) .management-modal-notice.warning > .codicon {
 	color: var(--vscode-problemsWarningIcon-foreground, var(--vscode-editorWarning-foreground));
 }
 
-.management-modal .management-modal-notice.error > .codicon {
+:where(.management-modal) .management-modal-notice.error > .codicon {
 	color: var(--vscode-problemsErrorIcon-foreground, var(--vscode-errorForeground));
 }
 
-.management-modal .management-modal-notice.info > .codicon {
+:where(.management-modal) .management-modal-notice.info > .codicon {
 	color: var(--vscode-problemsInfoIcon-foreground, var(--vscode-editorInfo-foreground));
 }
 
-.management-modal .management-modal-notice-text {
+:where(.management-modal) .management-modal-notice-text {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -256,23 +256,23 @@
 	animation: none;
 }
 
-.management-modal .management-modal-search {
+:where(.management-modal) .management-modal-search {
 	flex: 0 1 220px;
 	min-width: 140px;
 	margin-left: auto;
 }
 
-.management-modal .management-modal-search .monaco-inputbox {
+:where(.management-modal) .management-modal-search .monaco-inputbox {
 	border-radius: var(--vscode-cornerRadius-medium);
 }
 
-.management-modal .management-modal-search .monaco-inputbox > .ibwrapper > .input {
+:where(.management-modal) .management-modal-search .monaco-inputbox > .ibwrapper > .input {
 	height: 22px;
 }
 
 /* Page */
 
-.management-modal .management-modal-content {
+:where(.management-modal) .management-modal-content {
 	display: flex;
 	flex: 1 1 auto;
 	flex-direction: column;
@@ -282,39 +282,39 @@
 	padding: 18px 14px 0;
 }
 
-.management-modal .management-modal-header {
+:where(.management-modal) .management-modal-header {
 	display: flex;
 	align-items: flex-start;
 	gap: var(--vscode-spacing-size120);
 }
 
-.management-modal .management-modal-titles {
+:where(.management-modal) .management-modal-titles {
 	flex: 1 1 auto;
 	min-width: 0;
 }
 
-.management-modal .management-modal-titles h2 {
+:where(.management-modal) .management-modal-titles .management-modal-title {
 	margin: 0;
-	font-size: 18px;
+	font-size: var(--vscode-fontSize-heading2);
 	font-weight: var(--vscode-fontWeight-semiBold);
 	line-height: 23px;
 }
 
-.management-modal .management-modal-description {
+:where(.management-modal) .management-modal-description {
 	margin: var(--vscode-spacing-size40) 0 0;
 	color: var(--vscode-descriptionForeground);
 }
 
-.management-modal .management-modal-actions {
+:where(.management-modal) .management-modal-actions {
 	flex: 0 0 auto;
 }
 
-.management-modal .management-modal-actions .monaco-action-bar .actions-container {
+:where(.management-modal) .management-modal-actions .monaco-action-bar .actions-container {
 	align-items: center;
 	gap: var(--vscode-spacing-size60);
 }
 
-.management-modal .management-modal-actions .monaco-button {
+:where(.management-modal) .management-modal-actions .monaco-button {
 	box-sizing: border-box;
 	height: 26px;
 	width: auto;
@@ -322,12 +322,12 @@
 	border-radius: var(--vscode-cornerRadius-small);
 }
 
-.management-modal .management-modal-actions .monaco-button-dropdown > .monaco-text-button {
+:where(.management-modal) .management-modal-actions .monaco-button-dropdown > .monaco-text-button {
 	border-top-right-radius: 0;
 	border-bottom-right-radius: 0;
 }
 
-.management-modal .management-modal-actions .monaco-button-dropdown > .monaco-button.monaco-dropdown-button {
+:where(.management-modal) .management-modal-actions .monaco-button-dropdown > .monaco-button.monaco-dropdown-button {
 	height: 26px;
 	width: 26px;
 	flex-shrink: 0;
@@ -368,7 +368,7 @@
 
 /* Table: rows inset from the page edge with rounded corners, text aligned with the title. */
 
-.management-modal .management-modal-collection {
+:where(.management-modal) .management-modal-collection {
 	flex: 1;
 	min-height: 100px;
 	min-width: 0;
@@ -376,60 +376,65 @@
 	overflow: hidden;
 }
 
-.management-modal .management-modal-collection[hidden],
-.management-modal .management-modal-collection.has-message {
+:where(.management-modal) .management-modal-collection[hidden],
+:where(.management-modal) .management-modal-collection.has-message {
 	display: none;
 }
 
-.management-modal .management-modal-collection > .monaco-scrollable-element,
-.management-modal .management-modal-collection-viewport {
+:where(.management-modal) .management-modal-collection > .monaco-scrollable-element,
+:where(.management-modal) .management-modal-collection-viewport {
 	height: 100%;
 }
 
-.management-modal .management-modal-collection-viewport {
+:where(.management-modal) .management-modal-collection-viewport {
 	width: 100%;
 	overflow-x: auto;
 	overflow-y: hidden;
 	scrollbar-width: none;
 }
 
-.management-modal .management-modal-collection-viewport::-webkit-scrollbar {
+:where(.management-modal) .management-modal-collection-viewport::-webkit-scrollbar {
 	display: none;
 }
 
-.management-modal .management-modal-collection .monaco-table-th {
+:where(.management-modal) .management-modal-collection .monaco-table-th {
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.management-modal .management-modal-collection .monaco-table-th,
-.management-modal .management-modal-collection .monaco-table-td {
+:where(.management-modal) .management-modal-collection .monaco-table-th,
+:where(.management-modal) .management-modal-collection .monaco-table-td {
 	padding-left: var(--vscode-spacing-size60);
 }
 
-.management-modal .management-modal-collection .monaco-table-td:last-child {
+:where(.management-modal) .management-modal-collection .monaco-table-td:last-child {
 	padding-right: var(--vscode-spacing-size60);
 }
 
-.management-modal .management-modal-collection .monaco-list-row,
-.management-modal .management-modal-collection .monaco-table-tr {
+:where(.management-modal) .management-modal-collection .monaco-list-row,
+:where(.management-modal) .management-modal-collection .monaco-table-tr {
 	border-radius: var(--vscode-cornerRadius-small);
 }
 
+/* A row has a fixed size and clips what it holds, so it can lay out and paint on its own when it's hovered or updated. */
+:where(.management-modal) .management-modal-collection .monaco-list-row {
+	contain: content;
+}
+
 /* Stripes start on the first row: even rows are shaded and odd rows are clear. */
-.management-modal .management-modal-collection .monaco-table .monaco-list-row[data-parity=odd]:not(.focused):not(.selected):not(:hover) .monaco-table-tr,
-.management-modal .management-modal-collection .monaco-table .monaco-list:not(:focus) .monaco-list-row[data-parity=odd].focused:not(.selected):not(:hover) .monaco-table-tr,
-.management-modal .management-modal-collection .monaco-table .monaco-list:not(.focused) .monaco-list-row[data-parity=odd].focused:not(.selected):not(:hover) .monaco-table-tr {
+:where(.management-modal) .management-modal-collection .monaco-table .monaco-list-row[data-parity=odd]:not(.focused):not(.selected):not(:hover) .monaco-table-tr,
+:where(.management-modal) .management-modal-collection .monaco-table .monaco-list:not(:focus) .monaco-list-row[data-parity=odd].focused:not(.selected):not(:hover) .monaco-table-tr,
+:where(.management-modal) .management-modal-collection .monaco-table .monaco-list:not(.focused) .monaco-list-row[data-parity=odd].focused:not(.selected):not(:hover) .monaco-table-tr {
 	background-color: transparent;
 }
 
-.management-modal .management-modal-collection .monaco-table .monaco-list-row[data-parity=even]:not(.focused):not(.selected):not(:hover) .monaco-table-tr,
-.management-modal .management-modal-collection .monaco-table .monaco-list:not(:focus) .monaco-list-row[data-parity=even].focused:not(.selected):not(:hover) .monaco-table-tr,
-.management-modal .management-modal-collection .monaco-table .monaco-list:not(.focused) .monaco-list-row[data-parity=even].focused:not(.selected):not(:hover) .monaco-table-tr {
+:where(.management-modal) .management-modal-collection .monaco-table .monaco-list-row[data-parity=even]:not(.focused):not(.selected):not(:hover) .monaco-table-tr,
+:where(.management-modal) .management-modal-collection .monaco-table .monaco-list:not(:focus) .monaco-list-row[data-parity=even].focused:not(.selected):not(:hover) .monaco-table-tr,
+:where(.management-modal) .management-modal-collection .monaco-table .monaco-list:not(.focused) .monaco-list-row[data-parity=even].focused:not(.selected):not(:hover) .monaco-table-tr {
 	background-color: var(--vscode-tree-tableOddRowsBackground);
 }
 
 /* Column headers sort the table. The arrow shows on the sorted column, and on another while it is pointed at or focused. */
-.management-modal .management-modal-sort-header {
+:where(.management-modal) .management-modal-sort-header {
 	display: flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size40);
@@ -446,40 +451,40 @@
 	cursor: pointer;
 }
 
-.management-modal .management-modal-sort-header:focus-visible {
+:where(.management-modal) .management-modal-sort-header:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: -1px;
 }
 
-.management-modal .management-modal-sort-label {
+:where(.management-modal) .management-modal-sort-label {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.management-modal .management-modal-collection .management-modal-sort-header > .management-modal-sort-icon.codicon {
+:where(.management-modal) .management-modal-collection .management-modal-sort-header > .management-modal-sort-icon.codicon {
 	flex: 0 0 auto;
 	font-size: var(--vscode-codiconFontSize-compact);
 	color: var(--vscode-descriptionForeground);
 	visibility: hidden;
 }
 
-.management-modal .management-modal-collection .sorted .management-modal-sort-header > .management-modal-sort-icon.codicon {
+:where(.management-modal) .management-modal-collection .sorted .management-modal-sort-header > .management-modal-sort-icon.codicon {
 	color: var(--vscode-foreground);
 	visibility: visible;
 }
 
-.management-modal .management-modal-collection .management-modal-sort-header:is(:hover, :focus-visible) > .management-modal-sort-icon.codicon {
+:where(.management-modal) .management-modal-collection .management-modal-sort-header:is(:hover, :focus-visible) > .management-modal-sort-icon.codicon {
 	visibility: visible;
 }
 
 /* Column separators in the header only. */
-.management-modal .management-modal-collection .monaco-table > .monaco-split-view2 > .sash-container > .monaco-sash.vertical::before {
+:where(.management-modal) .management-modal-collection .monaco-table > .monaco-split-view2 > .sash-container > .monaco-sash.vertical::before {
 	height: 28px;
 }
 
-.management-modal .management-modal-cell {
+:where(.management-modal) .management-modal-cell {
 	display: block;
 	height: 100%;
 	line-height: 32px;
@@ -490,19 +495,19 @@
 }
 
 /* Pages the consumer renders, such as history or templates. */
-.management-modal .management-modal-page {
+:where(.management-modal) .management-modal-page {
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow-y: auto;
 	padding-bottom: var(--vscode-spacing-size240);
 }
 
-.management-modal .management-modal-page[hidden] {
+:where(.management-modal) .management-modal-page[hidden] {
 	display: none;
 }
 
 /* An empty collection, no matches, loading or a failure, in place of the table. */
-.management-modal .management-modal-collection-message {
+:where(.management-modal) .management-modal-collection-message {
 	display: flex;
 	flex: 1 1 auto;
 	flex-direction: column;
@@ -515,36 +520,36 @@
 	text-align: center;
 }
 
-.management-modal .management-modal-collection-message[hidden] {
+:where(.management-modal) .management-modal-collection-message[hidden] {
 	display: none;
 }
 
-.management-modal .management-modal-collection-message-title {
+:where(.management-modal) .management-modal-collection-message-title {
 	margin: 0;
 	color: var(--vscode-foreground);
 	font-size: var(--vscode-fontSize-body1, 13px);
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.management-modal .management-modal-collection-message-description {
+:where(.management-modal) .management-modal-collection-message-description {
 	max-width: 420px;
 	margin: 0;
 }
 
-.management-modal .management-modal-collection-message-actions {
+:where(.management-modal) .management-modal-collection-message-actions {
 	display: flex;
 	gap: var(--vscode-spacing-size80);
 	margin-top: var(--vscode-spacing-size40);
 }
 
-.management-modal .management-modal-collection-message-actions > .monaco-button {
+:where(.management-modal) .management-modal-collection-message-actions > .monaco-button {
 	width: auto;
 	padding: 0 var(--vscode-spacing-size100);
 }
 
 /* Details: over the table, never full width, with a draft form stacked on top. */
 
-.management-modal .management-modal-detail {
+:where(.management-modal) .management-modal-detail {
 	position: absolute;
 	/* Above the table's column sashes. */
 	z-index: 40;
@@ -557,9 +562,11 @@
 	min-width: 0;
 	border-left: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
 	background-color: var(--vscode-editor-background);
+	/* Re-rendering the details stays inside them. Popups from inside (menus, hovers, editor suggestions) render outside the modal, so nothing is clipped. */
+	contain: content;
 }
 
-.management-modal .management-modal-detail[hidden] {
+:where(.management-modal) .management-modal-detail[hidden] {
 	display: none;
 }
 
@@ -567,7 +574,7 @@
 	z-index: 41;
 }
 
-.management-modal .management-modal-panel-layer {
+:where(.management-modal) .management-modal-panel-layer {
 	display: none;
 	flex: 1 1 auto;
 	flex-direction: column;
@@ -575,25 +582,25 @@
 	background-color: var(--vscode-editor-background);
 }
 
-.management-modal .management-modal-panel-layer.details.visible {
+:where(.management-modal) .management-modal-panel-layer.details.visible {
 	display: flex;
 }
 
-.management-modal .management-modal-panel-layer.form:not([hidden]) {
+:where(.management-modal) .management-modal-panel-layer.form:not([hidden]) {
 	display: flex;
 }
 
 /* Editing replaces the details in place: one layer at a time, the same size, and Cancel brings the details back. */
-.management-modal .management-modal-detail.stacked > .management-modal-panel-layer.form {
+:where(.management-modal) .management-modal-detail.stacked > .management-modal-panel-layer.form {
 	position: absolute;
 	inset: 0;
 }
 
-.management-modal .management-modal-detail.stacked > .management-modal-panel-layer.details {
+:where(.management-modal) .management-modal-detail.stacked > .management-modal-panel-layer.details {
 	visibility: hidden;
 }
 
-.management-modal .management-modal-panel-header {
+:where(.management-modal) .management-modal-panel-header {
 	display: flex;
 	flex: 0 0 auto;
 	align-items: center;
@@ -604,12 +611,12 @@
 	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
 }
 
-.management-modal .management-modal-panel-icon {
+:where(.management-modal) .management-modal-panel-icon {
 	display: flex;
 	flex: 0 0 auto;
 }
 
-.management-modal .management-modal-panel-title {
+:where(.management-modal) .management-modal-panel-title {
 	flex: 1 1 auto;
 	min-width: 0;
 	margin: 0;
@@ -636,7 +643,7 @@
 	background-color: var(--vscode-toolbar-hoverBackground);
 }
 
-.management-modal .management-modal-detail-content {
+:where(.management-modal) .management-modal-detail-content {
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow-y: auto;
@@ -644,7 +651,7 @@
 	overflow-wrap: anywhere;
 }
 
-.management-modal .management-modal-form-host {
+:where(.management-modal) .management-modal-form-host {
 	display: flex;
 	flex: 1 1 auto;
 	flex-direction: column;
@@ -723,7 +730,7 @@
 }
 
 /* Row actions at the end of a row, shown when the row is pointed at, selected or focused. */
-.management-modal .management-modal-row-actions {
+:where(.management-modal) .management-modal-row-actions {
 	display: flex;
 	align-items: center;
 	justify-content: flex-end;
@@ -732,13 +739,13 @@
 	visibility: hidden;
 }
 
-.management-modal .management-modal-collection .monaco-list-row:hover .management-modal-row-actions,
-.management-modal .management-modal-collection .monaco-list-row.selected .management-modal-row-actions,
-.management-modal .management-modal-collection .monaco-list:focus .monaco-list-row.focused .management-modal-row-actions {
+:where(.management-modal) .management-modal-collection .monaco-list-row:hover .management-modal-row-actions,
+:where(.management-modal) .management-modal-collection .monaco-list-row.selected .management-modal-row-actions,
+:where(.management-modal) .management-modal-collection .monaco-list:focus .monaco-list-row.focused .management-modal-row-actions {
 	visibility: visible;
 }
 
-.management-modal .management-modal-row-action {
+:where(.management-modal) .management-modal-row-action {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -752,16 +759,16 @@
 	cursor: pointer;
 }
 
-.management-modal .management-modal-row-action:not([disabled]):hover {
+:where(.management-modal) .management-modal-row-action:not([disabled]):hover {
 	background: var(--vscode-toolbar-hoverBackground);
 }
 
-.management-modal .management-modal-row-action[disabled] {
+:where(.management-modal) .management-modal-row-action[disabled] {
 	opacity: 0.4;
 	cursor: default;
 }
 
-.management-modal .management-modal-row-action:focus-visible {
+:where(.management-modal) .management-modal-row-action:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: -1px;
 }

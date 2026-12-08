@@ -354,6 +354,8 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 	private panelWidth: number | undefined;
 	private sashStartWidth = 0;
 	private narrow = false;
+	/** The main column's size at the last layout, so placing the sash doesn't measure it again after writes. */
+	private mainSize: { readonly width: number; readonly height: number } | undefined;
 	private readonly panelOpenContext: IContextKey<boolean>;
 
 	private navigation: string;
@@ -474,7 +476,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.content = dom.append(this.main, dom.$('.management-modal-content'));
 		const header = dom.append(this.content, dom.$('.management-modal-header'));
 		const titles = dom.append(header, dom.$('.management-modal-titles'));
-		this.heading = dom.append(titles, dom.$('h2'));
+		this.heading = dom.append(titles, dom.$('h2.management-modal-title'));
 		this.description = dom.append(titles, dom.$('p.management-modal-description'));
 		const actions = options.actions;
 		if (actions) {
@@ -652,6 +654,8 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		}
 		this._onDidChangeNavigation.fire(this.navigation);
 		this.renderDetails();
+		// The collection may have been hidden behind a page, so it takes its size again.
+		this.layout();
 		if (announce && this.heading.textContent) {
 			status(this.heading.textContent);
 		}
@@ -919,11 +923,16 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 
 	/** Shows a message in place of the table, such as an empty collection or loading, or hides it with `undefined`. */
 	setCollectionMessage(message: IManagementModalCollectionMessage | undefined): void {
+		const hadMessage = this.collection.classList.contains('has-message');
 		this.collectionMessageRender.clear();
 		dom.clearNode(this.collectionMessage);
 		this.collection.classList.toggle('has-message', !!message);
 		if (!message) {
 			this.collectionMessage.hidden = true;
+			if (hadMessage) {
+				// The table shows again in the space the message had.
+				this.layout();
+			}
 			return;
 		}
 		this.collectionMessage.hidden = !this.showsCollection;
@@ -1145,6 +1154,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		const row = this.showsCollection ? this.rows.find(candidate => table.getId(candidate) === this.selected) : undefined;
 		const hadDetailFocus = dom.isAncestorOfActiveElement(this.detailLayer);
 		const focusKey = this.getDetailsFocusKey();
+		const wasShown = !this.detail.hidden;
 		this.detailFocusTargets.clear();
 		this.detailLayer.classList.toggle('visible', row !== undefined);
 		this.detail.hidden = row === undefined && !this.form;
@@ -1157,7 +1167,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 				this.renderedDetails = undefined;
 				details.clear?.();
 			}
-			this.updatePanel();
+			this.updatePanel(false);
 			if (hadDetailFocus) {
 				this.focusSearch();
 			} else if (removed) {
@@ -1169,7 +1179,10 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 					}
 				}, 50);
 			}
-			this.layout();
+			// Rows changing under closed details, such as while typing a search, leave the layout as it is.
+			if (wasShown || !this.detail.hidden) {
+				this.layoutPanel();
+			}
 			return;
 		}
 		const rowId = table.getId(row);
@@ -1181,7 +1194,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		dom.append(this.detailIcon, renderIcon(details.getIcon(row)));
 		this.detailTitle.textContent = details.getTitle(row);
 		details.render(row);
-		this.updatePanel();
+		this.updatePanel(false);
 		this.layout();
 		this.restoreDetailsFocus(focusKey);
 	}
@@ -1246,7 +1259,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		return false;
 	}
 
-	private updatePanel(): void {
+	private updatePanel(layout = true): void {
 		const detailsOpen = !this.detail.hidden && this.detailLayer.classList.contains('visible');
 		const formOpen = !!this.form;
 		this.detail.hidden = !detailsOpen && !formOpen;
@@ -1256,7 +1269,9 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.detailLayer.setAttribute('aria-hidden', String(formOpen));
 		this.detailLayer.toggleAttribute('inert', formOpen);
 		this.panelOpenContext.set(!this.detail.hidden);
-		this.layoutPanel();
+		if (layout) {
+			this.layoutPanel();
+		}
 	}
 
 	// --- View state and focus
@@ -1315,11 +1330,12 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 	}
 
 	getVerticalSashLeft(): number {
-		return this.main.clientWidth - this.currentPanelWidth();
+		const mainWidth = this.mainSize?.width ?? this.main.clientWidth;
+		return mainWidth - this.currentPanelWidth(mainWidth);
 	}
 
 	getVerticalSashHeight(): number {
-		return this.main.clientHeight;
+		return this.mainSize?.height ?? this.main.clientHeight;
 	}
 
 	private clampPanelWidth(width: number, mainWidth = this.main.clientWidth): number {
@@ -1334,7 +1350,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		return this.form ? this.clampPanelWidth(Math.max(width, 580), mainWidth) : width;
 	}
 
-	private layoutPanel(mainWidth?: number): void {
+	private layoutPanel(mainWidth = this.mainSize?.width): void {
 		const width = this.narrow || this.detail.hidden ? '' : `${this.currentPanelWidth(mainWidth)}px`;
 		const resized = this.detail.style.width !== width;
 		if (resized) {
@@ -1356,13 +1372,13 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		}
 		const containerWidth = this.collection.clientWidth;
 		const containerHeight = this.collection.clientHeight;
-		const mainWidth = this.main.clientWidth;
+		this.mainSize = { width: this.main.clientWidth, height: this.main.clientHeight };
 		const width = Math.max(this.tableMinWidth, containerWidth);
 		const height = Math.max(100, containerHeight - (width > containerWidth ? 10 : 0));
 		dom.size(this.collectionInner, width, height);
 		this.table.layout(height, width);
 		this.collectionScrollable.scanDomNode();
-		this.layoutPanel(mainWidth);
+		this.layoutPanel(this.mainSize.width);
 		this.options.didLayout?.();
 	}
 }
