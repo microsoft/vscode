@@ -1662,10 +1662,9 @@ class Aligner extends Disposable {
 				this.logService.error(`[TreeView] Failed to resolve parent for ${treeItem.handle}`, error);
 				return false;
 			}
-			if (this.hasIconOrCheckbox(parent)) {
-				return !!parent.children && parent.children.some(c => c.collapsibleState !== TreeItemCollapsibleState.None && !this.hasIconOrCheckbox(c));
-			}
-			return !!parent.children && parent.children.every(c => c.collapsibleState === TreeItemCollapsibleState.None || !this.hasIconOrCheckbox(c));
+			// Only a flat list of top level leaves gives up the twistie space. Depending on the icons of the parent or of
+			// the siblings would move the whole level whenever one of those icons is added or removed.
+			return parent === root && !!parent.children && parent.children.every(c => c.collapsibleState === TreeItemCollapsibleState.None);
 		} else {
 			return false;
 		}

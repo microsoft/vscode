@@ -112,6 +112,62 @@ suite('TreeView', function () {
 		);
 	});
 
+	test('issue #307350 - the indentation of leaves does not depend on whether a sibling or the parent has an icon', async () => {
+		const renderAlignedRows = async (groupHasIcon: boolean) => {
+			const childrenByHandle = new Map<string, ITreeItem[]>();
+			const item = (handle: string, children?: ITreeItem[], withIcon = true): ITreeItem => {
+				childrenByHandle.set(handle, children ?? []);
+				return {
+					handle,
+					accessibilityInformation: { label: handle },
+					themeIcon: withIcon ? { id: 'file' } : undefined,
+					collapsibleState: children ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.None
+				};
+			};
+			const roots = [item('project', [item('package.json'), item('group', [item('TODO.txt'), item('launch.json')], groupHasIcon), item('.gitignore')])];
+			const iconTreeView = disposables.add(instantiationService.createInstance(TreeView, `iconTree${groupHasIcon}`, 'Test Title'));
+			iconTreeView.dataProvider = {
+				getChildren: async (element?: ITreeItem) => element ? childrenByHandle.get(element.handle) : roots
+			};
+			const container = mainWindow.document.body.appendChild($('.monaco-workbench'));
+			disposables.add(toDisposable(() => container.remove()));
+			iconTreeView.setVisibility(true);
+			iconTreeView.show(container);
+			iconTreeView.layout(300, 300);
+			await iconTreeView.refresh();
+			await timeout(0);
+			return [...container.querySelectorAll('.monaco-list-row')]
+				.filter(row => row.querySelector('.monaco-tl-row')?.classList.contains('align-icon-with-twisty'))
+				.map(row => row.getAttribute('aria-label'));
+		};
+
+		assert.deepStrictEqual({
+			groupWithIcon: await renderAlignedRows(true),
+			groupWithoutIcon: await renderAlignedRows(false),
+		}, {
+			groupWithIcon: [],
+			groupWithoutIcon: [],
+		});
+	});
+
+	test('the leaves of a flat list give up the twistie space', async () => {
+		const roots: ITreeItem[] = ['a', 'b'].map(handle => ({ handle, accessibilityInformation: { label: handle }, themeIcon: { id: 'file' }, collapsibleState: TreeItemCollapsibleState.None }));
+		const flatTreeView = disposables.add(instantiationService.createInstance(TreeView, 'flatTree', 'Test Title'));
+		flatTreeView.dataProvider = { getChildren: async (element?: ITreeItem) => element ? [] : roots };
+		const container = mainWindow.document.body.appendChild($('.monaco-workbench'));
+		disposables.add(toDisposable(() => container.remove()));
+		flatTreeView.setVisibility(true);
+		flatTreeView.show(container);
+		flatTreeView.layout(300, 300);
+		await flatTreeView.refresh();
+		await timeout(0);
+
+		assert.deepStrictEqual(
+			[...container.querySelectorAll('.monaco-list-row')].map(row => row.querySelector('.monaco-tl-row')?.classList.contains('align-icon-with-twisty')),
+			[true, true]
+		);
+	});
+
 
 });
 
