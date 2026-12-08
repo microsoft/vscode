@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { TelemetryConfiguration } from '../../../telemetry/common/telemetry.js';
@@ -822,14 +823,14 @@ suite('SSH Remote Agent Host Helpers', () => {
 			assert.deepStrictEqual(polls, 1);
 		});
 
-		test('includes the redacted end of the remote agent host log when registration times out', async () => {
+		test('includes the redacted end of the remote agent host log when registration times out', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const before = [makeEndpoint({ type: 'standalone', pid: 1, instanceId: 'old' })];
 			const logFile = getRemoteAgentHostLogFile('.vscode-server', 'insider');
 			const tailCommands: string[] = [];
-			const createExec = (tail: () => string): ISshExec => async command => {
+			const createExec = (tail: () => string | Promise<string>): ISshExec => async command => {
 				if (command.startsWith('tail ')) {
 					tailCommands.push(command);
-					return { stdout: tail(), stderr: '', code: 0 };
+					return { stdout: await tail(), stderr: '', code: 0 };
 				}
 				return { stdout: JSON.stringify({ userDataPath: '/x', endpoints: before }), stderr: '', code: 0 };
 			};
@@ -840,16 +841,18 @@ suite('SSH Remote Agent Host Helpers', () => {
 			const longLog = await timeoutError(createExec(() => `${'x'.repeat(800)}\nlast line`));
 			const emptyLog = await timeoutError(createExec(() => ''));
 			const unreadableLog = await timeoutError(createExec(() => { throw new Error('channel closed'); }));
+			const hangingRead = await timeoutError(createExec(() => new Promise<string>(() => { })));
 
 			const message = 'Timed out waiting for the newly spawned agent host to register itself after <n>ms (deadline 1ms)';
 			const logHeader = 'Remote agent host log (~/.vscode-server/cli/agent-host-insider.log):';
-			assert.deepStrictEqual({ tailCommands, withLog, longLog, emptyLog, unreadableLog }, {
-				tailCommands: Array(4).fill('tail -n 10 ~/.vscode-server/cli/agent-host-insider.log'),
+			assert.deepStrictEqual({ tailCommands, withLog, longLog, emptyLog, unreadableLog, hangingRead }, {
+				tailCommands: Array(5).fill('tail -n 10 ~/.vscode-server/cli/agent-host-insider.log'),
 				withLog: `${message}\n${logHeader}\n[info] Downloading server...\n[error] Error downloading server from https://update.code.visualstudio.com/commit:abc/server-linux-x64/insider?<redacted> connection refused`,
 				longLog: `${message}\n${logHeader}\n...${'x'.repeat(690)}\nlast line`,
 				emptyLog: message,
 				unreadableLog: message,
+				hangingRead: message,
 			});
-		});
+		}));
 	});
 });
