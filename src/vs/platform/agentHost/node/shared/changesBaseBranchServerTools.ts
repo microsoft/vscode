@@ -12,7 +12,7 @@ import { createSetBaseBranchMeta, LIST_BASE_BRANCHES_OPERATION_ID, readBaseBranc
 import { ChangesetServerToolName } from '../../common/serverToolNames.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../../common/state/protocol/channels-changeset/commands.js';
 import { readSessionGitState, type URI as ProtocolURI } from '../../common/state/sessionState.js';
-import { resolveBranchChangesetScopeForSource } from '../agentHostBranchChangesetScope.js';
+import { resolveBranchChangesetScopeForSource, resolveChangesetOwnerScope } from '../agentHostBranchChangesetScope.js';
 import type { IAgentHostChatOwnershipService } from '../agentHostChatOwnershipService.js';
 import type { AgentHostStateManager } from '../agentHostStateManager.js';
 import type { IServerToolDisplay, IServerToolGroup } from './agentServerToolHost.js';
@@ -52,7 +52,8 @@ export function createChangesBaseBranchToolAccessor(
 			return canSetBaseBranch(channel) ? channel : undefined;
 		},
 		getBaseBranchRef: chat => {
-			const scope = resolveBranchChangesetScopeForSource(stateManager, chat);
+			// The chats of one folder share its Branch Changes, which compare against their owner's base: a peer's own Git state can still name an older one.
+			const scope = resolveChangesetOwnerScope(stateManager, resolveBranchChangesetScopeForSource(stateManager, chat).ownerUri);
 			const gitState = gitStateService.getSessionGitState?.(scope.sourceUri)
 				?? (chatOwnership.isRegisteredDefaultChat(scope.sourceUri) ? readSessionGitState(stateManager.getSessionState(scope.sessionUri)?._meta) : undefined);
 			return gitState?.baseBranchRef;

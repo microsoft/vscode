@@ -157,8 +157,10 @@ suite('Changes Base Branch Server Tools', () => {
 			}
 		}();
 		let baseBranchRef = 'refs/remotes/origin/main';
+		// The Git state of chats whose own refresh has not happened yet.
+		const staleBaseBranchRefs = new Map<string, string>();
 		const gitStateService = new class extends mock<IAgentHostGitStateService>() {
-			override getSessionGitState = (): ISessionGitState | undefined => options.gitStateKnown === false ? undefined : { branchName: 'feature-b', baseBranchRef };
+			override getSessionGitState = (sessionKey: string): ISessionGitState | undefined => options.gitStateKnown === false ? undefined : { branchName: 'feature-b', baseBranchRef: staleBaseBranchRefs.get(sessionKey) ?? baseBranchRef };
 			override async refreshSessionGitState(): Promise<void> { }
 			override async setSessionBaseBranch(_sessionKey: string, baseBranch: BaseBranch): Promise<void> {
 				baseBranchRef = baseBranch.ref;
@@ -200,6 +202,7 @@ suite('Changes Base Branch Server Tools', () => {
 			stateManager,
 			writes,
 			registrations,
+			staleBaseBranchRefs,
 			execute: async (chat: string, args?: unknown) => host.executeTool(chat, ChangesetServerToolName.SetChangesBaseBranch, args),
 		};
 	}
@@ -224,6 +227,24 @@ suite('Changes Base Branch Server Tools', () => {
 			set: 'Branch Changes now compare against refs/heads/feature-a instead of refs/remotes/origin/main.',
 			registrations: [chatUri, chatUri],
 			writes: [{ 'agentHost.diffBaseBranch': 'refs/heads/feature-a' }],
+		});
+	});
+
+	test('compares a chat\'s request against the base of the Branch Changes it shares, not its own stale Git state', async () => {
+		const h = createHostHarness();
+		const peerChat = buildChatUri(sessionUri, 'peer');
+		h.stateManager.addChat(sessionUri, peerChat, creationTimeChatStorageResource(sessionUri, peerChat, chatUri));
+		// The base moved on from origin/main before the peer's Git state was refreshed.
+		await h.execute(chatUri, { ref: 'feature-a' });
+		h.staleBaseBranchRefs.set(peerChat, 'refs/remotes/origin/main');
+
+		const listed = JSON.parse(await h.execute(peerChat));
+		const set = await h.execute(peerChat, { ref: 'origin/main' });
+
+		assert.deepStrictEqual({ baseBranch: listed.baseBranch, set, writes: h.writes }, {
+			baseBranch: 'refs/heads/feature-a',
+			set: 'Branch Changes now compare against refs/remotes/origin/main instead of refs/heads/feature-a.',
+			writes: [{ 'agentHost.diffBaseBranch': 'refs/heads/feature-a' }, { 'agentHost.diffBaseBranch': 'refs/remotes/origin/main' }],
 		});
 	});
 
