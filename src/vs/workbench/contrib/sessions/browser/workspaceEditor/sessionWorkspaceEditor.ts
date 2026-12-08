@@ -65,7 +65,7 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceErr
 import { getSessionWorkspaceColors, getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor, ISessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { AppearanceEditorWidget } from '../../../../browser/appearanceCustomization/appearanceEditorWidget.js';
-import { ISessionWorkspaceDraft, SessionWorkspaceDraftModel } from './sessionWorkspaceDraft.js';
+import { findWorkspaceWithSameFolders, ISessionWorkspaceDraft, SessionWorkspaceDraftModel } from './sessionWorkspaceDraft.js';
 import { ISessionWorkspaceEditorChanges, SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
 import { REMOVE_SESSION_WORKSPACE_COMMAND_ID } from './sessionWorkspaceEditorCommands.js';
 import { ISessionWorkspaceChanges, logSessionWorkspaceAction, SessionWorkspaceActionError, SessionWorkspaceActionOutcome, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
@@ -330,6 +330,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Recreate File, which the notice offers only for a file that is gone, not for one that cannot be read. */
 	private readonly recreateButton: Button;
 	private readonly removeWorkspaceButton: Button;
+	/** Says that another workspace has the folders the editor has, which blocks neither Create nor Save. */
+	private readonly duplicateNotice: HTMLElement;
+	private readonly duplicateMessage: HTMLElement;
 	private readonly nameInput: InputBox;
 	private readonly iconButton: HTMLElement;
 	/** The color button, after the icon in the Name field, which opens the colors. */
@@ -438,7 +441,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			placeholder: this.isGroup ? localize('workspaceEditor.groupNamePlaceholder', "Group name") : localize('workspaceEditor.namePlaceholder', "Workspace name"),
 			ariaLabel: this.withHelpHint(this.isGroup ? localize('workspaceEditor.groupNameRequiredAria', "Group Name, required") : localize('workspaceEditor.nameRequiredAria', "Workspace Name, required")),
 		}));
-		this.nameInput.inputElement.setAttribute('aria-describedby', this.missingMessage.id);
+		this.nameInput.inputElement.setAttribute('aria-describedby', `${this.missingMessage.id} session-workspace-editor-duplicate-message`);
 		this.nameInput.value = this.model.name;
 		this._register(this.nameInput.onDidChange(value => {
 			if (value !== this.model.name) {
@@ -577,6 +580,13 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		probe.push(this._register(new Action(SET_DEFAULT_FOLDER_ACTION_ID, localize('workspaceEditor.setDefault', "Set as Default"), ThemeIcon.asClassName(Codicon.target))), { icon: true, label: false });
 		probe.push(this._register(new Action(REMOVE_FOLDER_ACTION_ID, localize('workspaceEditor.removeFolder', "Remove Folder"), ThemeIcon.asClassName(Codicon.closeSmall))), { icon: true, label: false });
 
+		// Another workspace with the same folders, under the folders and above the buttons, which the user may still create
+		// or keep on purpose: saying so avoids duplicates that are hard to tell apart in the sessions list and the workspace picker
+		const duplicateNotice = this.duplicateNotice = DOM.append(body, DOM.$('.session-workspace-editor-duplicate'));
+		duplicateNotice.hidden = true;
+		DOM.append(duplicateNotice, renderIcon(Codicon.warning)).setAttribute('aria-hidden', 'true');
+		this.duplicateMessage = DOM.append(duplicateNotice, DOM.$('span.session-workspace-editor-duplicate-message', { id: 'session-workspace-editor-duplicate-message' }));
+
 		// Cancel, and Create for a new workspace or group or Save for an existing one, in the order the platform's dialogs have
 		// their buttons. Nothing is saved before the user chooses Create or Save
 		const footer = this.footer = DOM.append(editor, DOM.$('.session-workspace-editor-footer'));
@@ -602,6 +612,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.renderIconButton();
 		this.renderFolders();
 		this.renderMissing();
+		this.renderDuplicate();
 
 		// The workspace's file can change elsewhere, such as in another window or editor: the editor shows that change and keeps
 		// it, so that saving what the user changes does not undo it
@@ -610,6 +621,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			const workspace = this.workspace && this.workspacesService.getWorkspace(this.workspace.uri);
 			if (workspace) {
 				this.follow(workspace);
+			}
+			// Another workspace can get or lose the editor's folders elsewhere too
+			const duplicate = this.renderDuplicate();
+			if (duplicate) {
+				status(duplicate);
 			}
 		}));
 	}
@@ -695,6 +711,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.previewColor = undefined;
 		this.model.reset(this.applied ?? this.initial, this.applied ? true : this.initialNameEdited);
 		this.renderDraft();
+		this.renderDuplicate();
 	}
 
 	/** Moves the keyboard to the field that the workspace or group still needs, its name or a folder, and says what it needs. */
@@ -831,6 +848,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.renderFolders();
 		if (!submitting) {
 			this.submitButton.label = this.submitLabel;
+			// The workspaces listed while saving failed, which the notice did not follow meanwhile: a match found meanwhile is
+			// told to screen readers, as anywhere else, and one shown before the write is not told again
+			const duplicate = this.renderDuplicate();
+			if (duplicate) {
+				status(duplicate);
+			}
 			const focus = this.focusBeforeSubmit;
 			this.focusBeforeSubmit = undefined;
 			if (focus?.isConnected && (this.appearance.value?.isSubmitFocused() || DOM.isAncestorOfActiveElement(this.submitButton.element))) {
@@ -890,6 +913,28 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			this.scrollable.scanDomNode();
 			this._onDidChangeContentHeight.fire();
 		}
+	}
+
+	/**
+	 * Shows whether another workspace has the editor's folders, in any order, which the Name field describes to screen
+	 * readers as the editor opens; not while Create or Save writes, which lists the workspace being saved. A group has no
+	 * folders.
+	 * @returns the message, when it newly shows, which the change that showed it tells screen readers
+	 */
+	private renderDuplicate(): string | undefined {
+		if (this.submitting) {
+			return undefined;
+		}
+		const duplicate = this.isGroup ? undefined : findWorkspaceWithSameFolders(this.model.folders, this.workspacesService.workspaces.get(), this.uriIdentityService.extUri, this.workspace?.uri);
+		const message = duplicate ? localize('workspaceEditor.duplicateFolders', "A workspace with these folders already exists: {0}", duplicate.name) : '';
+		if (this.duplicateMessage.textContent === message) {
+			return undefined;
+		}
+		this.duplicateNotice.hidden = !message;
+		this.duplicateMessage.textContent = message;
+		this.scrollable.scanDomNode();
+		this._onDidChangeContentHeight.fire();
+		return message || undefined;
 	}
 
 	/**
@@ -1376,7 +1421,13 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			this.focusFolderRow(Math.min(index, this.foldersTable.length - 1));
 		}
 		this.syncName();
-		status(localize('workspaceEditor.removed', "Removed {0}", basename(folder)));
+		this.announceWithDuplicate(localize('workspaceEditor.removed', "Removed {0}", basename(folder)));
+	}
+
+	/** Tells screen readers what changed, and that another workspace now has the editor's folders, in one announcement. */
+	private announceWithDuplicate(message: string): void {
+		const duplicate = this.renderDuplicate();
+		status(duplicate ? localize('workspaceEditor.changeWithDuplicate', "{0}. {1}", message, duplicate) : message);
 	}
 
 	private foldersHaveFocus(): boolean {
@@ -1416,7 +1467,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.renderFolders();
 		this.syncName();
 		const addedNames = added.map(folder => basename(folder)).join(', ');
-		status(had
+		this.announceWithDuplicate(had
 			? localize('workspaceEditor.addedAndAlreadyAdded', "Added {0}. Already in the workspace: {1}", addedNames, had)
 			: localize('workspaceEditor.added', "Added {0}", addedNames));
 	}

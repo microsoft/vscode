@@ -45,6 +45,7 @@ import { IProgressService, ProgressLocation } from '../../../../../platform/prog
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { IFolderLocation } from '../../../../../platform/workspace/common/folderLocations.js';
+import { WORKSPACE_FILTER } from '../../../../../platform/workspace/common/workspace.js';
 import { FolderLocationKind, getCurrentFolderLocationDescription, getFolderLocationDetail, getNewWorktreeDetail, getNewWorktreeLabel, groupFolderLocations } from '../../../chat/browser/agentSessions/agentHost/agentHostFolderLocationSections.js';
 import { IGitHubInfo, isActiveSessionStatus, ISessionWorkspace, ISessionWorkspaceConfig, ISessionWorkspaceBrowseAction, ISessionWorkspaceBrowseOptions, SESSION_WORKSPACE_GROUP_GITHUB, SESSION_WORKSPACE_GROUP_LOCAL, SESSION_WORKSPACE_GROUP_REMOTE } from '../../../../services/sessions/common/session.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
@@ -53,7 +54,7 @@ import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
 import { IRecentWorkspace, ISessionsRecentWorkspacesService, isWorktreeWorkspaceUri } from '../sessionsRecentWorkspacesService.js';
 import { IAgentHostSessionsProvider, isAgentHostEnvironmentAvailable, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { DEFAULT_SESSION_WORKSPACE_ICON, getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
@@ -73,7 +74,7 @@ import { IWorkspaceSelectionSnapshot, WorkspaceSelectionOrigin, WorkspaceSession
 import { type IResolvedFolderWorkspace, SessionWorkspaceFallback } from './sessionWorkspaceFallback.js';
 import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { ADDITIONAL_FOLDER_CONTEXT_ID_PREFIX, ADDITIONAL_REPOSITORY_CONTEXT_ID_PREFIX, getAdditionalFolderContextId, getAdditionalRepositoryContextId } from '../../common/newChatContextIds.js';
-import { getSessionsTelemetryProviderId, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
+import { getSessionsTelemetryProviderId, logSessionWorkspaceAction, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
 import { registerPickerKeybindingPresentation } from './newChatPickerKeybinding.js';
 import { getNoWorkspaceChoicePresentation } from './noWorkspaceChoice.js';
 import { createSessionPickerToolbar } from './sessionPickerToolbar.js';
@@ -155,10 +156,12 @@ export interface IWorkspacePickerItem {
 	readonly run?: () => void;
 	/** The workspace of the Workspaces group this item selects, whose default folder is {@link folderUri}. */
 	readonly sessionWorkspaceUri?: URI;
+	/** Whether this item asks for a `.code-workspace` file, adds it to the Workspaces group and selects it. */
+	readonly opensWorkspaceFile?: boolean;
 }
 
 /** A bounded category of a picked {@link IWorkspacePickerItem}, safe to send in telemetry. */
-type WorkspacePickerSelectionKind = 'noWorkspace' | 'newWorktree' | 'workspace' | 'missingWorkspace' | 'browse' | 'browseAsContext' | 'devContainer' | 'folder' | 'repository' | 'remote' | 'command' | 'action' | 'other';
+type WorkspacePickerSelectionKind = 'noWorkspace' | 'newWorktree' | 'workspace' | 'missingWorkspace' | 'openWorkspaceFile' | 'browse' | 'browseAsContext' | 'devContainer' | 'folder' | 'repository' | 'remote' | 'command' | 'action' | 'other';
 
 /**
  * The {@link WorkspacePickerSelectionKind} of `item`, whose folder, if any, resolves to a workspace of `group`, and whose
@@ -177,6 +180,9 @@ function getWorkspacePickerSelectionKind(item: IWorkspacePickerItem, group: stri
 	// A missing workspace of the Workspaces group has no folder: it opens Edit Workspace
 	if (item.id?.startsWith('workspacePicker.sessionWorkspace.')) {
 		return 'missingWorkspace';
+	}
+	if (item.opensWorkspaceFile) {
+		return 'openWorkspaceFile';
 	}
 	if (item.browseActionIndex !== undefined || item.browseAction) {
 		return item.attachAsContext || browseActionAttachesContext ? 'browseAsContext' : 'browse';
@@ -1398,7 +1404,15 @@ export class WorkspacePicker extends Disposable {
 		} else if (item.commandId) {
 			void this.commandService.executeCommand(item.commandId);
 			return true;
-		} else if (item.folderUri && item.providerId && this._isProviderUnavailable(item.providerId)) {
+		}
+		if (item.opensWorkspaceFile) {
+			const workspaceItem = await this._openWorkspaceFile(generation);
+			if (!workspaceItem) {
+				return false;
+			}
+			item = workspaceItem;
+		}
+		if (item.folderUri && item.providerId && this._isProviderUnavailable(item.providerId)) {
 			// Workspace belongs to an unavailable remote — ignore selection
 			return false;
 		}
@@ -1510,6 +1524,50 @@ export class WorkspacePicker extends Disposable {
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * Asks for a `.code-workspace` file on this computer and adds it to the Workspaces group. Returns the item that selects
+	 * it as its row there does, in its default folder; nothing when the user cancels, the file can't be opened, or another
+	 * selection was made meanwhile.
+	 */
+	private async _openWorkspaceFile(generation: number): Promise<IWorkspacePickerItem | undefined> {
+		const picked = await this.fileDialogService.showOpenDialog({
+			title: localize('workspacePicker.openWorkspaceFile.title', "Open Workspace from File"),
+			openLabel: mnemonicButtonLabel(localize({ key: 'workspacePicker.openWorkspaceFile.open', comment: ['&& denotes a mnemonic'] }, "&&Open")),
+			canSelectFiles: true,
+			canSelectFolders: false,
+			canSelectMany: false,
+			filters: WORKSPACE_FILTER,
+			// The session works on this computer, also in a window connected to a remote
+			availableFileSystems: [Schemas.file],
+		});
+		const file = picked?.[0];
+		if (!file) {
+			logSessionWorkspaceAction(this.telemetryService, { action: 'open', kind: 'workspace', source: 'picker', outcome: 'cancelled', folderCount: 0 });
+			return undefined;
+		}
+		if (generation !== this._selectionGeneration) {
+			return undefined;
+		}
+		let workspace: IRecentSessionWorkspace;
+		try {
+			// Under its current URI when it is known by an earlier one
+			workspace = await this.sessionWorkspacesService.openWorkspace(this.sessionWorkspacesService.getWorkspace(file)?.uri ?? file);
+		} catch (error) {
+			logSessionWorkspaceAction(this.telemetryService, { action: 'open', kind: 'workspace', source: 'picker', outcome: 'failed', errorCode: error instanceof SessionWorkspaceError ? error.code : 'unknown', folderCount: 0 });
+			this.notificationService.error(localize('workspacePicker.openWorkspaceFile.failed', "Could not open the workspace file '{0}': {1}", basename(file), toErrorMessage(error)));
+			return undefined;
+		}
+		logSessionWorkspaceAction(this.telemetryService, { action: 'open', kind: 'workspace', source: 'picker', outcome: 'done', folderCount: workspace.folders.length });
+		if (generation !== this._selectionGeneration) {
+			return undefined;
+		}
+		// The provider its row in the Workspaces group selects it with
+		const folderUri = workspace.folders[0];
+		const providerId = this._resolveFolder(folderUri)?.providerId
+			?? this.sessionsProvidersService.getProviders().find(provider => provider.supportsLocalWorkspaces && this._isWorkspaceProviderVisible(provider.id))?.id;
+		return { folderUri, providerId, sessionWorkspaceUri: workspace.uri };
 	}
 
 	private _attachAdditionalFolder(folderUri: URI, providerId: string | undefined): boolean {
@@ -2681,6 +2739,19 @@ export class WorkspacePicker extends Disposable {
 				disabled: isUnavailable,
 				item: { browseActionIndex: index },
 			});
+			// Under Open Folder..., where the Workspaces group is offered
+			if (action === this._localBrowseAction
+				&& this._directPickerAttachesContext !== true
+				&& (!environment || environment.kind === 'local')
+				&& this._workspacesEnabled.get()) {
+				browseItems.push({
+					kind: ActionListItemKind.Action,
+					label: localize('workspacePicker.openWorkspaceFile', "Open Workspace from File..."),
+					group: { title: '', icon: DEFAULT_SESSION_WORKSPACE_ICON },
+					disabled: isUnavailable,
+					item: { opensWorkspaceFile: true },
+				});
+			}
 			const canAttachFolder = action === this._localBrowseAction
 				&& !!this._selectedFolderUri
 				&& this._getActivePickerGroup() === SESSION_WORKSPACE_GROUP_LOCAL
