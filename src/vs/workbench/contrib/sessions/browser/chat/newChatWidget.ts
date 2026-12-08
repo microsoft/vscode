@@ -164,6 +164,19 @@ export function areNewSessionWelcomePhrasesEnabled(configurationService: IConfig
 /** The prefix of the ids of the pills of the folders the user added to a new session. */
 const SESSION_FOLDER_CONTEXT_ID_PREFIX = 'session-folder:';
 
+/**
+ * The workspace configuration and folders a new session in `folderUri` is created in: those the picker selects, only
+ * while they start in that folder. A selection of another folder, such as one made after a send began, has none.
+ */
+function getSessionWorkspaceFor(picker: Pick<WorkspacePicker, 'selectedWorkspaceConfig' | 'sessionFolderUris'>, uriIdentityService: IUriIdentityService, folderUri: URI): { readonly workspaceConfig?: ISessionWorkspaceConfig; readonly folders?: readonly URI[] } {
+	const workspaceConfig = picker.selectedWorkspaceConfig;
+	const folders = picker.sessionFolderUris;
+	return {
+		workspaceConfig: workspaceConfig && uriIdentityService.extUri.isEqual(workspaceConfig.folders[0], folderUri) ? workspaceConfig : undefined,
+		folders: folders && uriIdentityService.extUri.isEqual(folders[0], folderUri) ? folders : undefined,
+	};
+}
+
 export function isSessionWorkspaceOptOutEnabled(configurationService: IConfigurationService): boolean {
 	return configurationService.getValue<boolean>(WORKSPACE_OPT_OUT_SETTING) === true;
 }
@@ -2856,10 +2869,7 @@ export class NewChatWidget extends Disposable {
 			this.logService.trace('Waiting for a compatible harness in the selected environment.');
 			return { session: undefined, trustDeclined: false };
 		}
-		const selectedWorkspaceConfig = this._workspacePicker.selectedWorkspaceConfig;
-		const workspaceConfig = selectedWorkspaceConfig && this.uriIdentityService.extUri.isEqual(selectedWorkspaceConfig.folders[0], folderUri) ? selectedWorkspaceConfig : undefined;
-		const sessionFolders = this._workspacePicker.sessionFolderUris;
-		const folders = sessionFolders && this.uriIdentityService.extUri.isEqual(sessionFolders[0], folderUri) ? sessionFolders : undefined;
+		const { workspaceConfig, folders } = getSessionWorkspaceFor(this._workspacePicker, this.uriIdentityService, folderUri);
 		try {
 			const result = await this.sessionsService.openNewSession({
 				folderUri,
@@ -4448,8 +4458,7 @@ export class NewChatWidget extends Disposable {
 	 */
 	private _isSelectedWorkspaceConfig(session: ISession, folderUri: URI, withAddedFolders = true): boolean {
 		const extUri = this.uriIdentityService.extUri;
-		const selected = this._workspacePicker.selectedWorkspaceConfig;
-		const config = selected && extUri.isEqual(selected.folders[0], folderUri) ? selected : undefined;
+		const config = getSessionWorkspaceFor(this._workspacePicker, this.uriIdentityService, folderUri).workspaceConfig;
 		const workspace = session.workspace.get();
 		const draftConfig = this._getDraftWorkspaceConfig(session.sessionId, workspace);
 		const sameConfig = !draftConfig || !config
