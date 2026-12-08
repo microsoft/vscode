@@ -40,8 +40,9 @@ import { IFolderToOpen, IOpenedMainWindow } from '../../../platform/window/commo
 import { ILabelService, Verbosity } from '../../../platform/label/common/label.js';
 import { OPEN_VSCODE_WINDOW_COMMAND_ID, RETURN_TO_VSCODE_EDITOR_COMMAND_ID, SHOULD_SHOW_RETURN_TO_VSCODE_EDITOR_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IChat, ISession, ISessionWorkspaceConfig, isSessionCreated } from '../../../workbench/services/sessions/common/session.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IResolvedSessionWorkspaceFile, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
+import { isWorkspaceIdentifier } from '../../../platform/workspace/common/workspace.js';
 
 export class OpenSessionInVSCodeAction extends Action2 {
 	static readonly ID = 'agents.openSessionInVSCode';
@@ -109,7 +110,36 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 	}
 	// Even with forceNewWindow, an editor window that already shows the workspace or folder is focused instead
 	const workspaceFile = workspace?.workspaceConfig && await getWorkspaceFileToOpen(workspace.workspaceConfig, foldersToOpen.map(folder => folder.folderUri), sessionWorkspacesService);
-	return nativeHostService.openWindow(workspaceFile ? [{ workspaceUri: workspaceFile }] : foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
+	const workspaceToOpen = workspaceFile ?? await findOpenWorkspaceWithFolders(foldersToOpen.map(folder => folder.folderUri), nativeHostService, sessionWorkspacesService);
+	return nativeHostService.openWindow(workspaceToOpen ? [{ workspaceUri: workspaceToOpen }] : foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
+}
+
+/**
+ * The workspace of an editor window that shows exactly these local folders. Opening several folders creates a new untitled
+ * workspace each time, which no window shows yet, so the workspace of a window that already shows them is opened instead.
+ */
+async function findOpenWorkspaceWithFolders(folders: readonly URI[], nativeHostService: INativeHostService, sessionWorkspacesService: ISessionWorkspacesService): Promise<URI | undefined> {
+	if (folders.length < 2 || folders.some(folder => folder.scheme !== Schemas.file)) {
+		return undefined;
+	}
+	const currentWindowId = getWindowId(mainWindow);
+	const windows = await nativeHostService.getWindows({ includeAuxiliaryWindows: false });
+	const workspaces = await Promise.all(windows.map(async window => {
+		if (window.id === currentWindowId || !isWorkspaceIdentifier(window.workspace)) {
+			return undefined;
+		}
+		try {
+			return await sessionWorkspacesService.resolveWorkspaceFile(window.workspace.configPath);
+		} catch {
+			return undefined;
+		}
+	}));
+	return workspaces.find(workspace => workspace && hasExactlyFolders(workspace, folders))?.uri;
+}
+
+/** Whether a workspace file has exactly these folders, which is unknown when some of its folder entries were not read. */
+function hasExactlyFolders(workspace: IResolvedSessionWorkspaceFile, folders: readonly URI[]): boolean {
+	return !workspace.skippedFolders && workspace.folders.length === folders.length && folders.every(folder => workspace.folders.some(candidate => extUriBiasedIgnorePathCase.isEqual(candidate, folder)));
 }
 
 /**
@@ -121,17 +151,14 @@ async function getWorkspaceFileToOpen(workspaceConfig: ISessionWorkspaceConfig, 
 	if (!known) {
 		return undefined;
 	}
-	let current: IRecentSessionWorkspace;
+	let current: IResolvedSessionWorkspaceFile;
 	try {
 		// The catalogue can be behind the file, and does not follow it at all while workspaces are disabled
 		current = await sessionWorkspacesService.resolveWorkspaceFile(known.uri);
 	} catch {
 		return undefined;
 	}
-	if (current.folders.length !== folders.length) {
-		return undefined;
-	}
-	return folders.every(folder => current.folders.some(currentFolder => extUriBiasedIgnorePathCase.isEqual(currentFolder, folder))) ? current.uri : undefined;
+	return hasExactlyFolders(current, folders) ? current.uri : undefined;
 }
 
 /**

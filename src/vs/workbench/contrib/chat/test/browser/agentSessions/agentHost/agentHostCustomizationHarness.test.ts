@@ -4,24 +4,36 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { VSBuffer } from '../../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
-import { constObservable, observableValue, waitForState } from '../../../../../../../base/common/observable.js';
+import { Schemas } from '../../../../../../../base/common/network.js';
+import { autorun, constObservable, observableValue, waitForState } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentPluginInstallation, IAgentPluginUninstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { CustomizationEnablementKind, McpServerStatus } from '../../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { CustomizationType, type ChildCustomization, type Customization, type PluginCustomization } from '../../../../../../../platform/agentHost/common/state/sessionState.js';
+import { agentHostConnectionKinds } from '../../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { ICustomizationMarketplaceResource } from '../../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { IFileService } from '../../../../../../../platform/files/common/files.js';
+import { createInMemoryFileService } from '../../../../../../../platform/files/test/common/inMemoryFileService.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { IPathService } from '../../../../../../services/path/common/pathService.js';
 import { AgentHostCustomizationHarness, findAgentHostMcpServerInstallation, IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement, toMcpServer, toPluginInventory } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationHarness.js';
 import { IAgentHostCustomizationService } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
+import { ICustomizationInventory } from '../../../../common/customizationHarness/customizationHarnessTypes.js';
 import { CustomizationMcpServerState } from '../../../../common/customizationHarness/customizationMcpServerOperations.js';
+import { ICustomizationPlugin, ICustomizationPluginContent } from '../../../../common/customizationHarness/customizationPluginOperations.js';
 import { IRecordedCustomizationMarketplaceResource } from '../../../../common/customizationMarketplaceInstallService.js';
 
 type IAgentHostMcpServer = Parameters<typeof toMcpServer>[0];
 
-const inheritedPlugin: IAgentPluginInstallation = { name: 'docs', marketplace: 'awesome', enabled: true, repositoryEnabled: null, team: true, version: '1.0.0', description: 'Docs' };
+const inheritedPlugin: IAgentPluginInstallation = { name: 'docs', marketplace: 'awesome', enabled: true, effectiveEnabled: true, repositoryEnabled: null, team: true, version: '1.0.0', description: 'Docs' };
+/** Before the chat's session is ready, the runtime reports no activation for the chat. */
+const pendingPlugin: IAgentPluginInstallation = { name: 'pending', marketplace: 'awesome', enabled: true, repositoryEnabled: null };
 const directPlugin: IAgentPluginInstallation = { name: 'tool', marketplace: '', directSourceId: 'github:owner/tool', enabled: false, repositoryEnabled: true, effectiveEnabled: true };
 const managedPlugin: IAgentPluginInstallation = { name: 'policy', marketplace: 'corp', enabled: true, managedDesiredEnabled: true };
 
@@ -29,7 +41,7 @@ suite('AgentHostCustomizationHarness', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('maps runtime plugin installations to harness plugins', () => {
-		assert.deepStrictEqual(toPluginInventory({ resolved: true, items: [inheritedPlugin, directPlugin, managedPlugin] }), {
+		assert.deepStrictEqual(toPluginInventory({ resolved: true, items: [inheritedPlugin, directPlugin, managedPlugin, pendingPlugin] }), {
 			resolved: true,
 			items: [{
 				id: 'docs@awesome',
@@ -52,9 +64,142 @@ suite('AgentHostCustomizationHarness', () => {
 				label: 'policy',
 				scope: 'user',
 				marketplaceId: 'corp',
-				enablement: { effective: true, global: true, lockedReason: 'This plugin is managed by your organization.' },
+				enablement: { effective: true, global: true, lockedReason: 'This plugin is managed by your organization.', organizationRequiredEnabled: true },
 				removable: false,
+			}, {
+				id: 'pending@awesome',
+				label: 'pending',
+				scope: 'user',
+				marketplaceId: 'awesome',
+				enablement: { effective: true, global: true, workspace: null, lockedReason: 'Plugin enablement is unavailable until this chat\'s session is ready.' },
+				removable: true,
 			}],
+		});
+	});
+
+	for (const kind of agentHostConnectionKinds) {
+		test(`takes what each installed plugin contains from the plugins the host publishes for the session (${kind.name})`, async () => {
+			const hostUri = (path: string) => URI.file(path).toString();
+			const docsChildren = (skills: readonly string[]): ChildCustomization[] => [
+				{ type: CustomizationType.Agent, id: 'agent', uri: hostUri('/plugins/docs/agents/reviewer.agent.md'), name: 'reviewer', description: 'Reviews changes' },
+				...skills.map((name): ChildCustomization => ({ type: CustomizationType.Skill, id: `skill:${name}`, uri: hostUri(`/plugins/docs/skills/${name}/SKILL.md`), name })),
+				{ type: CustomizationType.Prompt, id: 'prompt', uri: hostUri('/plugins/docs/commands/release.md'), name: 'release' },
+				{ type: CustomizationType.Hook, id: 'hook', uri: hostUri('/plugins/docs/hooks/hooks.json'), name: 'hooks.json' },
+			];
+			let customizations: Customization[] = [
+				{ type: CustomizationType.Plugin, id: 'docs', uri: hostUri('/plugins/docs'), name: 'docs', children: docsChildren(['review']) },
+				// The host hasn't parsed this plugin yet.
+				{ type: CustomizationType.Plugin, id: 'tool', uri: hostUri('/plugins/tool'), name: 'tool' },
+				// A plugin that a client provides isn't one of the host's installations.
+				{ type: CustomizationType.Plugin, id: 'client', uri: hostUri('/plugins/docs'), name: 'docs', clientId: 'vscode', children: [] },
+			];
+			const customizationsChanged = disposables.add(new Emitter<void>());
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+				override readonly onDidChangeCustomizations = customizationsChanged.event;
+				override getCustomizations() {
+					return customizations;
+				}
+				override getHostCustomizationUri(_sessionResource: URI, uri: string) {
+					return kind.resourceUris.fromAgentHost(URI.parse(uri));
+				}
+			}());
+			const management = new class extends mock<IAgentHostCustomizationManagement>() {
+				override readonly onDidChange = Event.None;
+				override async listPluginInstallations() {
+					return [
+						{ ...inheritedPlugin, resource: kind.toClient(URI.file('/plugins/docs')) },
+						{ ...directPlugin, resource: kind.toClient(URI.file('/plugins/tool')) },
+						managedPlugin,
+					];
+				}
+			}();
+			const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+				management,
+				capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+				mcpConfigurationLabel: 'Copilot',
+			}));
+			const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+			const plugins = reference.object.plugins.get()!;
+			const observer = autorun(reader => plugins.plugins.read(reader));
+			const describe = (inventory: ICustomizationInventory<ICustomizationPlugin>) => inventory.items.map(plugin => plugin.contents && Object.fromEntries(Object.entries(plugin.contents)
+				.filter(([, items]: [string, readonly ICustomizationPluginContent[]]) => items.length > 0)
+				.map(([contentKind, items]: [string, readonly ICustomizationPluginContent[]]) => [contentKind, items.map(item => `${item.name}${item.description ? ` (${item.description})` : ''} ${item.uri}`)])));
+
+			const initial = await waitForState(plugins.plugins, inventory => inventory.resolved);
+			// The host republishes the session's customizations without changing the plugins.
+			customizations = JSON.parse(JSON.stringify(customizations));
+			customizationsChanged.fire();
+			const unchangedAfterRepublish = plugins.plugins.get() === initial;
+			customizations = [{ ...customizations[0] as PluginCustomization, children: docsChildren(['deploy', 'review']) }, ...customizations.slice(1)];
+			customizationsChanged.fire();
+			const afterContentChange = describe(plugins.plugins.get());
+			observer.dispose();
+			reference.dispose();
+
+			const clientUri = (path: string) => kind.toClient(URI.file(path)).toString();
+			const docs = {
+				agents: [`reviewer (Reviews changes) ${clientUri('/plugins/docs/agents/reviewer.agent.md')}`],
+				skills: [`review ${clientUri('/plugins/docs/skills/review/SKILL.md')}`],
+				commands: [`release ${clientUri('/plugins/docs/commands/release.md')}`],
+				hooks: [`hooks.json ${clientUri('/plugins/docs/hooks/hooks.json')}`],
+			};
+			assert.deepStrictEqual({ initial: describe(initial), unchangedAfterRepublish, afterContentChange }, {
+				initial: [docs, undefined, undefined],
+				unchangedAfterRepublish: true,
+				afterContentChange: [{ ...docs, skills: [`deploy ${clientUri('/plugins/docs/skills/deploy/SKILL.md')}`, ...docs.skills] }, undefined, undefined],
+			});
+		});
+	}
+
+	test('reads the hooks and automations of a plugin for its detail page', async () => {
+		const fileService = createInMemoryFileService(disposables, Schemas.inMemory);
+		const pluginUri = URI.from({ scheme: Schemas.inMemory, path: '/plugins/docs' });
+		const writeFile = (path: string, content: string) => fileService.writeFile(URI.joinPath(pluginUri, path), VSBuffer.fromString(content));
+		await writeFile('.plugin/plugin.json', JSON.stringify({ name: 'docs' }));
+		await writeFile('hooks/hooks.json', JSON.stringify({ hooks: { sessionStart: [{ type: 'command', bash: 'echo one' }, { type: 'command', bash: 'echo two' }] } }));
+		await writeFile('automations/triage.automation.md', '---\nversion: 2\nid: triage\nname: Nightly triage\nschedule:\n  kind: manual\n---\nTriage new issues.');
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = Event.None;
+			override async listPluginInstallations() {
+				return [{ ...inheritedPlugin, resource: pluginUri }, managedPlugin, { ...inheritedPlugin, name: 'unreadable', resource: URI.from({ scheme: Schemas.inMemory, path: '/plugins/unreadable' }) }];
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		instantiationService.stub(IFileService, fileService);
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IPathService, new class extends mock<IPathService>() {
+			override userHome(): URI;
+			override userHome(): Promise<URI>;
+			override userHome(): URI | Promise<URI> {
+				return URI.file('/home/user');
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const plugins = reference.object.plugins.get()!;
+		await waitForState(plugins.plugins, inventory => inventory.resolved);
+
+		const docs = await plugins.resolveContentDetails!('docs@awesome', CancellationToken.None);
+		const withoutContent = await plugins.resolveContentDetails!('policy@corp', CancellationToken.None);
+		// A folder that can't be read, for example on a disconnected remote, isn't a plugin without hooks and automations.
+		const unreadable = await plugins.resolveContentDetails!('unreadable@awesome', CancellationToken.None);
+		reference.dispose();
+
+		assert.deepStrictEqual({ docs: docs && { hooks: docs.hooks.map(({ name, commandCount }) => ({ name, commandCount })), automations: docs.automations.map(({ name }) => name) }, withoutContent, unreadable }, {
+			docs: { hooks: [{ name: 'sessionStart', commandCount: 2 }], automations: ['Nightly triage'] },
+			withoutContent: undefined,
+			unreadable: undefined,
 		});
 	});
 
@@ -80,6 +225,9 @@ suite('AgentHostCustomizationHarness', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
 			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
 			override async whenCustomizationsReady() {
 				return true;
 			}

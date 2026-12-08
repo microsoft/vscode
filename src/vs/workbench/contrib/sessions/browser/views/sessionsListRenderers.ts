@@ -27,9 +27,11 @@ import { escapeControlAndFormatCharacters } from '../../../../../base/common/str
 import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { getAppearanceIconKind } from '../../../../common/appearanceCustomization/appearanceValue.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
 import { fromNow } from '../../../../../base/common/date.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import Severity from '../../../../../base/common/severity.js';
 import { OS } from '../../../../../base/common/platform.js';
 import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
@@ -115,6 +117,7 @@ import { IPinnedCanvas, PinnedCanvasState } from '../pinnedCanvases.js';
 import { SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
 import { ISessionGridPane } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
+import { ViewNotification, ViewNotificationActionKind } from '../../../../browser/parts/views/viewNotification.js';
 
 export const SESSION_SHORTCUT_SECTION_TEMPLATE_ID = 'session-shortcut-section';
 export const SESSION_SHORTCUT_ROW_HEIGHT = 28;
@@ -191,7 +194,7 @@ function getSessionRowUpdatedAt(session: ISession, mainChat: IChat, reader: IRea
 }
 
 /** The icon of a section's header. */
-function getSessionSectionIcon(sectionId: string): ThemeIcon | undefined {
+export function getSessionSectionIcon(sectionId: string): ThemeIcon | undefined {
 	switch (sectionId) {
 		case NEW_SESSION_SECTION_ID:
 			return Codicon.plus;
@@ -434,7 +437,7 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 			return this.withInsetRowSpacing(this._layoutOptions.sectionRowHeight ?? SessionsTreeDelegate.SHOW_MORE_HEIGHT);
 		}
 		if (isSessionPlaceholder(element)) {
-			return SessionsTreeDelegate.PLACEHOLDER_HEIGHT;
+			return element.notification ? 80 : SessionsTreeDelegate.PLACEHOLDER_HEIGHT;
 		}
 
 		const session = element;
@@ -529,7 +532,7 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 			return SessionShowMoreRenderer.TEMPLATE_ID;
 		}
 		if (isSessionPlaceholder(element)) {
-			return SessionPlaceholderRenderer.TEMPLATE_ID;
+			return element.notification ? SessionNotificationRenderer.TEMPLATE_ID : SessionPlaceholderRenderer.TEMPLATE_ID;
 		}
 		return SessionItemRenderer.TEMPLATE_ID;
 	}
@@ -2279,6 +2282,10 @@ const sessionHeaderLabelBackgrounds = [
 	['--session-group-inactive-selection-foreground', listInactiveSelectionBackground],
 ] as const;
 
+/**
+ * Sets a tinted header's contrast-corrected label color for every list state on the header, from which its label and
+ * icon both resolve `--session-group-label-foreground`.
+ */
 class SessionHeaderLabelColor extends Themable {
 
 	/** The color of the header's icon: a theme color, or a custom color where it is readable, else the foreground. */
@@ -2306,14 +2313,14 @@ class SessionHeaderLabelColor extends Themable {
 		for (const [property, backgroundId] of sessionHeaderLabelBackgrounds) {
 			const surface = background && (this.theme.getColor(backgroundId)?.flatten(background) ?? background);
 			const foreground = preserveForeground ? '' : color && surface ? surface.ensureConstrast(color.flatten(surface), 4.5).toString() : custom ? this.colorId : asCssVariable(this.colorId);
-			this.template.label.style.setProperty(property, foreground);
+			this.template.container.style.setProperty(property, foreground);
 		}
 	}
 
 	override dispose(): void {
 		super.dispose();
 		for (const [property] of sessionHeaderLabelBackgrounds) {
-			this.template.label.style.removeProperty(property);
+			this.template.container.style.removeProperty(property);
 		}
 	}
 }
@@ -2376,7 +2383,23 @@ function couldShowSessionHeaderStatus(sessions: readonly ISession[], reader: IRe
 	});
 }
 
-function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: readonly ISession[], icon: ThemeIcon | undefined, showUnreadInCollapsedSections: IObservable<boolean>, sessionsWithFailingCI: IObservable<ReadonlySet<string>>, statusTrigger: ISessionHeaderStatusTrigger, instantiationService: IInstantiationService, iconOverride?: IObservable<ThemeIcon | undefined>, color = icon?.color?.id): void {
+/** The header icon that an appearance's icon picks: a registered icon or an emoji, otherwise {@link defaultIcon}. */
+function getSessionHeaderIcon(icon: string | undefined, defaultIcon: ThemeIcon | undefined): { readonly icon: ThemeIcon | undefined; readonly emoji?: string } {
+	const kind = getAppearanceIconKind(icon);
+	if (icon !== undefined && kind === 'codicon') {
+		return { icon: ThemeIcon.fromId(icon) };
+	}
+	if (icon !== undefined && kind === 'emoji') {
+		return { icon: undefined, emoji: icon };
+	}
+	return { icon: defaultIcon };
+}
+
+/**
+ * Renders a header's status, otherwise its icon or emoji, and tints its label with {@link color}, a theme color ID or
+ * a custom `#rrggbb` color. An emoji keeps its own colors.
+ */
+function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: readonly ISession[], icon: ThemeIcon | undefined, showUnreadInCollapsedSections: IObservable<boolean>, sessionsWithFailingCI: IObservable<ReadonlySet<string>>, statusTrigger: ISessionHeaderStatusTrigger, instantiationService: IInstantiationService, iconOverride?: IObservable<ThemeIcon | undefined>, color = icon?.color?.id, emoji?: string): void {
 	const headerColor = color ? template.elementDisposables.add(instantiationService.createInstance(SessionHeaderLabelColor, template, color)) : undefined;
 	template.elementDisposables.add(autorun(reader => {
 		if (statusTrigger.pending.read(reader) && (template.collapsed.read(reader) || statusTrigger.includeExpanded.read(reader)) && couldShowSessionHeaderStatus(sessions, reader)) {
@@ -2391,9 +2414,11 @@ function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: rea
 		const renderedIcon = iconOverride?.read(reader) ?? icon;
 		DOM.clearNode(template.icon);
 		template.icon.className = 'session-section-icon';
-		const iconColor = headerColor?.iconColor.read(reader);
-		template.icon.style.color = status === undefined && renderedIcon && (iconColor || renderedIcon.color) ? iconColor ?? asCssVariable(renderedIcon.color!.id) : '';
-		template.icon.style.display = status !== undefined || renderedIcon ? '' : 'none';
+		const iconColor = headerColor?.iconColor.read(reader) ?? (renderedIcon?.color ? asCssVariable(renderedIcon.color.id) : undefined);
+		const tint = status === undefined && renderedIcon ? iconColor : undefined;
+		// A tinted icon matches its label wherever the label is tinted; elsewhere, such as in high contrast, it keeps its own color.
+		template.icon.style.color = tint && headerColor ? `var(--session-group-label-foreground, ${tint})` : tint ?? '';
+		template.icon.style.display = status !== undefined || renderedIcon || emoji ? '' : 'none';
 		if (status !== undefined) {
 			const statusIcon = reader.store.add(instantiationService.createInstance(SessionStatusIcon, template.icon));
 			statusIcon.setStatus(
@@ -2404,6 +2429,8 @@ function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: rea
 			);
 		} else if (renderedIcon) {
 			template.icon.classList.add(...ThemeIcon.asClassNameArray(renderedIcon));
+		} else if (emoji) {
+			template.icon.textContent = emoji;
 		}
 	}));
 }
@@ -2744,11 +2771,12 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				}
 			}));
 		} else if (element.workspace) {
-			// A workspace's section: the icon and color of its workspace file
+			// A workspace's section: the icon and color of its workspace file; a folder that is no workspace shows as a folder
+			const isFolder = !element.workspace.known && !!element.workspace.folder;
 			renderSessionHeaderIcon(
 				template,
 				element.sessions,
-				getSessionWorkspaceIcon(element.workspace.icon),
+				isFolder ? Codicon.folder : getSessionWorkspaceIcon(element.workspace.icon),
 				this.showUnreadInCollapsedSections,
 				this.sessionsWithFailingCI,
 				this.headerStatusTrigger,
@@ -2759,10 +2787,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		} else if (!element.pinnedCanvas) {
 			const defaultIcon = getSessionSectionIcon(element.id);
 			const appearance = isSessionGroupingSection(element.id) ? this.getAppearance(element.id) : undefined;
-			const icon = appearance ? {
-				id: appearance.icon ?? defaultIcon?.id ?? Codicon.folder.id,
-				color: appearance.color ? themeColorFromId(appearance.color) : defaultIcon?.color,
-			} : defaultIcon;
+			const { icon, emoji } = getSessionHeaderIcon(appearance?.icon, appearance ? defaultIcon ?? Codicon.folder : defaultIcon);
 			renderSessionHeaderIcon(
 				template,
 				element.summarySessions ?? element.sessions,
@@ -2772,6 +2797,9 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				this.headerStatusTrigger,
 				this.instantiationService,
 				element.id === CUSTOMIZATIONS_SECTION_ID ? this.customizationsIcon : undefined,
+				// A chosen color tints the label even with an emoji; the default icon's color does not
+				appearance?.color ?? (emoji ? undefined : defaultIcon?.color?.id),
+				emoji,
 			);
 		}
 
@@ -2941,7 +2969,7 @@ interface ISessionGroupTemplate extends ISessionHeaderTemplate {
  * Callbacks the group renderer uses to commit or cancel inline renaming.
  */
 interface ISessionGroupRendererDelegate {
-	commitEdit(group: ISessionGroup, name: string): void;
+	commitEdit(group: ISessionGroup, name: string, restoreListFocus: boolean): void;
 	cancelEdit(group: ISessionGroup): void;
 	select(element: ISessionGroupItem, event: MouseEvent): void;
 	toggleCollapsed(element: ISessionGroupItem): void;
@@ -3008,7 +3036,7 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 
 		const isComparison = element.comparison !== undefined;
 		template.container.classList.toggle('session-comparison-group', isComparison);
-		const groupIcon: ThemeIcon = isComparison ? Codicon.layers : { id: element.group.icon ?? Codicon.folderLibrary.id };
+		const { icon: groupIcon, emoji } = isComparison ? { icon: Codicon.layers, emoji: undefined } : getSessionHeaderIcon(element.group.icon, Codicon.folderLibrary);
 		template.label.textContent = element.comparison?.title ?? element.group.name;
 		const comparison = element.comparison;
 		if (comparison) {
@@ -3024,7 +3052,7 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 		template.description.classList.toggle('visible', isComparison);
 		this.updateChevron(template, node.collapsible, node.collapsed);
 		// A group's color is a theme color or, as the Workspace editor picks it, a custom one
-		renderSessionHeaderIcon(template, element.subtreeSessions, groupIcon, this.showUnreadInCollapsedSections, this.sessionsWithFailingCI, this.headerStatusTrigger, this.instantiationService, undefined, isComparison ? undefined : element.group.color);
+		renderSessionHeaderIcon(template, element.subtreeSessions, groupIcon, this.showUnreadInCollapsedSections, this.sessionsWithFailingCI, this.headerStatusTrigger, this.instantiationService, undefined, isComparison ? undefined : element.group.color, emoji);
 		if (isComparison) {
 			for (const eventType of ['pointerdown', 'pointerup', 'click', 'dblclick'] as const) {
 				template.elementDisposables.add(DOM.addDisposableListener(template.chevron, eventType, event => {
@@ -3066,13 +3094,13 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 		}, template.elementDisposables);
 
 		let done = false;
-		const commit = () => {
+		const commit = (restoreListFocus: boolean) => {
 			if (done) {
 				return;
 			}
 			done = true;
 			this.renameState = undefined;
-			this.delegate.commitEdit(element.group, input.value.trim());
+			this.delegate.commitEdit(element.group, input.value.trim(), restoreListFocus);
 		};
 		const cancel = () => {
 			if (done) {
@@ -3087,14 +3115,14 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 			if (e.equals(KeyCode.Enter)) {
 				e.preventDefault();
 				e.stopPropagation();
-				commit();
+				commit(true);
 			} else if (e.equals(KeyCode.Escape)) {
 				e.preventDefault();
 				e.stopPropagation();
 				cancel();
 			}
 		}));
-		template.elementDisposables.add(DOM.addDisposableListener(input.inputElement, DOM.EventType.BLUR, () => commit()));
+		template.elementDisposables.add(DOM.addDisposableListener(input.inputElement, DOM.EventType.BLUR, () => commit(false)));
 	}
 
 	/** Forwarded from the owning list when the group's collapse state toggles. */
@@ -3198,7 +3226,6 @@ export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, F
 interface ISessionPlaceholderTemplate {
 	readonly container: HTMLElement;
 	readonly label: HTMLElement;
-	readonly actions: ActionBar;
 	readonly hover: MutableDisposable<IDisposable>;
 }
 
@@ -3210,15 +3237,12 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		private readonly hoverService: IHoverService,
 		/** How many groups deep the custom group whose rows include a placeholder row is nested; the row steps in by that many levels. */
 		private readonly getGroupDepth: (element: ISessionPlaceholder) => number = () => 0,
-		/** Runs a placeholder's dismiss command. */
-		private readonly runCommand: (id: string) => void = () => { },
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionPlaceholderTemplate {
 		container.classList.add('session-placeholder');
 		const label = DOM.append(container, $('span.session-placeholder-label'));
-		const actions = new ActionBar(DOM.append(container, $('.session-placeholder-actions')), { hoverDelegate: getDefaultHoverDelegate('element') });
-		return { container, label, actions, hover: new MutableDisposable() };
+		return { container, label, hover: new MutableDisposable() };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionPlaceholderTemplate): void {
@@ -3228,25 +3252,90 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		}
 		setSessionGroupDepth(template.container, this.getGroupDepth(element));
 		template.label.textContent = element.label;
-		template.container.classList.toggle('actionable', element.command !== undefined);
 		template.hover.value = element.hover
 			? this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), template.label, element.hover)
 			: undefined;
-		template.actions.clear();
-		const dismiss = element.dismissCommand;
-		if (dismiss) {
-			template.actions.push(toAction({
-				id: dismiss.id,
-				label: dismiss.label,
-				class: ThemeIcon.asClassName(Codicon.close),
-				run: () => this.runCommand(dismiss.id),
-			}), { icon: true, label: false });
-		}
 	}
 
 	disposeTemplate(template: ISessionPlaceholderTemplate): void {
 		template.hover.dispose();
-		template.actions.dispose();
+	}
+}
+
+interface ISessionNotificationTemplate {
+	readonly container: HTMLElement;
+	readonly notification: MutableDisposable<ViewNotification>;
+}
+
+interface ISessionNotificationFocus {
+	readonly sectionId: string;
+	readonly id: string | undefined;
+	readonly action: ViewNotificationActionKind;
+}
+
+export class SessionNotificationRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionNotificationTemplate> {
+	static readonly TEMPLATE_ID = 'session-notification';
+	readonly templateId = SessionNotificationRenderer.TEMPLATE_ID;
+	readonly rowClassName = 'session-notification-row';
+	private readonly rendered = new Map<ISessionNotificationTemplate, ISessionPlaceholder>();
+
+	constructor(
+		private readonly instantiationService: IInstantiationService,
+		private readonly runCommand: (id: string) => Promise<void>,
+		private readonly restoreFocus: () => void,
+	) { }
+
+	renderTemplate(container: HTMLElement): ISessionNotificationTemplate {
+		container.classList.add('session-notification');
+		return { container: DOM.append(container, $('.session-notification-content')), notification: new MutableDisposable() };
+	}
+
+	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionNotificationTemplate): void {
+		const element = node.element;
+		if (!isSessionPlaceholder(element) || !element.notification || template.notification.value) {
+			return;
+		}
+		this.rendered.set(template, element);
+		const { action, dismiss } = element.notification;
+		template.notification.value = this.instantiationService.createInstance(ViewNotification, template.container, {
+			message: element.label,
+			severity: Severity.Info,
+			action: { label: action.label, run: () => this.runCommand(action.id) },
+			dismiss: { label: dismiss.label, run: () => this.runCommand(dismiss.id) },
+		});
+	}
+
+	disposeElement(_node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionNotificationTemplate): void {
+		const hadFocus = template.container.contains(DOM.getWindow(template.container).document.activeElement);
+		this.rendered.delete(template);
+		template.notification.clear();
+		if (hadFocus) {
+			this.restoreFocus();
+		}
+	}
+
+	disposeTemplate(template: ISessionNotificationTemplate): void {
+		this.rendered.delete(template);
+		template.notification.dispose();
+	}
+
+	getFocusedAction(): ISessionNotificationFocus | undefined {
+		for (const [template, element] of this.rendered) {
+			const action = template.notification.value?.getFocusedAction();
+			if (action) {
+				return { sectionId: element.sectionId, id: element.id, action };
+			}
+		}
+		return undefined;
+	}
+
+	focusAction(focus: ISessionNotificationFocus): void {
+		for (const [template, element] of this.rendered) {
+			if (element.sectionId === focus.sectionId && element.id === focus.id) {
+				template.notification.value?.focusAction(focus.action);
+				return;
+			}
+		}
 	}
 }
 

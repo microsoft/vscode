@@ -926,7 +926,6 @@ export class ChangesViewPane extends ViewPane {
 	private rebalanceSectionPanes: (() => void) | undefined;
 	private sectionPanesUserResized = false;
 
-	private readonly isMergeBaseBranchProtectedContextKey: IContextKey<boolean>;
 	private readonly isolationModeContextKey: IContextKey<IsolationMode>;
 	private readonly hasGitRepositoryContextKey: IContextKey<boolean>;
 	private readonly hasUpstreamContextKey: IContextKey<boolean>;
@@ -989,7 +988,6 @@ export class ChangesViewPane extends ViewPane {
 		});
 
 		// Context keys
-		this.isMergeBaseBranchProtectedContextKey = ActiveSessionContextKeys.IsMergeBaseBranchProtected.bindTo(this.scopedContextKeyService);
 		this.isolationModeContextKey = ActiveSessionContextKeys.IsolationMode.bindTo(this.scopedContextKeyService);
 		this.hasGitRepositoryContextKey = ActiveSessionContextKeys.HasGitRepository.bindTo(this.scopedContextKeyService);
 		this.hasUpstreamContextKey = ActiveSessionContextKeys.HasUpstream.bindTo(this.scopedContextKeyService);
@@ -1273,7 +1271,7 @@ export class ChangesViewPane extends ViewPane {
 			// Files header visibility (original layout only; absent in desktop redesign).
 			if (this.filesHeaderNode) {
 				const hasGitRepository = this.scope.changes.hasGitRepositoryObs.read(reader);
-				dom.setVisibility(!isUntitled && (hasGitRepository || hasEntries), this.filesHeaderNode);
+				dom.setVisibility(this.isFilesHeaderVisible({ isUntitled, hasGitRepository, hasEntries, showsRepository: !!picked }), this.filesHeaderNode);
 			}
 			if (this.fileHeaderToolbarContainer) {
 				dom.setVisibility(hasEntries, this.fileHeaderToolbarContainer);
@@ -1478,7 +1476,6 @@ export class ChangesViewPane extends ViewPane {
 			this.scopedContextKeyService.bufferChangeEvents(() => {
 				this.isolationModeContextKey.set(state.isolationMode);
 				this.hasGitRepositoryContextKey.set(state.hasGitRepository);
-				this.isMergeBaseBranchProtectedContextKey.set(state.isMergeBaseBranchProtected === true);
 				this.hasGitHubRemoteContextKey.set(state.hasGitHubRemote === true);
 				this.hasPullRequestContextKey.set(state.hasPullRequest === true);
 				this.hasOpenPullRequestContextKey.set(state.hasOpenPullRequest === true);
@@ -1673,7 +1670,12 @@ export class ChangesViewPane extends ViewPane {
 		if (repository) {
 			// The changes are of that repository already; one that failed shows why, also without changes
 			const failure = this.changesViewService.findRepositoryFailure(repository, failures);
-			return items.length || failure ? this.buildRepositoryChildren([{ repository, items, failure }], testFileUris, viewMode) : [];
+			if (!items.length && !failure) {
+				return [];
+			}
+			const children = this.buildRepositoryChildren([{ repository, items, failure }], testFileUris, viewMode);
+			// A list of one repository's files needs no row for its root, which only a tree or a failure needs
+			return viewMode === ChangesViewMode.List && !failure ? Array.from(children[0]?.children ?? []) : children;
 		}
 		return this.buildRepositoryChildren(this.changesViewService.groupByRepository(items, item => item.uri, repositories, failures), testFileUris, viewMode);
 	}
@@ -1689,7 +1691,6 @@ export class ChangesViewPane extends ViewPane {
 					type: 'root',
 					uri: group.repository.root,
 					name: group.repository.description ?? group.repository.name,
-					description: group.repository.gitRepository?.branchName,
 					...(group.failure ? { failure: group.failure } : {}),
 				}
 				: { type: 'root', uri: ChangesViewPane.OUTSIDE_REPOSITORIES_ROOT, name: localize('changesOutsideRepositories', "Other Changes") };
@@ -1910,7 +1911,7 @@ export class ChangesViewPane extends ViewPane {
 							? getChangesSectionAriaLabel(element)
 							: isChangesRootItem(element) && element.failure
 								? localize('changesRepositoryFailedAria', "{0}, its changes could not be loaded: {1}", element.name, element.failure.message)
-								: isChangesRootItem(element) && element.description ? `${element.name}, ${element.description}` : element.name,
+								: element.name,
 					getWidgetAriaLabel: () => localize('changesViewTree', "Changes Tree")
 				},
 				dnd: {
@@ -2036,6 +2037,14 @@ export class ChangesViewPane extends ViewPane {
 	 */
 	protected isActionsContainerVisible(isUntitled: boolean): boolean {
 		return !isUntitled;
+	}
+
+	/**
+	 * Whether the files header shows, with the Repository picker in it: for a session with a Git repository or changes, and
+	 * while one of several repositories is shown, also one without changes, so that the user can switch to another.
+	 */
+	protected isFilesHeaderVisible({ isUntitled, hasGitRepository, hasEntries, showsRepository }: { readonly isUntitled: boolean; readonly hasGitRepository: boolean; readonly hasEntries: boolean; readonly showsRepository: boolean }): boolean {
+		return !isUntitled && (hasGitRepository || hasEntries || showsRepository);
 	}
 
 	/**

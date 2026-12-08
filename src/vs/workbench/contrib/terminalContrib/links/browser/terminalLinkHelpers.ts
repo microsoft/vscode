@@ -3,124 +3,74 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { IViewportRange, IBufferRange, IBufferLine, IBuffer, IBufferCellPosition } from '@xterm/xterm';
+import type { IViewportRange, IBufferRange, IBufferLine, IBuffer, IBufferCell, IBufferCellPosition } from '@xterm/xterm';
+import { findFirstIdxMonotonousOrArrLen } from '../../../../../base/common/arraysFind.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { IPath, posix, win32 } from '../../../../../base/common/path.js';
 import { ITerminalCapabilityStore, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
 
-/**
- * Converts a possibly wrapped link's range (comprised of string indices) into a buffer range that plays nicely with xterm.js
- *
- * @param lines A single line (not the entire buffer)
- * @param bufferWidth The number of columns in the terminal
- * @param range The link range - string indices
- * @param startLine The absolute y position (on the buffer) of the line
- */
-export function convertLinkRangeToBuffer(
-	lines: IBufferLine[],
-	bufferWidth: number,
-	range: IRange,
-	startLine: number
-): IBufferRange {
-	const bufferRange: IBufferRange = {
-		start: {
-			x: range.startColumn,
-			y: range.startLineNumber + startLine
-		},
-		end: {
-			x: range.endColumn - 1,
-			y: range.endLineNumber + startLine
-		}
-	};
+/** The text searched by one detector request and its mapping to visible buffer cells. */
+export class TerminalLinkLine {
+	readonly text: string;
+	private readonly _rowEnds: number[] = [];
 
-	// Shift start range right for each wide character before the link
-	let startOffset = 0;
-	const startWrappedLineCount = Math.ceil(range.startColumn / bufferWidth);
-	for (let y = 0; y < Math.min(startWrappedLineCount); y++) {
-		const lineLength = Math.min(bufferWidth, (range.startColumn - 1) - y * bufferWidth);
-		let lineOffset = 0;
-		const line = lines[y];
-		// Sanity check for line, apparently this can happen but it's not clear under what
-		// circumstances this happens. Continue on, skipping the remainder of start offset if this
-		// happens to minimize impact.
-		if (!line) {
-			break;
-		}
-		for (let x = 0; x < Math.min(bufferWidth, lineLength + lineOffset); x++) {
-			const cell = line.getCell(x);
-			// This is unexpected but it means the character doesn't exist, so we shouldn't add to
-			// the offset
-			if (!cell) {
-				break;
-			}
-			const width = cell.getWidth();
-			if (width === 2) {
-				lineOffset++;
-			}
-			const char = cell.getChars();
-			if (char.length > 1) {
-				lineOffset -= char.length - 1;
+	constructor(
+		private readonly _lines: readonly IBufferLine[],
+		private readonly _cols: number,
+		private readonly _startLine: number,
+	) {
+		let text = '';
+		const maxRows = Math.min(_lines.length, Math.max(2048, _cols * 2) + 1);
+		for (let row = 0; row < maxRows; row++) {
+			const line = _lines[row];
+			if (line) {
+				text += getVisibleLineText(line, _cols);
+				if (row < maxRows - 1 && this._rowEnds.length === row) {
+					this._rowEnds.push(text.length);
+				}
 			}
 		}
-		startOffset += lineOffset;
+		this.text = text;
 	}
 
-	// Shift end range right for each wide character inside the link
-	let endOffset = 0;
-	const endWrappedLineCount = Math.ceil(range.endColumn / bufferWidth);
-	for (let y = Math.max(0, startWrappedLineCount - 1); y < endWrappedLineCount; y++) {
-		const start = (y === startWrappedLineCount - 1 ? (range.startColumn - 1 + startOffset) % bufferWidth : 0);
-		const lineLength = Math.min(bufferWidth, range.endColumn + startOffset - y * bufferWidth);
-		let lineOffset = 0;
-		const line = lines[y];
-		// Sanity check for line, apparently this can happen but it's not clear under what
-		// circumstances this happens. Continue on, skipping the remainder of start offset if this
-		// happens to minimize impact.
-		if (!line) {
-			break;
+	getBufferRange(range: IRange): IBufferRange {
+		return {
+			start: this._getPosition(range.startColumn, range.startLineNumber, false),
+			end: this._getPosition(range.endColumn - 1, range.endLineNumber, true)
+		};
+	}
+
+	private _cell: IBufferCell | undefined;
+	private _row = -1;
+	private _x = 0;
+	private _column = 1;
+
+	private _getPosition(column: number, lineNumber: number, isEnd: boolean): IBufferCellPosition {
+		const row = findFirstIdxMonotonousOrArrLen(this._rowEnds, end => end >= column);
+		// Ordered links can resume at the previous cell; overlaps and out-of-order links can rewind.
+		if (row !== this._row || column < this._column) {
+			this._row = row;
+			this._x = 0;
+			this._column = (row ? this._rowEnds[row - 1] : 0) + 1;
 		}
-		for (let x = start; x < Math.min(bufferWidth, lineLength + lineOffset); x++) {
-			const cell = line.getCell(x);
-			// This is unexpected but it means the character doesn't exist, so we shouldn't add to
-			// the offset
-			if (!cell) {
-				break;
+		const y = this._startLine + lineNumber + row;
+		const line = this._lines[row];
+		while (column >= this._column && this._x < this._cols && (this._cell = line?.getCell(this._x, this._cell))) {
+			const length = this._cell.getChars().length || 1;
+			const width = this._cell.getWidth() || 1;
+			if (column < this._column + length) {
+				return { x: isEnd ? Math.min(this._x + width, this._cols) : this._x + 1, y };
 			}
-			const width = cell.getWidth();
-			const chars = cell.getChars();
-			// Offset for null cells following wide characters
-			if (width === 2) {
-				lineOffset++;
-			}
-			// Offset for early wrapping when the last cell in row is a wide character
-			if (x === bufferWidth - 1 && chars === '') {
-				lineOffset++;
-			}
-			// Offset multi-code characters like emoji
-			if (chars.length > 1) {
-				lineOffset -= chars.length - 1;
-			}
+			this._column += length;
+			this._x += width;
 		}
-		endOffset += lineOffset;
-	}
 
-	// Apply the width character offsets to the result
-	bufferRange.start.x += startOffset;
-	bufferRange.end.x += startOffset + endOffset;
-
-	// Convert back to wrapped lines
-	while (bufferRange.start.x > bufferWidth) {
-		bufferRange.start.x -= bufferWidth;
-		bufferRange.start.y++;
+		// Preserve the unadjusted remainder if the buffer no longer contains the requested cells.
+		const offset = this._x + column - this._column;
+		return { x: offset % this._cols + 1, y: y + Math.trunc(offset / this._cols) };
 	}
-	while (bufferRange.end.x > bufferWidth) {
-		bufferRange.end.x -= bufferWidth;
-		bufferRange.end.y++;
-	}
-
-	return bufferRange;
 }
 
 export function convertBufferRangeToViewport(bufferRange: IBufferRange, viewportY: number): IViewportRange {
@@ -136,21 +86,9 @@ export function convertBufferRangeToViewport(bufferRange: IBufferRange, viewport
 	};
 }
 
-export function getXtermLineContent(buffer: IBuffer, lineStart: number, lineEnd: number, cols: number): string {
-	// Cap the maximum number of lines generated to prevent potential performance problems. This is
-	// more of a sanity check as the wrapped line should already be trimmed down at this point.
-	const maxLineLength = Math.max(2048, cols * 2);
-	lineEnd = Math.min(lineEnd, lineStart + maxLineLength);
-	let content = '';
-	for (let i = lineStart; i <= lineEnd; i++) {
-		// Make sure only 0 to cols are considered as resizing when windows mode is enabled will
-		// retain buffer data outside of the terminal width as reflow is disabled.
-		const line = buffer.getLine(i);
-		if (line) {
-			content += line.translateToString(true, 0, cols);
-		}
-	}
-	return content;
+export function getVisibleLineText(line: IBufferLine, cols: number): string {
+	// Non-reflowing buffers can retain cells beyond the visible width after a resize.
+	return line.translateToString(true, 0, cols);
 }
 
 export function getXtermRangesByAttr(buffer: IBuffer, lineStart: number, lineEnd: number, cols: number): IBufferRange[] {
