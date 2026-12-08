@@ -48,7 +48,7 @@ import { RemotesEditorInput } from '../../../../../../workbench/contrib/sessions
 import { ICustomizationRemote, IRemotesModel, IRemoteTroubleshootingInfo, RemoteKind, RemotesModel } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remotesModel.js';
 import { RemotesEditor } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/remotesEditor.js';
 import { RemoteTunnelCommandIds } from '../../../../../../workbench/contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
-import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING, REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING } from '../../../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING } from '../../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { AgentsWindowMenus } from '../../../../../browser/agentsWindowMenus.js';
 import '../../electron-browser/remotes.contribution.js';
 
@@ -243,7 +243,6 @@ suite('RemotesEditor', () => {
 
 	suite('This Computer with sharing method descriptions (treatment arm)', () => {
 		const createDescribedEditor = (settings: Record<string, unknown> = {}) => createEditor({
-			[REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING]: true,
 			[REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: true,
 			[GitHubEnvironmentsEnabledSettingId]: true,
 			...settings,
@@ -697,7 +696,6 @@ suite('RemotesEditor', () => {
 		test('shows how this computer is shared and turns on the chosen connection method', async () => {
 			const { editor, container, input, instantiation, tunnel, configuration } = createControlEditor();
 			await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-			await configuration.setUserConfiguration(REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING, true);
 			const commands: string[] = [];
 			instantiation.stub(ICommandService, {
 				executeCommand: async (id: string) => {
@@ -733,8 +731,7 @@ suite('RemotesEditor', () => {
 		});
 
 		test('applies a method chosen while another is still being applied', async () => {
-			const { editor, container, input, instantiation, tunnel, configuration } = createControlEditor();
-			await configuration.setUserConfiguration(REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING, true);
+			const { editor, container, input, instantiation, tunnel } = createControlEditor();
 			const connected: TunnelStatus = { type: 'connected', info: { tunnelName: 'my-workstation', isAttached: false }, serviceInstallFailed: false };
 			let sharing = false;
 			let release = new DeferredPromise<void>();
@@ -781,7 +778,6 @@ suite('RemotesEditor', () => {
 
 		test('explains a policy-disabled GitHub Environments option and offers the managed setting', async () => {
 			const { editor, container, input, instantiation, configuration } = createControlEditor();
-			await configuration.setUserConfiguration(REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING, true);
 			await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false);
 			const inspect = configuration.inspect.bind(configuration);
 			configuration.inspect = <T>(key: string) => key === GitHubEnvironmentsEnabledSettingId ? { ...inspect<T>(key), policyValue: false as T } : inspect<T>(key);
@@ -817,7 +813,6 @@ suite('RemotesEditor', () => {
 
 		test('switches between the segmented control and the described methods when the setting changes', async () => {
 			const { editor, container, input, configuration, instantiation } = createControlEditor();
-			await configuration.setUserConfiguration(REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING, true);
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
 			const isVisibleEditor = (pane: RemotesEditor): pane is RemotesEditor & IVisibleEditorPane => pane.input !== undefined;
@@ -853,8 +848,7 @@ suite('RemotesEditor', () => {
 		});
 	});
 
-	test('logs the This Computer experiment triggers in every arm once the editor shows its content', async () => {
-		const thisComputer = `config.${REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING}`;
+	test('logs the sharing method descriptions experiment trigger in every arm once the editor shows its content', async () => {
 		const describeMethods = `config.${REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING}`;
 		const open = async (settings: Record<string, unknown>) => {
 			const { editor, input, instantiation, telemetry } = createEditor(settings);
@@ -868,20 +862,18 @@ suite('RemotesEditor', () => {
 			return { editor: editorTriggers, withHelp: telemetry.triggers };
 		};
 		assert.deepStrictEqual({
-			hidden: await open({ [REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING]: false }),
-			segmented: await open({ [REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING]: true, [REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: false }),
-			described: await open({ [REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING]: true, [REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: true }),
-			editorDisabled: (await open({ [REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING]: true, [RemoteAgentHostsEnabledSettingId]: false })).editor,
+			segmented: await open({ [REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: false }),
+			described: await open({ [REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: true }),
+			editorDisabled: (await open({ [RemoteAgentHostsEnabledSettingId]: false })).editor,
 		}, {
-			hidden: { editor: [thisComputer], withHelp: [thisComputer] },
-			segmented: { editor: [thisComputer, describeMethods], withHelp: [thisComputer, describeMethods] },
-			described: { editor: [thisComputer, describeMethods], withHelp: [thisComputer, describeMethods] },
+			segmented: { editor: [describeMethods], withHelp: [describeMethods] },
+			described: { editor: [describeMethods], withHelp: [describeMethods] },
 			editorDisabled: [],
 		});
 	});
 
-	test('shows This Computer only while its experimental setting is enabled', async () => {
-		const { editor, container, input, configuration } = createEditor();
+	test('shows This Computer above Other environments', async () => {
+		const { editor, container, input } = createEditor();
 		await editor.setInput(input, undefined, {}, CancellationToken.None);
 		const read = () => ({
 			hidden: container.querySelector<HTMLElement>('.remotes-editor-this-computer')?.hidden,
@@ -891,27 +883,11 @@ suite('RemotesEditor', () => {
 			accessible: editor.getAccessibilityContent().startsWith('This computer'),
 			accessibleHeading: editor.getAccessibilityContent().includes('\n\nOther environments\n'),
 		});
-		const setEnabled = async (enabled: boolean) => {
-			await configuration.setUserConfiguration(REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING, enabled);
-			configuration.onDidChangeConfigurationEmitter.fire({
-				source: ConfigurationTarget.USER, affectedKeys: new Set([REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING]),
-				change: { keys: [REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING], overrides: [] },
-				affectsConfiguration: key => key === REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING,
-			});
-		};
-		const initial = read();
-		await setEnabled(true);
-		const enabled = read();
+		const opened = read();
 		editor.clearInput();
 		await editor.setInput(input, undefined, {}, CancellationToken.None);
-		const reopened = read();
-		await setEnabled(false);
-		assert.deepStrictEqual({ initial, enabled, reopened, disabled: read() }, {
-			initial: { hidden: true, sections: 0, heading: undefined, region: false, accessible: false, accessibleHeading: false },
-			enabled: { hidden: false, sections: 1, heading: 'Other environments', region: true, accessible: true, accessibleHeading: true },
-			reopened: { hidden: false, sections: 1, heading: 'Other environments', region: true, accessible: true, accessibleHeading: true },
-			disabled: { hidden: true, sections: 0, heading: undefined, region: false, accessible: false, accessibleHeading: false },
-		});
+		const shown = { hidden: false, sections: 1, heading: 'Other environments', region: true, accessible: true, accessibleHeading: true };
+		assert.deepStrictEqual({ opened, reopened: read() }, { opened: shown, reopened: shown });
 	});
 
 	test('loads only while visible and cancels discovery when hidden or cleared', async () => {

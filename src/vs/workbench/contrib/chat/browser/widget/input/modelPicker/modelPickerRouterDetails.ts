@@ -85,18 +85,19 @@ export class ModelRouterDetails extends Disposable {
 			const row = dom.append(list, dom.$('.chat-model-card-route', { role: 'listitem' }));
 			const settings = getRouteSettingsLabel(route);
 			let label: HTMLElement;
+			let value = row;
 			if (route.name) {
 				label = dom.append(row, dom.$('span.chat-model-card-route-name', undefined, route.name));
-				const value = dom.append(row, dom.$('span.chat-model-card-route-value'));
+				value = dom.append(row, dom.$('span.chat-model-card-route-value'));
 				dom.append(value, dom.$('span.chat-model-card-route-model', undefined, route.model));
-				if (settings) {
-					dom.append(value, dom.$('span.chat-model-card-route-settings', undefined, settings));
-				}
 			} else {
 				// A route without a name is known by its model.
 				label = dom.append(row, dom.$('span.chat-model-card-route-model', undefined, route.model));
-				if (settings) {
-					dom.append(row, dom.$('span.chat-model-card-route-settings', undefined, settings));
+			}
+			if (settings) {
+				const settingsElement = dom.append(value, dom.$('span.chat-model-card-route-settings', undefined, settings));
+				if (route.effort === 'auto') {
+					this._explain(settingsElement, localize('chat.modelPicker.routeEffortAutoHover', "The router picks the reasoning effort when it picks this route."));
 				}
 			}
 			if (index === 0 && routes.length > 1) {
@@ -127,10 +128,10 @@ export class ModelRouterDetails extends Disposable {
 	}
 }
 
-/** The settings a router gives a route, such as "High · 1M", written as the picker's list writes a model's. */
+/** The settings a router gives a route, such as "High · 1M" or "Auto effort", written as the picker's list writes a model's. */
 export function getRouteSettingsLabel(route: IAgentModelRouterRoute): string | undefined {
 	const effort = route.effort === 'auto'
-		? localize('chat.modelPicker.routeEffortAuto', "Auto")
+		? localize('chat.modelPicker.routeEffortAuto', "Auto effort")
 		: route.effort ? getReasoningEffortLabel(route.effort) : undefined;
 	const parts = [effort, route.contextTokens ? formatTokenCount(route.contextTokens) : undefined].filter(isDefined);
 	return parts.length ? parts.join(' \u00b7 ') : undefined;

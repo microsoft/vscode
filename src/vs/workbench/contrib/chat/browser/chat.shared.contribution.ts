@@ -881,6 +881,13 @@ configurationRegistry.registerConfiguration({
 			experiment: {
 				mode: 'auto'
 			},
+			agentHost: {
+				key: CopilotCliConfigKey.SessionSyncEnabled,
+				scope: AgentHostConfigurationSyncScope.Local,
+				derivedKeys: {
+					[CopilotCliConfigKey.SessionSyncPolicy]: (_value, policy) => policy === false ? 'disabled' : policy === true ? 'enabled' : 'unmanaged',
+				},
+			},
 			policy: {
 				name: 'CopilotSessionSync',
 				category: PolicyCategory.InteractiveSession,
@@ -900,6 +907,7 @@ configurationRegistry.registerConfiguration({
 			default: [],
 			markdownDescription: nls.localize('chat.sessionSync.excludeRepositories', "Repository patterns to exclude from session sync. Use exact `owner/repo` names or glob patterns like `my-org/*`. Sessions from matching repositories will only be stored locally."),
 			tags: ['experimental', 'advanced'],
+			agentHost: { key: CopilotCliConfigKey.SessionSyncExcludeRepositories, scope: AgentHostConfigurationSyncScope.Local },
 		},
 		[ChatConfiguration.AutoApproveEdits]: {
 			default: DEFAULT_EDIT_AUTO_APPROVE_PATTERNS,
@@ -1626,9 +1634,9 @@ configurationRegistry.registerConfiguration({
 		},
 		[AgentHostByokDirectEndpointsSettingId]: {
 			type: 'boolean',
-			markdownDescription: nls.localize('chat.agentHost.byokModels.directEndpoints.enabled', "When enabled, BYOK models that the Copilot agent can call directly are registered with local and remote agent hosts, which then call their endpoints with the provider group's API key, or for an Azure provider without a key, your Microsoft account's sign-in token, instead of sending each request through VS Code. You're asked before keys and tokens are sent to a remote agent host. Models whose settings cannot be applied this way, such as model options or request headers that may carry credentials, keep the current behavior. Requires `#{0}#`.", AgentHostByokModelsEnabledSettingId),
+			markdownDescription: nls.localize('chat.agentHost.byokModels.directEndpoints.enabled', "When enabled, BYOK models that the Copilot agent can call directly are registered with local and remote agent hosts, which then call their endpoints with the provider group's API key, or for an Azure provider without a key, your Microsoft account's sign-in token, instead of sending each request through VS Code. Remote agent hosts only get models whose endpoints they can reach, and relayed connections get none. Models whose settings cannot be applied this way, such as model options or request headers that may carry credentials, keep the current behavior. Requires `#{0}#`.", AgentHostByokModelsEnabledSettingId),
 			default: false,
-			// A workspace can't decide where API keys go. An experiment may change the default; a remote host still needs the user's consent.
+			// A workspace can't decide where API keys go.
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
 			// Turning it off ends turns on its models, so an assignment only takes effect on startup.
@@ -2647,8 +2655,9 @@ configurationRegistry.registerConfiguration({
 		[ChatConfiguration.ModelLogos]: {
 			type: 'boolean',
 			description: nls.localize('chat.modelLogos.enabled', "Controls whether chat shows the logo of a model's provider where it names the model at work: on subagents, and when Auto or Copilot Fusion picks a model."),
-			default: product.quality !== 'stable',
+			default: true,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 		[ChatConfiguration.TerminalAgentHostEnabled]: {
 			type: 'boolean',

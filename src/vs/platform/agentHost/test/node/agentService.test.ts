@@ -5016,6 +5016,28 @@ suite('AgentService (node dispatcher)', () => {
 		);
 	});
 
+	test('desktop session creation does not infer a sync workspace from a working directory', async () => {
+		const observed: IAgentCreateChatOptions['sessionSyncWorkspace'][] = [];
+		class SyncWorkspaceAgent extends MockAgent {
+			override readonly chats: IAgentChats = withChatOverrides(getChatSurface(this), base => ({
+				createChat: (chat, context, options) => {
+					observed.push(options?.sessionSyncWorkspace);
+					return base.createChat(chat, context, options);
+				},
+			}));
+		}
+		const agent = disposables.add(new SyncWorkspaceAgent('copilot'));
+		const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(), { _serviceBrand: undefined } as IProductService, createNoopGitService(), undefined, undefined, undefined, undefined, undefined, undefined, AgentHostLaunchKind.VSCodeMainProcess));
+		registerTestAgentProvider(localService, agent);
+		const folder = URI.file('/workspace');
+		const workspace = { kind: 'workspace' as const, uri: URI.file('/team.code-workspace') };
+
+		await localService.createSession({ legacyChatUris: false, provider: agent.id, workingDirectories: [folder] });
+		await localService.createSession({ legacyChatUris: false, provider: agent.id, workingDirectories: [folder], sessionSyncWorkspace: workspace });
+
+		assert.deepStrictEqual(observed, [null, workspace]);
+	});
+
 	test('createSession seeds the harness-pinned folder-picker decision into session metadata', async () => {
 		class PinningFolderPickerAgent extends MockAgent {
 			override getDescriptor() {
@@ -25659,6 +25681,7 @@ suite('AgentService (node dispatcher)', () => {
 				updateRef: async () => { },
 				deleteRefs: async () => { },
 				revParse: async () => undefined,
+				getEmptyTree: async () => undefined,
 				resolveBranchBaselineCommit: async () => undefined,
 				overlayPathIntoTree: async () => undefined,
 				diffTreePaths: async () => undefined,
@@ -25781,6 +25804,7 @@ suite('AgentService (node dispatcher)', () => {
 				updateRef: async () => { },
 				deleteRefs: async () => { },
 				revParse: async () => undefined,
+				getEmptyTree: async () => undefined,
 				resolveBranchBaselineCommit: async () => undefined,
 				overlayPathIntoTree: async () => undefined,
 				diffTreePaths: async () => undefined,
@@ -48371,6 +48395,48 @@ suite('AgentService (node dispatcher)', () => {
 			assert.deepStrictEqual(state!.changesets, defaultCatalogue(sessionStr));
 			assertBackingChangesetsComputing(getStateManager(localService), sessionStr);
 		});
+	});
+
+	test('links a pull request to a chat, giving an entry for it recorded without an origin the chat', async () => {
+		const localService = disposables.add(createTestAgentService(
+			new NullLogService(), fileService, createSessionDataService(new TestSessionDatabase()), { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+		));
+		registerTestAgentProvider(localService, disposables.add(new MockAgent('copilot')));
+		const session = await localService.createSession({ provider: 'copilot', legacyChatUris: true });
+		const chat = buildDefaultChatUri(session.toString());
+		const stateManager = getStateManager(localService);
+		const url = 'https://github.com/microsoft/vscode/pull/1';
+		stateManager.setSessionMeta(session.toString(), withSessionArtifacts(stateManager.getSessionState(session.toString())?._meta, [{
+			id: 'reference', type: SessionArtifactType.PullRequest, label: url, link: url, isArtifact: false,
+		}]));
+
+		await localService.linkChatPullRequest(session, URI.parse(chat), url, undefined, 'refs/remotes/origin/release');
+
+		assert.deepStrictEqual({
+			artifacts: readSessionArtifacts(stateManager.getSessionState(session.toString())?._meta).map(({ id, isArtifact, origin }) => ({ id, isArtifact, origin })),
+			baseBranch: await getTestSessionStateStore(localService).readBaseBranchWithoutImport(session, undefined),
+		}, {
+			artifacts: [{ id: 'reference', isArtifact: true, origin: { chat } }],
+			baseBranch: 'refs/remotes/origin/release',
+		});
+	});
+
+	test('a checkout is in use by others while another unarchived session works in it or in a folder inside it', async () => {
+		const localService = disposables.add(createTestAgentService(
+			new NullLogService(), fileService, createSessionDataService(new TestSessionDatabase()), { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+		));
+		registerTestAgentProvider(localService, disposables.add(new MockAgent('copilot')));
+		const clone = URI.file('/repo');
+		const session = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [clone] });
+		const chat = URI.parse(getStateManager(localService).getDefaultChat(session.toString())!);
+		const alone = await localService.isCheckoutInUseByOthers(chat, clone);
+		const other = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [URI.joinPath(clone, 'src')] });
+		const withOther = await localService.isCheckoutInUseByOthers(chat, clone);
+		// Archiving releases the session, whose listing then follows its catalog row once that is reconciled in the background.
+		const listed = await localService.listSessions();
+		localService.listSessions = async () => listed.map(metadata => metadata.session.toString() === other.toString() ? { ...metadata, status: SessionStatus.IsArchived } : metadata);
+		const withOtherArchived = await localService.isCheckoutInUseByOthers(chat, clone);
+		assert.deepStrictEqual({ alone, withOther, withOtherArchived }, { alone: false, withOther: true, withOtherArchived: false });
 	});
 
 	suite('artifact automation transcript', () => {

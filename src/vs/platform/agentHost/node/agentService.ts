@@ -85,6 +85,7 @@ import { AgentHostAutomationService, enqueueAutomationConversation } from './age
 import { agentHostAutomationSessionOrigin, getAgentHostScheduledChat } from '../common/meta/agentHostAutomationsMeta.js';
 import { createAgentChatContext, createAgentChatCreationContext, inheritedChatFolders } from './agentChatContext.js';
 import { captureCredentialSource, parseCredentialPrincipal, type IAgentHostAuthenticationScope, type IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
+import { AgentDecisionsUnavailableError, ClientDecisionsConfigKeys, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../common/agentDecisions.js';
 import { AgentHostDebugLogsCollector, type IAgentHostDebugLogsEnvironment } from './agentHostDebugLogs.js';
 import { withAgentHostDebugLogsProgress } from '../common/meta/agentHostDebugLogsMeta.js';
 import { IAgentHostDatabase, IAgentHostDatabaseSessionOptions, type IAgentHostDatabaseCatalogSnapshotEntry, type IAgentHostDatabaseSessionsV2Exclusion } from './agentHostDatabase.js';
@@ -136,7 +137,7 @@ import { AgentHostCatalogListReader, type AgentHostCatalogListManyResult } from 
 import { AgentHostSessionsV2CandidateResolution, AgentHostSessionsV2MigrationService, IAgentHostSessionsV2Candidate, type IAgentHostSessionsV2MigrationReport } from './agentHostSessionsV2MigrationService.js';
 
 import type { IIsolatableFolders } from './shared/sessionIsolationTools.js';
-import { detachedWorktreeRecordUri, getPullRequestSessionBranchName, IAgentHostWorktreeIsolation, type IRecordedWorktree, type IWorktreeHandOver, WORKTREE_META_REPOSITORY_ROOT, worktreeProjectFromRepositoryRoot } from './shared/worktreeIsolation.js';
+import { detachedWorktreeRecordUri, getPullRequestSessionBranchName, IAgentHostWorktreeIsolation, type IPullRequestClones, type IPullRequestRepository, type IRecordedWorktree, type IWorktreeHandOver, WORKTREE_META_REPOSITORY_ROOT, worktreeProjectFromRepositoryRoot } from './shared/worktreeIsolation.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { findMcpServerName } from './shared/mcpCustomizationController.js';
 import type { IAgentHostSessionLifecycleCandidate } from './agentHostSessionLifecycle.js';
@@ -2646,18 +2647,77 @@ export class AgentService extends Disposable implements IAgentService {
 			associatePullRequests: (chat, urls) => this._gitStateService.associateRecordedPullRequests?.(chat, urls) ?? Promise.resolve({ pending: [], unmatched: [...urls] }),
 			removePendingPullRequest: (session, chat, url) => this._gitStateService.removePendingRecordedPullRequest?.(session, chat, url) ?? Promise.resolve(),
 			reportAssociationError: error => this._logService.warn('[AgentService] Failed to reconcile a recorded pull request', error),
-			persist: async (session, artifacts) => {
-				try {
-					// Artifacts are published only once persisted: a failure must leave them as published.
-					await this._persistOrderedListVisibleSessionState(URI.parse(session), {
-						[SESSION_ARTIFACTS_KEY]: stringifySessionArtifacts(artifacts),
-					}, undefined, { rollbackOnFailure: true });
-				} catch (error) {
-					this._logService.error('[AgentService] Failed to persist session artifacts', error);
-					throw error;
-				}
-			},
+			persist: (session, artifacts) => this._persistSessionArtifacts(session, artifacts),
 		};
+	}
+
+	private async _persistSessionArtifacts(session: string, artifacts: readonly ISessionArtifact[]): Promise<void> {
+		try {
+			// Artifacts are published only once persisted: a failure must leave them as published.
+			await this._persistOrderedListVisibleSessionState(URI.parse(session), {
+				[SESSION_ARTIFACTS_KEY]: stringifySessionArtifacts(artifacts),
+			}, undefined, { rollbackOnFailure: true });
+		} catch (error) {
+			this._logService.error('[AgentService] Failed to persist session artifacts', error);
+			throw error;
+		}
+	}
+
+	/**
+	 * Records the pull request checked out in `chat`'s folder as an artifact of the chat, and associates it with that
+	 * folder, as recording it with the artifact tool does, when the folder's GitHub repository and branch match it. Given
+	 * `baseBranch`, the chat's Branch Changes compare against it first.
+	 */
+	async linkChatPullRequest(session: URI, chat: URI, pullRequestUrl: string, credentials: IAgentHostCredentialSource | undefined, baseBranch?: string): Promise<void> {
+		const sessionKey = session.toString();
+		const isDefaultChat = this._chatOwnership.isDefaultChat(sessionKey, chat.toString());
+		// The same target a chat records the base of its folder in when it starts (see `_resolveWorkingDirectoryBeforeSend`).
+		if (baseBranch && (!isDefaultChat || resolveGitHubStateFolder(this._stateManager, chat.toString()).isSessionFolder)) {
+			await this._sessionStateStore.writeMetadata(session, isDefaultChat ? session : chat, { [META_DIFF_BASE_BRANCH]: baseBranch }, SessionStateMirrorFlush.Immediate);
+			for (const summary of this._stateManager.getSessionState(sessionKey)?.chats ?? []) {
+				this._changesets.refreshChangesetCatalog(summary.resource);
+			}
+		}
+		await new SessionArtifacts(this._stateManager, sessionKey, chat.toString(), (key, entries) => this._persistSessionArtifacts(key, entries))
+			.recordPullRequest(pullRequestUrl, pullRequestUrl);
+		const association = await this._gitStateService.associateRecordedPullRequests?.(chat.toString(), [pullRequestUrl], credentials);
+		if (association?.unmatched.length) {
+			this._logService.info(`[AgentService] ${pullRequestUrl} is recorded for ${chat.toString()} but not associated with its folder, whose GitHub repository or branch does not match it`);
+		}
+	}
+
+	/**
+	 * The local clones of a pull request's repository on this host that `chat` can check it out from, looking in its
+	 * own folders, its main folder first, then in those the user recently used in the client `initiatingClientId`, and
+	 * in those of known sessions.
+	 */
+	async findPullRequestClones(chat: URI, initiatingClientId: string | undefined, pullRequest: IPullRequestRepository): Promise<IPullRequestClones> {
+		const chatFolders = this._configurationService.getEffectiveWorkingDirectories(chat.toString()) ?? [];
+		const [recentFolders, sessions] = await Promise.all([
+			initiatingClientId !== undefined ? this._clientConnections.listRecentFolders(initiatingClientId) : [],
+			this.listSessions(),
+		]);
+		return this._worktree.findPullRequestClones(chatFolders.map(folder => URI.parse(folder)), [
+			...recentFolders,
+			...sessions.flatMap(metadata => [...metadata.project ? [metadata.project.uri] : [], ...metadata.workingDirectories ?? []]),
+		], pullRequest);
+	}
+
+	/**
+	 * Whether a chat or session other than `chat` and the chats it started works in `checkout` or in a folder inside it.
+	 * Archived chats and sessions don't count.
+	 */
+	async isCheckoutInUseByOthers(chat: URI, checkout: URI): Promise<boolean> {
+		const isInCheckout = (folder: URI) => extUriBiasedIgnorePathCase.isEqualOrParent(folder, checkout);
+		const sessionKey = this._chatOwnership.requireChatOwner(chat.toString());
+		const chats = this._stateManager.getSessionState(sessionKey)?.chats ?? [];
+		if (this._getWorkingDirectoriesInUse(chats, chat.toString(), this._sessionFoldersOfChatWithoutOwn(sessionKey))
+			.some(scope => scope === undefined || scope.some(folder => isInCheckout(URI.parse(folder))))) {
+			return true;
+		}
+		return (await this.listSessions()).some(metadata => metadata.session.toString() !== sessionKey
+			&& !isSessionStatusArchived(metadata.status)
+			&& !!metadata.workingDirectories?.some(isInCheckout));
 	}
 
 	async detachSessionsFromWorkspace(workspaceFiles: readonly URI[]): Promise<readonly URI[]> {
@@ -3124,6 +3184,15 @@ export class AgentService extends Disposable implements IAgentService {
 			return false;
 		}
 		return await this._providerService.getProviderForChat(URI.parse(owner), chat)?.answerShellAuthentication?.(chat, requestId, answer) ?? false;
+	}
+
+	askDecisions(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult> {
+		const agent = this._providerService.getProvider(COPILOT_CLI_AGENT_PROVIDER_ID);
+		if (!ClientDecisionsConfigKeys.some(key => this._configurationService.getRootValue(platformRootSchema, key) === true)
+			|| !agent?.askDecisions || this._isAgentDisabledOnHost(agent.id)) {
+			return Promise.reject(new AgentDecisionsUnavailableError({ kind: 'notEnabled' }));
+		}
+		return agent.askDecisions(request, 'client', credentials, token);
 	}
 
 	private _isArtifactToolsEnabled(): boolean {
@@ -11407,6 +11476,7 @@ export class AgentService extends Disposable implements IAgentService {
 
 	private _toCreateChatOptions(config: IAgentCreateSessionConfig): IAgentCreateChatOptions {
 		return {
+			...(this._hostLaunchKind === AgentHostLaunchKind.VSCodeMainProcess ? { sessionSyncWorkspace: config.sessionSyncWorkspace ?? null } : {}),
 			...(config.session && this._stateManager.isEphemeralSession(config.session.toString()) ? { isEphemeral: true } : {}),
 			...getChatSurfaceOptions(readChatSurfaceMeta(config)?.surface),
 			...(config.model ? { model: config.model } : {}),
@@ -14165,11 +14235,12 @@ export class AgentService extends Disposable implements IAgentService {
 			if (options.baseBranch !== undefined && !await this._gitService.getBranch(checkoutRoot, options.baseBranch)) {
 				throw new Error(localize('agentHost.worktreeBaseBranchMissing', "Branch '{0}' does not exist in {1}.", options.baseBranch, repositoryRoot.fsPath));
 			}
-			const selectedBranch = options.baseBranch
+			// A pull request worktree starts from the pull request, so it needs no base branch.
+			const selectedBranch = options.pullRequestUrl !== undefined ? 'HEAD' : options.baseBranch
 				?? (await this._gitService.getDefaultBranch(repositoryRoot))?.name
 				?? await this._gitService.getCurrentBranch(repositoryRoot)
 				?? 'HEAD';
-			const record = await this._createAdditionalWorktree(session, checkoutRoot, repositoryRoot, selectedBranch, credentials, options.prompt);
+			const record = await this._createAdditionalWorktree(session, checkoutRoot, repositoryRoot, selectedBranch, credentials, options.prompt, undefined, false, options.pullRequestUrl);
 			try {
 				const attached = await this._attachSessionWorkingDirectoryForChat(session, URI.parse(record.workingDirectory));
 				createdWorktree = record;
@@ -14194,10 +14265,11 @@ export class AgentService extends Disposable implements IAgentService {
 	 * Creates a worktree of `checkoutRoot`'s repository on a new session branch from `baseBranch`, owned by `session`
 	 * as one of its additional worktrees, recording the checkout it was created from. With `replacedFolderOf`, the
 	 * worktree replaces a folder of that chat. With `shared`, other folders of that checkout move into it too, for any
-	 * chat; otherwise it is the worktree of the one chat that moves into it. The caller holds the session's
+	 * chat; otherwise it is the worktree of the one chat that moves into it. With `pullRequestUrl`, the worktree checks
+	 * out that pull request instead of a new branch from `baseBranch`. The caller holds the session's
 	 * additional-worktree lock.
 	 */
-	private async _createAdditionalWorktree(session: URI, checkoutRoot: URI, repositoryRoot: URI, baseBranch: string, credentials: IAgentHostCredentialSource | undefined, prompt: string | undefined, replacedFolderOf?: URI, shared = false): Promise<ISessionAdditionalWorktree> {
+	private async _createAdditionalWorktree(session: URI, checkoutRoot: URI, repositoryRoot: URI, baseBranch: string, credentials: IAgentHostCredentialSource | undefined, prompt: string | undefined, replacedFolderOf?: URI, shared = false, pullRequestUrl?: string): Promise<ISessionAdditionalWorktree> {
 		const records = await readSessionAdditionalWorktrees(this._sessionStateStore, session);
 		const detached = await this._worktree.createDetachedWorktree({
 			workingDirectory: checkoutRoot,
@@ -14205,8 +14277,8 @@ export class AgentService extends Disposable implements IAgentService {
 				...this._configurationService.getSessionConfigValues(session.toString()),
 				[SessionConfigKey.Isolation]: 'worktree',
 				[SessionConfigKey.Branch]: baseBranch,
-				// An additional folder is a different repository than the session's pull request.
-				[SessionConfigKey.PullRequestUrl]: undefined,
+				// Never the session's own pull request, which an additional worktree doesn't check out.
+				[SessionConfigKey.PullRequestUrl]: pullRequestUrl,
 			},
 			prompt,
 			ownerSession: session,

@@ -669,7 +669,7 @@ export class AgentHostSandboxNotification extends Disposable {
 				actions.push({
 					kind: ChatInputNotificationActionKind.Command,
 					label: localize('agentHost.disableSandboxing', "Disable Sandboxing"),
-					tooltip: localize('agentHost.disableSandboxingDetail', "Disable sandboxing for this session and in settings. Terminal commands may run without sandbox restrictions. Organization policy still applies."),
+					tooltip: localize('agentHost.disableSandboxingDetail', "Disable sandboxing for this session and in settings. Commands and tools may run without sandbox restrictions. Organization policy still applies."),
 					commandId: this._disableCommandId,
 					primary: false,
 					filled: true,
@@ -710,9 +710,10 @@ export class AgentHostSandboxNotification extends Disposable {
 	 * Repair is offered, when enabled, for any agent host that serves the sandbox requirement
 	 * methods, in a window that can show the terminal Repair runs in. The host's runtime decides
 	 * what is missing on its own machine, so this does not check the operating system.
+	 * The setting is hidden, so its registered default never applies: unset means enabled.
 	 */
 	private _isRepairAvailable(): boolean {
-		if (!this._repairCommands || this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) !== true) {
+		if (!this._repairCommands || this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) === false) {
 			return false;
 		}
 		const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;

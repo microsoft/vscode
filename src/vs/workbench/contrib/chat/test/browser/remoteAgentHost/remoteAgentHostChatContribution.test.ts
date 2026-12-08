@@ -44,6 +44,7 @@ import { IEditorGroupsService } from '../../../../../services/editor/common/edit
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { IAgentHostActiveClientService, type IAgentCustomizationScope } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
+import { IAgentHostClientCustomizationsService } from '../../../browser/agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { AgentCustomizationItemProvider } from '../../../browser/agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from '../../../browser/agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
 import { AgentHostSessionHandler } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
@@ -152,6 +153,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stubInstance(AgentCustomizationItemProvider, new class extends mock<AgentCustomizationItemProvider>() {
 			override setDraftCustomAgents() { }
 			override setDraftCustomizations() { }
+			override setClientPluginEnablement() { }
 			override setListsCustomAgentHooks() { }
 			override dispose() { }
 		}());
@@ -176,6 +178,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			},
 		});
 		instantiation.stub(IAgentHostTerminalService, {});
+		instantiation.stub(IAgentHostClientCustomizationsService, { getPluginEnablement: () => undefined });
 		instantiation.stub(IAgentHostActiveClientService, {
 			getSyncProvider: () => ({ onDidChange: Event.None, isDisabled: () => false, setDisabled: () => { } }),
 			acquireScope: () => new class extends mock<IAgentCustomizationScope>() {

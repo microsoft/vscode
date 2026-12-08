@@ -12,12 +12,15 @@
 //! the earliest time it has work to a credential-free text file next to its
 //! `agent-host-storage.json`
 //! (`<server-data-dir>/data/User/globalStorage/agent-host-next-wake`). While
-//! the backend isn't running, the supervisor reads that file and, shortly
+//! the backend isn't running, the supervisor polls that file and, shortly
 //! before the deadline, starts the backend through the normal
 //! [`AgentHostManager::ensure_server_for_wake`] path, which uses the same
 //! version-matched release as a client connection would. The scheduler then
 //! claims and runs the work and the backend retires again on its own; this
 //! module never runs Automations itself and never keeps a backend alive.
+//! While its own backend starts or runs, the supervisor waits on the
+//! process exit barrier instead of polling. It retains backend activity
+//! through the first post-exit read so pending work can take over the idle hold.
 //!
 //! The file contains one ISO-8601 timestamp and is absent when no work is scheduled.
 //! Both Automations and `automationsRunInBackground` must be explicitly enabled
@@ -40,10 +43,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::log;
-use crate::tunnels::agent_host::AgentHostManager;
+use crate::tunnels::agent_host::{AgentHostManager, BackendLifetime};
 use crate::tunnels::idle_timeout::IdleSleeper;
 use crate::util::file_lock::{FileLock, Lock};
 
@@ -467,9 +470,44 @@ fn now_ms() -> u64 {
 		.unwrap_or(0)
 }
 
+async fn wait_for_next_poll(
+	backends: &mut mpsc::UnboundedReceiver<BackendLifetime>,
+	delay: Option<Duration>,
+	sleeper: &dyn IdleSleeper,
+) -> Option<BackendLifetime> {
+	let mut backend = if let Some(delay) = delay {
+		tokio::select! {
+			biased;
+			backend = backends.recv() => Some(backend.expect("manager holds the backend observer")),
+			_ = sleeper.sleep(delay) => None,
+		}
+	} else {
+		match backends.try_recv() {
+			Ok(backend) => Some(backend),
+			Err(mpsc::error::TryRecvError::Empty) => None,
+			Err(mpsc::error::TryRecvError::Disconnected) => {
+				panic!("manager holds the backend observer");
+			}
+		}
+	};
+	while let Some(current) = backend.as_mut() {
+		current.wait_for_exit().await;
+		match backends.try_recv() {
+			Ok(next) => backend = Some(next),
+			Err(mpsc::error::TryRecvError::Empty) => break,
+			Err(mpsc::error::TryRecvError::Disconnected) => {
+				panic!("manager holds the backend observer");
+			}
+		}
+	}
+	backend
+}
+
 /// Waits for scheduled work published to `file` and starts the backend for
 /// it while it isn't running. Never returns.
 ///
+/// The caller's initial pending hold protects the first read. Later backend
+/// lifetimes bridge process exit to the next read without an idle-timeout gap.
 /// When `pending` is set, it is updated after every read with
 /// [`WakeState::has_pending_work`], so an idle-timeout supervisor can stay up
 /// for the deadline. A supervisor that can't claim the file (see
@@ -485,7 +523,11 @@ pub async fn run_wake_loop(
 	let mut observer = None;
 	let mut reported_unclaimed = false;
 	let mut state = WakeState::default();
+	let mut backends = manager.observe_backend_lifetimes().await;
+	let mut delay = None;
 	loop {
+		let _backend = wait_for_next_poll(&mut backends, delay.take(), sleeper).await;
+		delay = Some(POLL_INTERVAL);
 		let contents = match read_next_wake(&file).await {
 			Ok(contents) => contents,
 			Err(error) => {
@@ -498,7 +540,6 @@ pub async fn run_wake_loop(
 				if let Some(pending) = &pending {
 					pending.send_replace(false);
 				}
-				sleeper.sleep(POLL_INTERVAL).await;
 				continue;
 			}
 		};
@@ -507,7 +548,6 @@ pub async fn run_wake_loop(
 			reported_unclaimed = false;
 			state.clear_intent();
 			state.update_pending_work(None, pending.as_ref(), Some(&log));
-			sleeper.sleep(POLL_INTERVAL).await;
 			continue;
 		}
 		if observer.is_none() {
@@ -522,7 +562,6 @@ pub async fn run_wake_loop(
 					if let Some(pending) = &pending {
 						pending.send_replace(false);
 					}
-					sleeper.sleep(POLL_INTERVAL).await;
 					continue;
 				}
 			};
@@ -538,7 +577,6 @@ pub async fn run_wake_loop(
 				if let Some(pending) = &pending {
 					pending.send_replace(false);
 				}
-				sleeper.sleep(POLL_INTERVAL).await;
 				continue;
 			}
 			info!(log, "Agent host scheduled wake watching {}", file.display());
@@ -553,7 +591,6 @@ pub async fn run_wake_loop(
 						"Failed to check running agent host backends: {}",
 						error
 					);
-					sleeper.sleep(POLL_INTERVAL).await;
 					continue;
 				}
 			};
@@ -566,7 +603,7 @@ pub async fn run_wake_loop(
 			Instant::now(),
 			Some(&log),
 		) {
-			WakeDecision::Wait(duration) => sleeper.sleep(duration).await,
+			WakeDecision::Wait(duration) => delay = Some(duration),
 			WakeDecision::Wake(deadline) => {
 				info!(
 					log,
@@ -596,7 +633,6 @@ pub async fn run_wake_loop(
 					Err(e) => warning!(log, "Failed to start agent host for scheduled work; will retry: {}", e),
 				}
 				state.update_pending_work(contents.as_deref(), pending.as_ref(), Some(&log));
-				sleeper.sleep(POLL_INTERVAL).await;
 			}
 		}
 	}

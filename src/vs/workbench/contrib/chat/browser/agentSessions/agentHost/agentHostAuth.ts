@@ -1255,11 +1255,13 @@ export class AgentHostInteractiveAuthentication {
 		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
 	) { }
 
-	async request(resource: ProtectedResourceMetadata, options: IAgentHostAuthenticationOptions): Promise<void> {
-		await forceAuthenticationInteractively(this.authenticationService, this.defaultAccountService, this.commandService, this.logService, this.telemetryService, resource, {
+	/** Signs in for `resource` and forwards its credential, and reports how the sign-in ended. */
+	async request(resource: ProtectedResourceMetadata, options: IAgentHostAuthenticationOptions): Promise<InteractiveAuthenticationResult['kind']> {
+		const result = await forceAuthenticationInteractively(this.authenticationService, this.defaultAccountService, this.commandService, this.logService, this.telemetryService, resource, {
 			...options,
 			preferConnectorScopedSession: this.configurationService.getValue<boolean>(CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled) === true,
 		}, 'hostChallenge');
+		return result.kind;
 	}
 }
 
@@ -1322,7 +1324,7 @@ export function getAgentHostSignInOptions(scopes: readonly string[]): IChatSetup
 }
 
 /** How an interactive sign-in ended. */
-type InteractiveAuthenticationResult =
+export type InteractiveAuthenticationResult =
 	| { readonly kind: 'signedIn'; readonly session: AuthenticationSession }
 	/** The user closed the sign-in dialog. */
 	| { readonly kind: 'dismissed' }

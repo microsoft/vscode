@@ -2643,7 +2643,7 @@ suite('authenticateProtectedResources', () => {
 
 	for (const requirement of [
 		{ resource: 'https://graph.microsoft.com', scopes_supported: ['User.Read'] },
-		{ resource: 'https://df.loki.delve.office.com/api/v1/llmapi', scopes_supported: ['42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default'] },
+		{ resource: 'https://loki.delve.office.com/api/v1/llmapi', scopes_supported: ['42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default'] },
 		{ resource: 'https://resource.example/api', scopes_supported: [] },
 	]) {
 		test(`acquires advertised scopes for an enumerated default account without host metadata: ${requirement.resource}`, async () => {
@@ -3748,9 +3748,8 @@ suite('resolveAuthenticationInteractively', () => {
 			logPrefix: '[Test]', isCurrent: () => true,
 			authenticate: async request => { forwarded.push(request.resource); },
 		};
-		await interactive.request(protectedResource, options);
-		await interactive.request(protectedResource, options);
-		assert.deepStrictEqual({ prompts: commands.calls.length, forwarded }, { prompts: 2, forwarded: [] });
+		const outcomes = [await interactive.request(protectedResource, options), await interactive.request(protectedResource, options)];
+		assert.deepStrictEqual({ prompts: commands.calls.length, forwarded, outcomes }, { prompts: 2, forwarded: [], outcomes: ['dismissed', 'dismissed'] });
 	});
 
 	test('explicit recovery cannot forward credentials after its connection becomes stale', async () => {

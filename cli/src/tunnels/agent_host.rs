@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -58,6 +59,11 @@ pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// How long to wait for the server to signal readiness.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Max error output lines kept to explain why a server exited before it was ready.
+const STARTUP_ERROR_LINES: usize = 20;
+/// Max time to read the rest of the error output of a server that exited
+/// before it was ready. Its descendants can keep the pipe open.
+const STARTUP_ERROR_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// Environment variable carrying the path of the management control
 /// socket the CLI is listening on. Read by the agent host server at
 /// startup; its presence is what tells the server that it has a managing
@@ -69,6 +75,9 @@ const GITHUB_ENVIRONMENT_OPTIONS_ENV: &str = "VSCODE_CLI_GITHUB_ENVIRONMENT_OPTI
 /// forwarding on. Read and removed by the agent host the server starts.
 const AGENT_HOST_CLIENT_FORWARDING_ENV: &str = "VSCODE_AGENT_HOST_CLIENT_FORWARDING";
 const GITHUB_ENVIRONMENT_READY_PREFIX: &str = "__VSCODE_GITHUB_ENVIRONMENT_READY__:";
+/// Printed by the server, before it exits, when the GitHub environment
+/// cannot run, for example because enterprise policy prohibits it.
+const GITHUB_ENVIRONMENT_ERROR_PREFIX: &str = "__VSCODE_GITHUB_ENVIRONMENT_ERROR__:";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +167,28 @@ struct RunningServer {
 	kill: oneshot::Sender<Duration>,
 }
 
+/// The process exit signal and its activity hold. A wake observer retains
+/// this hold through its post-exit read before handing off to pending work.
+#[derive(Clone)]
+pub(super) struct BackendLifetime {
+	exited: Barrier<()>,
+	_activity: Option<Arc<idle_timeout::ClientGuard>>,
+}
+
+impl BackendLifetime {
+	pub(super) async fn wait_for_exit(&mut self) {
+		if !self.exited.is_open() {
+			let _ = self.exited.wait().await;
+		}
+	}
+}
+
+#[derive(Default)]
+struct BackendLifetimes {
+	current: Option<BackendLifetime>,
+	observer: Option<mpsc::UnboundedSender<BackendLifetime>>,
+}
+
 /// Manages the VS Code server lifecycle: on-demand start, auto-restart
 /// after idle shutdown, and background update checking.
 pub struct AgentHostManager {
@@ -171,6 +202,9 @@ pub struct AgentHostManager {
 	starting: Mutex<()>,
 	/// The currently running server, if any.
 	running: Mutex<Option<RunningServer>>,
+	/// Includes startup before readiness; snapshotting and subscribing share
+	/// one lock, and queued lifetimes keep the exit-to-wake idle handoff held.
+	backend_lifetimes: Mutex<BackendLifetimes>,
 	/// Barrier that opens when a server is ready (socket path available).
 	/// Reset each time a new server is started.
 	ready: Mutex<Option<Barrier<Result<PathBuf, String>>>>,
@@ -191,8 +225,12 @@ pub struct AgentHostManager {
 	/// started with `--enable-remote-auto-shutdown` and only exits on its
 	/// own once no agent session has a turn in progress and no client is
 	/// connected, so this keeps the supervisor from killing in-flight
-	/// sessions after the last client disconnects.
+	/// sessions after the last client disconnects. The wake observer retains
+	/// the same guard until its first post-exit intent read finishes.
 	activity: Option<idle_timeout::ActivityTracker>,
+	/// Why the GitHub environment server stopped for good, for example
+	/// because enterprise policy prohibits it; such a stop is not restarted.
+	github_environment_error: std::sync::Mutex<Option<String>>,
 }
 
 impl AgentHostManager {
@@ -213,17 +251,37 @@ impl AgentHostManager {
 			latest_release: Mutex::new(None),
 			starting: Mutex::new(()),
 			running: Mutex::new(None),
+			backend_lifetimes: Mutex::new(BackendLifetimes::default()),
 			ready: Mutex::new(None),
 			management_socket_path: get_socket_name(),
 			management_listener_started: AtomicBool::new(false),
 			upgrade_in_progress: AtomicBool::new(false),
 			activity,
+			github_environment_error: std::sync::Mutex::new(None),
 		})
+	}
+
+	fn record_github_environment_error(&self, message: &str) {
+		error!(self.log, "GitHub environment stopped: {}", message);
+		*self.github_environment_error.lock().unwrap() = Some(message.to_string());
+	}
+
+	/// The stop is latched for the supervisor's lifetime, so no caller can
+	/// start a fresh server that has forgotten why the last one stopped.
+	fn github_environment_stopped(&self) -> Option<CodeError> {
+		self.github_environment_error
+			.lock()
+			.unwrap()
+			.clone()
+			.map(CodeError::GitHubEnvironmentStopped)
 	}
 
 	/// Returns an endpoint to a running agent host, starting one if needed.
 	pub async fn ensure_server(self: &Arc<Self>) -> Result<PathBuf, CodeError> {
 		let _starting = self.starting.lock().await;
+		if let Some(error) = self.github_environment_stopped() {
+			return Err(error);
+		}
 		// Fast path: if we already have a barrier, wait on it
 		{
 			let ready = self.ready.lock().await;
@@ -240,7 +298,7 @@ impl AgentHostManager {
 							.wait()
 							.await
 							.unwrap()
-							.map_err(CodeError::ServerDownloadError);
+							.map_err(CodeError::AgentHostServerStartFailed);
 					}
 				} else {
 					// Still starting up, wait for it
@@ -250,9 +308,15 @@ impl AgentHostManager {
 						.wait()
 						.await
 						.unwrap()
-						.map_err(CodeError::ServerDownloadError);
+						.map_err(CodeError::AgentHostServerStartFailed);
 				}
 			}
+		}
+
+		// The previous server can have stopped for good while this caller
+		// waited on the locks above.
+		if let Some(error) = self.github_environment_stopped() {
+			return Err(error);
 		}
 
 		// Need to start a new server
@@ -299,6 +363,62 @@ impl AgentHostManager {
 			.is_some_and(|server| !server.exited.is_open())
 	}
 
+	/// Subscribes the scheduled-wake observer, including any current backend.
+	/// The queued lifetime retains activity even if the backend exits before
+	/// the observer receives it or starts waiting on its exit barrier.
+	pub(super) async fn observe_backend_lifetimes(
+		&self,
+	) -> mpsc::UnboundedReceiver<BackendLifetime> {
+		let (observer, receiver) = mpsc::unbounded_channel();
+		let mut lifetimes = self.backend_lifetimes.lock().await;
+		if let Some(current) = &lifetimes.current {
+			observer.send(current.clone()).unwrap();
+		}
+		lifetimes.observer = Some(observer);
+		receiver
+	}
+
+	async fn begin_backend_lifetime(&self) -> (BackendLifetime, BarrierOpener<()>) {
+		let (exited, opener) = new_barrier();
+		let lifetime = BackendLifetime {
+			exited,
+			_activity: self
+				.activity
+				.as_ref()
+				.map(|activity| Arc::new(activity.client_connected())),
+		};
+		let mut lifetimes = self.backend_lifetimes.lock().await;
+		lifetimes.current = Some(lifetime.clone());
+		if let Some(observer) = &lifetimes.observer {
+			// The observer is dropped when the supervisor shuts down.
+			let _ = observer.send(lifetime.clone());
+		}
+		(lifetime, opener)
+	}
+
+	async fn finish_backend_lifetime(&self, exited: BarrierOpener<()>) {
+		// Open before locking `running`: kill_running_server holds that lock
+		// while it waits for this same exit barrier.
+		exited.open(());
+		{
+			let mut lifetimes = self.backend_lifetimes.lock().await;
+			if lifetimes
+				.current
+				.as_ref()
+				.is_some_and(|l| l.exited.is_open())
+			{
+				lifetimes.current = None;
+			}
+		}
+		let mut running = self.running.lock().await;
+		if running
+			.as_ref()
+			.is_some_and(|server| server.exited.is_open())
+		{
+			*running = None;
+		}
+	}
+
 	pub async fn maintain_server(self: &Arc<Self>) -> Result<(), CodeError> {
 		loop {
 			self.ensure_server().await?;
@@ -310,6 +430,9 @@ impl AgentHostManager {
 				.map(|server| server.exited.clone());
 			if let Some(mut exited) = exited {
 				let _ = exited.wait().await;
+			}
+			if let Some(error) = self.github_environment_stopped() {
+				return Err(error);
 			}
 			warning!(self.log, "GitHub environment server exited; restarting");
 		}
@@ -343,11 +466,10 @@ impl AgentHostManager {
 				.await;
 		});
 
-		barrier
-			.wait()
-			.await
-			.unwrap()
-			.map_err(CodeError::ServerDownloadError)
+		barrier.wait().await.unwrap().map_err(|e| {
+			self.github_environment_stopped()
+				.unwrap_or(CodeError::AgentHostServerStartFailed(e))
+		})
 	}
 
 	/// Runs the server process to completion: signals readiness through
@@ -358,7 +480,21 @@ impl AgentHostManager {
 		release: Release,
 		server_dir: PathBuf,
 		opener: BarrierOpener<Result<PathBuf, String>>,
-		_backend_marker: Option<agent_host_wake::BackendMarker>,
+		backend_marker: Option<agent_host_wake::BackendMarker>,
+	) {
+		let (lifetime, exited) = self.begin_backend_lifetime().await;
+		self.run_server_process(release, server_dir, opener, lifetime.exited.clone())
+			.await;
+		drop(backend_marker);
+		self.finish_backend_lifetime(exited).await;
+	}
+
+	async fn run_server_process(
+		self: &Arc<Self>,
+		release: Release,
+		server_dir: PathBuf,
+		opener: BarrierOpener<Result<PathBuf, String>>,
+		exited: Barrier<()>,
 	) {
 		let executable = if let Some(p) = option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH") {
 			PathBuf::from(p)
@@ -440,9 +576,6 @@ impl AgentHostManager {
 		// Child::wait closes child.stdin, even when its future is cancelled by select!.
 		let mut stdin = child.stdin.take();
 
-		// Held until this server process ends; see `AgentHostManager::activity`.
-		let activity_guard = self.activity.as_ref().map(|a| a.client_connected());
-
 		let commit_prefix = &release.commit[..release.commit.len().min(7)];
 		let (mut stdout, mut stderr) = (
 			BufReader::new(child.stdout.take().unwrap()).lines(),
@@ -461,12 +594,21 @@ impl AgentHostManager {
 		tokio::pin!(startup_deadline);
 
 		let mut ready = false;
+		// Explains why the server exited if it does so before it's ready, such
+		// as the dynamic loader's errors when the system's libraries are too old.
+		let mut startup_errors = VecDeque::with_capacity(STARTUP_ERROR_LINES);
+		// Why a GitHub environment server refused to run, such as enterprise policy.
+		let mut startup_error = None;
 		loop {
 			tokio::select! {
 				Ok(Some(l)) = stdout.next_line() => {
 					debug!(self.log, "[{} stdout]: {}", commit_prefix, l);
 					let is_ready = if self.config.github_environment.is_some() {
-						if let Some(id) = l.strip_prefix(GITHUB_ENVIRONMENT_READY_PREFIX) {
+						if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+							self.record_github_environment_error(message);
+							startup_error = Some(message.to_string());
+							false
+						} else if let Some(id) = l.strip_prefix(GITHUB_ENVIRONMENT_READY_PREFIX) {
 							info!(self.log, "GitHub environment ready (ID {})", id);
 							true
 						} else {
@@ -481,6 +623,7 @@ impl AgentHostManager {
 				}
 				Ok(Some(l)) = stderr.next_line() => {
 					debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
+					push_startup_error(&mut startup_errors, l);
 				}
 				_ = &mut startup_deadline, if !ready => {
 					if self.config.github_environment.is_some() {
@@ -500,8 +643,35 @@ impl AgentHostManager {
 				}
 				e = child.wait() => {
 					info!(self.log, "[{} process]: exited: {:?}", commit_prefix, e);
+					// The exit can be observed before the last lines it wrote are read.
+					let github_environment = self.config.github_environment.is_some();
+					let _ = tokio::time::timeout(STARTUP_ERROR_DRAIN_TIMEOUT, async {
+						tokio::join!(
+							async {
+								while let Ok(Some(l)) = stderr.next_line().await {
+									debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
+									push_startup_error(&mut startup_errors, l);
+								}
+							},
+							async {
+								if !github_environment || startup_error.is_some() {
+									return;
+								}
+								while let Ok(Some(l)) = stdout.next_line().await {
+									if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+										self.record_github_environment_error(message);
+										startup_error = Some(message.to_string());
+										break;
+									}
+								}
+							},
+						)
+					})
+					.await;
 					if let Some(o) = opener.take() {
-						o.open(Err(format!("Server exited before ready: {e:?}")));
+						o.open(Err(startup_error
+							.take()
+							.unwrap_or_else(|| format_exit_before_ready(&e, &startup_errors))));
 					}
 					// Child has already exited; don't store it in `running`,
 					// otherwise the manager would be wedged with a dead child
@@ -516,7 +686,6 @@ impl AgentHostManager {
 		}
 
 		// Store the running server state
-		let (exited, exited_opener) = new_barrier::<()>();
 		let (kill, mut kill_rx) = oneshot::channel::<Duration>();
 		{
 			let mut running = self.running.lock().await;
@@ -537,11 +706,16 @@ impl AgentHostManager {
 		// not used to detect the exit; the process is waited on below.
 		let log = self.log.clone();
 		let output_prefix = commit_prefix.to_string();
-		tokio::spawn(async move {
+		let manager = self.clone();
+		let output = tokio::spawn(async move {
 			loop {
 				tokio::select! {
 					Ok(Some(l)) = stdout.next_line() => {
-						debug!(log, "[{} stdout]: {}", output_prefix, l);
+						if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+							manager.record_github_environment_error(message);
+						} else {
+							debug!(log, "[{} stdout]: {}", output_prefix, l);
+						}
 					}
 					Ok(Some(l)) = stderr.next_line() => {
 						debug!(log, "[{} stderr]: {}", output_prefix, l);
@@ -598,18 +772,12 @@ impl AgentHostManager {
 			self.log,
 			"[{}]: Server process exited: {:?}", commit_prefix, status
 		);
-		// Open before locking `running`: `kill_running_server` holds that
-		// lock while it waits for this barrier.
-		exited_opener.open(());
-		{
-			// Clear the slot unless a newer server that is still running
-			// has already replaced this one.
-			let mut running = self.running.lock().await;
-			if running.as_ref().is_some_and(|r| r.exited.is_open()) {
-				*running = None;
-			}
+		if self.config.github_environment.is_some() {
+			// Let the reader record why the server stopped before the
+			// maintainer decides whether to restart it. Descendants can keep
+			// the pipes open, so the wait is bounded.
+			let _ = tokio::time::timeout(Duration::from_secs(1), output).await;
 		}
-		drop(activity_guard);
 	}
 
 	/// Returns a release and its local directory. Prefers the latest known
@@ -1117,6 +1285,35 @@ fn json_response<T: Serialize>(status: u16, body: &T) -> Response<HyperBody> {
 		.unwrap()
 }
 
+/// Keeps the last [`STARTUP_ERROR_LINES`] lines of a starting server's error output.
+fn push_startup_error(lines: &mut VecDeque<String>, line: String) {
+	if lines.len() == STARTUP_ERROR_LINES {
+		lines.pop_front();
+	}
+	lines.push_back(line);
+}
+
+/// Describes a server that exited before it was ready with its exit status
+/// and error output, which clients show to explain the failure.
+fn format_exit_before_ready(
+	status: &std::io::Result<std::process::ExitStatus>,
+	errors: &VecDeque<String>,
+) -> String {
+	let status = match status {
+		Ok(status) => status.to_string(),
+		Err(e) => e.to_string(),
+	};
+	if errors.is_empty() {
+		format!("it exited before it was ready ({status})")
+	} else {
+		let output = errors.iter().map(String::as_str).collect::<Vec<_>>();
+		format!(
+			"it exited before it was ready ({status}). Error output:\n{}",
+			output.join("\n")
+		)
+	}
+}
+
 // ---- HTTP/WebSocket proxy ---------------------------------------------------
 
 /// Proxies an incoming HTTP/WebSocket request to the agent host's Unix socket.
@@ -1128,9 +1325,10 @@ pub async fn handle_request(
 		Ok(p) => p,
 		Err(e) => {
 			error!(manager.log, "Error starting agent host: {:?}", e);
+			// Clients show the body to explain the failure, so it's readable rather than debug output.
 			return Ok(Response::builder()
 				.status(503)
-				.body(full_body(format!("Error starting agent host: {e:?}")))
+				.body(full_body(e.to_string()))
 				.unwrap());
 		}
 	};
@@ -2441,6 +2639,62 @@ mod tests {
 	use super::*;
 	use crate::util::http::ReqwestSimpleHttp;
 	use std::path::Path;
+	use tokio::sync::watch;
+
+	struct WakeTestSleeper {
+		polls: mpsc::UnboundedSender<oneshot::Sender<()>>,
+	}
+
+	impl idle_timeout::IdleSleeper for WakeTestSleeper {
+		fn sleep(
+			&self,
+			_: Duration,
+		) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+			let polls = self.polls.clone();
+			Box::pin(async move {
+				let (elapsed, wait) = oneshot::channel();
+				polls.send(elapsed).unwrap();
+				wait.await.unwrap();
+			})
+		}
+	}
+
+	struct ImmediateIdleSleeper;
+
+	impl idle_timeout::IdleSleeper for ImmediateIdleSleeper {
+		fn sleep(
+			&self,
+			_: Duration,
+		) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+			Box::pin(std::future::ready(()))
+		}
+	}
+
+	async fn next_wake_poll(
+		waking: &mut (impl std::future::Future<Output = ()> + Unpin),
+		polls: &mut mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+	) -> oneshot::Sender<()> {
+		tokio::time::timeout(Duration::from_secs(5), async {
+			tokio::select! {
+				_ = waking => panic!("wake loop must keep running"),
+				poll = polls.recv() => poll.unwrap(),
+			}
+		})
+		.await
+		.expect("wake evaluation must finish without waiting for a poll interval")
+	}
+
+	async fn write_wake_test_configuration(file: &Path, enabled: bool) {
+		tokio::fs::create_dir_all(file.parent().unwrap())
+			.await
+			.unwrap();
+		tokio::fs::write(
+			file.with_file_name("agent-host-config.json"),
+			format!(r#"{{"automationsEnabled":true,"automationsRunInBackground":{enabled}}}"#),
+		)
+		.await
+		.unwrap();
+	}
 
 	fn make_test_manager(cache_dir: &Path) -> Arc<AgentHostManager> {
 		make_test_manager_with_activity(cache_dir, None)
@@ -2467,6 +2721,203 @@ mod tests {
 			},
 			activity,
 		)
+	}
+
+	#[tokio::test]
+	async fn wake_loop_does_not_poll_while_its_backend_is_running() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let (backend, _exit) = manager.begin_backend_lifetime().await;
+		let (kill, _kill) = oneshot::channel();
+		*manager.running.lock().await = Some(RunningServer {
+			commit: "test".into(),
+			exited: backend.exited.clone(),
+			kill,
+		});
+		let file = agent_host_wake::next_wake_file(dir.path());
+		tokio::fs::create_dir_all(file.parent().unwrap())
+			.await
+			.unwrap();
+		tokio::fs::write(
+			file.with_file_name("agent-host-config.json"),
+			r#"{"automationsEnabled":true,"automationsRunInBackground":true}"#,
+		)
+		.await
+		.unwrap();
+		tokio::fs::write(&file, "2099-01-01T00:00:00Z")
+			.await
+			.unwrap();
+		let (polls, mut polled) = mpsc::unbounded_channel();
+		let sleeper = WakeTestSleeper { polls };
+		let (pending, hold) = watch::channel(false);
+		let mut waking = Box::pin(agent_host_wake::run_wake_loop(
+			log::Logger::test(),
+			manager,
+			file,
+			Some(pending),
+			&sleeper,
+		));
+		let polled_while_running = tokio::select! {
+			_ = &mut waking => panic!("wake loop must keep running"),
+			Some(_) = polled.recv() => true,
+			_ = tokio::time::sleep(Duration::from_millis(100)) => false,
+		};
+		assert_eq!((polled_while_running, *hold.borrow()), (false, false));
+	}
+
+	#[tokio::test]
+	async fn wake_loop_rereads_changed_configuration_and_intent_immediately_after_exit() {
+		let mut results = Vec::new();
+		for (enabled, deadline, malformed) in [
+			(true, Some("2099-01-01T00:00:00Z"), false),
+			(false, Some("2099-01-01T00:00:00Z"), false),
+			(true, None, false),
+			(true, Some("2099-01-01T00:00:00Z"), true),
+		] {
+			let dir = tempfile::tempdir().unwrap();
+			let (activity, events) = idle_timeout::new_activity_channel();
+			let manager = make_test_manager_with_activity(dir.path(), Some(activity));
+			let file = agent_host_wake::next_wake_file(dir.path());
+			write_wake_test_configuration(&file, false).await;
+			let (backend, exit) = manager.begin_backend_lifetime().await;
+			let (polls, mut polled) = mpsc::unbounded_channel();
+			let sleeper = WakeTestSleeper { polls };
+			let (pending, hold) = watch::channel(true);
+			let mut idle = Box::pin(idle_timeout::wait_for_idle_timeout_unless_held(
+				Duration::ZERO,
+				events,
+				hold.clone(),
+				&ImmediateIdleSleeper,
+			));
+			let mut waking = Box::pin(agent_host_wake::run_wake_loop(
+				log::Logger::test(),
+				manager.clone(),
+				file.clone(),
+				Some(pending),
+				&sleeper,
+			));
+			assert!(futures::poll!(&mut waking).is_pending());
+			write_wake_test_configuration(&file, enabled).await;
+			if malformed {
+				tokio::fs::write(file.with_file_name("agent-host-config.json"), "{")
+					.await
+					.unwrap();
+			}
+			if let Some(deadline) = deadline {
+				tokio::fs::write(&file, deadline).await.unwrap();
+			}
+			manager.finish_backend_lifetime(exit).await;
+			drop(backend);
+			let _poll = next_wake_poll(&mut waking, &mut polled).await;
+			results.push((*hold.borrow(), futures::poll!(&mut idle).is_ready()));
+		}
+		assert_eq!(
+			results,
+			[(true, false), (false, true), (false, true), (false, true)]
+		);
+	}
+
+	#[tokio::test]
+	async fn wake_loop_without_a_backend_polls_persisted_changes_even_with_a_sibling() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let file = agent_host_wake::next_wake_file(dir.path());
+		write_wake_test_configuration(&file, true).await;
+		let _sibling = agent_host_wake::mark_backend_running(file.parent().unwrap())
+			.await
+			.unwrap();
+		let (polls, mut polled) = mpsc::unbounded_channel();
+		let sleeper = WakeTestSleeper { polls };
+		let (pending, hold) = watch::channel(true);
+		let mut waking = Box::pin(agent_host_wake::run_wake_loop(
+			log::Logger::test(),
+			manager,
+			file.clone(),
+			Some(pending),
+			&sleeper,
+		));
+		let first_poll = next_wake_poll(&mut waking, &mut polled).await;
+		let initial = *hold.borrow();
+		tokio::fs::write(&file, "2099-01-01T00:00:00Z")
+			.await
+			.unwrap();
+		first_poll.send(()).unwrap();
+		let second_poll = next_wake_poll(&mut waking, &mut polled).await;
+		let scheduled = *hold.borrow();
+		write_wake_test_configuration(&file, false).await;
+		second_poll.send(()).unwrap();
+		let _third_poll = next_wake_poll(&mut waking, &mut polled).await;
+		assert_eq!((initial, scheduled, *hold.borrow()), (false, true, false));
+	}
+
+	#[tokio::test]
+	async fn backend_exit_between_polls_holds_idle_until_fresh_intent_is_evaluated() {
+		let dir = tempfile::tempdir().unwrap();
+		let (activity, events) = idle_timeout::new_activity_channel();
+		let manager = make_test_manager_with_activity(dir.path(), Some(activity));
+		let file = agent_host_wake::next_wake_file(dir.path());
+		write_wake_test_configuration(&file, true).await;
+		let (polls, mut polled) = mpsc::unbounded_channel();
+		let sleeper = WakeTestSleeper { polls };
+		let (pending, hold) = watch::channel(true);
+		let mut idle = Box::pin(idle_timeout::wait_for_idle_timeout_unless_held(
+			Duration::ZERO,
+			events,
+			hold.clone(),
+			&ImmediateIdleSleeper,
+		));
+		assert!(futures::poll!(&mut idle).is_pending());
+		let mut waking = Box::pin(agent_host_wake::run_wake_loop(
+			log::Logger::test(),
+			manager.clone(),
+			file.clone(),
+			Some(pending),
+			&sleeper,
+		));
+		let offline_poll = next_wake_poll(&mut waking, &mut polled).await;
+		let (backend, exit) = manager.begin_backend_lifetime().await;
+		tokio::fs::write(&file, "2099-01-01T00:00:00Z")
+			.await
+			.unwrap();
+		manager.finish_backend_lifetime(exit).await;
+		drop(backend);
+		assert_eq!(
+			(*hold.borrow(), futures::poll!(&mut idle).is_pending()),
+			(false, true),
+			"the queued lifetime must bridge exit to reevaluation even before it is received"
+		);
+		let after_exit_poll = next_wake_poll(&mut waking, &mut polled).await;
+		assert_eq!(
+			(
+				offline_poll.is_closed(),
+				*hold.borrow(),
+				futures::poll!(&mut idle).is_pending(),
+			),
+			(true, true, true),
+			"exit must interrupt the old poll timer and hand activity to fresh pending work"
+		);
+		tokio::fs::remove_file(&file).await.unwrap();
+		after_exit_poll.send(()).unwrap();
+		let _next_poll = next_wake_poll(&mut waking, &mut polled).await;
+		assert_eq!(
+			(*hold.borrow(), futures::poll!(&mut idle).is_ready()),
+			(false, true),
+			"no obsolete lifetime hold may remain after the pending work is cleared"
+		);
+	}
+
+	#[tokio::test]
+	async fn backend_exit_after_snapshot_before_wait_is_not_missed() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let (backend, exit) = manager.begin_backend_lifetime().await;
+		let mut observer = manager.observe_backend_lifetimes().await;
+		let mut observed = observer.recv().await.unwrap();
+		manager.finish_backend_lifetime(exit).await;
+		drop(backend);
+		tokio::time::timeout(Duration::from_secs(5), observed.wait_for_exit())
+			.await
+			.expect("an exit before waiting must still be observed");
 	}
 
 	#[tokio::test]
@@ -2517,11 +2968,16 @@ mod tests {
 			)
 			.unwrap();
 			*manager.latest_release.lock().await = Some((Instant::now(), release));
+			let mut lifetimes = manager.observe_backend_lifetimes().await;
 			let result = if scheduled {
 				manager.ensure_server_for_wake().await
 			} else {
 				manager.ensure_server().await.map(Some)
 			};
+			let mut lifetime = lifetimes.recv().await.unwrap();
+			tokio::time::timeout(Duration::from_secs(5), lifetime.wait_for_exit())
+				.await
+				.expect("failed startup must signal its lifetime's exit");
 			assert_eq!(
 				(
 					result.is_err(),
@@ -2534,6 +2990,27 @@ mod tests {
 				(true, false, true)
 			);
 		}
+	}
+
+	/// Installs a fake server release under `dir` whose entrypoint is `script`.
+	#[cfg(unix)]
+	fn install_fake_server(dir: &Path, script: &str) -> (Release, PathBuf) {
+		use std::os::unix::fs::PermissionsExt;
+
+		let release = Release {
+			name: String::new(),
+			commit: "0123456789abcdef".to_string(),
+			platform: Platform::LinuxX64,
+			target: TargetKind::Server,
+			quality: Quality::Insiders,
+		};
+		let server_dir = dir.join("server-install");
+		let bin_dir = server_dir.join(SERVER_FOLDER_NAME).join("bin");
+		std::fs::create_dir_all(&bin_dir).unwrap();
+		let entrypoint = bin_dir.join(release.quality.server_entrypoint());
+		std::fs::write(&entrypoint, script).unwrap();
+		std::fs::set_permissions(&entrypoint, std::fs::Permissions::from_mode(0o755)).unwrap();
+		(release, server_dir)
 	}
 
 	/// Installs a fake server release under `dir` whose entrypoint reports
@@ -2552,30 +3029,15 @@ mod tests {
 		dir: &Path,
 		body: &str,
 	) -> tokio::task::JoinHandle<()> {
-		use std::os::unix::fs::PermissionsExt;
-
-		let release = Release {
-			name: String::new(),
-			commit: "0123456789abcdef".to_string(),
-			platform: Platform::LinuxX64,
-			target: TargetKind::Server,
-			quality: Quality::Insiders,
-		};
-		let server_dir = dir.join("server-install");
-		let bin_dir = server_dir.join(SERVER_FOLDER_NAME).join("bin");
-		std::fs::create_dir_all(&bin_dir).unwrap();
-		let script = bin_dir.join(release.quality.server_entrypoint());
 		let ready_observed = dir.join("ready-observed");
-		std::fs::write(
-			&script,
-			format!(
+		let (release, server_dir) = install_fake_server(
+			dir,
+			&format!(
 				"#!/bin/sh\necho 'Agent host server listening on test'\n{body}\n\
 				 i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
 				ready_observed.display()
 			),
-		)
-		.unwrap();
-		std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+		);
 
 		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
 		let marker = if let Some(dir) = manager.config.backend_marker_dir.as_deref() {
@@ -2592,6 +3054,53 @@ mod tests {
 		assert!(ready.wait().await.unwrap().is_ok());
 		std::fs::write(&ready_observed, b"").unwrap();
 		server
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn backend_lifetime_observer_retains_activity_after_real_process_exit() {
+		let dir = tempfile::tempdir().unwrap();
+		let (activity, mut events) = idle_timeout::new_activity_channel();
+		let manager = make_test_manager_with_activity(dir.path(), Some(activity));
+		let mut lifetimes = manager.observe_backend_lifetimes().await;
+		let server = start_fake_server(&manager, dir.path(), "").await;
+		server.await.unwrap();
+		let mut lifetime = lifetimes.recv().await.unwrap();
+		tokio::time::timeout(Duration::from_secs(5), lifetime.wait_for_exit())
+			.await
+			.expect("the observer must receive the real process exit");
+		let connected = events.try_recv().unwrap();
+		let before_read = events.try_recv();
+		drop(lifetime);
+		assert_eq!(
+			(connected, before_read, events.try_recv()),
+			(
+				idle_timeout::ActivityEvent::Connected,
+				Err(mpsc::error::TryRecvError::Empty),
+				Ok(idle_timeout::ActivityEvent::Disconnected),
+			)
+		);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn server_exiting_before_ready_reports_its_error_output() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let (release, server_dir) = install_fake_server(
+			dir.path(),
+			"#!/bin/sh\necho 'starting' \
+			 \necho 'Error relocating /server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found' >&2\
+			 \nexit 127\n",
+		);
+		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
+		manager.run_server(release, server_dir, opener, None).await;
+		assert_eq!(
+			ready.wait().await.unwrap(),
+			Err("it exited before it was ready (exit status: 127). Error output:\n\
+				 Error relocating /server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found"
+				.to_string())
+		);
 	}
 
 	#[cfg(unix)]
@@ -2813,6 +3322,28 @@ mod tests {
 
 	#[cfg(unix)]
 	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_reports_why_the_server_exited_before_ready() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"echo '{}Disabled by policy'\nexit 1",
+				GITHUB_ENVIRONMENT_ERROR_PREFIX
+			),
+		)
+		.await;
+		let error = tokio::time::timeout(Duration::from_secs(5), manager.ensure_server())
+			.await
+			.unwrap()
+			.unwrap_err();
+		assert!(
+			error.to_string().contains("Disabled by policy"),
+			"got: {error}"
+		);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 	async fn github_environment_readiness_waits_for_running_server_state() {
 		let dir = tempfile::tempdir().unwrap();
 		let emitted = dir.path().join("readiness-emitted");
@@ -2850,6 +3381,35 @@ mod tests {
 			"readiness must wait until the process is tracked"
 		);
 		assert!(recorded);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_maintainer_stops_when_policy_withdraws_the_environment() {
+		let dir = tempfile::tempdir().unwrap();
+		let starts = dir.path().join("starts");
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"printf 'start\\n' >> '{}'\n\
+			 echo '{}environment-123'\n\
+			 sleep 0.2\n\
+			 echo '{}Disabled by policy'\n\
+			 exit 1",
+				starts.display(),
+				GITHUB_ENVIRONMENT_READY_PREFIX,
+				GITHUB_ENVIRONMENT_ERROR_PREFIX,
+			),
+		)
+		.await;
+		let error = tokio::time::timeout(Duration::from_secs(5), manager.maintain_server())
+			.await
+			.unwrap()
+			.unwrap_err();
+		assert_eq!(error.to_string(), "Disabled by policy");
+		let error = manager.ensure_server().await.unwrap_err();
+		assert_eq!(error.to_string(), "Disabled by policy");
+		assert_eq!(std::fs::read_to_string(starts).unwrap(), "start\n");
 	}
 
 	#[cfg(unix)]

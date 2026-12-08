@@ -6,12 +6,11 @@
 import { disposableTimeout } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
-import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { Event } from '../../../../../../base/common/event.js';
 import { hash } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableMap } from '../../../../../../base/common/lifecycle.js';
-import { localize } from '../../../../../../nls.js';
 import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { IAgentHostConnectionsService, type IAgentHostConnectionInfo } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { CUSTOM_ENDPOINT_BYOK_VENDOR, findCustomEndpointModelSettings, resolveCustomEndpointRuntimeEndpoint, type CustomEndpointRuntimeEndpointResolution, type ICustomEndpointModelSettings } from '../../../../../../platform/agentHost/common/byokCustomEndpoint.js';
 import { ANTHROPIC_BYOK_ENDPOINT, GEMINI_BYOK_ENDPOINT, getGeminiByokModelId, getOllamaByokEndpoint, getOpenAIByokEndpoint, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT, OPENROUTER_BYOK_ENDPOINT, resolveAzureRuntimeEndpoint, resolveCustomOAIRuntimeEndpoint, XAI_BYOK_ENDPOINT } from '../../../../../../platform/agentHost/common/byokVendorEndpoints.js';
@@ -20,71 +19,23 @@ import { ModelSourceAuthRequiredReason, ModelSourceStatus, type ModelSource } fr
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
-import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
-import { INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
+import { Severity } from '../../../../../../platform/notification/common/notification.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { logSettingExperimentTrigger } from '../../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSessionAccount } from '../../../../../services/authentication/common/authentication.js';
 import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { getLanguageModelSecretStorageKey, getModelContextWindowTotal, ILanguageModelsService, type ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
-import { ConnectionModelSourceRegistrar, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
-
-// #region Served models
-
-export const IAgentHostModelSourceStatusService = createDecorator<IAgentHostModelSourceStatusService>('agentHostModelSourceStatusService');
-
-/**
- * Which agent hosts serve BYOK models directly from this window's model sources,
- * so the window's BYOK bridge stops listing them, and a remote session doesn't
- * warn that they're missing.
- */
-export interface IAgentHostModelSourceStatusService {
-	readonly _serviceBrand: undefined;
-	readonly onDidChange: Event<void>;
-	/** The language model identifiers of the models the local agent host serves directly. */
-	readonly locallyServedModels: ReadonlySet<string>;
-	/** Whether the agent host with the connection authority serves this window's models directly, or is setting them up. */
-	isServing(authority: string): boolean;
-	setServedModels(locallyServedModels: ReadonlySet<string>, servingAuthorities: ReadonlySet<string>): void;
-}
-
-export class AgentHostModelSourceStatusService extends Disposable implements IAgentHostModelSourceStatusService {
-	declare readonly _serviceBrand: undefined;
-
-	private readonly _onDidChange = this._register(new Emitter<void>());
-	readonly onDidChange = this._onDidChange.event;
-	private _locallyServedModels: ReadonlySet<string> = new Set();
-	private _servingAuthorities: ReadonlySet<string> = new Set();
-
-	get locallyServedModels(): ReadonlySet<string> {
-		return this._locallyServedModels;
-	}
-
-	isServing(authority: string): boolean {
-		return this._servingAuthorities.has(authority);
-	}
-
-	setServedModels(locallyServedModels: ReadonlySet<string>, servingAuthorities: ReadonlySet<string>): void {
-		if (!setEquals(locallyServedModels, this._locallyServedModels) || !setEquals(servingAuthorities, this._servingAuthorities)) {
-			this._locallyServedModels = locallyServedModels;
-			this._servingAuthorities = servingAuthorities;
-			this._onDidChange.fire();
-		}
-	}
-}
+import { acceptsModelSourceFormat, ConnectionModelSourceRegistrar, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
+import { IAgentHostModelSourceStatusService } from './agentHostModelSourceStatusService.js';
 
 function setEquals(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 	return a.size === b.size && [...a].every(value => b.has(value));
 }
-
-// #endregion
 
 // #region Model sources
 
@@ -359,8 +310,6 @@ export function isReachableFromRemoteAgentHost(baseUrl: string): boolean {
 
 // #endregion
 
-const REMOTE_HOST_CONSENT_STORAGE_KEY = 'chat.agentHost.byokModelSources.remoteHosts';
-
 /** The provider and scope of the tokens the Copilot extension's Azure provider signs in with when a group has no key. */
 const MICROSOFT_AUTHENTICATION_PROVIDER = 'microsoft';
 const AZURE_COGNITIVE_SERVICES_SCOPE = 'https://cognitiveservices.azure.com/.default';
@@ -385,13 +334,6 @@ function getMicrosoftAccessTokenLease(accessToken: string): number {
 	return Math.max(30, Math.floor(exp - Date.now() / 1000) - MICROSOFT_TOKEN_EXPIRY_MARGIN_SECONDS);
 }
 
-/** Whether this window may register model sources with a connection, once the user decided. */
-const enum HostConsent {
-	Allowed,
-	Denied,
-	Undecided,
-}
-
 /** A key for a provider group, unique across vendors. */
 function groupKey(vendor: string, group: string): string {
 	return JSON.stringify([vendor, group]);
@@ -410,16 +352,18 @@ function groupKey(vendor: string, group: string): string {
  * source, by the group's ID and its definition. A window removes a
  * source only when the user removes it from the configuration.
  *
- * A remote agent host is used only after the user allows it, and only with
- * endpoints it can reach the same way this machine does. Relayed connections are
- * never used, since a relay could read the keys.
+ * A remote agent host gets only the endpoints it can reach the same way this
+ * machine does. A relayed connection is used only when it seals each key to
+ * the host's own key, verified apart from the relay, so that the relay never
+ * reads the keys.
  */
 export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.agentHostModelSourceRegistrar';
 
 	private readonly _connections = this._register(new DisposableMap<IAgentConnection, ByokConnectionModelSourceRegistrar>());
-	private readonly _prompted = new Set<string>();
+	/** For each relayed connection, a listener that updates it when it can or can no longer seal model source keys. */
+	private readonly _relayCapabilities = this._register(new DisposableMap<IAgentConnection>());
 	private _sources: readonly IByokModelSource[] = [];
 	private _configurationReady = false;
 	/** The `accountId` of each configured group's key, by {@link groupKey}. */
@@ -443,9 +387,6 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IContextKeyService contextKeyService: IContextKeyService,
-		@INotificationService private readonly _notificationService: INotificationService,
-		@IStorageService private readonly _storageService: IStorageService,
-		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
 		@IAgentHostModelSourceStatusService private readonly _statusService: IAgentHostModelSourceStatusService,
 		@IAuthenticationService private readonly _authenticationService: IAuthenticationService,
 		@IAuthenticationExtensionsService private readonly _authenticationExtensionsService: IAuthenticationExtensionsService,
@@ -547,17 +488,27 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	}
 
 	private _updateConnections(removedGroups: ReadonlySet<string> = new Set()): void {
-		const live = new Map(this._connectionsService.connections.flatMap(info => info.connection ? [[info.connection, info] as const] : []));
+		const live = new Set(this._connectionsService.connections.flatMap(info => info.connection ? [info.connection] : []));
 		for (const connection of [...this._connections.keys()]) {
 			if (!live.has(connection)) {
 				this._connections.deleteAndDispose(connection);
 			}
 		}
+		for (const connection of [...this._relayCapabilities.keys()]) {
+			if (!live.has(connection)) {
+				this._relayCapabilities.deleteAndDispose(connection);
+			}
+		}
 		const allowed = areByokModelSourcesAllowed(this._configurationService, this._chatEntitlementService);
-		for (const [connection, info] of live) {
+		for (const connection of live) {
 			const kind = connection.clientConnectionKind;
-			// A relay sees what passes through it, and an unknown connection may be one.
-			if (kind === AgentHostClientConnectionKind.WebPubSub || kind === AgentHostClientConnectionKind.MissionControl || kind === AgentHostClientConnectionKind.Unknown) {
+			const relayed = kind === AgentHostClientConnectionKind.WebPubSub || kind === AgentHostClientConnectionKind.MissionControl;
+			if (relayed) {
+				this._watchRelayCapability(connection);
+			}
+			// A relay sees what passes through it unless the key is sealed, and an unknown connection may be one.
+			if (kind === AgentHostClientConnectionKind.Unknown || (relayed && connection.canSendModelSourceCredentials?.() !== true)) {
+				this._connections.deleteAndDispose(connection);
 				continue;
 			}
 			let registrar = this._connections.get(connection);
@@ -571,25 +522,33 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			}
 			const isLocal = kind === AgentHostClientConnectionKind.Local;
 			this._logExperimentTrigger(isLocal);
-			const sources = isLocal ? this._sources : getRemoteSources(this._sources);
-			const consent = isLocal || !sources.length ? HostConsent.Allowed : this._consentFor(info);
-			if (consent === HostConsent.Undecided) {
-				this._askConsent(info);
-			}
 			registrar.update({
-				sources: consent === HostConsent.Allowed ? sources : consent === HostConsent.Denied ? [] : undefined,
-				// Only this installation's windows use the local host, and the policy and setting are theirs too.
+				sources: isLocal ? this._sources : getRemoteSources(this._sources),
+				// When this installation's policy or setting turns off, its windows withdraw what they left on the local host.
 				removeAll: isLocal && !allowed,
-				...(consent === HostConsent.Allowed && removedGroups.size ? { isRemoved: id => isRemovedGroup(id, removedGroups) } : {}),
+				...(removedGroups.size ? { isRemoved: id => isRemovedGroup(id, removedGroups) } : {}),
 			});
 		}
 		this._publishServedModels();
 	}
 
+	/** Updates the registrations when the connection's host advertises, or stops advertising, a model source key this window can seal to. */
+	private _watchRelayCapability(connection: IAgentConnection): void {
+		if (this._relayCapabilities.has(connection)) {
+			return;
+		}
+		let capable = connection.canSendModelSourceCredentials?.() === true;
+		this._relayCapabilities.set(connection, connection.rootState.onDidChange(() => {
+			if ((connection.canSendModelSourceCredentials?.() === true) !== capable) {
+				capable = !capable;
+				this._updateConnections();
+			}
+		}));
+	}
+
 	/**
 	 * Logs the trigger of the setting's experiment once a connection would get some of this window's groups if the
-	 * setting were on: before it changes anything, such as asking for consent or registering, and the same way in
-	 * every arm.
+	 * setting were on: before it changes anything, such as registering, and the same way in every arm.
 	 */
 	private _logExperimentTrigger(isLocal: boolean): void {
 		if (!this._experimentTriggerLogged && (isLocal ? this._candidateSources : getRemoteSources(this._candidateSources)).length) {
@@ -600,12 +559,17 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	}
 
 	private _publishServedModels(): void {
+		const enabled = areByokModelSourcesEnabled(this._configurationService, this._chatEntitlementService);
 		const locallyServed = new Set<string>();
 		const servingAuthorities = new Set<string>();
+		const servableAuthorities = new Set<string>();
 		for (const info of this._connectionsService.connections) {
 			const registrar = info.connection && this._connections.get(info.connection);
 			if (!registrar) {
 				continue;
+			}
+			if (enabled && registrar.takesSources) {
+				servableAuthorities.add(info.authority);
 			}
 			if (registrar.serving) {
 				servingAuthorities.add(info.authority);
@@ -616,47 +580,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				}
 			}
 		}
-		this._statusService.setServedModels(locallyServed, servingAuthorities);
-	}
-
-	/** Identifies the machine of a remote agent host, for the user's decision. */
-	private _hostKey(info: IAgentHostConnectionInfo): string {
-		return info.address ?? `${this._environmentService.remoteAuthority ?? ''}#${info.authority}`;
-	}
-
-	private _consentFor(info: IAgentHostConnectionInfo): HostConsent {
-		const decision = this._readConsent()[this._hostKey(info)];
-		return decision === true ? HostConsent.Allowed : decision === false ? HostConsent.Denied : HostConsent.Undecided;
-	}
-
-	private _readConsent(): Record<string, boolean> {
-		try {
-			const value: unknown = JSON.parse(this._storageService.get(REMOTE_HOST_CONSENT_STORAGE_KEY, StorageScope.APPLICATION, '{}'));
-			return typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')) : {};
-		} catch {
-			return {};
-		}
-	}
-
-	private _askConsent(info: IAgentHostConnectionInfo): void {
-		const key = this._hostKey(info);
-		if (this._prompted.has(key)) {
-			return;
-		}
-		this._prompted.add(key);
-		const decide = (allowed: boolean) => {
-			this._storageService.store(REMOTE_HOST_CONSENT_STORAGE_KEY, JSON.stringify({ ...this._readConsent(), [key]: allowed }), StorageScope.APPLICATION, StorageTarget.MACHINE);
-			this._updateConnections();
-		};
-		this._notificationService.prompt(
-			Severity.Info,
-			localize('agentHostModelSources.remoteConsent', "Allow the agent host {0} to call your language model providers directly? It receives the API keys of your providers, and Microsoft sign-in tokens for Azure providers without a key.", info.name),
-			[
-				{ label: localize('agentHostModelSources.allow', "Allow"), run: () => decide(true) },
-				{ label: localize('agentHostModelSources.deny', "Don't Allow"), run: () => decide(false) },
-			],
-			{ sticky: true },
-		);
+		this._statusService.setServedModels(locallyServed, servingAuthorities, servableAuthorities);
 	}
 
 	/** The group's current API key, or its Microsoft account's token, if the window may still deliver it. */
@@ -728,6 +652,7 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 	private readonly _renewals = this._register(new DisposableMap<string>());
 	private _servedModels: ReadonlySet<string> = new Set();
 	private _serving = false;
+	private _takesSources = false;
 
 	constructor(
 		connection: IAgentConnection,
@@ -745,6 +670,11 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 	/** Whether the host serves any of this window's sources, or is setting one up. */
 	get serving(): boolean {
 		return this._serving;
+	}
+
+	/** Whether the host has an agent that reads this window's sources, so it would serve models the user adds. */
+	get takesSources(): boolean {
+		return this._takesSources;
 	}
 
 	protected override _onDidFindRegistered(existing: ModelSource, entry: IDesiredModelSource<IByokModelSource>): void {
@@ -796,9 +726,12 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 				}
 			}
 		}
-		if (serving !== this._serving || !setEquals(served, this._servedModels)) {
+		// The host lists its agents in its state, which may arrive or change after this window connected.
+		const takesSources = acceptsModelSourceFormat(this._connection, BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT);
+		if (serving !== this._serving || takesSources !== this._takesSources || !setEquals(served, this._servedModels)) {
 			this._servedModels = served;
 			this._serving = serving;
+			this._takesSources = takesSources;
 			this._delegate.onDidChangeServedModels();
 		}
 	}
@@ -839,6 +772,9 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 				...(credential.expiresIn !== undefined ? { expiresIn: credential.expiresIn } : {}),
 				...(source.accountId !== undefined ? { accountId: source.accountId } : {}),
 				target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: existing.id },
+			}, {
+				// This window's own registration, rather than the host's reported copy, which a relay could have changed.
+				provider: entry.request.provider, registration: entry.request.registration,
 			});
 			// Renewed well before the lease ends. A lease that ends anyway, such as while the window sleeps, is reported as expired.
 			if (credential.expiresIn !== undefined && isCurrent()) {
