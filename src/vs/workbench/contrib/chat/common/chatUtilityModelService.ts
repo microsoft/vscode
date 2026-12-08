@@ -5,10 +5,15 @@
 
 import { DeferredPromise, Limiter, raceCancellation } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
 import { Iterable } from '../../../../base/common/iterator.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { AgentHostModelResponseError, getModelResponseText, toUtilityModelResponseParams } from './agentHostUtilityModelResponses.js';
+import { ChatConfiguration } from './constants.js';
 import { IChatMessage, ILanguageModelChatRequestOptions, ILanguageModelChatResponse, ILanguageModelsService } from './languageModels.js';
 
 export const IChatUtilityModelService = createDecorator<IChatUtilityModelService>('chatUtilityModelService');
@@ -63,6 +68,8 @@ export class ChatUtilityModelService extends Disposable implements IChatUtilityM
 	constructor(
 		@ILanguageModelsService private readonly _languageModelsService: ILanguageModelsService,
 		@ILogService private readonly _logService: ILogService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IAgentHostService private readonly _agentHostService: IAgentHostService,
 	) {
 		super();
 	}
@@ -130,22 +137,56 @@ export class ChatUtilityModelService extends Disposable implements IChatUtilityM
 		const token = pending.cancellation.token;
 		const timeout = request.background ? setTimeout(() => pending.cancellation.cancel(), BACKGROUND_REQUEST_TIMEOUT_MS) : undefined;
 		const sentAt = Date.now();
+		const agentHostRoute = this._getAgentHostRoute(request);
+		const route = agentHostRoute ? ' route=agentHost' : '';
 		try {
-			const options = { ...request.options, modelOptions: { ...request.options?.modelOptions, _requestPurpose: request.purpose } };
-			const response = await raceCancellation(this._languageModelsService.sendChatRequest(request.model, undefined, request.messages, options, token), token);
-			const text = response && await raceCancellation(collectText(response), token);
-			this._log(request, text === undefined ? 'cancelled' : 'success', ` elapsedMs=${Date.now() - sentAt}`);
+			let text: string | undefined;
+			if (agentHostRoute) {
+				text = await raceCancellation(agentHostRoute(token), token);
+			} else {
+				const options = { ...request.options, modelOptions: { ...request.options?.modelOptions, _requestPurpose: request.purpose } };
+				const response = await raceCancellation(this._languageModelsService.sendChatRequest(request.model, undefined, request.messages, options, token), token);
+				text = response && await raceCancellation(collectText(response), token);
+			}
+			this._log(request, text === undefined ? 'cancelled' : 'success', ` elapsedMs=${Date.now() - sentAt}${route}`);
 			return text;
 		} catch (error) {
 			if (isRateLimitError(error)) {
 				const until = Date.now() + Math.min(error.retryAfter ?? DEFAULT_RATE_LIMIT_BACKOFF_MS, MAX_RATE_LIMIT_BACKOFF_MS);
 				this._rateLimitedUntil.set(request.model, Math.max(until, this._rateLimitedUntil.get(request.model) ?? 0));
 			}
-			this._log(request, isRateLimitError(error) ? 'rateLimited' : 'error', ` elapsedMs=${Date.now() - sentAt}`, error);
+			this._log(request, isRateLimitError(error) ? 'rateLimited' : 'error', ` elapsedMs=${Date.now() - sentAt}${route}`, error);
 			throw error;
 		} finally {
 			clearTimeout(timeout);
 		}
+	}
+
+	/**
+	 * Sends `request` as a model response on the connected agent host, when enabled and an agent of the host lists the
+	 * utility model with model responses. `undefined` keeps the current path.
+	 */
+	private _getAgentHostRoute(request: IChatUtilityModelRequest): ((token: CancellationToken) => Promise<string | undefined>) | undefined {
+		if (this._configurationService.getValue<boolean>(ChatConfiguration.AgentHostUtilityRequestsEnabled) !== true) {
+			return undefined;
+		}
+		const connection = this._agentHostService;
+		const createModelResponse = connection.createModelResponse?.bind(connection);
+		const rootState = connection.rootState.value;
+		const params = createModelResponse && !(rootState instanceof Error) ? toUtilityModelResponseParams(request.purpose, rootState, request.messages) : undefined;
+		if (!createModelResponse || !params) {
+			return undefined;
+		}
+		return async token => {
+			try {
+				return getModelResponseText(await createModelResponse(params, token));
+			} catch (error) {
+				if (isCancellationError(error)) {
+					return undefined;
+				}
+				throw error;
+			}
+		};
 	}
 
 	private _settle(pending: IPendingRequest, text: string | undefined, error?: unknown): void {
@@ -183,9 +224,10 @@ export class ChatUtilityModelService extends Disposable implements IChatUtilityM
 	}
 }
 
-/** Matches `vscode.LanguageModelError.RateLimited` after it crosses from the extension host. */
+/** Matches `vscode.LanguageModelError.RateLimited` after it crosses from the extension host, or a rate-limited model response. */
 function isRateLimitError(error: unknown): error is Error & { retryAfter?: number } {
-	return error instanceof Error && error.name === 'LanguageModelError' && (error as { code?: unknown }).code === 'RateLimited';
+	return (error instanceof Error && error.name === 'LanguageModelError' && (error as { code?: unknown }).code === 'RateLimited')
+		|| (error instanceof AgentHostModelResponseError && error.errorType === 'rateLimited');
 }
 
 async function collectText(response: ILanguageModelChatResponse): Promise<string> {

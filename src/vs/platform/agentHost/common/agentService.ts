@@ -46,10 +46,12 @@ import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomati
 import type { AutomationEntry } from './state/protocol/channels-automation/state.js';
 import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
 import type { ContentEncoding, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWatchState, ResourceWriteParams, ResourceWriteResult, CreateResourceWatchParams, CreateResourceWatchResult, IStateSnapshot } from './state/sessionProtocol.js';
-import { ComponentToState, StateComponents, type RootState } from './state/sessionState.js';
+import { ComponentToState, StateComponents, type ModelResponseState, type RootState } from './state/sessionState.js';
 import type { ModelSourceRegistration } from './state/protocol/state.js';
+import type { CreateModelResponseParams } from './state/protocol/channels-model-response/commands.js';
+import type { ModelResponseCompletedLifecycleState } from './state/protocol/channels-model-response/state.js';
 import type { ISessionArtifact } from './sessionArtifacts.js';
-import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions, type IAgentHostShutdownOptions } from './agent.js';
+import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions, type IAgentHostShutdownOptions, type AgentModelResponseOutputAction } from './agent.js';
 
 // ---- Provider-model re-exports (compatibility) ------------------------------
 // New provider code imports these from agent.ts.
@@ -1227,6 +1229,14 @@ export interface IAgentService {
 	 * supports decisions.
 	 */
 	askDecisions?(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
+	/**
+	 * Checks a `createModelResponse` call against its provider and model, and returns how to run it once its client
+	 * subscribes. Synchronous, so the protocol server reserves the channel before it handles any later message. Called
+	 * in the host process only.
+	 *
+	 * @throws {@link ProtocolError} with `ProviderNotFound`, `InvalidParams` or `PermissionDenied` when the call is refused.
+	 */
+	createModelResponse?(params: CreateModelResponseParams): IAgentModelResponseRun;
 	manageHostSandboxCertificate?(provider: AgentProvider, operation: AgentSandboxCertificateOperation): Promise<void>;
 	checkSandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport>;
 	verifySandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification>;
@@ -1556,6 +1566,18 @@ export type AutomationOperationPrecondition = (automation: AutomationEntry, dele
 /** Options for {@link IAgentService.importSession}. Whether to reload a loaded chat is the host's decision. */
 export type IAgentImportSessionOptions = Pick<IAgentImportChatOptions, 'takeOver'>;
 
+/** A `createModelResponse` request; the connection chooses its channel. */
+export type IAgentModelResponseParams = Omit<CreateModelResponseParams, 'channel'>;
+
+/** A validated model response (see {@link IAgentService.createModelResponse}). */
+export interface IAgentModelResponseRun {
+	/**
+	 * Runs the model call, streaming its output through `onAction`, and resolves with the completed lifecycle.
+	 * Rejects with the failure the host reports in the failed lifecycle. Cancelling `token` stops the call.
+	 */
+	run(onAction: (action: AgentModelResponseOutputAction) => void, token: CancellationToken): Promise<ModelResponseCompletedLifecycleState>;
+}
+
 /**
  * Consumer-facing connection to an agent host. Session handlers, terminal
  * contributions, and other features program against this interface.
@@ -1577,6 +1599,13 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
 	/** Opens a private, non-resumable stream in the connected host's network. */
 	openTcpConnection?(target: { host: string; port: number }): Promise<IAgentHostTcpConnection>;
+	/**
+	 * Runs one model call outside any chat (AHP `createModelResponse`) and resolves with the response's final state.
+	 * Only name a model whose `modelResponses` the host advertises. `onDidChange` receives each state as the response
+	 * streams. Cancelling `token` unsubscribes, which cancels the call. Rejects when the host refuses the call, or when
+	 * the connection is lost before the response finishes: a model response never survives its connection.
+	 */
+	createModelResponse?(params: IAgentModelResponseParams, token: CancellationToken, onDidChange?: (state: ModelResponseState) => void): Promise<ModelResponseState>;
 
 	readonly connectionAvailable?: IObservable<boolean>;
 	readonly artifactIntegrationTransport?: IArtifactIntegrationTransport;

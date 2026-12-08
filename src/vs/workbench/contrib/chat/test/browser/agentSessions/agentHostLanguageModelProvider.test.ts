@@ -15,6 +15,7 @@ import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/t
 import { PolicyState, SessionModelInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { withAgentModelAutoTierPromotionsMeta, withAgentModelAutoTiersMeta, withAgentModelFusionMeta, withAgentModelRouterRoutesMeta, withAgentModelRouterSwitchingMeta, type IAgentModelAutoTierPromotion, type IAgentModelRouterRoute } from '../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { createLocalModelRowMeta } from '../../../../../../platform/agentHost/common/meta/localModelStatus.js';
+import { VSCODE_MODEL_RESPONSES_ONLY_META_KEY, withModelResponsesOnlyMeta } from '../../../../../../platform/agentHost/common/meta/agentModelResponsesOnlyMeta.js';
 import { withAgentManagedModelDefaults, withAgentModelConfigurationDefaults } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { AgentHostLanguageModelProvider } from '../../../browser/agentSessions/agentHost/agentHostLanguageModelProvider.js';
@@ -106,6 +107,16 @@ suite('AgentHostLanguageModelProvider', () => {
 			observations.push(changes);
 		}
 		assert.deepStrictEqual(observations, [1, 1, 2, 2, 3]);
+	});
+	test('offers no model a host lists only for model responses, and treats a malformed marker as absent', async () => {
+		const provider = createProvider();
+		provider.updateModels([
+			{ ...makeModel('gpt-5'), modelResponses: {} },
+			{ ...makeModel('gpt-4o-mini', withModelResponsesOnlyMeta(undefined)), modelResponses: {} },
+			makeModel('malformed-marker', { [VSCODE_MODEL_RESPONSES_ONLY_META_KEY]: 'yes' }),
+		]);
+		const models = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		assert.deepStrictEqual(models.map(model => model.metadata.id), ['gpt-5', 'malformed-marker']);
 	});
 	test('retains cloud-service models omitted from the host catalog across root updates', async () => {
 		const provider = createProvider();

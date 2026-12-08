@@ -633,6 +633,7 @@ export class AgentSideEffects extends Disposable {
 					policyState: m.policyState,
 					configSchema: m.configSchema,
 					...(m.modelSourceId !== undefined ? { modelSourceId: m.modelSourceId } : {}),
+					...(m.modelResponses ? { modelResponses: m.modelResponses } : {}),
 					_meta: m._meta,
 				})),
 				customizations: customizations?.length ? [...customizations] : undefined,

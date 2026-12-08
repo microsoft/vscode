@@ -11,11 +11,11 @@ import { IObservable, observableFromEvent } from '../../../../base/common/observ
 import { URI } from '../../../../base/common/uri.js';
 import { ActionEnvelope, ActionType, type AutomationAction, type AutomationRunAction, ChangesetAction, ChatAction, AnnotationsAction, ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, ClientChangesetAction, type ClientModelSourceAction, IRootConfigChangedAction, SessionAction, StateAction, isChangesetAction, isChatAction, isAnnotationsAction, isSessionAction } from './sessionActions.js';
 import { automationReducer, automationRunReducer, changesetReducer, chatReducer, annotationsReducer, rootReducer, sessionReducer } from './sessionReducers.js';
-import { terminalReducer } from './protocol/reducers.js';
+import { modelResponseReducer, terminalReducer } from './protocol/reducers.js';
 import { canvasReducer } from './protocol/channels-canvas/reducer.js';
 import type { CanvasState } from './protocol/channels-canvas/state.js';
-import type { RootAction, SessionAction as IProtocolSessionAction, ChatAction as IProtocolChatAction, TerminalAction } from './protocol/action-origin.generated.js';
-import type { AnnotationsState, AutomationRunState, AutomationState, ChangesetState, ChatState, RootState, SessionState, TerminalState } from './protocol/state.js';
+import type { RootAction, SessionAction as IProtocolSessionAction, ChatAction as IProtocolChatAction, ModelResponseAction, TerminalAction } from './protocol/action-origin.generated.js';
+import type { AnnotationsState, AutomationRunState, AutomationState, ChangesetState, ChatState, ModelResponseState, RootState, SessionState, TerminalState } from './protocol/state.js';
 import type { IStateSnapshot } from './sessionProtocol.js';
 import { isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isAhpRootChannel, ROOT_STATE_URI, StateComponents } from './sessionState.js';
 import { normalizeLegacyChatStateErrors } from './legacyProtocolCompatibility.js';
@@ -761,6 +761,29 @@ export class CanvasStateSubscription extends BaseAgentSubscription<CanvasState> 
 }
 
 /**
+ * Subscription to a model response at its `ahp-model-response:` URI. The host dispatches every action on the channel,
+ * so there's no write-ahead.
+ */
+export class ModelResponseStateSubscription extends BaseAgentSubscription<ModelResponseState> {
+
+	constructor(
+		private readonly _resource: string,
+		clientId: string,
+		log: (msg: string) => void,
+	) {
+		super(clientId, log);
+	}
+
+	protected override _applyReducer(state: ModelResponseState, action: StateAction): ModelResponseState {
+		return modelResponseReducer(state, action as ModelResponseAction, this._log);
+	}
+
+	protected override _isRelevantEnvelope(envelope: ActionEnvelope): boolean {
+		return envelope.channel === this._resource && envelope.action.type.startsWith('modelResponse/');
+	}
+}
+
+/**
  * Subscription to a changeset at an expanded changeset URI (e.g.
  * `<sessionUri>/changeset/session`).
  *
@@ -856,7 +879,7 @@ export class ChangesetStateSubscription extends BaseAgentSubscription<ChangesetS
 	}
 }
 
-type ManagedSubscription = SessionStateSubscription | ChatStateSubscription | TerminalStateSubscription | ChangesetStateSubscription | AnnotationsStateSubscription | AutomationCatalogSubscription | AutomationRunSubscription | CanvasStateSubscription;
+type ManagedSubscription = SessionStateSubscription | ChatStateSubscription | TerminalStateSubscription | ChangesetStateSubscription | AnnotationsStateSubscription | AutomationCatalogSubscription | AutomationRunSubscription | CanvasStateSubscription | ModelResponseStateSubscription;
 
 // --- Annotations State Subscription ------------------------------------------
 
@@ -1446,6 +1469,8 @@ export class AgentSubscriptionManager extends Disposable {
 				return new AutomationRunSubscription(key, this._clientId, this._log);
 			case StateComponents.Canvas:
 				return new CanvasStateSubscription(key, this._clientId, this._log);
+			case StateComponents.ModelResponse:
+				return new ModelResponseStateSubscription(key, this._clientId, this._log);
 			case StateComponents.Root:
 				throw new Error('_createSubscription: root subscription is managed separately');
 			default:

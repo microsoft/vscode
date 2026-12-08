@@ -28,6 +28,10 @@ import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPrediction
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
+import type { ModelResponseDeltaAction, ModelResponsePartAction, ModelResponseReasoningAction } from './state/protocol/channels-model-response/actions.js';
+import type { CreateModelResponseParams } from './state/protocol/channels-model-response/commands.js';
+import type { ModelResponseCompletedLifecycleState } from './state/protocol/channels-model-response/state.js';
+import type { ModelResponsesCapability } from './state/protocol/channels-root/state.js';
 import { subagentChatUri, type ChatUriFormat } from './agentHostChatMinting.js';
 import { ProtectedResourceMetadata, type AnnotationsSummary, type BackgroundWork, type Changeset, type ChatInteractivity, type ChatOrigin, type ConfigSchema, type MessageAttachment, type ModelSelection, type AgentSelection, type SessionActiveClient, type SessionOrigin, type ToolCallPendingConfirmationState, type ToolDefinition, ChangesSummary } from './state/protocol/state.js';
 import type { ActionOrigin, AuthRequiredParams, SessionAction, ChatAction, ProgressParams } from './state/sessionActions.js';
@@ -1790,6 +1794,11 @@ export interface IAgentModelInfo {
 	readonly policyState?: PolicyState;
 	/** The registered model source this model comes from, as its `ModelSource.id`. */
 	readonly modelSourceId?: string;
+	/**
+	 * Present when the agent can run model responses on this model, with tools (AHP
+	 * `SessionModelInfo.modelResponses`). The agent then implements {@link IAgent.runModelResponse}.
+	 */
+	readonly modelResponses?: ModelResponsesCapability;
 	readonly _meta?: Record<string, unknown>;
 }
 
@@ -1816,6 +1825,28 @@ export interface IAgentModelSource {
 	 * {@link IAgent.whenModelSourceIdle} settles.
 	 */
 	readonly draining?: boolean;
+}
+
+/** A model response (AHP `createModelResponse`) as an agent runs it: the host has resolved its provider and channel. */
+export type IAgentModelResponseRequest = Omit<CreateModelResponseParams, 'channel' | 'provider' | '_meta'>;
+
+/** The streaming actions an agent produces for a model response; the host owns its lifecycle. */
+export type AgentModelResponseOutputAction = ModelResponsePartAction | ModelResponseDeltaAction | ModelResponseReasoningAction;
+
+/** The agent can't run a model response as asked; the host rejects `createModelResponse` with `InvalidParams`. */
+export class AgentModelResponseInvalidError extends Error {
+	readonly code = 'modelResponseInvalid';
+}
+
+/**
+ * A model response failed with an `ErrorInfo.errorType` the protocol defines as well known, such as `rateLimited` or
+ * `invalidToolCall`.
+ */
+export class AgentModelResponseError extends Error {
+	constructor(message: string, readonly errorType: string) {
+		super(message);
+		this.name = 'AgentModelResponseError';
+	}
 }
 
 /** A tool-free completion outside any chat. */
@@ -2469,6 +2500,26 @@ export interface IAgent {
 	 * with {@link setModelSources}.
 	 */
 	whenModelSourceIdle?(id: string, token: CancellationToken): Promise<void>;
+
+	/**
+	 * Checks what only the agent knows about a model response on one of its models with
+	 * {@link IAgentModelInfo.modelResponses}, before the host reserves its channel. The host has already checked the
+	 * protocol's message and tool rules.
+	 *
+	 * @throws {@link AgentModelResponseInvalidError} when the agent can't run the response as asked, for example a
+	 * `required` tool mode it can't enforce.
+	 */
+	validateModelResponse?(request: IAgentModelResponseRequest): void;
+
+	/**
+	 * Runs one model call outside any chat (AHP `createModelResponse`) on a model with
+	 * {@link IAgentModelInfo.modelResponses}, with `credentials` or else the host's account. Adds nothing of its own
+	 * to the call and runs no tools: tool calls come back as parts. Streams output through `onAction`, and resolves
+	 * with the completed lifecycle once the model stops. Cancelling `token` stops the call.
+	 *
+	 * @throws {@link AgentModelResponseError} or any other error, which the host reports as the failed lifecycle.
+	 */
+	runModelResponse?(request: IAgentModelResponseRequest, credentials: IAgentHostCredentialSource | undefined, onAction: (action: AgentModelResponseOutputAction) => void, token: CancellationToken): Promise<ModelResponseCompletedLifecycleState>;
 
 	/**
 	 * Runs one tool-free completion on `model`, a model of a registered model
