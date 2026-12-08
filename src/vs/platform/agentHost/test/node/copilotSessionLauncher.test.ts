@@ -2150,12 +2150,14 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 			]);
 		});
 
-		test(`defers a registered model source's tools only past the OpenAI-compatible limit, and omits Responses reasoning summaries, on ${kind}`, async () => {
+		test(`defers a registered model source's tools only past the OpenAI-compatible limit, omits Responses reasoning summaries, and asks an adaptively thinking model for high effort, on ${kind}`, async () => {
 			const search = { name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, inputSchema: { type: 'object' as const, properties: {} } };
 			const provider = { name: 'modelsource~0123456789abcdef', type: 'openai' as const, wireApi: 'responses' as const, baseUrl: 'https://api.openai.com/v1', apiKey: 'key-1' };
 			const sourceModel = `${provider.name}/gpt-5`;
+			const adaptiveProvider = { name: 'modelsource~fedcba9876543210', type: 'anthropic' as const, baseUrl: 'https://api.anthropic.com', apiKey: 'key-1' };
+			const adaptiveModel = `${adaptiveProvider.name}/claude`;
 			const results = [];
-			for (const model of [sourceModel, 'gpt-5']) {
+			for (const model of [sourceModel, adaptiveModel, 'gpt-5']) {
 				let captured: ResumeSessionOptions | undefined;
 				const client = returningSession(upcastPartial<CopilotSession>({
 					sessionId: 'model-source', on: () => () => { }, disconnect: async () => { },
@@ -2166,15 +2168,19 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 					snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [search], plugins: [], mcpServers: {} },
 					activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
 					githubCredentials: CopilotGitHubSessionCredentials.fromToken('token'),
-					modelSources: (selected: string | undefined) => selected === sourceModel ? { providers: [provider], models: [{ id: 'gpt-5', provider: provider.name, modelId: 'gpt-5' }] } : { providers: [], models: [] },
+					modelSources: (selected: string | undefined) => selected === sourceModel ? { providers: [provider], models: [{ id: 'gpt-5', provider: provider.name, modelId: 'gpt-5' }] }
+						: selected === adaptiveModel ? { providers: [adaptiveProvider], models: [{ id: 'claude', provider: adaptiveProvider.name, modelId: 'claude', capabilities: { supports: { adaptive_thinking: 'required' as const } } }] }
+							: { providers: [], models: [] },
 				};
 				const plan: CopilotSessionLaunchPlan = kind === 'create' ? { ...base, kind, model: { id: model } } : { ...base, kind, fallback: { model: { id: model } } };
 				store.add(await createTestLauncher().launch(plan, testRuntime));
-				results.push({ model, toolSearch: captured?.tools?.search, reasoningSummary: captured?.inference?.reasoningSummary });
+				results.push({ model, toolSearch: captured?.tools?.search, reasoningSummary: captured?.inference?.reasoningSummary, reasoningEffort: captured?.inference?.reasoningEffort });
 			}
 			assert.deepStrictEqual(results, [
-				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none' },
-				{ model: 'gpt-5', toolSearch: { enabled: true, deferThreshold: 1 }, reasoningSummary: undefined },
+				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none', reasoningEffort: undefined },
+				// A resumed session keeps its effort until the model is selected again.
+				{ model: adaptiveModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: undefined, reasoningEffort: kind === 'create' ? 'high' : undefined },
+				{ model: 'gpt-5', toolSearch: { enabled: true, deferThreshold: 1 }, reasoningSummary: undefined, reasoningEffort: undefined },
 			]);
 		});
 

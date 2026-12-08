@@ -20,7 +20,7 @@ import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpoint, type IByokEndpo
 import { GEMINI_BYOK_ENDPOINT, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT } from '../../../common/byokVendorEndpoints.js';
 import { createCopilotCliEnvironment } from '../../../node/copilot/copilotCliEnvironment.js';
 import { CopilotCompletionSessions } from '../../../node/copilot/copilotCompletionSessions.js';
-import { getCopilotModelSourceModels, getModelSourcePlaceholder, omitsReasoningSummary, type ICopilotModelSourceModel } from '../../../node/copilot/copilotModelSources.js';
+import { getCopilotModelSourceModels, getModelSourceDefaultReasoningEffort, getModelSourcePlaceholder, omitsReasoningSummary, type ICopilotModelSourceModel } from '../../../node/copilot/copilotModelSources.js';
 import { withLocalModelSessionConfig } from '../../../node/copilot/copilotSessionLauncher.js';
 import { OPENAI_COMPATIBLE_MAX_TOOLS } from '../../../node/copilot/toolSearchDeferral.js';
 import { anthropicMessageToSse, responsesMessageToSse } from '../e2e/harness/capiWireCodec.js';
@@ -338,7 +338,7 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 		}
 	});
 
-	test('a Messages model gets the thinking VS Code\'s provider asks it for', async function () {
+	test('a Messages model that thinks adaptively gets adaptive thinking at the effort VS Code\'s provider asks for', async function () {
 		this.timeout(180_000);
 
 		const requests: unknown[] = [];
@@ -350,28 +350,30 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 		});
 
 		try {
-			const source = (id: string, settings: Omit<ICustomEndpointModelSettings, 'url'>, reasoningEfforts?: string[]) => {
-				const resolution = resolveCustomEndpointRuntimeEndpoint({ url: `${server.base}/v1/messages`, ...settings });
-				assert.ok(resolution.endpoint, `${id} is not routed directly`);
-				return createSourceModel(`customendpoint/${id}`, { id, endpoint: resolution.endpoint, ...(resolution.adaptiveThinking ? { adaptiveThinking: true } : {}), ...(reasoningEfforts ? { reasoningEfforts } : {}) }, API_KEYS.messages);
+			const source = (id: string, reasoningEfforts?: string[]) => {
+				const resolution = resolveCustomEndpointRuntimeEndpoint({ url: `${server.base}/v1/messages`, adaptiveThinking: true });
+				assert.ok(resolution.endpoint && resolution.adaptiveThinking, `${id} is not routed directly`);
+				return createSourceModel(`customendpoint/${id}`, { id, endpoint: resolution.endpoint, adaptiveThinking: true, ...(reasoningEfforts ? { reasoningEfforts } : {}) }, API_KEYS.messages);
 			};
-			// An id the runtime knows with a fixed thinking budget, so the model's settings decide.
-			const adaptive = source('claude-sonnet-4-5', { adaptiveThinking: true }, ['low', 'high']);
-			const thinkingOnly = source('my-claude', { thinking: true });
+			// Ids the runtime knows: one with a fixed thinking budget, and one with a default effort of its own.
+			const withEfforts = source('claude-sonnet-4-5', ['low', 'high']);
+			const withoutEfforts = source('claude-opus-4-7');
 			const options = { github: { capi: { enabled: false } }, events: { streaming: true }, tools: { availableTools: [] } } as const;
 			await withRuntime(async client => {
-				await withSession(client, { model: adaptive.id, inference: sessionConfig([adaptive]), ...options }, async session => {
-					await session.setModel(adaptive.id, { reasoningEffort: 'low' });
-					await session.sendAndWait({ prompt: 'Reply with a greeting.' }, 60_000);
-				});
-				await withSession(client, { model: thinkingOnly.id, inference: sessionConfig([thinkingOnly]), ...options }, session => session.sendAndWait({ prompt: 'Reply with a greeting.' }, 60_000));
+				for (const [model, chosen] of [[withEfforts, 'low'], [withoutEfforts, undefined]] as const) {
+					const inference = sessionConfig([model]);
+					await withSession(client, { model: model.id, inference, ...options }, async session => {
+						// As the agent host selects the model: with the user's effort, else the one it asks for by default.
+						await session.setModel(model.id, { reasoningEffort: chosen ?? getModelSourceDefaultReasoningEffort(model.id, inference) });
+						await session.sendAndWait({ prompt: 'Reply with a greeting.' }, 60_000);
+					});
+				}
 			});
 
 			assert.deepStrictEqual(requests, [
-				// Adaptive thinking at the chosen effort, as the extension asks a model set up with `adaptiveThinking`.
 				{ model: 'claude-sonnet-4-5', thinking: { type: 'adaptive', display: 'summarized' }, effort: 'low' },
-				// The extension asks for no thinking without adaptive thinking or both budgets.
-				{ model: 'my-claude', thinking: undefined, effort: undefined },
+				// The runtime's own default effort for this id is `medium`.
+				{ model: 'claude-opus-4-7', thinking: { type: 'adaptive', display: 'summarized' }, effort: 'high' },
 			]);
 		} finally {
 			await server.close();

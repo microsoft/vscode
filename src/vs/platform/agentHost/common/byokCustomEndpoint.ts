@@ -67,10 +67,11 @@ export type CustomEndpointBridgeReason =
 	| 'apiPath'
 	/** The URL has query parameters the runtime would drop. */
 	| 'query'
-	/**
-	 * The extension's thinking settings differ from the runtime's: it sends no reasoning fields to a Responses
-	 * model without `thinking`, and a Messages model with both thinking budgets gets a budget the runtime can't set.
-	 */
+	/** The runtime always asks a Responses model for encrypted reasoning, which the extension asks only a model with `thinking` for. */
+	| 'responsesReasoning'
+	/** The extension sends a Messages model with both thinking budgets a thinking budget, which the runtime can't set. */
+	| 'thinkingBudget'
+	/** The extension applies the model's other thinking settings to a Messages model, which the runtime decides from the model ID. */
 	| 'thinking'
 	/** The model declares reasoning efforts, and the extension sends them in another format than the runtime uses for the API. */
 	| 'reasoningEffortFormat';
@@ -137,15 +138,15 @@ export function resolveCustomEndpointRuntimeEndpoint(route: ICustomEndpointModel
 	if (route.reasoningEffortFormat !== undefined && route.reasoningEffortFormat !== apiType && declaresReasoningEfforts(route.supportsReasoningEffort)) {
 		return { bridgeReason: 'reasoningEffortFormat' };
 	}
-	// The runtime always asks Responses models for encrypted reasoning, which the extension asks only a model with `thinking` for.
+	// The runtime always asks Responses models for encrypted reasoning, and decides Messages thinking from the model ID,
+	// except that it sends adaptive thinking to a model that thinks adaptively.
 	if (apiType === 'responses' && route.thinking !== true) {
-		return { bridgeReason: 'thinking' };
+		return { bridgeReason: 'responsesReasoning' };
 	}
-	// The extension asks a Messages model for adaptive thinking, else for a thinking budget when it has both budgets, else
-	// for no thinking (whatever `thinking` says). The runtime can send adaptive thinking or none, but not a budget.
 	const adaptiveThinking = apiType === 'messages' && route.adaptiveThinking === true;
-	if (apiType === 'messages' && !adaptiveThinking && (!!route.adaptiveThinking || (!!route.minThinkingBudget && !!route.maxThinkingBudget))) {
-		return { bridgeReason: 'thinking' };
+	if (apiType === 'messages' && !adaptiveThinking && (route.thinking === true || route.minThinkingBudget !== undefined || route.maxThinkingBudget !== undefined)) {
+		// The extension asks for adaptive thinking, else for a thinking budget when the model has both budgets.
+		return { bridgeReason: !route.adaptiveThinking && !!route.minThinkingBudget && !!route.maxThinkingBudget ? 'thinkingBudget' : 'thinking' };
 	}
 	const headers = resolveHeaders(route.requestHeaders, apiType, url);
 	if (!headers) {

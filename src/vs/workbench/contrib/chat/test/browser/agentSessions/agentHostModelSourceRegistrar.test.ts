@@ -668,7 +668,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		});
 	});
 
-	test('reports how many models of each vendor go direct, and why the others keep using the bridge, once that settles after a change', () => runWithFakedTimers({ startTime: 0 }, async () => {
+	test('reports how many models of each vendor connected hosts call directly, and why the others don\'t, once that settles after a change', () => runWithFakedTimers({ startTime: 0 }, async () => {
 		const exampleGroup = (streaming: boolean): ILanguageModelsProviderGroup => ({
 			name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [
 				{ id: 'gpt-x', url: PUBLIC_URL, toolCalling: true },
@@ -688,34 +688,43 @@ suite('AgentHostModelSourceRegistrar', () => {
 			keys: new Map([['customendpoint/Example', 'key-1']]),
 		});
 		const turnedOff = createRegistrar({ languageModels: languageModels(), enabled: false });
+		// A remote host gets only the endpoints it can reach.
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
 		const { telemetryService, changeGroups, models } = createRegistrar({ languageModels: languageModels() });
 		await timeout(0);
 		const beforeSettling = telemetryService.routes.length;
 		await timeout(30_000);
 		const settled = telemetryService.routes.splice(0);
+		const remoteSettled = remote.telemetryService.routes.splice(0);
 		// A refresh with the same result reports nothing.
 		changeGroups(() => { });
+		// The host declines the group, as a host that can't read its definition does.
+		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
 		await timeout(30_000);
 		const unchanged = telemetryService.routes.splice(0);
 		changeGroups(() => { models.groups[0] = exampleGroup(true); });
 		await timeout(30_000);
 
-		assert.deepStrictEqual({ beforeSettling, settled, unchanged, changed: telemetryService.routes, turnedOff: turnedOff.telemetryService.routes }, {
+		assert.deepStrictEqual({ beforeSettling, settled, unchanged, changed: telemetryService.routes, turnedOff: turnedOff.telemetryService.routes, remote: [remoteSettled, remote.telemetryService.routes] }, {
 			beforeSettling: 0,
 			// Never a model id, group name, URL or anything else the user typed.
 			settled: [
 				{ vendor: 'customendpoint', route: 'direct', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'responsesReasoning', modelCount: 1 },
 				{ vendor: 'customendpoint', route: 'streaming', modelCount: 1 },
-				{ vendor: 'customendpoint', route: 'thinking', modelCount: 1 },
 				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
 			],
 			unchanged: [],
 			changed: [
 				{ vendor: 'customendpoint', route: 'direct', modelCount: 2 },
-				{ vendor: 'customendpoint', route: 'thinking', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'responsesReasoning', modelCount: 1 },
 				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
 			],
 			turnedOff: [],
+			remote: [
+				[{ vendor: 'customendpoint', route: 'direct', modelCount: 1 }, { vendor: 'customendpoint', route: 'privateEndpoint', modelCount: 1 }],
+				[{ vendor: 'customendpoint', route: 'hostDeclined', modelCount: 1 }, { vendor: 'customendpoint', route: 'privateEndpoint', modelCount: 1 }],
+			],
 		});
 	}));
 
@@ -1431,29 +1440,17 @@ suite('getByokModelSources', () => {
 		});
 	});
 
-	test('a Messages model gets the thinking the extension asks it for, and one with thinking budgets keeps using the bridge', () => {
-		const messagesUrl = 'https://anthropic.example.test/v1/messages';
-		const ids = ['adaptive', 'thinking', 'budgets'];
+	test('a Messages model that thinks adaptively is registered as one', () => {
 		const models: IFakeLanguageModels = {
-			groups: [{
-				name: 'Claude', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.claude}', models: [
-					{ id: 'adaptive', url: messagesUrl, adaptiveThinking: true },
-					{ id: 'thinking', url: messagesUrl, thinking: true },
-					{ id: 'budgets', url: messagesUrl, thinking: true, minThinkingBudget: 1024, maxThinkingBudget: 32000 },
-				]
-			}],
-			metadata: new Map(ids.map(id => [`customendpoint/Claude/${id}`, metadataOf('customendpoint', id)])),
+			groups: [{ name: 'Claude', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.claude}', models: [{ id: 'adaptive', url: 'https://anthropic.example.test/v1/messages', adaptiveThinking: true }] }],
+			metadata: new Map([['customendpoint/Claude/adaptive', metadataOf('customendpoint', 'adaptive')]]),
 			resolvedVendors: new Set(['customendpoint']),
 			keys: new Map(),
 		};
 		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
 		const [source] = getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService());
 
-		assert.deepStrictEqual(source.definition.models.map(model => ({ id: model.id, adaptiveThinking: model.adaptiveThinking })), [
-			{ id: 'adaptive', adaptiveThinking: true },
-			// Without adaptive thinking or both budgets, the extension asks for no thinking, whatever `thinking` says.
-			{ id: 'thinking', adaptiveThinking: undefined },
-		]);
+		assert.deepStrictEqual(source.definition.models.map(model => ({ id: model.id, adaptiveThinking: model.adaptiveThinking })), [{ id: 'adaptive', adaptiveThinking: true }]);
 	});
 
 	test('registers at most the models a definition holds, leaving the rest on the bridge', () => {

@@ -98,6 +98,6 @@ export function resolveAzureRuntimeEndpoint(modelId: string, settings: ICustomEn
 	}
 	const resolution = resolveCustomEndpointRuntimeEndpoint({ ...settings, url, apiType: undefined, requestHeaders: undefined, modelOptions: undefined });
 	// Other endpoints take the token as a bearer token already.
-	const endpoint = resolution.endpoint && signsIn && resolution.endpoint.type === 'azure' ? { ...resolution, endpoint: { ...resolution.endpoint, auth: 'bearer' as const } } : resolution;
+	const endpoint = resolution.endpoint && signsIn && resolution.endpoint.type === 'azure' ? { endpoint: { ...resolution.endpoint, auth: 'bearer' as const } } : resolution;
 	return withRequestHeaders(endpoint, headers);
 }

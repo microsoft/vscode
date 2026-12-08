@@ -38,10 +38,7 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			matchingEffortFormat: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'chat-completions' },
 			// The provider sends no effort to a model that declares none.
 			otherEffortFormatWithoutEfforts: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'responses', supportsReasoningEffort: [] },
-			// The provider asks a Messages model for no thinking without adaptive thinking or both budgets, and the
-			// runtime sends the adaptive thinking it asks for, which wins over budgets.
-			messagesWithThinking: { url: 'https://api.anthropic.example.test/v1/messages', thinking: true },
-			messagesWithOneThinkingBudget: { url: 'https://api.anthropic.example.test/v1/messages', maxThinkingBudget: 8000 },
+			// The runtime sends the adaptive thinking the provider asks for, which wins over budgets.
 			messagesWithAdaptiveThinking: { url: 'https://api.anthropic.example.test/v1/messages', thinking: true, adaptiveThinking: true, minThinkingBudget: 1024, maxThinkingBudget: 32000 },
 			// Each of these would send a different request through the runtime, so it keeps using the bridge.
 			unknownApiType: { url: 'https://api.example.test/v1', apiType: 'completions' },
@@ -63,9 +60,11 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			azureWithoutOpenAiPath: { url: 'https://r.openai.azure.com/chat/completions' },
 			azureVersionedWithoutDeployment: { url: 'https://r.openai.azure.com/openai/chat/completions?api-version=2024-10-21' },
 			azureExtraQuery: { url: 'https://r.openai.azure.com/openai/v1/chat/completions?foo=bar' },
-			// The runtime always sends reasoning fields to Responses, and can't set a thinking budget.
+			// The runtime always sends reasoning fields to Responses, and applies its own Claude thinking settings.
 			responsesWithoutThinking: { url: 'https://api.example.test/v1/responses' },
-			messagesWithThinkingBudgets: { url: 'https://api.anthropic.example.test/v1/messages', thinking: true, minThinkingBudget: 1024, maxThinkingBudget: 32000 },
+			messagesWithThinking: { url: 'https://api.anthropic.example.test/v1/messages', thinking: true },
+			messagesWithThinkingBudget: { url: 'https://api.anthropic.example.test/v1/messages', maxThinkingBudget: 8000 },
+			messagesWithThinkingBudgets: { url: 'https://api.anthropic.example.test/v1/messages', minThinkingBudget: 1024, maxThinkingBudget: 8000 },
 			otherEffortFormat: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'responses', supportsReasoningEffort: ['low', 'high'] },
 		};
 
@@ -92,8 +91,6 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			modelOptionsWithoutSampling: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1' } },
 			matchingEffortFormat: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1' } },
 			otherEffortFormatWithoutEfforts: { endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://api.example.test/v1' } },
-			messagesWithThinking: { endpoint: { type: 'anthropic', baseUrl: 'https://api.anthropic.example.test' } },
-			messagesWithOneThinkingBudget: { endpoint: { type: 'anthropic', baseUrl: 'https://api.anthropic.example.test' } },
 			messagesWithAdaptiveThinking: { endpoint: { type: 'anthropic', baseUrl: 'https://api.anthropic.example.test' }, adaptiveThinking: true },
 			unknownApiType: { bridgeReason: 'apiType' },
 			streamingOff: { bridgeReason: 'streaming' },
@@ -112,8 +109,10 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			azureWithoutOpenAiPath: { bridgeReason: 'apiPath' },
 			azureVersionedWithoutDeployment: { bridgeReason: 'apiPath' },
 			azureExtraQuery: { bridgeReason: 'query' },
-			responsesWithoutThinking: { bridgeReason: 'thinking' },
-			messagesWithThinkingBudgets: { bridgeReason: 'thinking' },
+			responsesWithoutThinking: { bridgeReason: 'responsesReasoning' },
+			messagesWithThinking: { bridgeReason: 'thinking' },
+			messagesWithThinkingBudget: { bridgeReason: 'thinking' },
+			messagesWithThinkingBudgets: { bridgeReason: 'thinkingBudget' },
 			otherEffortFormat: { bridgeReason: 'reasoningEffortFormat' },
 		});
 	});
