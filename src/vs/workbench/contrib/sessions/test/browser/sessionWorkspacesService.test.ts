@@ -1392,4 +1392,53 @@ suite('SessionWorkspacesService', () => {
 			keptObject: true,
 		});
 	});
+
+	test('drops a stored workspace entry that is not one, ignores stored fields of the wrong type, and loads the other entries', async () => {
+		const storage = disposables.add(new TestStorageService());
+		const file = (name: string) => localFile(`/work/${name}.code-workspace`).toJSON();
+		const folders = [vscode.toJSON(), chat.toJSON()];
+		storage.store('sessions.workspaces', JSON.stringify([
+			{ uri: file('first'), name: 'First', folders, owned: true, icon: 'rocket', color: 'charts.green', local: { icon: 'beaker' }, previousUris: [file('before')] },
+			null,
+			'text',
+			42,
+			[],
+			{ name: 'No URI', folders },
+			{ uri: null, name: 'Null URI', folders },
+			{ uri: 'file:///work/string.code-workspace', name: 'String URI', folders },
+			{ uri: file('no-name'), folders },
+			{ uri: file('number-name'), name: 42, folders },
+			{ uri: file('no-folders'), name: 'No Folders' },
+			{ uri: file('string-folders'), name: 'String Folders', folders: 'vscode' },
+			{ uri: file('lenient'), name: 'Lenient', folders, owned: 'yes', icon: 42, color: {}, local: 'local', previousUris: 'before' },
+			{ uri: file('last'), name: 'Last', folders: [], owned: false },
+		]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+
+		const { service } = await createService({ storage });
+		const loaded = service.managedWorkspaces.get().map(workspace => ({
+			uri: pathOf(workspace.uri),
+			name: workspace.name,
+			folders: workspace.folders.map(pathOf),
+			owned: workspace.owned,
+			icon: workspace.icon,
+			color: workspace.color,
+			previousUris: workspace.previousUris?.map(pathOf),
+		}));
+		// Writing the catalogue again keeps what was loaded, and only that
+		service.touchWorkspace(localFile('/work/last.code-workspace'));
+		const stored: { name: string; owned: boolean; icon?: string; local?: unknown }[] = JSON.parse(storage.get('sessions.workspaces', StorageScope.APPLICATION)!);
+
+		assert.deepStrictEqual({ loaded, stored: stored.map(({ name, owned, icon, local }) => ({ name, owned, icon, local })) }, {
+			loaded: [
+				{ uri: '/work/first.code-workspace', name: 'First', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, icon: 'rocket', color: 'charts.green', previousUris: ['/work/before.code-workspace'] },
+				{ uri: '/work/lenient.code-workspace', name: 'Lenient', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, icon: undefined, color: undefined, previousUris: undefined },
+				{ uri: '/work/last.code-workspace', name: 'Last', folders: [], owned: false, icon: undefined, color: undefined, previousUris: undefined },
+			],
+			stored: [
+				{ name: 'Last', owned: false, icon: undefined, local: undefined },
+				{ name: 'First', owned: true, icon: 'rocket', local: { icon: 'beaker' } },
+				{ name: 'Lenient', owned: true, icon: undefined, local: undefined },
+			],
+		});
+	});
 });
