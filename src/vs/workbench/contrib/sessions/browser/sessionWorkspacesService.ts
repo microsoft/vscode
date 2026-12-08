@@ -808,13 +808,19 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const missing = new Map(this._managedWorkspaces.get().filter(workspace => workspace.missing).map(workspace => [extUri.getComparisonKey(workspace.uri), !!workspace.unreadable]));
 		const localAppearance = new Map<string, ISessionWorkspaceAppearance>();
 		const workspaces = (Array.isArray(stored) ? stored : []).flatMap((entry): IRecentSessionWorkspace[] => {
+			if (!isObject(entry)) {
+				return [];
+			}
+			const { uri: storedUri, name, folders, owned, icon, color, local, previousUris } = entry as { readonly [K in keyof IStoredWorkspace]?: unknown };
+			// Folders that are not all URIs would change the default folder; former files that are not URIs are skipped
+			if (typeof name !== 'string' || !Array.isArray(folders) || !folders.every(isUriComponents)) {
+				return [];
+			}
 			try {
-				const { uri: storedUri, name, folders, owned, icon, color, local, previousUris } = entry as IStoredWorkspace;
-				// Folders that are not all URIs would change the default folder; former files that are not URIs are skipped
-				if (typeof name !== 'string' || !Array.isArray(folders) || !folders.every(isUriComponents)) {
+				const uri = URI.revive(storedUri as UriComponents | undefined);
+				if (!uri) {
 					return [];
 				}
-				const uri = URI.revive(storedUri);
 				const key = extUri.getComparisonKey(uri);
 				const localValue = this._readAppearance(local);
 				if (localValue) {
@@ -824,7 +830,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 				return [this._withAppearance({
 					uri,
 					name,
-					folders: folders.map(folder => URI.revive(folder)),
+					folders: folders.map(folder => URI.revive(folder as UriComponents)),
 					owned: !!owned,
 					...(missing.has(key) ? { missing: true, ...(missing.get(key) ? { unreadable: true } : {}) } : {}),
 					...(revivedPrevious.length ? { previousUris: revivedPrevious } : {}),
