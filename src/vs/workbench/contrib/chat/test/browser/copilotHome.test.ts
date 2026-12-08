@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { restore, stub } from 'sinon';
 import { $ } from '../../../../../base/browser/dom.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { IMarkdownString } from '../../../../../base/common/htmlContent.js';
+import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IHoverOptions, IHoverWidget } from '../../../../../base/browser/ui/hover/hover.js';
@@ -17,8 +19,11 @@ import { CommandsRegistry } from '../../../../../platform/commands/common/comman
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
+import product from '../../../../../platform/product/common/product.js';
 import { GlobalActivityBarItems } from '../../../../browser/parts/globalCompositeBar.js';
+import { ACCOUNTS_AVATAR_SETTING, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
 import { ChatEntitlement, IChatEntitlementService, IChatSentiment } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchLayoutService, Parts, Position } from '../../../../services/layout/browser/layoutService.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService } from '../../../../services/statusbar/browser/statusbar.js';
@@ -27,6 +32,7 @@ import { ChatConfiguration } from '../../common/constants.js';
 import { CopilotHomeMode, OPEN_COPILOT_HOME_COMMAND_ID } from '../../browser/chatStatus/chatStatus.js';
 import { IChatStatusItemService } from '../../browser/chatStatus/chatStatusItemService.js';
 import { COPILOT_HOME_ITEM_ID, CopilotHomeContribution, getCopilotHomeItemState, getCopilotHomePosition, getCopilotState, openCopilotHome } from '../../browser/chatStatus/copilotHome.js';
+import { getCopilotPlanNote } from '../../browser/chatStatus/copilotAccountPanel.js';
 import { InlineSuggestionsStatusBarEntry } from '../../browser/chatStatus/inlineSuggestionsStatusEntry.js';
 
 type Quotas = IChatEntitlementService['quotas'];
@@ -34,6 +40,8 @@ type Quotas = IChatEntitlementService['quotas'];
 suite('CopilotHome', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	teardown(() => restore());
 
 	function attach<T extends HTMLElement>(element: T): T {
 		mainWindow.document.body.appendChild(element);
@@ -175,13 +183,13 @@ suite('CopilotHome', () => {
 		});
 	});
 
-	function createHome(opts: { statusBarVisible?: boolean } = {}) {
+	function createHome(opts: { statusBarVisible?: boolean; entitlement?: ChatEntitlement; quotas?: Quotas; sentiment?: IChatSentiment; anonymous?: boolean } = {}) {
 		const quotaChanged = store.add(new Emitter<void>());
 		const entitlementService = new class extends mock<IChatEntitlementService>() {
-			override quotas: Quotas = {};
-			override readonly entitlement = ChatEntitlement.ProPlus;
-			override readonly sentiment = { completed: true };
-			override readonly anonymous = false;
+			override quotas: Quotas = opts.quotas ?? {};
+			override readonly entitlement = opts.entitlement ?? ChatEntitlement.ProPlus;
+			override readonly sentiment = opts.sentiment ?? { completed: true };
+			override readonly anonymous = opts.anonymous ?? false;
 			override readonly hasByokModels = false;
 			override readonly onDidChangeQuotaRemaining = quotaChanged.event;
 			override readonly onDidChangeQuotaExceeded = Event.None;
@@ -191,7 +199,8 @@ suite('CopilotHome', () => {
 				return Promise.resolve();
 			}
 		}();
-		const inlineSuggestionsItem = $('a.statusbar-item-label', { tabindex: '-1' }, 'Inline Suggestions');
+		const inlineSuggestionsLabel = $('a.statusbar-item-label', { tabindex: '-1' }, 'Inline Suggestions');
+		const inlineSuggestionsItem = $('div.statusbar-item', undefined, inlineSuggestionsLabel);
 		const statusBar = attach($('div', undefined, inlineSuggestionsItem));
 		if (opts.statusBarVisible === false) {
 			statusBar.style.display = 'none';
@@ -210,6 +219,7 @@ suite('CopilotHome', () => {
 			}
 		}();
 		const hovers: IHoverOptions[] = [];
+		const managedHovers: HTMLElement[] = [];
 		let open: IHoverWidget | undefined;
 		const hoverService = new class extends mock<IHoverService>() {
 			override showInstantHover(options: IHoverOptions): IHoverWidget {
@@ -226,6 +236,12 @@ suite('CopilotHome', () => {
 			}
 			override getStickyHover(target: HTMLElement): IHoverWidget | undefined {
 				return hovers[hovers.length - 1]?.target === target ? open : undefined;
+			}
+			override setupDelayedHover(): IDisposable {
+				return Disposable.None;
+			}
+			override showManagedHover(target: HTMLElement): void {
+				managedHovers.push(target);
 			}
 			override hideHover(): void {
 				open?.dispose();
@@ -247,8 +263,17 @@ suite('CopilotHome', () => {
 				return false;
 			}
 		}());
-		instantiationService.stub(IMarkdownRendererService, new class extends mock<IMarkdownRendererService>() { }());
-		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.CopilotHome]: 'activityBar' }));
+		instantiationService.stub(IMarkdownRendererService, new class extends mock<IMarkdownRendererService>() {
+			override render(markdown: IMarkdownString) {
+				return { element: $('span', undefined, markdown.value), dispose: () => { } };
+			}
+		}());
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.CopilotHome]: 'activityBar', [ACCOUNTS_AVATAR_SETTING]: false, 'github.copilot.enable': { '*': true } }));
+		instantiationService.stub(IDefaultAccountService, new class extends mock<IDefaultAccountService>() {
+			override readonly currentDefaultAccount = null;
+			override readonly onDidChangeDefaultAccount = Event.None;
+		}());
+		instantiationService.stub(IAuthenticationService, new class extends mock<IAuthenticationService>() { }());
 		instantiationService.stub(IStatusbarService, new class extends mock<IStatusbarService>() {
 			override addEntry(entry: IStatusbarEntry): IStatusbarEntryAccessor {
 				if (entry.content) {
@@ -259,9 +284,10 @@ suite('CopilotHome', () => {
 		}());
 		store.add(instantiationService.createInstance(InlineSuggestionsStatusBarEntry));
 		return {
-			entitlementService, quotaChanged, hovers, inlineSuggestionsItem,
+			entitlementService, quotaChanged, hovers, managedHovers, inlineSuggestionsItem, inlineSuggestionsLabel,
 			open: (anchor?: HTMLElement) => instantiationService.invokeFunction(accessor => openCopilotHome(accessor, anchor)),
 			close: () => open?.dispose(),
+			isOpen: () => !!open,
 		};
 	}
 
@@ -283,6 +309,28 @@ suite('CopilotHome', () => {
 			pressedAgain: true,
 			hovers: 1,
 			afterClose: 'false',
+		});
+	});
+
+	test('opened from the keyboard, it keeps focus in and starts on its first action, while a click leaves focus where it is', async () => {
+		const home = createHome();
+		const item = attach($('a', { tabindex: '0', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }));
+
+		const clicked = home.open(item);
+		const fromClick = { trapFocus: home.hovers[0]?.trapFocus };
+		home.close();
+		await clicked;
+
+		const fromCommandPalette = home.open();
+		attach(home.hovers[1]?.content as HTMLElement);
+		home.hovers[1]?.onDidShow?.();
+		const fromKeyboard = { trapFocus: home.hovers[1]?.trapFocus, focused: mainWindow.document.activeElement?.getAttribute('aria-label') };
+		home.close();
+		await fromCommandPalette;
+
+		assert.deepStrictEqual({ fromClick, fromKeyboard }, {
+			fromClick: { trapFocus: false },
+			fromKeyboard: { trapFocus: true, focused: 'Open Chat' },
 		});
 	});
 
@@ -310,14 +358,14 @@ suite('CopilotHome', () => {
 		});
 	});
 
-	test('fills in the usage of the plan when it arrives after the home opened', async () => {
+	test('fills in the usage of the plan when it arrives after the panel opened', async () => {
 		const home = createHome();
 		const opened = home.open();
 		const content = home.hovers[0]?.content as HTMLElement;
 		const describe = () => ({
-			header: content.querySelector('.header-label')?.textContent,
-			description: content.querySelector('.description')?.textContent,
-			usage: Array.from(content.querySelectorAll('.quota-indicator .quota-title'), element => element.textContent),
+			plan: content.querySelector('.copilot-account-panel-plan')?.textContent,
+			used: content.querySelector('.copilot-account-panel-usage-value')?.textContent,
+			label: content.querySelector('.copilot-account-panel-usage-label')?.textContent,
 		});
 
 		const before = describe();
@@ -328,8 +376,89 @@ suite('CopilotHome', () => {
 		await opened;
 
 		assert.deepStrictEqual({ before, after }, {
-			before: { header: 'Copilot Pro+', description: 'Usage details are not available right now.', usage: [] },
-			after: { header: 'Copilot Pro+', description: undefined, usage: ['Premium requests'] },
+			before: { plan: 'Copilot Pro+', used: undefined, label: undefined },
+			after: { plan: 'Copilot Pro+', used: '50%', label: 'Premium requests used' },
+		});
+	});
+
+	test('Copilot Free shows its inline suggestions limit, with a button that opens their panel from their item, also from the keyboard', async () => {
+		stub(product, 'defaultChatAgent').value({ ...product.defaultChatAgent, completionsEnablementSetting: 'github.copilot.enable' });
+		const home = createHome({
+			entitlement: ChatEntitlement.Free,
+			quotas: { chat: { percentRemaining: 75, unlimited: false }, completions: { percentRemaining: 75, unlimited: false } },
+		});
+		const opened = home.open();
+		const content = attach(home.hovers[0]?.content as HTMLElement);
+		const rows = Array.from(content.querySelectorAll('.copilot-account-panel-metric-row'), row => row.textContent);
+		const button = content.querySelector<HTMLElement>('.copilot-account-panel-row-actions .action-label');
+		const describeButton = { label: button?.getAttribute('aria-label'), icon: !!button?.querySelector('.codicon-chat-inline-suggestions') };
+
+		button?.focus();
+		button?.dispatchEvent(new FocusEvent('focus')); // a test window may have no OS focus to fire it
+		for (const type of ['keydown', 'keyup']) {
+			button?.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+		}
+		await opened;
+
+		assert.deepStrictEqual({ rows, button: describeButton, closed: !home.isOpen(), openedOn: home.managedHovers }, {
+			rows: ['Copilot Free25%', 'Chat messages used', 'Inline suggestions25%', 'Suggestions used'],
+			button: { label: 'Inline Suggestions', icon: true },
+			closed: true,
+			openedOn: [home.inlineSuggestionsItem],
+		});
+	});
+
+	test('names no plan while it is not known, for example offline, and says the usage is not available', async () => {
+		const home = createHome({ entitlement: ChatEntitlement.Unresolved, quotas: { chat: { percentRemaining: 75, unlimited: false } } });
+		const opened = home.open();
+		const content = home.hovers[0]?.content as HTMLElement;
+		const shown = {
+			rows: Array.from(content.querySelectorAll('.copilot-account-panel-metric-row'), row => row.textContent),
+			note: content.querySelector('.copilot-account-panel-note')?.textContent,
+		};
+		home.close();
+		await opened;
+
+		assert.deepStrictEqual(shown, { rows: ['Copilot'], note: 'Usage details are not available right now.' });
+	});
+
+	test('shows the terms next to setting up without signing in, which skips the dialog that has them', async () => {
+		const home = createHome({ entitlement: ChatEntitlement.Unknown, sentiment: {}, anonymous: true });
+		const opened = home.open();
+		const content = home.hovers[0]?.content as HTMLElement;
+		const shown = {
+			action: content.querySelector('.copilot-account-panel-sign-in .action-label')?.textContent,
+			terms: !!content.querySelector('.copilot-account-panel-note.terms')?.textContent?.includes('Privacy Statement'),
+		};
+		home.close();
+		await opened;
+
+		assert.deepStrictEqual(shown, { action: 'Use AI Features', terms: true });
+	});
+
+	test('adds one line about the plan where it needs it: upgrade, who manages it, or why Copilot is paused', () => {
+		const exceeded = { premiumChat: { percentRemaining: 0, unlimited: false } };
+		const describe = (entitlement: ChatEntitlement, quotas: Quotas) => {
+			const note = getCopilotPlanNote(entitlement, quotas);
+			return note && [note.text, note.action?.run].filter(part => !!part).join(' / ');
+		};
+
+		assert.deepStrictEqual({
+			proPlus: describe(ChatEntitlement.ProPlus, { premiumChat: { percentRemaining: 75, unlimited: false }, canUpgradePlan: true }),
+			free: describe(ChatEntitlement.Free, { chat: { percentRemaining: 75, unlimited: false }, canUpgradePlan: true }),
+			business: describe(ChatEntitlement.Business, { premiumChat: { percentRemaining: 75, unlimited: false } }),
+			proPlusOutOfCredits: describe(ChatEntitlement.ProPlus, exceeded),
+			freeOutOfMessages: describe(ChatEntitlement.Free, { chat: { percentRemaining: 0, unlimited: false }, canUpgradePlan: true }),
+			businessOutOfCredits: describe(ChatEntitlement.Business, exceeded),
+			unknownPlan: describe(ChatEntitlement.Unresolved, { premiumChat: { percentRemaining: 75, unlimited: false } }),
+		}, {
+			proPlus: undefined,
+			free: 'upgrade',
+			business: 'Managed by your organization',
+			proPlusOutOfCredits: 'Copilot is paused until the limit resets. / manageBudget',
+			freeOutOfMessages: 'Copilot is paused until the limit resets. / upgrade',
+			businessOutOfCredits: 'Copilot is paused until the limit resets. Contact your administrator for more information.',
+			unknownPlan: 'Usage details are not available right now.',
 		});
 	});
 });

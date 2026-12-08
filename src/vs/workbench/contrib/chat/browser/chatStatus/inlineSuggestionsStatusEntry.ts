@@ -14,6 +14,7 @@ import { IInlineCompletionsService } from '../../../../../editor/browser/service
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { isCompletionsEnabled } from '../../../../../editor/common/services/completionsEnablement.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import product from '../../../../../platform/product/common/product.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
@@ -35,6 +36,19 @@ const itemAnchor = h('span');
 export function getInlineSuggestionsStatusBarItem(): HTMLElement | undefined {
 	const item = itemAnchor.parentElement;
 	return item?.isConnected && item.getClientRects().length > 0 ? item : undefined;
+}
+
+/**
+ * Opens the panel of inline suggestions on their status bar item, the same way as clicking the item
+ * does. Returns whether the item was on screen to open it from.
+ */
+export function openInlineSuggestionsPanel(hoverService: IHoverService): boolean {
+	const item = getInlineSuggestionsStatusBarItem();
+	if (!item) {
+		return false;
+	}
+	hoverService.showManagedHover(item);
+	return true;
 }
 
 /** Whether inline suggestions show in the active file: `off` for its language or everywhere, or `snoozed` for a while. */

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, append, getWindow, isAncestor, isAncestorOfActiveElement, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { IHoverWidget } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -11,7 +12,6 @@ import { Event } from '../../../../../base/common/event.js';
 import { combinedDisposable, Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
-import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -31,7 +31,9 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ChatConfiguration, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION } from '../../common/constants.js';
 import { CHAT_CATEGORY, CHAT_OPEN_ACTION_ID } from '../actions/chatActions.js';
 import { CopilotHomeMode, getCopilotHomeMode, INLINE_SUGGESTIONS_STATUS_ENTRY_IDS, OPEN_COPILOT_HOME_COMMAND_ID } from './chatStatus.js';
-import { ChatStatusDashboard, hasChatStatusUsage, IChatStatusDashboardHeaderAction, IChatStatusDashboardOptions } from './chatStatusDashboard.js';
+import { ChatStatusDashboard, IChatStatusDashboardHeaderAction, IChatStatusDashboardOptions } from './chatStatusDashboard.js';
+import { ChatStatusEntry, IChatStatusItemService } from './chatStatusItemService.js';
+import { COPILOT_ACCOUNT_PANEL_HOVER_CLASS, CopilotAccountSection, hasKeyboardFocus, restoreFocusOnClose } from './copilotAccountPanel.js';
 import { getInlineSuggestionsStatusBarItem } from './inlineSuggestionsStatusEntry.js';
 
 /** Copilot's item in the global activity bar, between Accounts and Manage. */
@@ -104,12 +106,14 @@ export async function openCopilotHome(accessor: ServicesAccessor, anchor?: unkno
 	const hoverService = accessor.get(IHoverService);
 	const instantiationService = accessor.get(IInstantiationService);
 	const layoutService = accessor.get(IWorkbenchLayoutService);
-	const accessibilityService = accessor.get(IAccessibilityService);
-	const chatEntitlementService = accessor.get(IChatEntitlementService);
+	const chatStatusItemService = accessor.get(IChatStatusItemService);
 
 	const element = isHTMLElement(anchor) && anchor.isConnected
 		? anchor
 		: GlobalActivityBarItems.getElement(COPILOT_HOME_ITEM_ID) ?? getInlineSuggestionsStatusBarItem();
+
+	// A panel opened from the keyboard (the focused item, the Command Palette or a keybinding) starts on its first action
+	const fromKeyboard = !isHTMLElement(anchor) || hasKeyboardFocus(anchor);
 	if (element) {
 		// Clicking what the home opened from closes it, while opening it again from the Command Palette keeps it
 		const openHome = hoverService.getStickyHover(element);
@@ -135,34 +139,40 @@ export async function openCopilotHome(accessor: ServicesAccessor, anchor?: unkno
 		store.add(toDisposable(() => element.setAttribute('aria-expanded', 'false')));
 	}
 
-	// The plan and its usage can arrive after the home opened, for example right after the window opened
-	const content = $('div');
-	content.style.display = 'contents';
-	const dashboard = store.add(new MutableDisposable<DisposableStore>());
-	const renderDashboard = () => {
-		const dashboardStore = dashboard.value = new DisposableStore();
-		content.replaceChildren(ChatStatusDashboard.instantiateInContents(instantiationService, dashboardStore, getCopilotHomeDashboardOptions()));
-	};
-	renderDashboard();
-	if (!hasChatStatusUsage(chatEntitlementService)) {
-		const waitForUsage = store.add(new MutableDisposable());
-		waitForUsage.value = Event.any(chatEntitlementService.onDidChangeQuotaRemaining, chatEntitlementService.onDidChangeEntitlement)(() => {
-			if (hasChatStatusUsage(chatEntitlementService)) {
-				waitForUsage.clear();
-				renderDashboard();
-			}
-		});
+	// The account and its plan, in the design of the Agents window's account panel, then any other status of Copilot
+	let hover: IHoverWidget | undefined;
+	const content = $('div.copilot-account-panel');
+	if (element) {
+		store.add(restoreFocusOnClose(element, content));
+	}
+	const section = store.add(instantiationService.createInstance(CopilotAccountSection, {
+		identityActions: getCopilotHomeHeaderActions(),
+		close: () => hover?.dispose(),
+	}));
+	append(content, $('.copilot-account-panel-identities')).appendChild(section.element);
+	const footer = createOtherStatusFooter(instantiationService, chatStatusItemService, store);
+	if (footer) {
+		content.appendChild(footer);
 	}
 
 	const target = element ?? createWindowAnchor(layoutService, store);
-	const hover = hoverService.showInstantHover({
+	hover = hoverService.showInstantHover({
 		content,
 		target,
+		additionalClasses: [COPILOT_ACCOUNT_PANEL_HOVER_CLASS],
 		position: { hoverPosition: getCopilotHomePosition(target, layoutService) },
-		persistence: { sticky: true },
-		appearance: { showPointer: !!element, maxHeightRatio: 0.9, skipFadeInAnimation: accessibilityService.isMotionReduced() },
-		trapFocus: true,
-		onDidHide: () => store.dispose(),
+		persistence: { sticky: true, hideOnHover: false },
+		appearance: { showPointer: false, maxHeightRatio: 0.9, skipFadeInAnimation: true },
+		trapFocus: fromKeyboard,
+		onDidShow: () => {
+			if (fromKeyboard) {
+				section.focus();
+			}
+		},
+		onDidHide: () => {
+			hover = undefined;
+			store.dispose();
+		},
 	}, true);
 	if (!hover) {
 		store.dispose();
@@ -170,6 +180,25 @@ export async function openCopilotHome(accessor: ServicesAccessor, anchor?: unkno
 	}
 	await closed.p;
 	return true;
+}
+
+/** Other status of Copilot, such as Monitoring, under the plan, while the inline suggestions item shows theirs. */
+function createOtherStatusFooter(instantiationService: IInstantiationService, chatStatusItemService: IChatStatusItemService, store: DisposableStore): HTMLElement | undefined {
+	const isOther = (entry: ChatStatusEntry) => !INLINE_SUGGESTIONS_STATUS_ENTRY_IDS.has(entry.id);
+	if (![...chatStatusItemService.getEntries()].some(isOther)) {
+		return undefined;
+	}
+	const footer = $('section.copilot-account-panel-footer', { 'aria-label': localize('copilotHome.otherStatus', "Copilot status") });
+	footer.appendChild(ChatStatusDashboard.instantiateInContents(instantiationService, store, {
+		disableUsage: true,
+		disableSetup: true,
+		disableInlineSuggestionsSettings: true,
+		disableModelSelection: true,
+		disableProviderOptions: true,
+		disableCompletionsSnooze: true,
+		contributedEntryFilter: isOther,
+	}));
+	return footer;
 }
 
 //#endregion

@@ -130,12 +130,13 @@ export interface IChatStatusDashboardHeaderAction {
 }
 
 /** Whether the dashboard has a plan and its usage to show, which takes quotas or an anonymous user. */
-export function hasChatStatusUsage(chatEntitlementService: IChatEntitlementService): boolean {
+function hasChatStatusUsage(chatEntitlementService: IChatEntitlementService): boolean {
 	const { chat, premiumChat } = chatEntitlementService.quotas;
 	return !!(chat || premiumChat) || (chatEntitlementService.anonymous && !!chatEntitlementService.sentiment.completed);
 }
 
-function hasChatPlan(entitlement: ChatEntitlement): boolean {
+/** Whether the entitlement is a plan with a name to show, which it is not while unknown, for example offline. */
+export function hasChatPlan(entitlement: ChatEntitlement): boolean {
 	switch (entitlement) {
 		case ChatEntitlement.Free:
 		case ChatEntitlement.EDU:
