@@ -308,8 +308,20 @@ export class MobileHostPickerSheet extends Disposable {
 		void showMobileContentSheet(this._layoutService.mainContainer, localize('hostPicker.add.title', "Add a computer"), (body, api) => {
 			const store = new DisposableStore();
 			api.overlay.classList.add('host-picker-overlay');
-			const hint = dom.append(body, $('p.host-picker-hint', { id: generateUuid() }, localize('hostPicker.add.sharingHint', "Share your computer from VS Code using a Dev Tunnel or GitHub Environment to see it here.")));
-			api.sheet.setAttribute('aria-describedby', hint.id);
+			// Discovery finds computers shared under the same GitHub account,
+			// so the steps walk through sharing one from the desktop.
+			const steps = dom.append(body, $('ol.host-picker-steps', { id: generateUuid() }));
+			for (const step of [
+				localize('hostPicker.add.step.open', "On your computer, open the Agents window in VS Code."),
+				localize({ key: 'hostPicker.add.step.share', comment: ['{0} is an icon of the Allow Remote Connections button'] }, "Select {0} Allow Remote Connections in the top right corner.", `$(${Codicon.radioTower.id})`),
+				localize('hostPicker.add.step.account', "Sign in with the GitHub account you use here."),
+				localize('hostPicker.add.step.refresh', "Back here, tap Refresh under Your computers."),
+			]) {
+				dom.append(steps, $('li')).append(...renderLabelWithIcons(step));
+			}
+			api.sheet.setAttribute('aria-describedby', steps.id);
+			const section = dom.append(body, $('div.host-picker-section'));
+			dom.append(section, $('span.host-picker-section-title')).textContent = localize('hostPicker.add.direct', "Or connect directly");
 			const address = this._renderRow(body, store, {
 				icon: Codicon.globe,
 				iconClass: 'computer',
