@@ -75,7 +75,7 @@ export class ShowSignalSoundHelp extends Action2 {
 			preferencesService.openUserSettings({ jsonEditor: true, revealSetting: { key: e.item.signal.settingsKey, edit: true } });
 		}));
 		disposables.add(qp.onDidChangeActive(() => {
-			accessibilitySignalService.playSound(qp.activeItems[0].signal.sound, true, AcknowledgeDocCommentsToken);
+			accessibilitySignalService.playSound(qp.activeItems[0].signal.sound.getSound(true), true, AcknowledgeDocCommentsToken);
 		}));
 		disposables.add(qp.onDidHide(() => disposables.dispose()));
 		qp.placeholder = localize('sounds.help.placeholder', 'Select a sound to play and configure');
