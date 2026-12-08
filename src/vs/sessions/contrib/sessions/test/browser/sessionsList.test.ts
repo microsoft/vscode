@@ -124,7 +124,7 @@ import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/s
 import { createListHarness, createTestSession, IListHarnessOptions, ISortChangeRecord, ITestSessionOptions, TestSessionsManagementService } from './sessionsListTestUtils.js';
 import { MobileSessionsListPresentation } from '../../../mobile/browser/mobileSessionsListPresentation.js';
 import { registerSessionsListActions, SessionsArchiveActionsContribution } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
-import { SessionsView, SessionsViewGroupingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { revealMainWindowSession, SessionsView, SessionsViewGroupingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { computePullRequestIcon, GitHubCIOverallStatus, GitHubPullRequestState, IGitHubPullRequest } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/customizationsConstants.js';
@@ -5289,6 +5289,64 @@ suite('Sessions - SessionsList', () => {
 				sameTree: true,
 			});
 		});
+
+		for (const separate of [true, false]) {
+			test(`the headers that hold the session the window restores stay collapsed after a reload, and a session the user opens later expands them (${separate ? 'separate' : 'not separate'})`, () => {
+				const { list, harness } = render(undefined, undefined, () => separate);
+				const createList = () => {
+					const created = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 1400), {
+						grouping: () => SessionsGrouping.Workspace,
+						separateGroupsAndWorkspaces: () => separate,
+						sorting: () => SessionsSorting.Created,
+						onSessionOpen: () => { },
+					}));
+					created.layout(1400, 400);
+					return created;
+				};
+				// The headers above a session's row, outermost first, and which of them are collapsed
+				const headersOf = (of: SessionsList, title: string) => {
+					const find = (nodes: readonly SessionsListSnapshotNode[], path: string[]): string[] | undefined => {
+						for (const node of nodes) {
+							if (node.type === 'session') {
+								if (node.session.title.get() === title) {
+									return path;
+								}
+							} else {
+								const found = find(node.children, [...path, `${node.id}${node.collapsed ? ' (collapsed)' : ''}`]);
+								if (found) {
+									return found;
+								}
+							}
+						}
+						return undefined;
+					};
+					return find(of.getTreeSnapshot(), []) ?? [];
+				};
+				for (const header of headersOf(list, 'in release')) {
+					list.setHeaderCollapsed(header, true);
+				}
+				const collapsed = headersOf(list, 'in release');
+				const sessionOf = (title: string) => harness.managementService.getSessions().find(session => session.title.get() === title)!;
+				// As after a reload: a list created anew reads the saved state, and the window then restores the session it showed
+				const reloaded = createList();
+				const shown = observableValue<ISession | undefined>('shown', undefined);
+				const initialRestoreComplete = observableValue('initialRestoreComplete', false);
+				harness.store.add(revealMainWindowSession(reloaded, shown, initialRestoreComplete));
+				shown.set(sessionOf('in release'), undefined);
+				const restored = headersOf(reloaded, 'in release');
+				const reloadedAgain = headersOf(createList(), 'in release');
+				// Once the restore completes, a session the user opens, such as from another window, is revealed
+				initialRestoreComplete.set(true, undefined);
+				shown.set(sessionOf('in a folder'), undefined);
+				shown.set(sessionOf('in release'), undefined);
+
+				assert.deepStrictEqual({ restored, reloadedAgain, opened: headersOf(reloaded, 'in release') }, {
+					restored: collapsed,
+					reloadedAgain: collapsed,
+					opened: collapsed.map(header => header.replace(' (collapsed)', '')),
+				});
+			});
+		}
 	});
 
 	suite('groupByRepository', () => {

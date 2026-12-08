@@ -2662,6 +2662,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return visibleSessions;
 	}
 
+	/**
+	 * Reveals and selects a session's row, expanding the sections that hold it. With `preserveCollapsed`, a passive reveal,
+	 * such as restoring the selection, does not expand a section the user collapsed and returns `false` instead.
+	 */
 	reveal(sessionResource: URI, preserveCollapsed = false): boolean {
 		const resourceStr = sessionResource.toString();
 		for (const session of this.sessions) {
@@ -2675,7 +2679,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					}
 				}
 				if (this.tree.hasElement(session)) {
-					if (preserveCollapsed && this.isInboxLayout()) {
+					if (preserveCollapsed) {
 						for (let parent = this.tree.getParentElement(session); parent; parent = this.tree.getParentElement(parent)) {
 							if (this.tree.isCollapsed(parent)) {
 								return false;
