@@ -83,7 +83,7 @@ const remoteSetup: Record<RemoteKind, { readonly label: string; readonly descrip
 	},
 	webSocket: {
 		label: localize('remotes.empty.webSocket', "No WebSocket hosts added."),
-		description: localize('remotes.empty.webSocket.description', "Add an agent host server by its address with Add Remote Agent Host."),
+		description: localize('remotes.empty.webSocket.description', "Add an agent host server by its address with Add WebSocket Host."),
 	},
 	extension: {
 		label: localize('remotes.empty.extensions', "No remotes registered by extensions."),
@@ -1150,10 +1150,6 @@ export class RemotesWidget extends Disposable {
 			id: 'remotes.header.addSSHHost',
 			label: localize('remotes.header.addSSHHost', "Add SSH Host..."),
 			run: () => this.notifyOnFailure(this.commandService.executeCommand<void>(RemoteAgentHostCommandIds.addSSHHost)),
-		}), toAction({
-			id: 'remotes.header.addRemoteAgentHost',
-			label: localize('remotes.header.addRemoteAgentHost', "Add Remote Agent Host..."),
-			run: () => this.notifyOnFailure(this.commandService.executeCommand<void>(RemoteAgentHostCommandIds.addRemoteAgentHost)),
 		})];
 		if (this.model.canCreateDevContainer.get()) {
 			add.push(toAction({
@@ -1162,6 +1158,12 @@ export class RemotesWidget extends Disposable {
 				run: () => this.createDevContainer(),
 			}));
 		}
+		// Last, since adding a host by its address is for agent host servers users run themselves.
+		add.push(toAction({
+			id: 'remotes.header.addWebSocketHost',
+			label: localize('remotes.header.addWebSocketHost', "Add WebSocket Host..."),
+			run: () => this.notifyOnFailure(this.commandService.executeCommand<void>(RemoteAgentHostCommandIds.addRemoteAgentHost)),
+		}));
 		const signIn = this.model.tunnelAuthenticationRequired.get() && !this.signingInToTunnels ? [toAction({
 			id: 'remotes.header.signInToTunnels',
 			label: localize('remotes.header.signInToTunnels', "Sign In to Dev Tunnels..."),

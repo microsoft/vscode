@@ -58,7 +58,7 @@ registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: RemoteAgentHostCommandIds.addRemoteAgentHost,
-			title: localize2('addRemoteAgentHost', "Add Remote Agent Host..."),
+			title: localize2('addRemoteAgentHost', "Add WebSocket Host..."),
 			category: SessionsCategories.Sessions,
 			f1: true,
 			precondition: ContextKeyExpr.equals(`config.${RemoteAgentHostsEnabledSettingId}`, true),
@@ -74,7 +74,7 @@ registerAction2(class extends Action2 {
 
 		// Prompt for address
 		const address = await quickInputService.input({
-			title: localize('addRemoteTitle', "Add Remote Agent Host"),
+			title: localize('addRemoteTitle', "Add WebSocket Host"),
 			prompt: localize('addRemotePrompt', "Paste a host, host:port, or WebSocket URL. Example: {0}", 'ws://127.0.0.1:8089'),
 			placeHolder: 'ws://127.0.0.1:8080?tkn=abc-123',
 			ignoreFocusLost: true,
@@ -100,7 +100,7 @@ registerAction2(class extends Action2 {
 		// Prompt for display name
 		const defaultName = parsed.parsed.suggestedName;
 		const name = await quickInputService.input({
-			title: localize('nameRemoteTitle', "Name Remote Agent Host"),
+			title: localize('nameRemoteTitle', "Name WebSocket Host"),
 			prompt: localize('nameRemotePrompt', "Enter a display name for this remote agent host."),
 			placeHolder: localize('nameRemotePlaceholder', "My Remote"),
 			value: defaultName,

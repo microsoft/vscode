@@ -1092,9 +1092,9 @@ suite('RemotesWidget', () => {
 			commands, devContainerCreations: model.devContainerCreations, signIns: model.signInCalls, refreshes: model.refreshCalls, connections: model.connectionChanges,
 		}, {
 			headerButtons: 1,
-			initial: ['Add SSH Host...', 'Add Remote Agent Host...'],
-			available: ['Add SSH Host...', 'Add Remote Agent Host...', 'Create Dev Container...', '---', 'Sign In to Dev Tunnels...'],
-			afterSignIn: ['Add SSH Host...', 'Add Remote Agent Host...', 'Create Dev Container...'],
+			initial: ['Add SSH Host...', 'Add WebSocket Host...'],
+			available: ['Add SSH Host...', 'Create Dev Container...', 'Add WebSocket Host...', '---', 'Sign In to Dev Tunnels...'],
+			afterSignIn: ['Add SSH Host...', 'Create Dev Container...', 'Add WebSocket Host...'],
 			commands: ['workbench.action.sessions.addSSHHost', 'sessions.remoteAgentHost.add'], devContainerCreations: [undefined], signIns: 1, refreshes: 1, connections: [],
 		});
 	});

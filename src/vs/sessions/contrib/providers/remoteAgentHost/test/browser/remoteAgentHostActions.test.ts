@@ -359,7 +359,7 @@ suite('Remote Agent Host actions', () => {
 		});
 	});
 
-	test('Add Remote Agent Host connects an address the user disconnected again', async () => {
+	test('Add WebSocket Host connects an address the user disconnected again', async () => {
 		const instantiation = store.add(new TestInstantiationService());
 		const inputs = ['ws://desktop:8089?tkn=new-token', 'Kith'];
 		const events: string[] = [];
