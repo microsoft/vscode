@@ -1438,8 +1438,17 @@ function createSessionListController(disposables: DisposableStore, instantiation
 	return disposables.add(instantiationService.createInstance(AgentHostSessionListController, sessionType, provider, sessionListStore, description, 'local', useSessionTitleForDefaultChat));
 }
 
-function createContribution(disposables: DisposableStore, opts?: { backendSessionScheme?: string; authServiceOverride?: Partial<IAuthenticationService>; workingDirectoryResolver?: { resolve(sessionResource: URI): URI | undefined; isNewSession?: (sessionResource: URI) => boolean; resolveCreation?: (sessionResource: URI) => IAgentHostSessionCreation | undefined }; languageModels?: ReadonlyMap<string, ILanguageModelChatMetadata>; provisionalServiceOverride?: Partial<IAgentHostUntitledProvisionalSessionService>; languageModelToolsServiceOverride?: Partial<ILanguageModelToolsService>; configOverrides?: Record<string, unknown>; provider?: string; chatSessionsServiceOverride?: Partial<IChatSessionsService>; chatDebugServiceOverride?: Partial<IChatDebugService>; remoteAgentHostServiceOverride?: Partial<IRemoteAgentHostService>; customizationServiceOverride?: IAgentHostCustomizationService; agentHostTerminalServiceOverride?: Partial<IAgentHostTerminalService>; languageModelsServiceOverride?: Partial<ILanguageModelsService>; workspaceFolders?: readonly URI[]; defaultAccountOverride?: Partial<IDefaultAccountService>; hideAutoExplainability?: boolean; pendingTreatment?: Promise<void>; requiresWorkspaceTrust?: boolean; retainConsumedSteeringMessages?: boolean; supportsComputerUseSetup?: boolean; canvasPresentationAvailable?: IObservable<boolean>; computerUseSetupService?: IComputerUseSetupService; useSessionTitleForDefaultChat?: boolean; mirrorsPermissionGrants?: boolean; workingDirectorySynchronizer?: IAgentHostSessionWorkingDirectorySynchronizer }) {
+function createContribution(disposables: DisposableStore, opts?: { backendSessionScheme?: string; authServiceOverride?: Partial<IAuthenticationService>; workingDirectoryResolver?: { resolve(sessionResource: URI): URI | undefined; isNewSession?: (sessionResource: URI) => boolean; resolveCreation?: (sessionResource: URI) => IAgentHostSessionCreation | undefined }; languageModels?: ReadonlyMap<string, ILanguageModelChatMetadata>; provisionalServiceOverride?: Partial<IAgentHostUntitledProvisionalSessionService>; languageModelToolsServiceOverride?: Partial<ILanguageModelToolsService>; configOverrides?: Record<string, unknown>; provider?: string; chatSessionsServiceOverride?: Partial<IChatSessionsService>; chatDebugServiceOverride?: Partial<IChatDebugService>; remoteAgentHostServiceOverride?: Partial<IRemoteAgentHostService>; customizationServiceOverride?: IAgentHostCustomizationService; agentHostTerminalServiceOverride?: Partial<IAgentHostTerminalService>; languageModelsServiceOverride?: Partial<ILanguageModelsService>; workspaceFolders?: readonly URI[]; defaultAccountOverride?: Partial<IDefaultAccountService>; hideAutoExplainability?: boolean; pendingTreatment?: Promise<void>; requiresWorkspaceTrust?: boolean; retainConsumedSteeringMessages?: boolean; supportsComputerUseSetup?: boolean; canvasPresentationAvailable?: IObservable<boolean>; computerUseSetupService?: IComputerUseSetupService; useSessionTitleForDefaultChat?: boolean; mirrorsPermissionGrants?: boolean; workingDirectorySynchronizer?: IAgentHostSessionWorkingDirectorySynchronizer; agentsModeActive?: boolean; workspaceFile?: URI }) {
 	const { instantiationService, agentHostService, chatAgentService, chatWidgetService, chatService, openerService, trustController, modelService, workingCopyService, accessibilitySignalCalls, editingSessionProviders, textFileRetention } = createTestServices(disposables, opts?.workingDirectoryResolver, opts?.authServiceOverride, opts?.languageModels, opts?.provisionalServiceOverride, false, opts?.languageModelToolsServiceOverride, opts?.configOverrides, opts?.chatSessionsServiceOverride, opts?.chatDebugServiceOverride, opts?.remoteAgentHostServiceOverride, opts?.customizationServiceOverride, opts?.agentHostTerminalServiceOverride, opts?.languageModelsServiceOverride, opts?.workspaceFolders, opts?.defaultAccountOverride);
+
+	if (opts?.workspaceFile) {
+		const workspaceContextService = instantiationService.get(IWorkspaceContextService);
+		const workspace = workspaceContextService.getWorkspace();
+		instantiationService.stub(IWorkspaceContextService, { ...workspaceContextService, getWorkspace: () => testIWorkspace({ id: workspace.id, folders: workspace.folders, configuration: opts.workspaceFile }) });
+	}
+	if (opts?.agentsModeActive) {
+		instantiationService.stub(IAgentsModeService, new class extends NullAgentsModeService { override readonly isActive = true; }());
+	}
 
 	if (opts?.hideAutoExplainability || opts?.pendingTreatment) {
 		const pending = opts?.pendingTreatment;
@@ -10295,6 +10304,38 @@ suite('AgentHostChatContribution', () => {
 				// With its saved workspace file, as an editor window trusts a workspace
 				declined: { result: {}, created: 0, prompted: [other.toString(), URI.file('/project.code-workspace').toString()] },
 				created: [{ workingDirectories: [main.toString(), other.toString()], multiRoot: metadata.multiRoot }],
+			});
+		}));
+
+		test('in Agents mode, a send in untrusted folders of the window asks to trust them by name, with its workspace file', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const alpha = URI.file('/alpha');
+			const beta = URI.file('/beta');
+			const workspaceFile = URI.file('/product.code-workspace');
+			const workingDirectoryResolver = { resolve: () => alpha, resolveCreation: () => ({ workingDirectories: [alpha, beta], metadata: undefined }) };
+			const send = async (agentsModeActive: boolean) => {
+				const { sessionHandler, agentHostService, chatAgentService, trustController, instantiationService } = createContribution(disposables, { workspaceFolders: [alpha, beta], workspaceFile, agentsModeActive, workingDirectoryResolver });
+				const requests: ResourceTrustRequestOptions[] = [];
+				instantiationService.get(IWorkspaceTrustRequestService).requestResourcesTrust = async options => { requests.push(options); return false; };
+				trustController.result = false;
+				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: `/new-agents-mode-${agentsModeActive}` });
+				disposables.add(await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None));
+				const result = await chatAgentService.registeredAgents.get('agent-host-copilot')!.impl.invoke(makeRequest({ message: 'Hi', sessionResource }), () => { }, [], CancellationToken.None);
+				return {
+					result,
+					created: agentHostService.createSessionCalls.length,
+					workspaceTrustPrompts: trustController.workspaceTrustCalls,
+					resourcesTrustPrompts: requests.map(request => ({ uris: request.uris?.map(String), workspaceFile: request.workspaceFile?.toString(), pluralMessage: request.pluralMessage })),
+				};
+			};
+
+			assert.deepStrictEqual({ agentsMode: await send(true), editor: await send(false) }, {
+				// One dialog that names both folders, as a new session of the Agents window asks; it trusts the workspace file with them
+				agentsMode: {
+					result: {}, created: 0, workspaceTrustPrompts: 0,
+					resourcesTrustPrompts: [{ uris: [alpha.toString(), beta.toString()], workspaceFile: workspaceFile.toString(), pluralMessage: 'An agent session will be able to read files, run commands, and make changes in these folders.' }],
+				},
+				// Ordinary chat in Restricted Mode still asks to trust the whole workspace
+				editor: { result: {}, created: 0, workspaceTrustPrompts: 1, resourcesTrustPrompts: [] },
 			});
 		}));
 
