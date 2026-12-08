@@ -49,6 +49,7 @@ import { registerBuiltInChatContributions } from '../../node/chatContributions/b
 import { IAgentHostPullRequestAutopilotService } from '../../node/agentHostPullRequestAutopilot.js';
 import { nullPullRequestAutopilotService } from './pullRequestAutopilotTestUtils.js';
 import { AgentHostChatInputService, IAgentHostChatInputService } from '../../node/agentHostChatInputService.js';
+import { AgentHostManagedSettingsService, IAgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { AgentHostSubscriptionService } from '../../node/agentHostSubscriptionService.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
@@ -300,6 +301,7 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 			[IAgentHostTerminalManager, disposables.add(new TestAgentHostTerminalManager())],
 			[ISessionDataService, sessionDataService],
 			[IAgentHostSessionStateStore, sessionStateStore],
+			[IAgentHostManagedSettingsService, disposables.add(new AgentHostManagedSettingsService())],
 			[IAgentHostWorktreeIsolation, worktreeIsolation],
 			[IAgentHostWorktreeCleanupService, worktreeCleanup],
 			[IAdditionalWorktreeLifecycleService, new AdditionalWorktreeLifecycleService(sessionStateStore, worktreeCleanup)],

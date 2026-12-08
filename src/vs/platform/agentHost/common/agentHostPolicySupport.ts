@@ -143,8 +143,8 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 
 	// #region Agent Host process configuration
 
-	// Other-provider availability is outside this Copilot-only inventory. These are not certified
-	// process-denial controls: inherited environment/root configuration can still register a provider.
+	// These client policies are outside this Copilot-only inventory and are separate from the
+	// host's managed-settings check for third-party harness availability.
 	Claude3PIntegration: { status: 'notApplicable' },
 	Codex3PIntegration: { status: 'notApplicable' },
 	// Directly controls Copilot's custom-shell creation.
