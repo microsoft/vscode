@@ -180,6 +180,41 @@ suite('SessionsRecentWorkspacesService', () => {
 		});
 	});
 
+	test('updates a listed folder where it is without counting as a pick when asked to keep its recency, and records an unlisted one as picked', async () => {
+		const third = URI.file(isWindows ? 'c:\\third' : '/third');
+		const storage = disposables.add(new TestStorageService());
+		storage.store('sessions.recentlyPickedWorkspaces', JSON.stringify([
+			{ uri: firstFolder.toJSON(), providerId: 'provider', checked: false },
+			{ uri: secondFolder.toJSON(), providerId: 'provider', checked: true },
+		]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		storage.store('sessions.recentlyPickedWorkspacesLastUsed', JSON.stringify({ [extUri.getComparisonKey(firstFolder)]: 2000, [extUri.getComparisonKey(secondFolder)]: 1000 }), StorageScope.PROFILE, StorageTarget.MACHINE);
+		const harness = createHarness([], new Map(), storage);
+		await harness.ready();
+		const now = Date.now();
+		const state = () => harness.service.getRecentWorkspaces(false).map(entry => ({
+			folder: extUri.basename(entry.workspace.uri),
+			lastUsed: entry.lastUsed !== undefined && entry.lastUsed >= now ? 'now' : entry.lastUsed,
+			checked: entry.checked,
+			workspace: entry.sessionWorkspaceUri && extUri.basename(entry.sessionWorkspaceUri),
+		}));
+
+		harness.service.addRecentWorkspace(secondFolder, 'provider', true, workspaceFile, undefined, { keepRecency: true });
+		const updated = state();
+		harness.service.addRecentWorkspace(third, 'provider', false, undefined, undefined, { keepRecency: true });
+
+		assert.deepStrictEqual({ updated, unlisted: state() }, {
+			updated: [
+				{ folder: 'first', lastUsed: 2000, checked: false, workspace: undefined },
+				{ folder: 'second', lastUsed: 1000, checked: true, workspace: 'project.code-workspace' },
+			],
+			unlisted: [
+				{ folder: 'third', lastUsed: 'now', checked: false, workspace: undefined },
+				{ folder: 'first', lastUsed: 2000, checked: false, workspace: undefined },
+				{ folder: 'second', lastUsed: 1000, checked: true, workspace: 'project.code-workspace' },
+			],
+		});
+	});
+
 	test('expands JSONC multi-root history in order while preserving Agents history, filtering, and deduplication', async () => {
 		const harness = createHarness([
 			recentWorkspace(),

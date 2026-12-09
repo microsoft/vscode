@@ -308,7 +308,7 @@ suite('SessionWorkspacesService', () => {
 		await fileService.writeFile(external, VSBuffer.fromString('{ "folders": [{ "path": "/work/vscode-docs" }] }'));
 		await service.openWorkspace(external);
 		const recency = (target = service) => [owned.uri, external, platform, other].map(uri => {
-			const { lastUsed, historyIndex } = target.getRecency(uri);
+			const { lastUsed, historyIndex } = target.getRecencies().get(uri) ?? {};
 			return lastUsed === undefined ? `history ${historyIndex}` : lastUsed >= now ? 'now' : lastUsed;
 		});
 		const used = recency();
@@ -345,8 +345,8 @@ suite('SessionWorkspacesService', () => {
 
 		assert.deepStrictEqual({
 			moved: !extUri.isEqual(renamed.uri, owned.uri),
-			renamed: service.getRecency(renamed.uri),
-			older: service.getRecency(older.uri),
+			renamed: service.getRecencies().get(renamed.uri),
+			older: service.getRecencies().get(older.uri),
 			stored: (Object.values(JSON.parse(storage.get('sessions.workspacesLastUsed', StorageScope.APPLICATION)!)) as number[]).sort((a, b) => a - b),
 		}, {
 			moved: true,

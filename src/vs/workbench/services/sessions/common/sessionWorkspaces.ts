@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ResourceMap } from '../../../../base/common/map.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { ErrorNoTelemetry } from '../../../../base/common/errors.js';
 import type { IObservable } from '../../../../base/common/observable.js';
@@ -200,8 +201,8 @@ export interface ISessionWorkspacesService {
 	/** Records that a workspace was used now: a managed one also becomes the first of {@link managedWorkspaces}. */
 	touchWorkspace(uri: URI): void;
 
-	/** When a workspace of {@link workspaces} was last used. */
-	getRecency(uri: URI): IWorkspaceRecency;
+	/** When each workspace of {@link workspaces} was last used, read at once for a list of them. */
+	getRecencies(): ResourceMap<IWorkspaceRecency>;
 
 	/** Reloads workspace files so that edits made outside the Agents window are reflected in the catalogue. */
 	refresh(): Promise<void>;

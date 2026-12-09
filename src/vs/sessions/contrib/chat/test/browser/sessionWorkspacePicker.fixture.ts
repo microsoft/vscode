@@ -8,6 +8,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -118,7 +119,7 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 		override readonly workspaces = constObservable(workspaces);
 		override getWorkspace(uri: URI) { return workspaces.find(candidate => candidate.uri.toString() === uri.toString()); }
 		override touchWorkspace(): void { }
-		override getRecency(uri: URI): IWorkspaceRecency { return { lastUsed: 10 - workspaces.findIndex(candidate => candidate.uri.toString() === uri.toString()) }; }
+		override getRecencies() { return new ResourceMap<IWorkspaceRecency>(workspaces.map((workspace, index): [URI, IWorkspaceRecency] => [workspace.uri, { lastUsed: 10 - index }])); }
 	}());
 	instantiationService.stub(IUriIdentityService, { extUri });
 	instantiationService.stub(IFileDialogService, {});

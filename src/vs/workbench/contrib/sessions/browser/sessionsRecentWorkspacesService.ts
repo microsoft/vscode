@@ -134,9 +134,11 @@ export interface ISessionsRecentWorkspacesService {
 	/**
 	 * Records `folderUri` as most-recently used; `checked` un-checks every other entry. A checked entry also keeps the
 	 * workspace `sessionWorkspaceUri` the folder was picked for and the folders the user added to its session, so the
-	 * picker can restore the workspace and those folders, not only its folder.
+	 * picker can restore the workspace and those folders, not only its folder. With `keepRecency`, a listed entry is updated
+	 * where it is, without counting as a pick: for a change to what it records, such as its workspace's new file after a
+	 * rename, not a new use.
 	 */
-	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI, addedSessionFolders?: readonly URI[]): void;
+	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI, addedSessionFolders?: readonly URI[], options?: { readonly keepRecency?: boolean }): void;
 
 	/** Removes `folderUri` from the recent list, wherever it came from (own history or VS Code's recents). */
 	removeRecentWorkspace(folderUri: URI, removeCollapsedWorktrees?: boolean): void;
@@ -319,9 +321,10 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		return recents;
 	}
 
-	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI, addedSessionFolders?: readonly URI[]): void {
+	addRecentWorkspace(folderUri: URI, providerId: string | undefined, checked: boolean, sessionWorkspaceUri?: URI, addedSessionFolders?: readonly URI[], options?: { readonly keepRecency?: boolean }): void {
 		this._updateExcludedVSCodeFolders([folderUri], false);
 		const recents = this._getStoredRecentWorkspaces();
+		const index = options?.keepRecency ? recents.findIndex(p => this.uriIdentityService.extUri.isEqual(URI.revive(p.uri), folderUri)) : -1;
 		const filtered = recents.map(p => {
 			// Remove the entry being re-added (it will go to the front)
 			if (this.uriIdentityService.extUri.isEqual(URI.revive(p.uri), folderUri)) {
@@ -339,11 +342,15 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			...(checked && sessionWorkspaceUri ? { sessionWorkspace: sessionWorkspaceUri.toJSON() } : {}),
 			...(checked && addedSessionFolders?.length ? { addedSessionFolders: addedSessionFolders.map(folder => folder.toJSON()) } : {}),
 		};
-		const updated = [entry, ...filtered].slice(0, MAX_RECENT_WORKSPACES);
+		const updated = index === -1
+			? [entry, ...filtered].slice(0, MAX_RECENT_WORKSPACES)
+			: [...filtered.slice(0, index), entry, ...filtered.slice(index)];
 		if (checked) {
 			this.storageService.remove(STORAGE_KEY_NO_WORKSPACE_CHECKED, StorageScope.PROFILE);
 		}
-		this._recordLastUsed(folderUri, updated);
+		if (index === -1) {
+			this._recordLastUsed(folderUri, updated);
+		}
 		this._persistRecentWorkspaces(updated);
 	}
 

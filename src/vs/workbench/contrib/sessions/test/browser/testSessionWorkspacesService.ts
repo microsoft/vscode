@@ -5,6 +5,7 @@
 
 import { IObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
 import { extUri } from '../../../../../base/common/resources.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IRecentSessionWorkspace, IResolvedSessionWorkspaceFile, ISessionWorkspacesService, IWorkspaceRecency } from '../../../../services/sessions/common/sessionWorkspaces.js';
 
@@ -35,6 +36,6 @@ export class TestSessionWorkspacesService implements ISessionWorkspacesService {
 	async removeWorkspace(): Promise<void> { }
 	async openWorkspace(_workspaceFile: URI): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
 	touchWorkspace(): void { }
-	getRecency(): IWorkspaceRecency { return {}; }
+	getRecencies(): ResourceMap<IWorkspaceRecency> { return new ResourceMap(); }
 	async refresh(): Promise<void> { }
 }

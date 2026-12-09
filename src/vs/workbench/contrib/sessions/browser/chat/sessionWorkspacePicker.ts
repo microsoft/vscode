@@ -720,7 +720,8 @@ export class WorkspacePicker extends Disposable {
 		const folderUri = checked?.workspace.folders[0]?.root;
 		if (checked && folderUri && this.uriIdentityService.extUri.isEqual(folderUri, this._selectedFolderUri)
 			&& (!this._store.isDisposed || this._isSameFolderList(checked.addedSessionFolders ?? [], previous))) {
-			this.recentWorkspacesService.addRecentWorkspace(folderUri, checked.providerId, true, checked.sessionWorkspaceUri, this._addedSessionFolders);
+			// Adding folders to its session is not a new pick of the folder
+			this.recentWorkspacesService.addRecentWorkspace(folderUri, checked.providerId, true, checked.sessionWorkspaceUri, this._addedSessionFolders, { keepRecency: true });
 		}
 	}
 
@@ -2083,7 +2084,8 @@ export class WorkspacePicker extends Disposable {
 		const checked = this._shouldPersistSelection() ? this._restoreCheckedWorkspace() : undefined;
 		const checkedFolder = checked?.workspace.folders[0]?.root;
 		if (checked && checkedFolder && extUri.isEqual(checked.sessionWorkspaceUri, uri)) {
-			this.recentWorkspacesService.addRecentWorkspace(checkedFolder, checked.providerId, true, current, checked.addedSessionFolders);
+			// Renaming its workspace is not a new pick of the folder
+			this.recentWorkspacesService.addRecentWorkspace(checkedFolder, checked.providerId, true, current, checked.addedSessionFolders, { keepRecency: true });
 		}
 		return true;
 	}
@@ -3949,6 +3951,7 @@ export class WorkspacePicker extends Disposable {
 		const extUri = this.uriIdentityService.extUri;
 		const selectedWorkspaceUri = this.selectedSessionWorkspace?.uri;
 		const localProviderId = providers.find(provider => provider.supportsLocalWorkspaces)?.id;
+		const recencies = this.sessionWorkspacesService.getRecencies();
 		const rows: { readonly kind: 'workspace'; readonly workspaceItem: IActionListItem<IWorkspacePickerItem>; readonly recency: IWorkspaceRecency }[] = [];
 		for (const workspace of this.sessionWorkspacesService.workspaces.get()) {
 			const folderUri = workspace.folders[0];
@@ -3970,7 +3973,7 @@ export class WorkspacePicker extends Disposable {
 				: localize('workspacePicker.sessionWorkspace.ariaLabel', "{0}, {1}", label, description);
 			rows.push({
 				kind: 'workspace',
-				recency: this.sessionWorkspacesService.getRecency(workspace.uri),
+				recency: recencies.get(workspace.uri) ?? {},
 				workspaceItem: {
 					kind: ActionListItemKind.Action,
 					label,

@@ -11,6 +11,7 @@ import { Disposable, DisposableMap, DisposableStore } from '../../../../base/com
 import { autorun, derived, IObservable, observableValue } from '../../../../base/common/observable.js';
 import { basename, dirname, joinPath } from '../../../../base/common/resources.js';
 import { isObject } from '../../../../base/common/types.js';
+import { ResourceMap } from '../../../../base/common/map.js';
 import { isUriComponents, URI, UriComponents } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
@@ -384,21 +385,25 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		}
 	}
 
-	getRecency(uri: URI): IWorkspaceRecency {
+	getRecencies(): ResourceMap<IWorkspaceRecency> {
 		const extUri = this.uriIdentityService.extUri;
 		const lastUsed = this._readLastUsed();
+		const recencies = new ResourceMap<IWorkspaceRecency>(uri => extUri.getComparisonKey(uri));
+		// Most recently used first, also those that a version that did not record when used: none was used before the ones after it
 		const managed = this._managedWorkspaces.get();
-		const index = managed.findIndex(workspace => extUri.isEqual(workspace.uri, uri));
-		if (index !== -1) {
-			// Most recently used first, also those that a version that did not record when used: none was used before the ones after it
-			return { lastUsed: Math.max(0, ...managed.slice(index).map(workspace => lastUsed.get(extUri.getComparisonKey(workspace.uri)) ?? 0)) };
+		let latest = 0;
+		for (let index = managed.length - 1; index >= 0; index--) {
+			latest = Math.max(latest, lastUsed.get(extUri.getComparisonKey(managed[index].uri)) ?? 0);
+			recencies.set(managed[index].uri, { lastUsed: latest });
 		}
-		const used = lastUsed.get(extUri.getComparisonKey(uri));
-		if (used !== undefined) {
-			return { lastUsed: used };
+		const historyIndexes = new Map(this.recentWorkspacesService.vsCodeRecentWorkspaceFiles.get().map(file => [extUri.getComparisonKey(file.uri), file.historyIndex]));
+		for (const file of this.recentWorkspaceFiles.get()) {
+			const key = extUri.getComparisonKey(file.uri);
+			const used = lastUsed.get(key);
+			const historyIndex = historyIndexes.get(key);
+			recencies.set(file.uri, used !== undefined ? { lastUsed: used } : historyIndex !== undefined ? { historyIndex } : {});
 		}
-		const historyIndex = this.recentWorkspacesService.vsCodeRecentWorkspaceFiles.get().find(file => extUri.isEqual(file.uri, uri))?.historyIndex;
-		return historyIndex !== undefined ? { historyIndex } : {};
+		return recencies;
 	}
 
 	refresh(): Promise<void> {
