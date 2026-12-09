@@ -7,8 +7,9 @@ import { getComparisonKey } from '../../../../base/common/resources.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../platform/agentHost/common/agent.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../../../../platform/agentHost/common/meta/agentMessageMeta.js';
+import { readToolCallMeta } from '../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../../../platform/agentHost/common/meta/agentUsageMeta.js';
-import { ChatOrigin, ChatOriginKind, MessageAttachmentKind, Turn, TurnState } from '../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
+import { ChatOrigin, ChatOriginKind, MessageAttachmentKind, ResponsePartKind, Turn, TurnState } from '../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { AgentHostCompletionReferenceKind, isAgentHostCompletionVariableEntry } from '../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
 import { ResponseModelState } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ISerializableChatData } from '../../../../workbench/contrib/chat/common/model/chatModel.js';
@@ -123,7 +124,7 @@ export function copilotEventsToWrapped(content: string, session: string, harness
 			}
 			const source = typeof data.source === 'string' ? data.source : undefined;
 			const previous = turns.at(-1);
-			if ((!source || agentKickoffSource.test(source)) && Number.isFinite(timestamp)) {
+			if ((!source || source === 'user' || agentKickoffSource.test(source)) && Number.isFinite(timestamp)) {
 				const turn: ICopilotTurnBuilder = { id: interactionId ?? String(turns.length), startedAt: timestamp, aborted: false, modelCalls: new Map(), tokens: new Map(), skills: [], mcpServers: [] };
 				turns.push(turn);
 				current = { turn, extendsTurn: true };
@@ -221,6 +222,21 @@ export function agentHistoryToWrapped(turns: readonly Turn[], session: string, c
 		const metadata = readUsageInfoMeta(turn.usage);
 		const startedAt = turn.startedAt === undefined ? undefined : Date.parse(turn.startedAt);
 		const reportedModel = metadata.autoModeResolved?.chosenModel ?? turn.usage?.model;
+		const mcpServers: IWrappedMcpServer[] = [];
+		const toolCallIds = new Set<string>();
+		for (const part of turn.responseParts) {
+			if (part.kind !== ResponsePartKind.ToolCall || toolCallIds.has(part.toolCall.toolCallId)) {
+				continue;
+			}
+			toolCallIds.add(part.toolCall.toolCallId);
+			const toolMetadata = readToolCallMeta(part.toolCall);
+			if (toolMetadata.mcpServerName) {
+				mcpServers.push({
+					name: toolMetadata.mcpServerName,
+					...(toolMetadata['vscode.mcpServerDisplayName'] ? { displayName: toolMetadata['vscode.mcpServerDisplayName'] } : {}),
+				});
+			}
+		}
 		return {
 			id: JSON.stringify([chat, turn.id]), session, harness: agentHarness(provider),
 			startedAt,
@@ -232,6 +248,7 @@ export function agentHistoryToWrapped(turns: readonly Turn[], session: string, c
 				: turn.message.model?.id ? { id: turn.message.model.id, attribution: 'selected', provider } : undefined,
 			tokens: metadata.turnTokenTotals,
 			skills: turn.message.attachments?.flatMap(attachment => (attachment.type === MessageAttachmentKind.Resource || attachment.type === MessageAttachmentKind.Simple) && attachment.displayKind === 'skill' && attachment.label ? [attachment.label] : []),
+			mcpServers,
 		};
 	});
 }

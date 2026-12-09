@@ -256,7 +256,7 @@ export function wrappedSummary(snapshot: IWrappedSnapshot, github?: IWrappedGitH
 		...(github ? [
 			localize('wrapped.summary.githubOpened', "GitHub pull requests opened: {0}", n(github.pullRequestsOpened)),
 			localize('wrapped.summary.githubMerged', "GitHub pull requests merged: {0}", n(github.pullRequestsMerged)),
-			localize('wrapped.summary.githubReviewed', "Other people's GitHub pull requests reviewed: {0}", n(github.pullRequestsReviewed)),
+			localize('wrapped.summary.githubReviewed', "Public pull requests opened this year that you reviewed: {0}", n(github.pullRequestsReviewed)),
 			localize('wrapped.summary.githubIssues', "GitHub issues opened: {0}", n(github.issuesOpened)),
 		] : []),
 		...(blobby && (blobby.enabled || blobby.unlocked) ? [
@@ -315,7 +315,7 @@ export function wrappedDashboard(snapshot: IWrappedSnapshot, github?: IWrappedGi
 		].filter(item => !hero.some(heroTile => heroTile.id === item.id)),
 		...(github ? [
 			tile('githubMerged', localize('wrapped.tile.githubMerged', "GitHub Pull Requests Merged"), n(github.pullRequestsMerged)),
-			tile('githubReviewed', localize('wrapped.tile.githubReviewed', "GitHub Pull Requests Reviewed"), n(github.pullRequestsReviewed)),
+			tile('githubReviewed', localize('wrapped.tile.githubReviewed', "Public PRs Opened This Year You Reviewed"), n(github.pullRequestsReviewed)),
 		] : []),
 		...(blobby && (blobby.enabled || blobby.unlocked) ? [tile('blobby', localize('wrapped.tile.blobby', "Blobby Accessories Unlocked"), localize('wrapped.tile.blobbyValue', "{0} / {1}", n(blobby.unlocked), n(blobby.total)))] : []),
 	];
@@ -498,7 +498,6 @@ export function wrappedFunFacts(snapshot: IWrappedSnapshot, github?: IWrappedGit
 	const daysShare = share(snapshot.activeDays, days);
 	const cadence = formatWrappedDuration(days * 86_400_000 / snapshot.turns);
 	const peak = formatHour(peakHour(snapshot));
-	const merged = github?.pullRequestsOpened ? share(github.pullRequestsMerged, github.pullRequestsOpened) : undefined;
 	const facts: [WrappedInsightTopic | undefined, IWrappedStat | false | undefined][] = [
 		['days', stat(percentValue(daysShare), localize('wrapped.funFact.stat.days', "of days you showed up"), localize('wrapped.funFact.days', "You showed up on {0}% of days", daysShare))],
 		[undefined, stat(cadence, localize('wrapped.funFact.stat.cadence', "between turns, on average"), localize('wrapped.funFact.cadence', "That's a turn every {0}", cadence))],
@@ -506,7 +505,6 @@ export function wrappedFunFacts(snapshot: IWrappedSnapshot, github?: IWrappedGit
 		[undefined, stat(formatWeekday(weekday), localize('wrapped.funFact.stat.weekday', "is your day: {0} turns", n(snapshot.weekdays[weekday])), localize('wrapped.funFact.weekday', "{0} is your day: {1} turns", formatWeekday(weekday), n(snapshot.weekdays[weekday])))],
 		['peak', stat(peak, localize('wrapped.funFact.stat.peak', "is when your turn clock peaks"), localize('wrapped.funFact.peak', "Your turn clock peaks at {0}", peak))],
 		['parallel', !!snapshot.peakParallelSessions && snapshot.peakParallelSessions > 1 && stat(n(snapshot.peakParallelSessions), localize('wrapped.funFact.stat.parallel', "sessions at once at your busiest"), localize('wrapped.funFact.parallel', "At your busiest, {0} sessions ran at once", n(snapshot.peakParallelSessions)))],
-		[undefined, merged !== undefined && stat(percentValue(merged), localize('wrapped.funFact.stat.merged', "of your pull requests merged"), localize('wrapped.funFact.merged', "{0}% of the pull requests you opened got merged", merged))],
 	];
 	return facts.filter(([topic, fact]) => !!fact && !(topic && skip.has(topic))).map(([, fact]) => fact as IWrappedStat);
 }
@@ -897,12 +895,11 @@ export function wrappedChapters(snapshot: IWrappedSnapshot, github?: IWrappedGit
 			ranking: github.repositories,
 			facts: [
 				fact(github.pullRequestsOpened, localize('wrapped.fact.prsOpened', "pull requests opened")),
-				fact(github.pullRequestsReviewed, localize('wrapped.fact.prsReviewed', "pull requests reviewed for others")),
+				fact(github.pullRequestsReviewed, localize('wrapped.fact.prsReviewed', "public pull requests opened this year that you reviewed")),
 				fact(github.issuesOpened, localize('wrapped.fact.issues', "issues opened")),
-				percent(github.pullRequestsMerged, github.pullRequestsOpened, localize('wrapped.fact.mergeRate', "of opened pull requests merged")),
 			],
 			details: [
-				localize('wrapped.github.note', "Totals come from GitHub search for {0} and include only what your signed-in account can see. Repositories are ranked by pull requests opened, from up to the 100 most relevant results. Your username and repository names stay on this page and are excluded from exports.", snapshot.year),
+				localize('wrapped.github.note', "Totals come from GitHub search for {0} and include only what your signed-in account can see. The review count includes public pull requests opened this year that you reviewed, regardless of when you submitted the review. Repositories are ranked by pull requests opened, from up to the 100 most relevant results. Your username and repository names stay on this page and are excluded from exports.", snapshot.year),
 			],
 		});
 	}

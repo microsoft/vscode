@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ChatOriginKind, MessageKind, Turn, TurnState } from '../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
+import { ChatOriginKind, MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallState, ToolCallStatus, Turn, TurnState } from '../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { ResponseModelState } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ISerializableChatData } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { agentHarness, agentHistoryToWrapped, copilotEventsToWrapped, copilotWorkspaceProject, localHistoryToWrapped } from '../../common/wrappedSources.js';
@@ -83,6 +83,28 @@ suite('VS Code Wrapped history normalization', () => {
 			{ id: 'a', duration: 9000, completed: true, model: { id: 'gpt', attribution: 'reported', provider: 'copilotcli' }, tokens: [{ model: 'gpt', inputTokens: 30, outputTokens: 2, cachedTokens: 4 }, { model: 'claude', inputTokens: 5, outputTokens: 1, cachedTokens: 2 }], skills: ['launch'], mcpServers: [{ name: 'github', displayName: 'GitHub' }, { name: 'custom-mcp' }] },
 			{ id: 'd', duration: undefined, completed: false, model: undefined, tokens: undefined, skills: [], mcpServers: [] },
 		]);
+	});
+
+	test('treats explicit user-source messages as new turns', () => {
+		const events = [
+			{ type: 'user.message', timestamp: startedAt, data: { interactionId: 'first', source: 'user' } },
+			{ type: 'assistant.turn_end', timestamp: new Date(Date.parse(startedAt) + 100).toISOString(), data: { interactionId: 'first' } },
+			{ type: 'user.message', timestamp: new Date(Date.parse(startedAt) + 200).toISOString(), data: { interactionId: 'second', source: 'user' } },
+		].map(event => JSON.stringify(event)).join('\n');
+		assert.deepStrictEqual(copilotEventsToWrapped(events, 'session', 'Copilot').map(turn => turn.id), ['first', 'second']);
+	});
+
+	test('collects attributed MCP servers from saved tool calls once per tool-call ID', () => {
+		const toolCall: ToolCallState = {
+			toolCallId: 'call', toolName: 'mcp_tool', displayName: 'MCP tool', status: ToolCallStatus.Completed,
+			invocationMessage: '', confirmed: ToolCallConfirmationReason.NotNeeded, success: true, pastTenseMessage: '',
+			_meta: { mcpServerName: 'github', 'vscode.mcpServerDisplayName': 'GitHub' },
+		};
+		const turn: Turn = { ...nativeTurn('mcp'), responseParts: [
+			{ kind: ResponsePartKind.ToolCall, toolCall },
+			{ kind: ResponsePartKind.ToolCall, toolCall },
+		] };
+		assert.deepStrictEqual(agentHistoryToWrapped([turn], 'session', 'chat', 'copilotcli')[0].mcpServers, [{ name: 'github', displayName: 'GitHub' }]);
 	});
 
 	test('names Copilot projects by repository, then git folder, never by plain directory', () => {

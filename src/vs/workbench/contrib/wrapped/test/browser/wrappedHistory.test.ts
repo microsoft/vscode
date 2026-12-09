@@ -14,7 +14,7 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostSavedChat } from '../../../../../platform/agentHost/common/agentHostSavedChat.js';
-import { MessageKind, TurnState } from '../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
+import { ChatOriginKind, MessageKind, TurnState } from '../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ICopilotHomeService } from '../../../../../platform/environment/common/copilotHome.js';
@@ -73,8 +73,14 @@ suite('VS Code Wrapped history loading', () => {
 		};
 	}
 
-	let current: { extensions: IExtensionDescription[]; recentFiles: string[]; recentFolders: string[]; workspaceFiles: string[]; commits: Record<string, { id: string; timestamp: number; insertions: number; deletions: number }[]> } = { extensions: [], recentFiles: [], recentFolders: [], workspaceFiles: [], commits: {} };
-	setup(() => current = { extensions: [], recentFiles: [], recentFolders: [], workspaceFiles: [], commits: {} });
+	let current: { extensions: IExtensionDescription[]; recentFiles: string[]; recentFolders: string[]; workspaceFiles: string[]; openRepositories: string[]; commits: Record<string, { id: string; timestamp: number; insertions: number; deletions: number }[]> } = { extensions: [], recentFiles: [], recentFolders: [], workspaceFiles: [], openRepositories: [], commits: {} };
+	let pendingGitStats: Promise<{ id: string; timestamp: number; insertions: number; deletions: number }[] | null> | undefined;
+	let gitStatsRequested: DeferredPromise<void> | undefined;
+	setup(() => {
+		current = { extensions: [], recentFiles: [], recentFolders: [], workspaceFiles: [], openRepositories: [], commits: {} };
+		pendingGitStats = undefined;
+		gitStatsRequested = undefined;
+	});
 	const editors = new class extends mock<IEditorService>() { override activeTextEditorLanguageId = undefined; };
 	const extensions = new class extends mock<IExtensionService>() {
 		override get extensions() { return current.extensions; }
@@ -95,19 +101,29 @@ suite('VS Code Wrapped history loading', () => {
 
 	const commands = new class extends mock<ICommandService>() {
 		override async executeCommand<R>(id: string, ...args: unknown[]): Promise<R | undefined> {
-			return (id === 'git.api.getAuthoredCommitStats' ? current.commits[URI.parse(args[0] as string).path] ?? null : undefined) as R | undefined;
+			if (id === 'git.api.getRepositories') {
+				return current.openRepositories as R;
+			}
+			if (id === 'git.api.getAuthoredCommitStats') {
+				gitStatsRequested?.complete();
+				return (await pendingGitStats ?? current.commits[URI.parse(args[0] as string).path] ?? null) as R;
+			}
+			return undefined;
 		}
 	};
 
 	function createHistory(agent = new class extends mock<IAgentHostService>() { }, chat = new class extends mock<IChatService>() {
 		override async getLiveSessionItems() { return []; }
-	}, languageModels = new class extends mock<ILanguageModelsService>() { }, workingCopyHistory: IWorkingCopyHistoryService = localHistory(), storage = store.add(new InMemoryStorageService())) {
+	}, languageModels: ILanguageModelsService = new class extends mock<ILanguageModelsService>() {
+		override getLanguageModelIds() { return []; }
+		override lookupLanguageModel(_id: string) { return undefined; }
+	}, workingCopyHistory: IWorkingCopyHistoryService = localHistory(), storage = store.add(new InMemoryStorageService()), githubService: IWorkbenchGitHubService = gitHub) {
 		const log = store.add(new NullLogService());
 		const files = store.add(new FileService(log));
 		store.add(files.registerProvider('file', store.add(new InMemoryFileSystemProvider())));
 		const configuration = new TestConfigurationService({ [wrappedEnabledSetting]: true });
 		store.add(configuration.onDidChangeConfigurationEmitter);
-		const history = store.add(new WrappedHistory(files, environment, profiles, agent, chat, copilotHome, log, gitHub, chatPet, languageModels, workingCopyHistory, languages, storage, editors, extensions, workspaces, workspaceContext, search, commands, configuration));
+		const history = store.add(new WrappedHistory(files, environment, profiles, agent, chat, copilotHome, log, githubService, chatPet, languageModels, workingCopyHistory, languages, storage, editors, extensions, workspaces, workspaceContext, search, commands, configuration));
 		return { files, history, configuration };
 	}
 
@@ -352,6 +368,46 @@ suite('VS Code Wrapped history loading', () => {
 		]);
 	});
 
+	test('uses saved fork ancestry instead of counting the inherited Copilot event log again', async () => {
+		const session = URI.parse('copilotcli:/fork');
+		const chat = URI.parse('copilotcli:/fork/chat');
+		const origin = { kind: ChatOriginKind.Fork as const, chat: URI.parse('copilotcli:/source').toString(), turnId: 'inherited' };
+		const makeTurn = (id: string) => ({
+			id, startedAt: new Date(startedAt).toISOString(), duration: 100,
+			message: { text: 'Not used by the recap', origin: { kind: MessageKind.User } },
+			responseParts: [], usage: undefined, state: TurnState.Complete,
+		});
+		const agent = new class extends mock<IAgentHostService>() {
+			override async listSessions() {
+				return [{
+					session, startTime: startedAt, modifiedTime: startedAt, provider: 'copilotcli',
+					chats: [{ chat, kind: 'default' as const, origin }],
+				}];
+			}
+			override async readSavedChat(): Promise<IAgentHostSavedChat> {
+				return {
+					session, chat, provider: 'copilotcli', identity: 'fork', title: 'Fork', workspace: { kind: 'none' },
+					origin, availability: { kind: 'available' }, turns: [makeTurn('inherited'), makeTurn('new')],
+				};
+			}
+		};
+		const { files, history } = createHistory(agent);
+		const events = [
+			{ type: 'user.message', timestamp: new Date(startedAt).toISOString(), data: { interactionId: 'inherited', source: 'user' } },
+			{ type: 'session.usage_record', timestamp: new Date(startedAt).toISOString(), data: { interactionId: 'inherited', usage: { model: 'copied-model', inputTokens: 100 } } },
+			{ type: 'assistant.turn_end', timestamp: new Date(startedAt + 100).toISOString(), data: { interactionId: 'inherited' } },
+			{ type: 'user.message', timestamp: new Date(startedAt + 200).toISOString(), data: { interactionId: 'new', source: 'user' } },
+			{ type: 'session.usage_record', timestamp: new Date(startedAt + 200).toISOString(), data: { interactionId: 'new', usage: { model: 'new-model', inputTokens: 10 } } },
+			{ type: 'assistant.turn_end', timestamp: new Date(startedAt + 300).toISOString(), data: { interactionId: 'new' } },
+		].map(event => JSON.stringify(event)).join('\n');
+		await files.writeFile(joinPath(copilotHome.home, 'session-state', 'fork', 'events.jsonl'), VSBuffer.fromString(events));
+
+		const { snapshot } = await history.read(CancellationToken.None, progress);
+		assert.deepStrictEqual({ turns: snapshot.turns, tokens: snapshot.inputTokens, models: snapshot.models.map(model => model.id) }, {
+			turns: 1, tokens: 10, models: ['new-model'],
+		});
+	});
+
 	test('cancels a pending live-history read instead of waiting for that service', async () => {
 		const reached = new DeferredPromise<void>();
 		const chat = new class extends mock<IChatService>() {
@@ -393,6 +449,7 @@ suite('VS Code Wrapped history loading', () => {
 			recentFiles: ['/project/a.ts', '/project/b.ts', '/project/notes.txt'],
 			recentFolders: [],
 			workspaceFiles: [],
+			openRepositories: [],
 			commits: {},
 		};
 		const { editor } = (await createHistory().history.read(CancellationToken.None, progress)).snapshot;
@@ -414,6 +471,42 @@ suite('VS Code Wrapped history loading', () => {
 		current = { ...current, recentFolders: ['/code/app', '/code/plain'], commits: { '/code/app': [commit] } };
 		const { editor } = (await createHistory().history.read(CancellationToken.None, progress)).snapshot;
 		assert.deepStrictEqual({ commits: editor?.git?.commits, insertions: editor?.git?.insertions, projects: editor?.projects?.map(project => project.name) }, { commits: 1, insertions: 12, projects: ['app'] });
+	});
+
+	test('parses serialized URIs returned for open Git repositories', async () => {
+		const root = URI.file('/code/open');
+		const commit = { id: 'open-commit', timestamp: Date.now() - 1000, insertions: 12, deletions: 3 };
+		current = { ...current, openRepositories: [root.toString()], commits: { [root.path]: [commit] } };
+		const { editor } = (await createHistory().history.read(CancellationToken.None, progress)).snapshot;
+		assert.deepStrictEqual({ commits: editor?.git?.commits, projects: editor?.projects?.map(project => project.name) }, { commits: 1, projects: ['open'] });
+	});
+
+	test('cancels a pending Git stats request with the shared history scan', async () => {
+		const reached = new DeferredPromise<void>();
+		gitStatsRequested = reached;
+		pendingGitStats = new Promise(() => { });
+		current = { ...current, openRepositories: [URI.file('/code/open').toString()] };
+		const { history } = createHistory();
+		const cancellation = store.add(new CancellationTokenSource());
+		const reading = history.read(cancellation.token, progress);
+		await reached.p;
+		cancellation.cancel();
+		await assert.rejects(reading, /Canceled/);
+	});
+
+	test('shows the local recap when optional GitHub enrichment does not respond', async () => {
+		const reached = new DeferredPromise<void>();
+		const slowGitHub = new class extends mock<IWorkbenchGitHubService>() {
+			override acquireDefaultAccountApiClient(): Promise<never> {
+				reached.complete();
+				return new Promise(() => { });
+			}
+		};
+		const { history } = createHistory(undefined, undefined, undefined, undefined, undefined, slowGitHub);
+		const reading = history.read(CancellationToken.None, progress);
+		await reached.p;
+		const result = await reading;
+		assert.deepStrictEqual({ turns: result.snapshot.turns, github: result.github }, { turns: 0, github: undefined });
 	});
 
 	test('ranks projects by active days in the innermost folder, combining folders with the same name', () => {

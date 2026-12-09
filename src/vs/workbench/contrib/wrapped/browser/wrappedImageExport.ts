@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../../base/common/buffer.js';
+import * as DOM from '../../../../base/browser/dom.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { localize } from '../../../../nls.js';
@@ -565,7 +566,7 @@ export class WrappedImageExport {
 		if (!folder) {
 			return 0;
 		}
-		const canvas = owner.ownerDocument.createElement('canvas');
+		const canvas = DOM.$<HTMLCanvasElement>('canvas');
 		for (const target of targets) {
 			this.render(canvas, dashboard, target);
 			await this.fileService.writeFile(joinPath(folder, wrappedExportFileName(dashboard.year, target)), VSBuffer.wrap(await this.encode(canvas)));

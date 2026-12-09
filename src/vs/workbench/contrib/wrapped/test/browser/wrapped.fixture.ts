@@ -4,8 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { mock } from '../../../../../base/test/common/mock.js';
+import { constObservable } from '../../../../../base/common/observable.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/chatPetService.js';
+import { ChatPetColor } from '../../../../../workbench/contrib/chat/browser/chatPetColors.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { IWrappedHistoryService } from '../../browser/wrappedHistory.js';
 import { WrappedView } from '../../browser/wrappedView.js';
@@ -21,7 +24,7 @@ const turns: readonly IWrappedTurn[] = Array.from({ length: 42 }, (_, index) => 
 	skills: ['Fixture test skill'], mcpServers: [{ name: 'Fixture MCP server' }],
 }));
 
-async function renderWrapped(context: ComponentFixtureContext, options: { empty?: boolean; partial?: boolean; summary?: boolean; model?: boolean; narrow?: boolean; focus?: boolean }): Promise<void> {
+async function renderWrapped(context: ComponentFixtureContext, options: { empty?: boolean; partial?: boolean; summary?: boolean; model?: boolean; narrow?: boolean; focus?: boolean; focusRestored?: boolean }): Promise<void> {
 	const { container, disposableStore, theme } = context;
 	container.style.width = options.narrow ? '340px' : '1000px';
 	container.classList.add('monaco-workbench');
@@ -32,6 +35,11 @@ async function renderWrapped(context: ComponentFixtureContext, options: { empty?
 			reg.defineInstance(IWrappedHistoryService, {
 				_serviceBrand: undefined,
 				read: async () => ({ snapshot, github: undefined, blobby: { enabled: false, unlocked: 3, total: 12 }, sources: ['Fixture local history'], failedRecords: options.partial ? 1 : 0, unavailableSources: ['Fixture unavailable harness'] }),
+			});
+			reg.defineInstance(IChatPetService, new class extends mock<IChatPetService>() {
+				override enabled = constObservable(false);
+				override color = constObservable<ChatPetColor>('stable');
+				override toggle() { return true; }
 			});
 			reg.defineInstance(IFileService, new class extends mock<IFileService>() { });
 			reg.defineInstance(IFileDialogService, new class extends mock<IFileDialogService>() {
@@ -59,6 +67,23 @@ async function renderWrapped(context: ComponentFixtureContext, options: { empty?
 		const target = chapters.item(0);
 		context.focus({ focus: () => target.focus() });
 	}
+	if (options.focusRestored) {
+		const blobby = [...chapters].find(button => button.textContent === 'Blobby');
+		if (!blobby) {
+			throw new Error('Expected Blobby chapter is missing');
+		}
+		blobby.click();
+		const action = container.querySelector<HTMLButtonElement>('.wrapped-chapter-action button');
+		const heading = container.querySelector<HTMLElement>('.wrapped-story-title');
+		if (!action || !heading) {
+			throw new Error('Expected Blobby action and chapter heading are missing');
+		}
+		context.focus({ focus: () => action.focus() });
+		action.click();
+		if (container.ownerDocument.activeElement !== heading) {
+			throw new Error('Enabling Blobby did not restore focus to the chapter heading');
+		}
+	}
 }
 
 const highContrast = { additionalThemes: ['darkHighContrast', 'lightHighContrast'] } as const;
@@ -71,4 +96,5 @@ export default defineThemedFixtureGroup({ path: 'sessions/wrapped/' }, {
 	SummaryPreview: defineComponentFixture({ ...highContrast, render: context => renderWrapped(context, { summary: true }) }),
 	Narrow: defineComponentFixture({ ...highContrast, render: context => renderWrapped(context, { narrow: true }) }),
 	ChapterFocus: defineComponentFixture({ ...highContrast, render: context => renderWrapped(context, { focus: true }) }),
+	FocusRestored: defineComponentFixture({ render: context => renderWrapped(context, { focusRestored: true }) }),
 });

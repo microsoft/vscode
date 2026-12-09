@@ -71,4 +71,18 @@ suite('git model configuration changes', () => {
 			}
 		}
 	});
+
+	test('does not open a detached repository when Git is disabled for its workspace folder', async () => {
+		const folder = workspace.workspaceFolders?.[0];
+		assert.ok(folder);
+		const configuration = workspace.getConfiguration('git', folder.uri);
+		const previousValue = configuration.inspect<boolean>('enabled')?.workspaceFolderValue;
+
+		try {
+			await configuration.update('enabled', false, ConfigurationTarget.WorkspaceFolder);
+			assert.strictEqual(await model.openDetachedRepository(folder.uri.fsPath), undefined);
+		} finally {
+			await configuration.update('enabled', previousValue, ConfigurationTarget.WorkspaceFolder);
+		}
+	});
 });

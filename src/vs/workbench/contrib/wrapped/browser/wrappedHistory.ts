@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Limiter, raceCancellationError } from '../../../../base/common/async.js';
+import { Limiter, raceCancellationError, raceTimeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource, cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
@@ -15,6 +15,7 @@ import { AgentSession } from '../../../../platform/agentHost/common/agent.js';
 import { LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { isCopilotAgentHostProvider } from '../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
+import { ChatOriginKind } from '../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ICopilotHomeService } from '../../../../platform/environment/common/copilotHome.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
@@ -121,6 +122,7 @@ const wrappedRecapStorageVersion = 4;
 
 /** Caps how many folders are asked for commits, since every one spawns git processes. */
 const MAX_GIT_ROOTS = 20;
+const GITHUB_LOOKUP_TIMEOUT = 3000;
 
 interface IWrappedFolderActivity {
 	readonly resource: URI;
@@ -178,7 +180,7 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 	declare readonly _serviceBrand: undefined;
 
 	private cached: IWrappedHistory | undefined;
-	private pending: { source: CancellationTokenSource; promise: Promise<IWrappedHistory> } | undefined;
+	private pending: { source: CancellationTokenSource; promise: Promise<IWrappedHistory>; readers: number } | undefined;
 	private progressCount = 0;
 	private readonly disposeToken = cancelOnDispose(this._store);
 	private readonly scanProgress = this._register(new Emitter<number>());
@@ -233,15 +235,21 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 				}
 				source.dispose();
 			});
-			this.pending = { source, promise };
+			this.pending = { source, promise, readers: 0 };
 		}
-		const { promise } = this.pending;
+		const pending = this.pending;
+		const { promise } = pending;
+		pending.readers++;
 		const listener = this.scanProgress.event(count => progress.report(count));
 		try {
 			progress.report(this.progressCount);
 			return await raceCancellationError(promise, token);
 		} finally {
 			listener.dispose();
+			pending.readers--;
+			if (pending.readers === 0 && this.pending === pending) {
+				pending.source.cancel();
+			}
 		}
 	}
 
@@ -288,7 +296,7 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 	private async readHistory(token: CancellationToken, progress: IProgress<number>): Promise<IWrappedHistory> {
 		const asOf = Date.now();
 		const year = wrappedYear;
-		const gitHub = this.readGitHub(year, token);
+		const gitHub = this.readGitHubWithTimeout(year, token);
 		const turns = new Map<string, IWrappedTurn>();
 		const sources = new Set<string>();
 		const unavailableSources = new Set<string>();
@@ -339,6 +347,30 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 			}
 		}
 		const copilotSessions = new Set<string>();
+		let savedSessions: Awaited<ReturnType<IAgentHostService['listSessions']>> | undefined;
+		if (this.agentHostService.readSavedChat) {
+			try {
+				savedSessions = await raceCancellationError(this.agentHostService.listSessions(), token);
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				unavailableSources.add(localize('wrapped.source.localAgents', "Local agent harness history"));
+				this.logService.warn('[Wrapped] The local provider catalog could not be read.');
+			}
+		} else {
+			unavailableSources.add(localize('wrapped.source.localAgents', "Local agent harness history"));
+		}
+		const forkedCopilotSessions = new Map<string, string[]>();
+		for (const session of savedSessions ?? []) {
+			if (session.provider !== COPILOT_CLI_AGENT_PROVIDER) {
+				continue;
+			}
+			const forkTurnIds = session.chats?.flatMap(chat => chat.origin?.kind === ChatOriginKind.Fork ? [chat.origin.turnId] : []) ?? [];
+			if (forkTurnIds.length) {
+				forkedCopilotSessions.set(AgentSession.id(session.session), forkTurnIds);
+			}
+		}
 		if (this.copilotHomeService.home.scheme === Schemas.file) {
 			try {
 				const stateDir = await raceCancellationError(this.fileService.resolve(buildLocalSessionStateUri(this.copilotHomeService.home)), token);
@@ -365,7 +397,18 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 							}
 						}
 						const project = copilotWorkspaceProject(workspace);
-						const records = copilotEventsToWrapped(content, getComparisonKey(AgentSession.uri(COPILOT_CLI_AGENT_PROVIDER, child.name)), agentHarness(COPILOT_CLI_AGENT_PROVIDER));
+						let records = copilotEventsToWrapped(content, getComparisonKey(AgentSession.uri(COPILOT_CLI_AGENT_PROVIDER, child.name)), agentHarness(COPILOT_CLI_AGENT_PROVIDER));
+						const forkTurnIds = forkedCopilotSessions.get(child.name);
+						if (forkTurnIds) {
+							if (forkTurnIds.length !== 1) {
+								continue;
+							}
+							const inheritedThrough = records.findIndex(record => record.id === forkTurnIds[0]);
+							if (inheritedThrough < 0) {
+								continue;
+							}
+							records = records.slice(inheritedThrough + 1);
+						}
 						add(project ? records.map(record => ({ ...record, project })) : records, false);
 						copilotSessions.add(child.name);
 					} catch (error) {
@@ -380,41 +423,30 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 				this.logService.trace('[Wrapped] No local Copilot session history was found.');
 			}
 		}
-		if (this.agentHostService.readSavedChat) {
-			try {
-				const sessions = await raceCancellationError(this.agentHostService.listSessions(), token);
-				for (const session of sessions) {
-					if (session.provider === COPILOT_CLI_AGENT_PROVIDER && copilotSessions.has(AgentSession.id(session.session))) {
-						continue;
-					}
-					const folder = session.workingDirectories?.[0];
-					const project = session.project?.displayName || (folder ? basename(folder) : undefined) || undefined;
-					for (const chat of session.chats?.length ? session.chats : [undefined]) {
-						try {
-							const saved = await raceCancellationError(this.agentHostService.readSavedChat(session.session, chat?.chat), token);
-							if (saved.availability.kind !== 'continued') {
-								const records = agentHistoryToWrapped(saved.turns, getComparisonKey(saved.session), getComparisonKey(saved.chat), saved.provider, saved.origin);
-								add(project ? records.map(record => ({ ...record, project })) : records, false);
-								sources.add(agentHarness(saved.provider));
-							}
-						} catch (error) {
-							if (isCancellationError(error)) {
-								throw error;
-							}
-							unavailableSources.add((chat?.provider ?? session.provider) ? agentHarness(chat?.provider ?? session.provider) : localize('wrapped.source.unknown', "Unknown local harness"));
-							this.logService.warn('[Wrapped] A saved local provider history could not be read.');
+		if (this.agentHostService.readSavedChat && savedSessions) {
+			for (const session of savedSessions) {
+				if (session.provider === COPILOT_CLI_AGENT_PROVIDER && copilotSessions.has(AgentSession.id(session.session))) {
+					continue;
+				}
+				const folder = session.workingDirectories?.[0];
+				const project = session.project?.displayName || (folder ? basename(folder) : undefined) || undefined;
+				for (const chat of session.chats?.length ? session.chats : [undefined]) {
+					try {
+						const saved = await raceCancellationError(this.agentHostService.readSavedChat(session.session, chat?.chat), token);
+						if (saved.availability.kind !== 'continued') {
+							const records = agentHistoryToWrapped(saved.turns, getComparisonKey(saved.session), getComparisonKey(saved.chat), saved.provider, saved.origin);
+							add(project ? records.map(record => ({ ...record, project })) : records, false);
+							sources.add(agentHarness(saved.provider));
 						}
+					} catch (error) {
+						if (isCancellationError(error)) {
+							throw error;
+						}
+						unavailableSources.add((chat?.provider ?? session.provider) ? agentHarness(chat?.provider ?? session.provider) : localize('wrapped.source.unknown', "Unknown local harness"));
+						this.logService.warn('[Wrapped] A saved local provider history could not be read.');
 					}
 				}
-			} catch (error) {
-				if (isCancellationError(error)) {
-					throw error;
-				}
-				unavailableSources.add(localize('wrapped.source.localAgents', "Local agent harness history"));
-				this.logService.warn('[Wrapped] The local provider catalog could not be read.');
 			}
-		} else {
-			unavailableSources.add(localize('wrapped.source.localAgents', "Local agent harness history"));
 		}
 		const github = await gitHub;
 		if (token.isCancellationRequested) {
@@ -514,6 +546,16 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 		return workspace.length ? { ...editor, recentLanguages: workspace, recentLanguagesSource: 'workspace' } : editor;
 	}
 
+	private async readGitHubWithTimeout(year: number, token: CancellationToken): Promise<IWrappedGitHub | undefined> {
+		const source = new CancellationTokenSource(token);
+		try {
+			return await raceTimeout(this.readGitHub(year, source.token), GITHUB_LOOKUP_TIMEOUT, () => source.cancel());
+		} finally {
+			source.cancel();
+			source.dispose();
+		}
+	}
+
 	/** Reads commit times and line counts by the configured git author from the git extension, for open repositories and local workspace or recent folders that are already trusted. Messages and paths are never requested; hashes only deduplicate and are not kept. */
 	private async readGit(year: number, asOf: number, token: CancellationToken, sources: Set<string>, activity: IWrappedFolderActivity[], folders: readonly URI[]): Promise<{ git?: IWrappedGitActivity; roots: URI[] }> {
 		const from = new Date(year, 0, 1).getTime();
@@ -521,7 +563,15 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 		try {
 			const open = await raceCancellationError(Promise.resolve(this.commandService.executeCommand<string[]>('git.api.getRepositories')), token) ?? [];
 			const candidates = new Map<string, URI>();
-			for (const root of [...open.map(root => URI.file(root)), ...folders.filter(folder => folder.scheme === Schemas.file)]) {
+			const openRoots = open.flatMap(root => {
+				try {
+					const uri = URI.parse(root);
+					return uri.scheme === Schemas.file ? [uri] : [];
+				} catch {
+					return [];
+				}
+			});
+			for (const root of [...openRoots, ...folders.filter(folder => folder.scheme === Schemas.file)]) {
 				const key = getComparisonKey(root);
 				if (!candidates.has(key) && candidates.size < MAX_GIT_ROOTS) {
 					candidates.set(key, root);
@@ -534,7 +584,7 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 			const roots: URI[] = [];
 			await Promise.all([...candidates.values()].map(async root => {
 				try {
-					const stats = await this.commandService.executeCommand<{ id: string; timestamp?: number; insertions: number; deletions: number }[] | null>('git.api.getAuthoredCommitStats', root.toString());
+					const stats = await raceCancellationError(Promise.resolve(this.commandService.executeCommand<{ id: string; timestamp?: number; insertions: number; deletions: number }[] | null>('git.api.getAuthoredCommitStats', root.toString())), token);
 					if (!stats) {
 						return;
 					}

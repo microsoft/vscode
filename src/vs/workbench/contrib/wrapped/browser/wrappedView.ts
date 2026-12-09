@@ -255,7 +255,7 @@ export class WrappedView extends AbstractCustomView {
 			[localize('wrapped.about.method.editor.term', "Editor and languages"), localize('wrapped.about.method.editor', "From Local History save times: saves, distinct files saved, active days, and your busiest day. Languages are ranked by distinct files saved.")],
 			[localize('wrapped.about.method.extensions.term', "Extensions"), localize('wrapped.about.method.extensions', "While a VS Code window is focused, usage is sampled once a minute. Extensions are ranked by the number of days they were active.")],
 			[localize('wrapped.about.method.commits.term', "Commits and lines"), localize('wrapped.about.method.commits', "Commits by your configured Git author in local repositories, counted once even if they appear in several clones or worktrees. Only commit times and line counts are used. Your biggest day is the day with the most lines added.")],
-			[localize('wrapped.about.method.github.term', "GitHub"), localize('wrapped.about.method.github', "Totals are GitHub search result counts for public pull requests you opened, merged, and reviewed, and public issues you opened. Top repositories come from up to 100 of your public pull requests.")],
+			[localize('wrapped.about.method.github.term', "GitHub"), localize('wrapped.about.method.github', "Totals are GitHub search result counts for public pull requests you opened and merged, public pull requests opened this year that you reviewed, and public issues you opened. Reviews submitted in another year are included. Top repositories come from up to 100 of your public pull requests.")],
 		]) {
 			DOM.append(method, DOM.$('dt')).textContent = term;
 			DOM.append(method, DOM.$('dd')).textContent = detail;
@@ -706,6 +706,10 @@ export class WrappedView extends AbstractCustomView {
 				this.chatPetService.toggle();
 			}
 			onDidEnable();
+			const activeElement = DOM.getWindow(action).document.activeElement;
+			if (activeElement && action.contains(activeElement)) {
+				this.heading?.focus();
+			}
 			DOM.clearNode(action);
 			const message = localize('wrapped.blobby.enabled', "Blobby is on. Keep chatting to unlock accessories.");
 			DOM.append(action, DOM.$('p.wrapped-chapter-action-done')).textContent = message;
@@ -874,7 +878,7 @@ export class WrappedView extends AbstractCustomView {
 	/** Loads the user's current pet color as a static idle frame for the Blobby share card. */
 	private loadBlobbySprite(owner: HTMLElement, onDidLoad: () => void): void {
 		const source = getChatPetSpriteSources(getChatPetColorVariant(this.chatPetService.color.get())).cool.reducedMotion;
-		const image = owner.ownerDocument.createElement('img');
+		const image = DOM.$<HTMLImageElement>('img');
 		this.chapterStore.add(DOM.addDisposableListener(image, 'load', () => {
 			this.imageExport.setBlobbySprite({ image, frameWidth: source.frameWidth, frameHeight: source.frameHeight ?? source.frameWidth });
 			onDidLoad();

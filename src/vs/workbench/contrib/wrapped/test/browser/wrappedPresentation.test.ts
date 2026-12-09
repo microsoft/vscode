@@ -229,7 +229,7 @@ suite('VS Code Wrapped presentation', () => {
 			year: facts('year'), github: facts('github'), blobby: facts('blobby'),
 			withoutFacts: chapters.filter(chapter => chapter.id !== 'summary' && !chapter.facts?.length).map(chapter => chapter.id),
 		}, {
-			year: ['2', '1', '1', '3'], github: ['4', '2', '1', '75%'], blobby: ['4', '3', '25%'],
+			year: ['2', '1', '1', '3'], github: ['4', '2', '1'], blobby: ['4', '3', '25%'],
 			withoutFacts: [],
 		});
 	});

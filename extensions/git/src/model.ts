@@ -805,6 +805,11 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	 */
 	async openDetachedRepository(repoPath: string): Promise<BaseRepository | undefined> {
 		try {
+			const enabled = workspace.getConfiguration('git', Uri.file(repoPath)).get<boolean>('enabled') === true;
+			if (!enabled) {
+				return undefined;
+			}
+
 			const { repositoryRoot, unsafeRepositoryMatch } = await this.getRepositoryRoot(repoPath);
 			if (unsafeRepositoryMatch || this.shouldRepositoryBeIgnored(repositoryRoot)) {
 				return undefined;
