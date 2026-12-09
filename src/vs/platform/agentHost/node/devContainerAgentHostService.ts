@@ -35,7 +35,7 @@ import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { type AgentHostEndpointAddress, selectAgentHostEndpoint } from '../common/agentHostEndpointRegistry.js';
 import { telemetryLevelToAgentHostValue } from '../common/agentHostTelemetry.js';
-import { DevContainerConnectConfigFailureCause, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEnvironmentVolumeLookupTimeoutMs, DevContainerFolderContainersLookupTimeoutMs, devContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, VSCODE_REMOTE_CONTAINERS_SESSION_ENV, type DevContainerAgentHostSource, type DevContainerEngine } from '../common/devContainerAgentHost.js';
+import { DevContainerConnectConfigFailureCause, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEnvironmentVolumeLookupTimeoutMs, DevContainerFolderContainersError, DevContainerFolderContainersLookupTimeoutMs, devContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerFolderContainersFailureCause, VSCODE_REMOTE_CONTAINERS_SESSION_ENV, type DevContainerAgentHostSource, type DevContainerEngine } from '../common/devContainerAgentHost.js';
 import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '../common/devContainerEnvironments.js';
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
@@ -1495,8 +1495,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	/**
 	 * Lists the folder containers of every available engine. An engine that fails or stalls is left out, so it can't hide
-	 * the others' containers; the listing only fails when every engine does. A folder with containers in several engines is
-	 * listed once, with the first engine that runs one, or else that has one, in the order of {@link devContainerEngines}.
+	 * the others' containers; the listing only fails when every engine does, with a cancellation only when every engine
+	 * stalled. A folder with containers in several engines is listed once, with the first engine that runs one, or else
+	 * that has one, in the order of {@link devContainerEngines}.
 	 */
 	async listFolderContainers(): Promise<readonly IDevContainerHostFolderContainer[]> {
 		// The shared process reloads dev.containers.dockerPath for the engines, see `DevContainerAgentHostMainService`.
@@ -1519,7 +1520,15 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		}
 		const failures = listings.filter((listing): listing is PromiseRejectedResult => listing.status === 'rejected');
 		if (failures.length && failures.length === listings.length) {
-			throw failures[0].reason;
+			// The first failure in the order of `devContainerEngines` decides the cause, so it is deterministic when engines
+			// fail differently, e.g., Docker's daemon is not running and WSLc fails otherwise. Clients report a cancellation,
+			// which a stalled engine's timeout causes, as the listing timing out, so it only decides when every engine stalled.
+			const failure = failures.find(failure => !isCancellationError(failure.reason));
+			if (!failure) {
+				throw failures[0].reason;
+			}
+			const cause = getConnectFailureCause(failure.reason);
+			throw new DevContainerFolderContainersError(isDevContainerFolderContainersFailureCause(cause) ? cause : 'other', getErrorMessage(failure.reason));
 		}
 		return [...folders.values()];
 	}
@@ -1533,7 +1542,12 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			const filters = ['--filter', 'label=devcontainer.local_folder', '--filter', 'label=devcontainer.config_file'];
 			if (engine === 'wslc') {
 				// WSLc's `ps` prints JSON with all labels joined by commas, which label values may contain, so `inspect` reads them.
-				const ids = checked(await this._runDocker(['ps', '--all', '--quiet', ...filters], tokenSource.token, engine), 'wslc ps').split(/\s+/).filter(id => id);
+				const listed = await this._runDocker(['ps', '--all', '--quiet', ...filters], tokenSource.token, engine);
+				if (listed.code !== 0) {
+					// WSLc doesn't work, e.g., its session doesn't start, which failed connections find with `_checkWslc` and also report as `daemon`.
+					throw tagConnectFailure(new Error(`Cannot list WSLc containers (exit ${listed.code}): ${listed.stderr || listed.stdout}`), 'daemon');
+				}
+				const ids = listed.stdout.split(/\s+/).filter(id => id);
 				if (!ids.length) {
 					return [];
 				}
