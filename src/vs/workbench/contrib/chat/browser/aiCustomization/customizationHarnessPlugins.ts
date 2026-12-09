@@ -7,10 +7,9 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { derived, IObservable, waitForState } from '../../../../../base/common/observable.js';
 import { localize } from '../../../../../nls.js';
-import { ICustomizationMarketplaceSourceEntry } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ICustomizationItemAction, ICustomizationOrganizationControl } from '../../common/customizationHarnessService.js';
 import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
 import { ICustomizationPlugin, ICustomizationPluginContent, ICustomizationPluginContents, ICustomizationPluginHook, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
 
@@ -27,7 +26,7 @@ export interface IHarnessPluginDetailInput {
  */
 export interface IHarnessMarketplacePluginItem {
 	readonly marketplace: ICustomizationMarketplace;
-	readonly entry: ICustomizationMarketplaceSourceEntry;
+	readonly entry: ICustomizationMarketplacePluginEntry;
 	/** The plugin's name in the marketplace, which installing it from the marketplace takes. */
 	readonly pluginName: string;
 	/** The operations of the harness whose marketplace listed the plugin. */

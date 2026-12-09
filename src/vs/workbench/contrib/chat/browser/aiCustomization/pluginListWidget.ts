@@ -481,6 +481,7 @@ export function getRemotePluginDisabledLabel(item: Pick<ICustomizationItem, 'dis
 interface IPluginMarketplaceItemTemplateData {
 	readonly container: HTMLElement;
 	readonly name: HTMLElement;
+	readonly recommendedBadge: HTMLElement;
 	readonly publisher: HTMLElement;
 	readonly description: HTMLElement;
 	readonly metadata: HTMLElement;
@@ -508,6 +509,8 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		const details = DOM.append(container, $('.plugin-list-item-details'));
 		const nameRow = DOM.append(details, $('.plugin-list-item-name-row'));
 		const name = DOM.append(nameRow, $('.plugin-list-item-name'));
+		const recommendedBadge = DOM.append(nameRow, $('.inline-badge.plugin-recommended-badge'));
+		recommendedBadge.textContent = localize('recommendedBadge', "Recommended");
 		const description = DOM.append(details, $('.plugin-list-item-description'));
 		const publisher = DOM.append(details, $('.plugin-list-item-source'));
 		const metadata = DOM.append(details, $('.plugin-list-item-metadata'));
@@ -523,7 +526,7 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		templateDisposables.add(DOM.addDisposableGenericMouseDownListener(installButton.element, event => DOM.EventHelper.stop(event, true)));
 		templateDisposables.add(stopListRowActionKeyDownPropagation(actionContainer));
 
-		const template = { container, name, publisher, description, metadata, installButton, elementDisposables: new DisposableStore(), templateDisposables, currentItemId: undefined };
+		const template = { container, name, recommendedBadge, publisher, description, metadata, installButton, elementDisposables: new DisposableStore(), templateDisposables, currentItemId: undefined };
 		this._templates.add(template);
 		return template;
 	}
@@ -533,6 +536,7 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		templateData.currentItemId = getMarketplacePluginEntryId(element);
 
 		templateData.name.textContent = element.item.entry.displayName;
+		templateData.recommendedBadge.style.display = element.item.entry.recommended ? '' : 'none';
 		templateData.publisher.textContent = '';
 		templateData.publisher.style.display = 'none';
 		templateData.description.textContent = element.item.entry.description || '';
@@ -1352,7 +1356,10 @@ export class PluginListWidget extends Disposable {
 		const name = formatDisplayName(element.item.entry.displayName);
 		const description = element.item.entry.description ? truncateToFirstLine(element.item.entry.description) : undefined;
 		const nameAndDescription = description ? localize('pluginItemAriaLabel', "{0}. {1}", name, description) : name;
-		return localize('pluginMarketplaceItemAriaLabel', "{0}. From {1}", nameAndDescription, element.item.marketplace.label);
+		const marketplaceLabel = localize('pluginMarketplaceItemAriaLabel', "{0}. From {1}", nameAndDescription, element.item.marketplace.label);
+		return element.item.entry.recommended
+			? localize('pluginMarketplaceItemAriaLabelRecommended', "{0}. Recommended for this workspace", marketplaceLabel)
+			: marketplaceLabel;
 	}
 
 	private getPluginEntryId(element: IPluginListEntry): string {

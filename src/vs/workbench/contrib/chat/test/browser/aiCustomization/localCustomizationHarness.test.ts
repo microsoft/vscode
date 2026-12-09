@@ -29,7 +29,7 @@ import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPlug
 import { parseAutomationBlueprint } from '../../../common/automations/automationBlueprint.js';
 import { IMarketplaceReference, parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
 import { IInstallPluginFromSourceResult, IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
-import { IFetchMarketplacePluginsOptions, IMarketplaceInstalledPlugin, IMarketplacePlugin, IPluginMarketplaceService, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
+import { IFetchMarketplacePluginsOptions, IMarketplaceInstalledPlugin, IMarketplacePlugin, IPluginMarketplaceService, MarketplaceType, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
 import { createCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService, IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
 import { HookType } from '../../../common/promptSyntax/hookTypes.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
@@ -290,6 +290,7 @@ suite('LocalCustomizationHarness', () => {
 			configurationService,
 			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
 				override readonly onDidChangeMarketplaces = Event.None;
+				override readonly recommendedPlugins = constObservable(new Set<string>());
 				override isStrictMarketplacePolicyActive() {
 					return false;
 				}
@@ -308,6 +309,46 @@ suite('LocalCustomizationHarness', () => {
 		assert.deepStrictEqual({ configured: configurationService.getValue(ChatConfiguration.PluginMarketplaces), listed }, {
 			configured: ['owner/one', 'owner/two'],
 			listed: ['owner/one', 'owner/two', 'workspace/marketplace (workspace)'],
+		});
+	});
+
+	test('marks the marketplace plugins the workspace recommends, and lists the marketplaces again when the recommendations change', async () => {
+		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
+		const createMarketplacePlugin = (name: string): IMarketplacePlugin => ({
+			name,
+			description: '',
+			version: '1.0.0',
+			source: name,
+			sourceDescriptor: { kind: PluginSourceKind.RelativePath, path: name },
+			marketplace: marketplaceReference.displayLabel,
+			marketplaceReference,
+			marketplaceType: MarketplaceType.Copilot,
+		});
+		const recommendedPlugins = observableValue<ReadonlySet<string>>('recommendedPlugins', new Set([`tools@${marketplaceReference.displayLabel}`, `tools@other/marketplace`]));
+		const reference = createHarness({
+			configurationService: new TestConfigurationService({ [ChatConfiguration.PluginMarketplaces]: ['owner/marketplace'] }),
+			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
+				override readonly onDidChangeMarketplaces = Event.None;
+				override readonly recommendedPlugins = recommendedPlugins;
+				override isStrictMarketplacePolicyActive() { return false; }
+				override getMarketplaceReferences() { return [marketplaceReference]; }
+				override async queryMarketplacePlugins() { return { items: [createMarketplacePlugin('tools'), createMarketplacePlugin('docs')], errors: [] }; }
+			}(),
+		}).acquire(URI.parse('vscode-chat-session://local/session'));
+		const marketplaces = reference.object.marketplaces.get()!;
+		const queryRecommended = async () => (await marketplaces.query(marketplaceReference.canonicalId, {}, CancellationToken.None)).items.map(item => `${item.displayName}: ${!!item.recommended}`);
+
+		const before = await queryRecommended();
+		const inventory = marketplaces.marketplaces.get();
+		recommendedPlugins.set(new Set([`docs@${marketplaceReference.displayLabel}`]), undefined);
+		const listedAgain = marketplaces.marketplaces.get() !== inventory;
+		const after = await queryRecommended();
+		reference.dispose();
+
+		assert.deepStrictEqual({ before, listedAgain, after }, {
+			before: ['tools: true', 'docs: false'],
+			listedAgain: true,
+			after: ['tools: false', 'docs: true'],
 		});
 	});
 
@@ -413,6 +454,7 @@ suite('LocalCustomizationHarness', () => {
 			fileService,
 			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
 				override readonly onDidChangeMarketplaces = Event.None;
+				override readonly recommendedPlugins = constObservable(new Set<string>());
 				override isStrictMarketplacePolicyActive() { return false; }
 				override getMarketplaceReferences() { return [marketplaceReference]; }
 				override async fetchMarketplacePlugins() { return [marketplacePlugin]; }
