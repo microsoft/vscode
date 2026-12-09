@@ -10,7 +10,7 @@ import { IBrowserElementSelectionOptions } from '../../../../platform/browserVie
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IChatWidget, IChatWidgetService } from '../../chat/browser/chat.js';
-import { BrowserElementChat, toggleElementCommentSelection, whenChatWidgetHasViewModel } from '../../browserView/electron-browser/features/browserElementChat.js';
+import { BrowserElementChat, toggleElementAddSelection, toggleElementCommentSelection, whenChatWidgetHasViewModel } from '../../browserView/electron-browser/features/browserElementChat.js';
 import { ICanvasContextService } from '../common/canvas.js';
 import { CanvasView } from './canvasView.js';
 
@@ -59,6 +59,15 @@ export class CanvasElementChat extends Disposable {
 			widget = await this.chatWidgetService.openSession(resource, undefined, { preserveFocus });
 		}
 		return widget && whenChatWidgetHasViewModel(widget);
+	}
+
+	/** Starts selecting an element of the page to add to the chat, or stops it when it is already selecting. */
+	toggleAddElement(options?: IBrowserElementSelectionOptions): void {
+		const page = this.view.livePage.get();
+		if (page) {
+			this.view.focus();
+			toggleElementAddSelection(page, options);
+		}
 	}
 
 	/** Starts commenting on the elements of the page, or stops it when it is already commenting. */

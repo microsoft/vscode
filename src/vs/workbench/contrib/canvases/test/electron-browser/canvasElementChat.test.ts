@@ -88,6 +88,32 @@ suite('CanvasElementChat', () => {
 		});
 	});
 
+	test('puts an element that is added without a comment into the chat that owns the canvas as a pill only, with no input text edit and no pin', async () => {
+		const { owner, lastFocused, revealed, elementChat, show, mode, focused } = create();
+		const page = createFakeElementPage(store);
+		show(page);
+		elementChat.toggleAddElement({ highlightFocusedElement: true });
+		const selecting = mode();
+		page.selectElement({ ...createCommentedElementData(''), comment: undefined });
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			selecting,
+			requests: page.selectionRequests,
+			owner: { input: owner.getInputText(), attached: owner.attached.map(entry => entry.name), pins: page.commentUpdates },
+			lastFocused: lastFocused.attached.length,
+			revealed,
+			focusedView: focused.length,
+		}, {
+			selecting: 'select',
+			requests: [{ enabled: true, options: { highlightFocusedElement: true, continuous: false, mode: 'select' } }],
+			owner: { input: '', attached: ['button#save'], pins: [] },
+			lastFocused: 0,
+			revealed: [{ resource: ownerResource.toString(), preserveFocus: false }],
+			focusedView: 1,
+		});
+	});
+
 	test('toggles commenting on the page only while it is live, and stops selecting elements on request', () => {
 		const { elementChat, focused, show, isLive, mode } = create();
 		const page = createFakeElementPage(store);

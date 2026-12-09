@@ -28,7 +28,7 @@ import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js
 import { BrowserElementSelectionMode, IBrowserElementSelectionOptions, BrowserViewCommandId } from '../../../../../platform/browserView/common/browserView.js';
 import { IBrowserViewModel, BrowserViewSharingState } from '../../../browserView/common/browserView.js';
 import { BrowserEditorInput } from '../../common/browserEditorInput.js';
-import { BrowserElementChat, BrowserSendElementsToChatAttachImagesSettingId, CONTEXT_BROWSER_ELEMENT_SELECTION_MODE, toggleElementCommentSelection, whenChatWidgetHasViewModel } from './browserElementChat.js';
+import { BrowserElementChat, BrowserSendElementsToChatAttachImagesSettingId, CONTEXT_BROWSER_ELEMENT_SELECTION_MODE, toggleElementAddSelection, toggleElementCommentSelection, whenChatWidgetHasViewModel } from './browserElementChat.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { WorkbenchHoverDelegate } from '../../../../../platform/hover/browser/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
@@ -525,8 +525,7 @@ class AddElementToChatAction extends Action2 {
 			const model = browserEditor.model;
 			if (model) {
 				const options = argument instanceof BrowserEditor ? undefined : argument;
-				const isActiveMode = model.elementSelectionState.active && model.elementSelectionState.options.mode !== BrowserElementSelectionMode.Comment;
-				void model.toggleElementSelection(!isActiveMode, { ...options, continuous: false, mode: BrowserElementSelectionMode.Select });
+				toggleElementAddSelection(model, options);
 			}
 		}
 	}

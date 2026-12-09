@@ -35,6 +35,16 @@ export const BrowserSendElementsToChatAttachImagesSettingId = 'workbench.browser
 export const CONTEXT_BROWSER_ELEMENT_SELECTION_MODE = new RawContextKey<BrowserElementSelectionMode | undefined>('browserElementSelectionMode', undefined, localize('browser.elementSelectionMode', "The active element selection mode"));
 
 /**
+ * Starts selecting an element of the page of `model` to add to the chat, or stops it when it is
+ * already selecting. Selecting stops after one element. Switches from commenting to selecting
+ * when the page is commenting.
+ */
+export function toggleElementAddSelection(model: IBrowserViewModel, options?: IBrowserElementSelectionOptions): void {
+	const isActiveMode = model.elementSelectionState.active && model.elementSelectionState.options.mode !== BrowserElementSelectionMode.Comment;
+	void model.toggleElementSelection(!isActiveMode, { ...options, continuous: false, mode: BrowserElementSelectionMode.Select });
+}
+
+/**
  * Starts commenting on elements of the page of `model`, or stops it when it is
  * already commenting. Commenting stays active after each comment.
  */

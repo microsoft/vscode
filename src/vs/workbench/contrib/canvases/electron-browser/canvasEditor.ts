@@ -84,6 +84,11 @@ export class CanvasEditor extends EditorPane {
 		super.dispose();
 	}
 
+	/** Starts selecting an element of the canvas page to add to the chat, or stops it when it is already selecting. */
+	toggleAddElement(options?: IBrowserElementSelectionOptions): void {
+		this.elementChat.toggleAddElement(options);
+	}
+
 	/** Starts commenting on the elements of the canvas page, or stops it when it is already commenting. */
 	toggleElementComments(options?: IBrowserElementSelectionOptions): void {
 		this.elementChat.toggleComments(options);
@@ -102,7 +107,7 @@ export class CanvasEditor extends EditorPane {
 		return [
 			localize('canvas.help.overview', "This canvas is a private page owned by its conversation. Its content is available while that conversation is shown."),
 			localize('canvas.help.navigation', "Tab moves through page controls. Use <keybinding:workbench.action.focusNextPart> to leave the page."),
-			localize('canvas.help.commentOnElements', "Use Comment on Elements in the editor toolbar to comment on an element of the canvas. Press Enter to comment on the focused element, then Enter in the comment input to add the comment to the chat input of the conversation that owns this canvas, or Escape to cancel it. Press Escape outside the comment input to stop commenting."),
+			localize('canvas.help.commentOnElements', "Use Add Element to Chat in the editor toolbar to add an element of the canvas to the chat input of the conversation that owns this canvas, or Comment on Elements in the Add to Chat menu next to it to comment on elements. Press Enter to select the focused element. In the comment input, press Enter to add the comment or Escape to cancel it. Press Escape outside the comment input to stop selecting elements."),
 			localize('canvas.help.externalLinks', "User-initiated HTTP and HTTPS links that request a new tab or window open outside the canvas."),
 			// Only the Agents window offers an Add Tab menu.
 			this.environmentService.isSessionsWindow

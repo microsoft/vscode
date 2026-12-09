@@ -7,7 +7,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { combinedDisposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { localize2 } from '../../../../nls.js';
-import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { BrowserElementSelectionMode, IBrowserElementSelectionOptions } from '../../../../platform/browserView/common/browserView.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -21,10 +21,47 @@ import { CanvasInput } from '../common/canvas.js';
 import { CanvasEditor } from './canvasEditor.js';
 import { CanvasPageLiveContext } from './canvasElementChat.js';
 
+export const ADD_CANVAS_ELEMENT_COMMAND_ID = 'workbench.action.canvas.addElementToChat';
 export const COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID = 'workbench.action.canvas.commentOnElements';
 export const STOP_CANVAS_ELEMENT_SELECTION_COMMAND_ID = 'workbench.action.canvas.stopElementSelection';
 
 const canvasEditorActive = ActiveEditorContext.isEqualTo(CanvasInput.EDITOR_ID);
+
+/** The entries of the Add to Chat dropdown of the canvas tab, as in the Integrated Browser. */
+const CanvasChatActionsMenu = new MenuId('CanvasChatActionsMenu');
+
+class AddCanvasElementToChatAction extends Action2 {
+	constructor() {
+		super({
+			id: ADD_CANVAS_ELEMENT_COMMAND_ID,
+			title: localize2('canvas.addElementToChatAction', "Add Element to Chat"),
+			category: localize2('canvas.category', "Canvas"),
+			icon: Codicon.inspect,
+			f1: true,
+			precondition: ContextKeyExpr.and(canvasEditorActive, CanvasPageLiveContext, ChatContextKeys.enabled),
+			toggled: CONTEXT_BROWSER_ELEMENT_SELECTION_MODE.isEqualTo(BrowserElementSelectionMode.Select),
+			menu: {
+				id: CanvasChatActionsMenu,
+				group: '1_element',
+				order: 1,
+				when: ChatContextKeys.enabled,
+			},
+			keybinding: [{
+				weight: KeybindingWeight.WorkbenchContrib + 50, // Priority over terminal
+				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyC,
+				args: { highlightFocusedElement: true },
+			}],
+		});
+	}
+
+	run(accessor: ServicesAccessor, options?: IBrowserElementSelectionOptions): void {
+		const editor = accessor.get(IEditorService).activeEditorPane;
+		if (editor instanceof CanvasEditor) {
+			// Menus pass the editor context instead, so only the option that the keybinding sets is taken.
+			editor.toggleAddElement({ highlightFocusedElement: options?.highlightFocusedElement });
+		}
+	}
+}
 
 class CommentOnCanvasElementsAction extends Action2 {
 	constructor() {
@@ -36,18 +73,12 @@ class CommentOnCanvasElementsAction extends Action2 {
 			f1: true,
 			precondition: ContextKeyExpr.and(canvasEditorActive, CanvasPageLiveContext, ChatContextKeys.enabled),
 			toggled: CONTEXT_BROWSER_ELEMENT_SELECTION_MODE.isEqualTo(BrowserElementSelectionMode.Comment),
-			menu: [{
-				// The editor title of the Agents window.
-				id: Menus.SessionsEditorTitle,
-				group: 'navigation',
-				order: 40,
-				when: ContextKeyExpr.and(canvasEditorActive, ChatContextKeys.enabled),
-			}, {
-				id: MenuId.EditorTitle,
-				group: 'navigation',
-				order: 40,
-				when: ContextKeyExpr.and(canvasEditorActive, ChatContextKeys.enabled),
-			}],
+			menu: {
+				id: CanvasChatActionsMenu,
+				group: '1_element',
+				order: 2,
+				when: ChatContextKeys.enabled,
+			},
 			keybinding: [{
 				weight: KeybindingWeight.WorkbenchContrib + 50,
 				primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.KeyC,
@@ -89,5 +120,25 @@ class StopCanvasElementSelectionAction extends Action2 {
 
 /** Registers the actions that comment on the elements of the page of a canvas editor. */
 export function registerCanvasElementActions(): IDisposable {
-	return combinedDisposable(registerAction2(CommentOnCanvasElementsAction), registerAction2(StopCanvasElementSelectionAction));
+	const submenu = {
+		submenu: CanvasChatActionsMenu,
+		title: localize2('canvas.chatActionsSubmenu', "Add to Chat"),
+		icon: Codicon.inspect,
+		group: 'navigation',
+		order: 40,
+		when: ContextKeyExpr.and(canvasEditorActive, ChatContextKeys.enabled),
+		// As in the Integrated Browser, the primary action is the last element action that ran, or Add Element to Chat.
+		isSplitButton: {
+			togglePrimaryAction: true as const,
+			primaryActionIds: [ADD_CANVAS_ELEMENT_COMMAND_ID, COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID],
+		},
+	};
+	return combinedDisposable(
+		registerAction2(AddCanvasElementToChatAction),
+		registerAction2(CommentOnCanvasElementsAction),
+		registerAction2(StopCanvasElementSelectionAction),
+		// The editor title of the Agents window, and of the editor window.
+		MenuRegistry.appendMenuItem(Menus.SessionsEditorTitle, submenu),
+		MenuRegistry.appendMenuItem(MenuId.EditorTitle, submenu),
+	);
 }

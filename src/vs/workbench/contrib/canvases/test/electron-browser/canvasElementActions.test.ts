@@ -7,14 +7,14 @@ import assert from 'assert';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyExpression, IContext } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ActiveEditorContext } from '../../../../common/contextkeys.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Menus } from '../../../sessions/browser/menus.js';
 import { CanvasInput } from '../../common/canvas.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
-import { COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID, registerCanvasElementActions } from '../../electron-browser/canvasElementActions.js';
+import { ADD_CANVAS_ELEMENT_COMMAND_ID, COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID, registerCanvasElementActions } from '../../electron-browser/canvasElementActions.js';
 
 suite('CanvasElementActions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -24,44 +24,59 @@ suite('CanvasElementActions', () => {
 		return expression?.evaluate(context) ?? true;
 	}
 
-	test('offers Comment on Elements in the editor title of both windows, enabled only while the canvas has a live page, and toggled while commenting', () => {
+	test('offers Add to Chat as a split button in the editor title of both windows, with Add Element to Chat and Comment on Elements enabled only while the canvas has a live page', () => {
 		store.add(registerCanvasElementActions());
-		const menuItem = (menu: MenuId) => {
-			const item = MenuRegistry.getMenuItems(menu).find(candidate => isIMenuItem(candidate) && candidate.command.id === COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID);
-			assert.ok(item && isIMenuItem(item));
+		const submenuItem = (menu: MenuId) => {
+			const item = MenuRegistry.getMenuItems(menu).find(isISubmenuItem);
+			assert.ok(item);
 			return item;
 		};
-		const agentsWindow = menuItem(Menus.SessionsEditorTitle);
-		const editorWindow = menuItem(MenuId.EditorTitle);
-		const command = agentsWindow.command;
+		const agentsWindow = submenuItem(Menus.SessionsEditorTitle);
+		const editorWindow = submenuItem(MenuId.EditorTitle);
+		const entries = MenuRegistry.getMenuItems(agentsWindow.submenu).filter(isIMenuItem).map(item => ({ id: item.command.id, title: item.command.title, group: item.group, order: item.order, toggled: item.command.toggled }));
 		const canvasEditor = { [ActiveEditorContext.key]: CanvasInput.EDITOR_ID, [ChatContextKeys.enabled.key]: true };
-		const toggled = command.toggled && hasKey(command.toggled, { condition: true }) ? command.toggled.condition : command.toggled;
-		const state = (values: Record<string, unknown>) => ({
-			agentsWindow: evaluate(agentsWindow.when, values),
-			editorWindow: evaluate(editorWindow.when, values),
-			enabled: evaluate(command.precondition, values),
-		});
+		const enabled = (id: string, values: Record<string, unknown>) => evaluate(MenuRegistry.getCommand(id)?.precondition, values);
+		const visible = (values: Record<string, unknown>) => [evaluate(agentsWindow.when, values), evaluate(editorWindow.when, values)];
+		const toggledIn = (id: string, mode: string) => {
+			const toggled = MenuRegistry.getCommand(id)?.toggled;
+			return evaluate(toggled && hasKey(toggled, { condition: true }) ? toggled.condition : toggled, { browserElementSelectionMode: mode });
+		};
 
 		assert.deepStrictEqual({
-			title: command.title,
-			icon: command.icon,
+			submenu: [agentsWindow.submenu.id, editorWindow.submenu.id],
+			title: agentsWindow.title,
 			groups: [agentsWindow.group, editorWindow.group],
-			livePage: state({ ...canvasEditor, canvasPageLive: true }),
-			pageNotLive: state({ ...canvasEditor, canvasPageLive: false }),
-			otherEditor: state({ ...canvasEditor, [ActiveEditorContext.key]: 'workbench.editors.files.textFileEditor', canvasPageLive: true }),
-			chatDisabled: state({ ...canvasEditor, [ChatContextKeys.enabled.key]: false, canvasPageLive: true }),
-			toggledWhileCommenting: [evaluate(toggled, { browserElementSelectionMode: 'comment' }), evaluate(toggled, { browserElementSelectionMode: 'select' })],
-			isCommand: !!CommandsRegistry.getCommand(COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID),
+			splitButton: agentsWindow.isSplitButton,
+			entries: entries.map(({ id, group, order }) => ({ id, group, order })),
+			titles: entries.map(entry => entry.title),
+			icons: [ADD_CANVAS_ELEMENT_COMMAND_ID, COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID].map(id => MenuRegistry.getCommand(id)?.icon),
+			visibleOnCanvas: visible(canvasEditor),
+			visibleOnOtherEditor: visible({ ...canvasEditor, [ActiveEditorContext.key]: 'workbench.editors.files.textFileEditor' }),
+			visibleWithChatDisabled: visible({ ...canvasEditor, [ChatContextKeys.enabled.key]: false }),
+			enabledWithLivePage: [ADD_CANVAS_ELEMENT_COMMAND_ID, COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID].map(id => enabled(id, { ...canvasEditor, canvasPageLive: true })),
+			enabledWithoutLivePage: [ADD_CANVAS_ELEMENT_COMMAND_ID, COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID].map(id => enabled(id, { ...canvasEditor, canvasPageLive: false })),
+			toggledWhileSelecting: [toggledIn(ADD_CANVAS_ELEMENT_COMMAND_ID, 'select'), toggledIn(ADD_CANVAS_ELEMENT_COMMAND_ID, 'comment')],
+			toggledWhileCommenting: [toggledIn(COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID, 'comment'), toggledIn(COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID, 'select')],
+			areCommands: [ADD_CANVAS_ELEMENT_COMMAND_ID, COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID].map(id => !!CommandsRegistry.getCommand(id)),
 		}, {
-			title: { value: 'Comment on Elements', original: 'Comment on Elements' },
-			icon: Codicon.comment,
+			submenu: ['CanvasChatActionsMenu', 'CanvasChatActionsMenu'],
+			title: { value: 'Add to Chat', original: 'Add to Chat' },
 			groups: ['navigation', 'navigation'],
-			livePage: { agentsWindow: true, editorWindow: true, enabled: true },
-			pageNotLive: { agentsWindow: true, editorWindow: true, enabled: false },
-			otherEditor: { agentsWindow: false, editorWindow: false, enabled: false },
-			chatDisabled: { agentsWindow: false, editorWindow: false, enabled: false },
+			splitButton: { togglePrimaryAction: true, primaryActionIds: [ADD_CANVAS_ELEMENT_COMMAND_ID, COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID] },
+			entries: [
+				{ id: ADD_CANVAS_ELEMENT_COMMAND_ID, group: '1_element', order: 1 },
+				{ id: COMMENT_ON_CANVAS_ELEMENTS_COMMAND_ID, group: '1_element', order: 2 },
+			],
+			titles: [{ value: 'Add Element to Chat', original: 'Add Element to Chat' }, { value: 'Comment on Elements', original: 'Comment on Elements' }],
+			icons: [Codicon.inspect, Codicon.comment],
+			visibleOnCanvas: [true, true],
+			visibleOnOtherEditor: [false, false],
+			visibleWithChatDisabled: [false, false],
+			enabledWithLivePage: [true, true],
+			enabledWithoutLivePage: [false, false],
+			toggledWhileSelecting: [true, false],
 			toggledWhileCommenting: [true, false],
-			isCommand: true,
+			areCommands: [true, true],
 		});
 	});
 });

@@ -16,7 +16,7 @@ import { BrowserElementSelectionMode } from '../../../../../../platform/browserV
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IChatRequestSubmittedEvent, IChatService } from '../../../../chat/common/chatService/chatService.js';
-import { BrowserElementChat, CONTEXT_BROWSER_ELEMENT_SELECTION_MODE, IBrowserElementChatHost } from '../../../electron-browser/features/browserElementChat.js';
+import { BrowserElementChat, CONTEXT_BROWSER_ELEMENT_SELECTION_MODE, IBrowserElementChatHost, toggleElementAddSelection, toggleElementCommentSelection } from '../../../electron-browser/features/browserElementChat.js';
 import { createCommentedElementData, createFakeChatWidget, createFakeElementPage } from './browserElementChatTestUtils.js';
 
 suite('BrowserElementChat', () => {
@@ -92,6 +92,43 @@ suite('BrowserElementChat', () => {
 			revealedWithPreservedFocus: [true],
 			attachedEvents: 1,
 		});
+	});
+
+	test('attaches an element selected without a comment as a pill, without editing the chat input or tracking a pin', async () => {
+		const { chat, page, revealed, attachedElements } = create();
+		page.selectElement({ ...createCommentedElementData(''), comment: undefined });
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			input: chat.getInputText(),
+			attached: chat.attached.map(({ name, kind }) => ({ name, kind })),
+			references: chat.references.length,
+			pinUpdates: page.commentUpdates,
+			revealed,
+			attachedEvents: attachedElements.length,
+		}, {
+			input: '',
+			attached: [{ name: 'button#save', kind: 'element' }],
+			references: 0,
+			pinUpdates: [],
+			revealed: [false],
+			attachedEvents: 1,
+		});
+	});
+
+	test('toggles selecting one element, switching to it from commenting and back, as the Integrated Browser does', () => {
+		const { page } = create();
+		toggleElementAddSelection(page.model);
+		toggleElementCommentSelection(page.model);
+		toggleElementAddSelection(page.model, { highlightFocusedElement: true });
+		toggleElementAddSelection(page.model);
+
+		assert.deepStrictEqual(page.selectionRequests, [
+			{ enabled: true, options: { continuous: false, mode: 'select' } },
+			{ enabled: true, options: { continuous: true, mode: 'comment' } },
+			{ enabled: true, options: { highlightFocusedElement: true, continuous: false, mode: 'select' } },
+			{ enabled: false, options: { continuous: false, mode: 'select' } },
+		]);
 	});
 
 	test('removing a pin removes its comment and attachment from the chat input, and navigating or disposing the page detaches its pins', async () => {
