@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { parseManagedSettingsPolicyHelperDiagnostics, parseManagedSettingsPolicyHelperFailure, readSessionPolicyHelperRevision, sanitizePolicyHelperState, toSafeHttpsUrl, withSessionPolicyHelperRevision } from '../../common/meta/agentPolicyHelperMeta.js';
+import { hasManagedSettingsPolicyHelperRecheckCapability, parseManagedSettingsPolicyHelperDiagnostics, parseManagedSettingsPolicyHelperFailure, readSessionPolicyHelperRevision, sanitizePolicyHelperState, toSafeHttpsUrl, withSessionPolicyHelperRevision } from '../../common/meta/agentPolicyHelperMeta.js';
 
 suite('Agent policy helper metadata', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -66,6 +66,26 @@ suite('Agent policy helper metadata', () => {
 		});
 	});
 
+	test('parses recheck capability across failure, diagnostics, and omitted payloads', () => {
+		assert.deepStrictEqual({
+			combined: hasManagedSettingsPolicyHelperRecheckCapability({ policyHelperCapabilities: capabilities }),
+			diagnosticsOnly: hasManagedSettingsPolicyHelperRecheckCapability({ policyHelperCapabilities: { diagnostics: true, recheck: true } }),
+			failureOnly: hasManagedSettingsPolicyHelperRecheckCapability({ policyHelperCapabilities: { structuredFailure: true, recheck: true } }),
+			disabled: hasManagedSettingsPolicyHelperRecheckCapability({ policyHelperCapabilities: { structuredFailure: true, recheck: false, diagnostics: true } }),
+			omitted: hasManagedSettingsPolicyHelperRecheckCapability({ policyHelperCapabilities: { diagnostics: true } }),
+			nonBoolean: hasManagedSettingsPolicyHelperRecheckCapability({ policyHelperCapabilities: { recheck: 'true' } }),
+			missing: hasManagedSettingsPolicyHelperRecheckCapability({}),
+		}, {
+			combined: true,
+			diagnosticsOnly: true,
+			failureOnly: true,
+			disabled: false,
+			omitted: false,
+			nonBoolean: false,
+			missing: false,
+		});
+	});
+
 	test('sanitizes, bounds, and drops invalid diagnostics without splitting surrogate pairs', () => {
 		const many = Array.from({ length: 12 }, (_, index) => ({ code: `c${index}`, severity: 'info', message: `m${index}` }));
 		const parse = (policyHelperDiagnostics: unknown) => parseManagedSettingsPolicyHelperDiagnostics({ policyHelperCapabilities: capabilities, policyHelperDiagnostics })?.diagnostics;
@@ -80,7 +100,9 @@ suite('Agent policy helper metadata', () => {
 					helpLink: { url: 'https://contoso.com/a', label: `Docs\u2066 ${longLabel}` },
 				},
 				{ code: 'long', severity: 'info', message: longText, helpLink: { url: 'https://contoso.com/b', label: '   ' } },
-				{ code: 'b', severity: 'error', message: 'dropped' },
+				{ code: 'b', severity: 'error', message: 'unknown string preserved' },
+				{ code: 'b2', severity: 123, message: 'non-string dropped' },
+				{ code: 'b3', severity: {}, message: 'object dropped' },
 				{ code: 'c', message: '' },
 				{ code: 'd', message: 'http link', helpLink: { url: 'http://contoso.com' } },
 				{ code: 'e', message: 'credentials', helpLink: { url: 'https://user:pw@contoso.com' } },
@@ -102,6 +124,7 @@ suite('Agent policy helper metadata', () => {
 					message: `${'a'.repeat(998)}\ud83d\ude80\u2026`,
 					helpLink: { url: 'https://contoso.com/b' },
 				},
+				{ code: 'b', severity: 'warning', message: 'unknown string preserved' },
 				{ code: 'd', severity: 'warning', message: 'http link' },
 				{ code: 'e', severity: 'warning', message: 'credentials' },
 			],
@@ -116,10 +139,12 @@ suite('Agent policy helper metadata', () => {
 			valid: sanitizePolicyHelperState({
 				failure: { level: 'warning', helpUrl: ' https://contoso.com/help ' },
 				diagnostics: [{ code: 'p', severity: 'info', message: 'Active.' }],
+				canRecheck: true,
 			}),
 			invalid: sanitizePolicyHelperState({
 				failure: { level: 'fatal', helpUrl: 'https://user:pw@contoso.com' },
 				diagnostics: 'not-an-array',
+				canRecheck: 'yes',
 			}),
 			emptyHost: toSafeHttpsUrl('https://'),
 			javascriptUrl: toSafeHttpsUrl('javascript:alert(1)'),
@@ -130,8 +155,9 @@ suite('Agent policy helper metadata', () => {
 			valid: {
 				failure: { level: 'warning', helpUrl: 'https://contoso.com/help' },
 				diagnostics: [{ code: 'p', severity: 'info', message: 'Active.' }],
+				canRecheck: true,
 			},
-			invalid: { diagnostics: [] },
+			invalid: { diagnostics: [], canRecheck: false },
 			emptyHost: undefined,
 			javascriptUrl: undefined,
 			credentials: undefined,

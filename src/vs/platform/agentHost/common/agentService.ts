@@ -1026,6 +1026,8 @@ export interface IAgentHostManagementService {
 	refreshCopilotConnectorSessions(forceConnectorName?: string): Promise<void>;
 	/** Local-only bridge for Policy Helper failure and diagnostics, which stay off protocol state. */
 	getPolicyHelperState(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
+	/** Local-only bridge to trigger a fresh Policy Helper evaluation for a live session. */
+	recheckPolicyHelper(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
 	/**
 	 * Whether shutting down now leaves no working chat interrupted, as the host continues all of them once it has
 	 * started again. `turnIds` are the turns the client started and still considers running; each must have reached the
@@ -1175,6 +1177,7 @@ export interface IAgentService {
 	willResumeWorkingChatsAfterShutdown?(turnIds: readonly string[], restart: boolean): Promise<boolean>;
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
 	getPolicyHelperState?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
+	recheckPolicyHelper?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
 	uninstallPlugin?(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
 	listAgentExtensions?(session?: URI, chat?: URI): Promise<IAgentExtensionInventory>;
@@ -1856,6 +1859,8 @@ export interface IAgentHostService extends IAgentConnection {
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
 	/** Fetch the Policy Helper failure and diagnostics of a local session. Helper text and URLs stay off protocol state. */
 	getPolicyHelperState?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
+	/** Trigger a fresh Policy Helper evaluation for a local session and return its sanitized state. */
+	recheckPolicyHelper?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
 	uninstallPlugin?(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
 	/** Installs a plugin through the owning Agent Host provider. */

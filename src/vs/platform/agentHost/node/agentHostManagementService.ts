@@ -196,6 +196,13 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return await this._agentService.getPolicyHelperState?.(provider, session);
 	}
 
+	recheckPolicyHelper(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined> {
+		if (!this._agentService.recheckPolicyHelper) {
+			return Promise.resolve(undefined);
+		}
+		return this._runMutation(() => this._agentService.recheckPolicyHelper!(provider, session));
+	}
+
 	listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {
 		if (!this._agentService.listAgentExtensions) {
 			throw new Error('Copilot extension inventory is unavailable.');

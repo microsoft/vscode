@@ -46,6 +46,7 @@ export interface IPolicyHelperDiagnostic {
 export interface IPolicyHelperState {
 	readonly failure?: IPolicyHelperFailure;
 	readonly diagnostics: readonly IPolicyHelperDiagnostic[];
+	readonly canRecheck: boolean;
 }
 
 /** The Policy Helper fields of a `session.managed_settings_resolved` payload. */
@@ -114,17 +115,28 @@ export function parseManagedSettingsPolicyHelperDiagnostics(data: IManagedSettin
 }
 
 /**
+ * Returns whether the runtime advertises Policy Helper recheck support in
+ * `session.managed_settings_resolved`. Defaults to `false` when capabilities
+ * are absent or `recheck` is not explicitly `true`.
+ */
+export function hasManagedSettingsPolicyHelperRecheckCapability(data: IManagedSettingsPolicyHelperData): boolean {
+	const capabilities = data.policyHelperCapabilities;
+	return isObject(capabilities) && (capabilities as Record<string, unknown>).recheck === true;
+}
+
+/**
  * Validates and sanitizes an untrusted Policy Helper state payload returned
  * from the agent host over the local management channel.
  */
 export function sanitizePolicyHelperState(value: unknown): IPolicyHelperState {
 	if (!isObject(value)) {
-		return { diagnostics: [] };
+		return { diagnostics: [], canRecheck: false };
 	}
 	const raw = value as Record<string, unknown>;
 	const failure = sanitizePolicyHelperFailure(raw.failure);
 	const diagnostics = sanitizePolicyHelperDiagnostics(raw.diagnostics);
-	return failure ? { failure, diagnostics } : { diagnostics };
+	const canRecheck = raw.canRecheck === true;
+	return failure ? { failure, diagnostics, canRecheck } : { diagnostics, canRecheck };
 }
 
 function sanitizePolicyHelperFailure(value: unknown): IPolicyHelperFailure | undefined {
@@ -165,8 +177,8 @@ function sanitizeDiagnostic(value: unknown): IPolicyHelperDiagnostic | undefined
 		return undefined;
 	}
 	const raw = value as Record<string, unknown>;
-	// The runtime drops `error` and unknown severities; clients treat anything but `info` as a warning.
-	if (raw.severity !== undefined && raw.severity !== 'warning' && raw.severity !== 'info') {
+	// Preserve unfamiliar string severities as warnings; reject non-string values.
+	if (raw.severity !== undefined && typeof raw.severity !== 'string') {
 		return undefined;
 	}
 	const code = toPlainText(raw.code, maxCodeLength);
@@ -209,8 +221,8 @@ function toPlainText(value: unknown, maxLength: number): string | undefined {
 	if (!plain) {
 		return undefined;
 	}
-	const chars = Array.from(plain);
-	return chars.length > maxLength ? `${chars.slice(0, maxLength - 1).join('')}\u2026` : plain;
+	const codePoints = Array.from(plain);
+	return codePoints.length > maxLength ? `${codePoints.slice(0, maxLength - 1).join('')}\u2026` : plain;
 }
 
 /** Accepts only `https:` URLs without credentials and within the length bound, returning the normalized href. */

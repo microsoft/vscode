@@ -105,7 +105,7 @@ import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, NON_DEFERRED_CLIENT_TOOL_NAMES, RUNT
 import { ActiveClientToolSet, structuralToolsEqual } from '../activeClientState.js';
 import { IAgentHostClientConnectionService } from '../agentHostClientConnectionService.js';
 import { readCanvasIcon, withCanvasIcon } from '../../common/meta/agentCanvasIconMeta.js';
-import { parseManagedSettingsPolicyHelperDiagnostics, parseManagedSettingsPolicyHelperFailure, readSessionPolicyHelperRevision, withSessionPolicyHelperRevision, type IManagedSettingsPolicyHelperData, type IPolicyHelperState } from '../../common/meta/agentPolicyHelperMeta.js';
+import { hasManagedSettingsPolicyHelperRecheckCapability, parseManagedSettingsPolicyHelperDiagnostics, parseManagedSettingsPolicyHelperFailure, readSessionPolicyHelperRevision, withSessionPolicyHelperRevision, type IManagedSettingsPolicyHelperData, type IPolicyHelperState } from '../../common/meta/agentPolicyHelperMeta.js';
 import { CopilotCanvasIconLoader } from './copilotCanvasIcons.js';
 import { AgentHostTelemetryReporter, toInitiatorTelemetry, type CanvasHostOpenOutcome, type IAgentHostEventClassification, type IAgentHostEventTelemetry, type ICanvasExtensionsReadyEvent, type ICanvasHostOpenEvent } from '../agentHostTelemetryReporter.js';
 import { AgentHostRepoInfoTelemetry, resolveRepoInfoRemote } from '../agentHostRepoInfoTelemetry.js';
@@ -2545,9 +2545,10 @@ export class CopilotAgentSession extends Disposable {
 	private _managedPluginActivity: string | undefined;
 	/** Shown while launching this session waits on slow managed settings. */
 	private _managedSettingsActivity: string | undefined;
-	private _policyHelperState: IPolicyHelperState = { diagnostics: [] };
+	private _policyHelperState: IPolicyHelperState = { diagnostics: [], canRecheck: false };
 	private _policyHelperRevision: string | undefined;
 	private _hasObservedPolicyHelperState = false;
+	private _inFlightPolicyHelperRecheck: Promise<IPolicyHelperState | undefined> | undefined;
 	/** Last chat activity this session published for its launch and admission waits. */
 	private _publishedWaitActivity: string | undefined;
 	/** Plugin preparation failure reported while no turn was waiting; shown in the next sent turn. */
@@ -14915,13 +14916,48 @@ export class CopilotAgentSession extends Disposable {
 		}
 		const failure = parsedFailure ? parsedFailure.failure : this._policyHelperState.failure;
 		const diagnostics = parsedDiagnostics ? parsedDiagnostics.diagnostics : this._policyHelperState.diagnostics;
-		const nextState: IPolicyHelperState = failure ? { failure, diagnostics } : { diagnostics };
+		const canRecheck = hasManagedSettingsPolicyHelperRecheckCapability(data);
+		const nextState: IPolicyHelperState = failure ? { failure, diagnostics, canRecheck } : { diagnostics, canRecheck };
 		this._hasObservedPolicyHelperState = true;
 		if (!equals(nextState, this._policyHelperState)) {
 			this._policyHelperState = nextState;
 			this._policyHelperRevision = nextState.failure || nextState.diagnostics.length > 0 ? generateUuid() : undefined;
 		}
 		this._syncPolicyHelperMeta();
+	}
+
+	/**
+	 * Runs a fresh Policy Helper evaluation for this session and folds the
+	 * returned snapshot into the observed Policy Helper state.
+	 */
+	async recheckPolicyHelper(): Promise<IPolicyHelperState | undefined> {
+		if (this.isDisposed) {
+			return undefined;
+		}
+		if (this._inFlightPolicyHelperRecheck) {
+			return this._inFlightPolicyHelperRecheck;
+		}
+		const wrapper = this._wrapper;
+		const recheck = wrapper?.session.rpc.managedSettings?.recheckPolicyHelper;
+		if (!wrapper || !recheck) {
+			return undefined;
+		}
+		const recheckPromise = (async (): Promise<IPolicyHelperState | undefined> => {
+			const snapshot = await recheck();
+			if (this.isDisposed || this._wrapper !== wrapper) {
+				return undefined;
+			}
+			this._observePolicyHelperManagedSettings(snapshot);
+			return this._policyHelperState;
+		})();
+		this._inFlightPolicyHelperRecheck = recheckPromise;
+		try {
+			return await recheckPromise;
+		} finally {
+			if (this._inFlightPolicyHelperRecheck === recheckPromise) {
+				this._inFlightPolicyHelperRecheck = undefined;
+			}
+		}
 	}
 
 	private _syncPolicyHelperMeta(): void {

@@ -4,4 +4,4 @@
  *--------------------------------------------------------------------------------------------*/
 
 export type { IManagedSettingsPolicyHelperData, IPolicyHelperDiagnostic, IPolicyHelperFailure, IPolicyHelperState } from './vscode/agentPolicyHelperMeta.js';
-export { parseManagedSettingsPolicyHelperDiagnostics, parseManagedSettingsPolicyHelperFailure, readSessionPolicyHelperRevision, sanitizePolicyHelperDiagnostics, sanitizePolicyHelperState, toSafeHttpsUrl, withSessionPolicyHelperRevision } from './vscode/agentPolicyHelperMeta.js';
+export { hasManagedSettingsPolicyHelperRecheckCapability, parseManagedSettingsPolicyHelperDiagnostics, parseManagedSettingsPolicyHelperFailure, readSessionPolicyHelperRevision, sanitizePolicyHelperDiagnostics, sanitizePolicyHelperState, toSafeHttpsUrl, withSessionPolicyHelperRevision } from './vscode/agentPolicyHelperMeta.js';

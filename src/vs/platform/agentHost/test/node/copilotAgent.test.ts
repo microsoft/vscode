@@ -6297,9 +6297,11 @@ suite('CopilotAgent', () => {
 					severity: 'warning',
 					message: 'Disk encryption required.',
 				}],
+				canRecheck: true,
 			};
 
 			let duringDefaultInit: IPolicyHelperState | undefined;
+			let duringDefaultRecheck: IPolicyHelperState | undefined;
 			let duringSideInit: IPolicyHelperState | undefined;
 			let afterDisposedPending: IPolicyHelperState | undefined;
 
@@ -6310,6 +6312,7 @@ suite('CopilotAgent', () => {
 				ownerRef: { ...fixedChatOwnerRef(pendingSessionUri), isDefaultChat: () => isDefaultChat },
 				get isDisposed() { return isDisposed(); },
 				policyHelperState: expectedState,
+				recheckPolicyHelper: async () => expectedState,
 				canvasRuntimeEnabled: false,
 				onDidChangeRuntimePlugins: Event.None,
 				onDidReloadRuntimeContributions: Event.None,
@@ -6323,21 +6326,30 @@ suite('CopilotAgent', () => {
 
 			try {
 				const liveSessionUri = AgentSession.uri('copilotcli', 'live-policy-helper-session');
-				const liveState: IPolicyHelperState = { diagnostics: [{ code: 'LIVE', severity: 'info', message: 'Live policy active.' }] };
+				const liveState: IPolicyHelperState = { diagnostics: [{ code: 'LIVE', severity: 'info', message: 'Live policy active.' }], canRecheck: true };
+				const recheckedLiveState: IPolicyHelperState = { diagnostics: [], canRecheck: true };
+				let liveRecheckCalls = 0;
 				setLiveChatStub(agent, 'live-policy-helper-session', {
 					sessionId: 'live-policy-helper-session',
 					resourceUri: liveSessionUri,
 					ownerSessionUri: liveSessionUri,
 					ownerRef: fixedChatOwnerRef(liveSessionUri),
 					policyHelperState: liveState,
+					recheckPolicyHelper: async () => {
+						liveRecheckCalls++;
+						return recheckedLiveState;
+					},
 					dispose: () => { },
 				}, liveSessionUri);
 				const fromLiveRegistered = await agent.getPolicyHelperState(liveSessionUri);
+				const recheckLive = await agent.recheckPolicyHelper(liveSessionUri);
 				const fromUnknownSession = await agent.getPolicyHelperState(AgentSession.uri('copilotcli', 'missing-session'));
+				const recheckUnknownSession = await agent.recheckPolicyHelper(AgentSession.uri('copilotcli', 'missing-session'));
 
 				let disposed = false;
 				const defaultPending = makePendingSession(defaultChat, true, () => disposed, async () => {
 					duringDefaultInit = await agent.getPolicyHelperState(pendingSessionUri);
+					duringDefaultRecheck = await agent.recheckPolicyHelper(pendingSessionUri);
 					disposed = true;
 					afterDisposedPending = await agent.getPolicyHelperState(pendingSessionUri);
 				});
@@ -6349,8 +6361,8 @@ suite('CopilotAgent', () => {
 				await internals._initializeAndRegisterSession(sidePending, () => { });
 
 				assert.deepStrictEqual(
-					{ fromLiveRegistered, fromUnknownSession, duringDefaultInit, afterDisposedPending, duringSideInit },
-					{ fromLiveRegistered: liveState, fromUnknownSession: undefined, duringDefaultInit: expectedState, afterDisposedPending: undefined, duringSideInit: undefined },
+					{ fromLiveRegistered, recheckLive, liveRecheckCalls, fromUnknownSession, recheckUnknownSession, duringDefaultInit, duringDefaultRecheck, afterDisposedPending, duringSideInit },
+					{ fromLiveRegistered: liveState, recheckLive: recheckedLiveState, liveRecheckCalls: 1, fromUnknownSession: undefined, recheckUnknownSession: undefined, duringDefaultInit: expectedState, duringDefaultRecheck: expectedState, afterDisposedPending: undefined, duringSideInit: undefined },
 				);
 			} finally {
 				await disposeAgent(agent);

@@ -3435,6 +3435,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._findLiveOrPendingSessionChat(session)?.policyHelperState;
 	}
 
+	async recheckPolicyHelper(session: URI): Promise<IPolicyHelperState | undefined> {
+		return await this._findLiveOrPendingSessionChat(session)?.recheckPolicyHelper();
+	}
+
 	async refreshConnectorSessions(forceConnectorName?: string): Promise<void> {
 		if (!this._areCopilotConnectorsEnabled()) {
 			return;

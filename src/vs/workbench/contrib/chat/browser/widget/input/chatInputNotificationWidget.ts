@@ -518,6 +518,16 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 				} else {
 					descriptionElement.textContent = body.description;
 				}
+				const syncDescriptionScrollable = () => {
+					if (descriptionElement.scrollHeight > descriptionElement.clientHeight + 1) {
+						descriptionElement.tabIndex = 0;
+					} else {
+						descriptionElement.removeAttribute('tabindex');
+					}
+				};
+				syncDescriptionScrollable();
+				const resizeObserver = this._contentDisposables.add(new dom.DisposableResizeObserver('ChatInputNotificationWidget.description', syncDescriptionScrollable, dom.getWindow(descriptionElement)));
+				this._contentDisposables.add(resizeObserver.observe(descriptionElement));
 			}
 
 			if (actions.length > 0) {

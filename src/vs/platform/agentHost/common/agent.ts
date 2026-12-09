@@ -2431,6 +2431,9 @@ export interface IAgent {
 	/** Returns the sanitized Policy Helper failure and diagnostics of a live session. Local clients only. */
 	getPolicyHelperState?(session: URI): Promise<IPolicyHelperState | undefined>;
 
+	/** Triggers a fresh Policy Helper evaluation for a live session and returns its sanitized state. Local clients only. */
+	recheckPolicyHelper?(session: URI): Promise<IPolicyHelperState | undefined>;
+
 	/** List SDK-owned installations, excluding runtime-only and client-provided plugins. */
 	listPluginInstallations?(session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
 	/** Uninstall a plugin through the provider that owns its installation state. */

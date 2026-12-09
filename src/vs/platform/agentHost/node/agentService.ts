@@ -7419,6 +7419,11 @@ export class AgentService extends Disposable implements IAgentService {
 		return await provider?.getPolicyHelperState?.(session);
 	}
 
+	async recheckPolicyHelper(providerId: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined> {
+		const provider = this._providerService.getProvider(providerId);
+		return await provider?.recheckPolicyHelper?.(session);
+	}
+
 	async setPluginEnabled(providerId: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void> {
 		const provider = this._providerService.getProvider(providerId);
 		if (!provider?.setPluginEnabled) {

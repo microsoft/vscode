@@ -13,6 +13,7 @@ import { type IAgentHostService } from '../../../../../../platform/agentHost/com
 import { withSessionPolicyHelperRevision, type IPolicyHelperState } from '../../../../../../platform/agentHost/common/meta/agentPolicyHelperMeta.js';
 import { type IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { createSessionState, SessionStatus, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { getSingletonServiceDescriptors } from '../../../../../../platform/instantiation/common/extensions.js';
@@ -57,6 +58,14 @@ suite('AgentHostPolicyHelperNotification', () => {
 		});
 	}
 
+	function invokeActionCommand(action: { commandId?: string; commandArgs?: unknown[] } | undefined): unknown {
+		assert.ok(action?.commandId);
+		const command = CommandsRegistry.getCommand(action.commandId);
+		assert.ok(command);
+		const instantiationService = store.add(new TestInstantiationService());
+		return instantiationService.invokeFunction(command.handler, ...(action.commandArgs ?? []));
+	}
+
 	function snapshot(notificationService: IChatInputNotificationService) {
 		const active = notificationService.getActiveNotification();
 		if (!active) {
@@ -74,6 +83,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 				keepOpen: action.keepOpen,
 				primary: action.primary,
 				outlined: action.outlined,
+				disabled: action.disabled,
 				commandId: action.kind === ChatInputNotificationActionKind.Command ? action.commandId : undefined,
 				commandArgs: action.kind === ChatInputNotificationActionKind.Command ? action.commandArgs : undefined,
 			})),
@@ -86,7 +96,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 	test('shows a warning for an ignored failure by default and preserves percent-encoded HTTPS URLs', async () => {
 		const encodedUrl = 'https://docs.github.com/managed/a%2Fb?context=a%26b%3Dc';
 		const agentHostService = new TestAgentHostService();
-		agentHostService.result = { failure: { level: 'warning', helpUrl: encodedUrl }, diagnostics: [] };
+		agentHostService.result = { failure: { level: 'warning', helpUrl: encodedUrl }, diagnostics: [], canRecheck: false };
 		const { notificationService } = setup(undefined, 'rev-1', agentHostService);
 		await agentHostService.settled();
 		assert.deepStrictEqual(snapshot(notificationService), {
@@ -101,6 +111,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 				keepOpen: true,
 				primary: undefined,
 				outlined: undefined,
+				disabled: undefined,
 				commandId: 'vscode.open',
 				commandArgs: [encodedUrl],
 			}],
@@ -112,7 +123,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 
 	test('shows an error for a fail-closed failure and clears when the revision disappears', async () => {
 		const agentHostService = new TestAgentHostService();
-		agentHostService.result = { failure: { level: 'error' }, diagnostics: [] };
+		agentHostService.result = { failure: { level: 'error' }, diagnostics: [], canRecheck: false };
 		const { notificationService, subscription } = setup(true, 'rev-1', agentHostService);
 		await agentHostService.settled();
 		const shown = snapshot(notificationService);
@@ -134,7 +145,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 
 	test('defers IPC while disabled, logs experiment trigger in both arms, and clears on disable', async () => {
 		const agentHostService = new TestAgentHostService();
-		agentHostService.result = { failure: { level: 'warning' }, diagnostics: [] };
+		agentHostService.result = { failure: { level: 'warning' }, diagnostics: [], canRecheck: false };
 		const { notificationService, configurationService, telemetryService } = setup(false, 'rev-1', agentHostService);
 		await agentHostService.settled();
 		const whileDisabled = {
@@ -169,6 +180,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 				{ code: 'e', severity: 'info', message: 'Fifth.', helpLink: { url: 'https://contoso.com/e' } },
 				{ code: 'f', severity: 'info', message: 'Sixth.', helpLink: { url: 'https://example.org/f' } },
 			],
+			canRecheck: false,
 		};
 		const { notificationService } = setup(true, 'rev-1', agentHostService);
 		await agentHostService.settled();
@@ -185,6 +197,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 					keepOpen: true,
 					primary: false,
 					outlined: true,
+					disabled: undefined,
 					commandId: 'vscode.open',
 					commandArgs: ['https://contoso.com/b'],
 				},
@@ -195,6 +208,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 					keepOpen: true,
 					primary: false,
 					outlined: true,
+					disabled: undefined,
 					commandId: 'vscode.open',
 					commandArgs: ['https://contoso.com/c'],
 				},
@@ -205,6 +219,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 					keepOpen: true,
 					primary: false,
 					outlined: true,
+					disabled: undefined,
 					commandId: 'vscode.open',
 					commandArgs: ['https://contoso.com/e'],
 				},
@@ -219,6 +234,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 		const agentHostService = new TestAgentHostService();
 		agentHostService.result = {
 			diagnostics: [{ code: 'a', severity: 'info', message: 'First notice.' }],
+			canRecheck: false,
 		};
 		const { notificationService, subscription } = setup(true, 'rev-1', agentHostService);
 		await agentHostService.settled();
@@ -235,6 +251,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 		// A new policy revision replaces the notification and re-shows it as dismissible.
 		agentHostService.result = {
 			diagnostics: [{ code: 'b', severity: 'warning', message: 'Updated notice.' }],
+			canRecheck: false,
 		};
 		subscription.setValue(createState('rev-2'));
 		await agentHostService.settled();
@@ -266,6 +283,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 		agentHostService.result = {
 			failure: { level: 'warning', helpUrl: 'https://contoso.com/fail' },
 			diagnostics: [{ code: 'a', severity: 'warning', message: 'Check proxy.', helpLink: { url: 'https://contoso.com/proxy', label: 'Proxy Docs' } }],
+			canRecheck: false,
 		};
 		const { notificationService, subscription } = setup(true, 'rev-1', agentHostService);
 		await agentHostService.settled();
@@ -302,6 +320,88 @@ suite('AgentHostPolicyHelperNotification', () => {
 		});
 	});
 
+	test('wires capability-gated Recheck Policy button with in-flight disabling, dismissal preservation, and error recovery', async () => {
+		const agentHostService = new TestAgentHostService();
+		agentHostService.result = {
+			failure: { level: 'warning', helpUrl: 'https://contoso.com/help' },
+			diagnostics: [],
+			canRecheck: true,
+		};
+		const { notificationService, subscription } = setup(true, 'rev-1', agentHostService);
+		await agentHostService.settled();
+		const failureActions = snapshot(notificationService)?.actions;
+		const recheckFailureAction = failureActions?.find(action => action.label === 'Recheck Policy');
+
+		// Invoke Recheck on failure notice: button disables in place, duplicate clicks are ignored, and RPC errors re-enable without clearing.
+		const failingRecheck = new DeferredPromise<IPolicyHelperState | undefined>();
+		agentHostService.nextRecheckPromise = failingRecheck.p;
+		const firstRun = invokeActionCommand(recheckFailureAction);
+		const duplicateRun = invokeActionCommand(recheckFailureAction);
+		const whileRechecking = snapshot(notificationService)?.actions.find(action => action.label === 'Recheck Policy')?.disabled;
+		failingRecheck.error(new Error('recheck failed'));
+		await Promise.all([firstRun, duplicateRun]);
+		const recheckCallsAfterError = agentHostService.recheckCalls.length;
+		const afterErrorFailure = snapshot(notificationService);
+
+		// Diagnostics-only notice with canRecheck: true shows Recheck Policy alongside secondary help link;
+		// dismissing mid-recheck stays dismissed when state is unchanged.
+		agentHostService.result = {
+			diagnostics: [{ code: 'proxy', severity: 'warning', message: 'Check proxy.', helpLink: { url: 'https://contoso.com/proxy' } }],
+			canRecheck: true,
+		};
+		subscription.setValue(createState('rev-2'));
+		await agentHostService.settled();
+		const diagActions = snapshot(notificationService)?.actions;
+		const recheckDiagAction = diagActions?.find(action => action.label === 'Recheck Policy');
+
+		const unchangedRecheck = new DeferredPromise<IPolicyHelperState | undefined>();
+		agentHostService.nextRecheckPromise = unchangedRecheck.p;
+		const diagRecheckRun = invokeActionCommand(recheckDiagAction);
+		const inFlightDiagNotification = notificationService.getActiveNotification();
+		assert.ok(inFlightDiagNotification);
+		notificationService.dismissNotification(inFlightDiagNotification.id, inFlightDiagNotification);
+		unchangedRecheck.complete(agentHostService.result);
+		await diagRecheckRun;
+		const afterDismissedUnchangedRecheck = snapshot(notificationService);
+
+		// A subsequent revision change re-shows the diagnostics notice.
+		agentHostService.result = {
+			diagnostics: [{ code: 'proxy', severity: 'info', message: 'Proxy updated.' }],
+			canRecheck: false,
+		};
+		subscription.setValue(createState('rev-3'));
+		await agentHostService.settled();
+		const afterNewRev = snapshot(notificationService);
+
+		assert.deepStrictEqual({
+			failureActionShapes: failureActions?.map(action => ({ label: action.label, primary: action.primary, outlined: action.outlined, keepOpen: action.keepOpen, disabled: action.disabled })),
+			whileRechecking,
+			recheckCallsAfterError,
+			afterErrorMessage: afterErrorFailure?.message,
+			afterErrorRecheckDisabled: afterErrorFailure?.actions.find(action => action.label === 'Recheck Policy')?.disabled,
+			diagActionShapes: diagActions?.map(action => ({ label: action.label, primary: action.primary, outlined: action.outlined, keepOpen: action.keepOpen, disabled: action.disabled })),
+			afterDismissedUnchangedRecheck,
+			afterNewRevMessage: afterNewRev?.message,
+			afterNewRevActions: afterNewRev?.actions,
+		}, {
+			failureActionShapes: [
+				{ label: 'Learn More', primary: false, outlined: true, keepOpen: true, disabled: undefined },
+				{ label: 'Recheck Policy', primary: true, outlined: undefined, keepOpen: true, disabled: false },
+			],
+			whileRechecking: true,
+			recheckCallsAfterError: 1,
+			afterErrorMessage: 'Warning',
+			afterErrorRecheckDisabled: false,
+			diagActionShapes: [
+				{ label: 'Learn More', primary: false, outlined: true, keepOpen: true, disabled: undefined },
+				{ label: 'Recheck Policy', primary: true, outlined: undefined, keepOpen: true, disabled: false },
+			],
+			afterDismissedUnchangedRecheck: undefined,
+			afterNewRevMessage: 'Proxy updated.',
+			afterNewRevActions: [],
+		});
+	});
+
 	test('ignores stale fetches, retries transient IPC rejections, clears on onDidError, and handles tracker replacement cleanly', async () => {
 		const firstFetch = new DeferredPromise<IPolicyHelperState | undefined>();
 		const agentHostService = new TestAgentHostService();
@@ -309,9 +409,9 @@ suite('AgentHostPolicyHelperNotification', () => {
 		const { notificationService, contribution, subscription, tracking } = setup(true, 'rev-1', agentHostService);
 
 		// Supersede rev-1 with rev-2 before rev-1 resolves.
-		agentHostService.result = { diagnostics: [{ code: 'new', severity: 'info', message: 'New.' }] };
+		agentHostService.result = { diagnostics: [{ code: 'new', severity: 'info', message: 'New.' }], canRecheck: false };
 		subscription.setValue(createState('rev-2'));
-		firstFetch.complete({ diagnostics: [{ code: 'old', severity: 'warning', message: 'Old.' }] });
+		firstFetch.complete({ diagnostics: [{ code: 'old', severity: 'warning', message: 'Old.' }], canRecheck: false });
 		await agentHostService.settled();
 		const afterSupersede = snapshot(notificationService)?.message;
 
@@ -338,7 +438,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 		const afterReject = snapshot(notificationService);
 
 		agentHostService.shouldReject = false;
-		agentHostService.result = { failure: { level: 'error' }, diagnostics: [] };
+		agentHostService.result = { failure: { level: 'error' }, diagnostics: [], canRecheck: false };
 		replacementSub.setValue(createState('rev-3', 'Reconnected'));
 		await agentHostService.settled();
 		const afterRetry = snapshot(notificationService)?.severity;
@@ -352,7 +452,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 		agentHostService.nextPromise = pendingFetch.p;
 		replacementSub.setValue(createState('rev-4'));
 		replacementSub.setError(new Error('disconnected again'));
-		pendingFetch.complete({ failure: { level: 'error' }, diagnostics: [] });
+		pendingFetch.complete({ failure: { level: 'error' }, diagnostics: [], canRecheck: false });
 		await agentHostService.settled();
 		replacementTracking.dispose();
 
@@ -385,7 +485,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 
 		// Subscription errors while the initial fetch is in flight, then reconnects with the same revision.
 		subscription.setError(new Error('disconnected'));
-		agentHostService.result = { failure: { level: 'error' }, diagnostics: [] };
+		agentHostService.result = { failure: { level: 'error' }, diagnostics: [], canRecheck: false };
 		subscription.setValue(createState('rev-1', 'Reconnected'));
 
 		// Wait only for the replacement fetch to settle and render.
@@ -412,8 +512,10 @@ suite('AgentHostPolicyHelperNotification', () => {
 class TestAgentHostService {
 	result: IPolicyHelperState | undefined;
 	nextPromise: Promise<IPolicyHelperState | undefined> | undefined;
+	nextRecheckPromise: Promise<IPolicyHelperState | undefined> | undefined;
 	shouldReject = false;
 	readonly calls: [string, string][] = [];
+	readonly recheckCalls: [string, string][] = [];
 	private readonly _pending: Promise<unknown>[] = [];
 	getPolicyHelperState(provider: string, session: URI): Promise<IPolicyHelperState | undefined> {
 		this.calls.push([provider, session.toString()]);
@@ -431,6 +533,19 @@ class TestAgentHostService {
 			}
 			return result;
 		});
+		this._pending.push(promise.catch(() => undefined));
+		return promise;
+	}
+	recheckPolicyHelper(provider: string, session: URI): Promise<IPolicyHelperState | undefined> {
+		this.recheckCalls.push([provider, session.toString()]);
+		if (this.nextRecheckPromise) {
+			const pending = this.nextRecheckPromise;
+			this.nextRecheckPromise = undefined;
+			this._pending.push(pending.catch(() => undefined));
+			return pending;
+		}
+		const result = this.result;
+		const promise = Promise.resolve().then(() => result);
 		this._pending.push(promise.catch(() => undefined));
 		return promise;
 	}

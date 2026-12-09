@@ -3198,6 +3198,7 @@ suite('AgentHostChatContribution', () => {
 					helpUrl: 'https://docs.example.com/policy-helper',
 				},
 				diagnostics: [],
+				canRecheck: false,
 			};
 			let fetchSettled = new DeferredPromise<void>();
 			const host: IAgentHostService = agentHostService;
@@ -3255,7 +3256,7 @@ suite('AgentHostChatContribution', () => {
 			const afterPeerOpenCount = notifications.size;
 
 			fetchSettled = new DeferredPromise<void>();
-			currentState = { diagnostics: [] };
+			currentState = { diagnostics: [], canRecheck: false };
 			const wireMetaRev2: Record<string, unknown> = JSON.parse(JSON.stringify(withSessionPolicyHelperRevision(undefined, 'rev-2')));
 			agentHostService.fireAction({
 				channel: copilotBackend.toString(),
@@ -3317,7 +3318,7 @@ suite('AgentHostChatContribution', () => {
 			const host: IAgentHostService = agentHostService;
 			host.getPolicyHelperState = async () => {
 				fetchCount++;
-				return { failure: { level: 'error' }, diagnostics: [] };
+				return { failure: { level: 'error' }, diagnostics: [], canRecheck: false };
 			};
 
 			disposables.add(instantiationService.createInstance(AgentHostContribution));

@@ -1615,4 +1615,57 @@ suite('ChatInputNotificationWidget', () => {
 			focused: !!button && document.activeElement === button,
 		}, { title: 'Sandboxing is unavailable', sameButton: true, focused: true });
 	});
+
+	test('bounds tall notification descriptions and makes overflowing descriptions keyboard-scrollable', async () => {
+		const notificationService = createNotificationService();
+		const instantiationService = store.add(workbenchInstantiationService(undefined, store));
+		instantiationService.stub(IChatInputNotificationService, notificationService);
+		const widget = store.add(instantiationService.createInstance(ChatInputNotificationWidget, undefined));
+		const host = document.createElement('div');
+		host.style.width = '240px';
+		document.body.appendChild(host);
+		store.add(toDisposable(() => host.remove()));
+		widget.attachTo(host);
+
+		notificationService.setNotification({
+			id: 'short-description',
+			severity: ChatInputNotificationSeverity.Info,
+			message: 'Short notice',
+			description: 'Fits on one line.',
+			actions: [],
+			dismissible: true,
+			autoDismissOnMessage: false,
+		});
+		const shortDescription = widget.domNode.querySelector<HTMLElement>('.chat-input-notification-description');
+		assert.ok(shortDescription);
+		const shortTabIndex = shortDescription.getAttribute('tabindex');
+
+		notificationService.setNotification({
+			id: 'long-description',
+			severity: ChatInputNotificationSeverity.Warning,
+			message: 'Long notice',
+			description: Array.from({ length: 40 }, (_, i) => `Diagnostic entry ${i + 1} with remediation text.`).join(' '),
+			actions: [],
+			dismissible: true,
+			autoDismissOnMessage: false,
+		});
+		const longDescription = widget.domNode.querySelector<HTMLElement>('.chat-input-notification-description');
+		assert.ok(longDescription);
+		await new Promise<void>(resolve => dom.getWindow(longDescription).requestAnimationFrame(() => resolve()));
+		const style = dom.getWindow(longDescription).getComputedStyle(longDescription);
+
+		assert.deepStrictEqual({
+			shortTabIndex,
+			overflowY: style.overflowY,
+			bounded: longDescription.clientHeight > 0 && longDescription.clientHeight <= 110,
+			overflows: longDescription.scrollHeight > longDescription.clientHeight,
+			longTabIndex: longDescription.getAttribute('tabindex'),
+		}, {
+			shortTabIndex: null,
+			overflowY: 'auto',
+			bounded: true,
+			overflows: true,
+			longTabIndex: '0',
+		});
+	});
 });

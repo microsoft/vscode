@@ -561,10 +561,26 @@ class MockCopilotSession {
 
 	currentModel: Awaited<ReturnType<CopilotSession['rpc']['model']['getCurrent']>> = {};
 	currentModelGate: Promise<void> | undefined;
+	recheckPolicyHelperCalls = 0;
+	recheckPolicyHelperHandler: (() => Promise<unknown>) | undefined;
 
 	readonly rpc = {
 		managedSettings: {
 			get: async () => (await createUnmanagedCopilotSettings().resolve({})).resolved,
+			recheckPolicyHelper: async () => {
+				this.recheckPolicyHelperCalls++;
+				if (this.recheckPolicyHelperHandler) {
+					return this.recheckPolicyHelperHandler();
+				}
+				return {
+					source: 'none',
+					serverManaged: false,
+					deviceManaged: false,
+					managedKeys: [],
+					bypassPermissionsDisabled: false,
+					failClosed: false,
+				};
+			},
 		},
 		name: {
 			get: async () => {
@@ -8085,14 +8101,89 @@ suite('CopilotAgentSession', () => {
 			firstState: {
 				failure: { level: 'warning', helpUrl: 'https://secret.contoso.com/failure' },
 				diagnostics: [{ code: 'proxy', severity: 'warning', message: 'secret helper text', helpLink: { url: 'https://secret.contoso.com/diag' } }],
+				canRecheck: true,
 			},
 			markerHasSecretOrUrl: false,
 			hasRevision: true,
 			repeatedRevisionSame: true,
 			afterUntrustedState: firstState,
 			afterUntrustedRevisionSame: true,
-			clearedState: { diagnostics: [] },
+			clearedState: { diagnostics: [], canRecheck: true },
 			clearedMarker: undefined,
+		});
+	});
+
+	test('recheckPolicyHelper calls SDK RPC, coalesces concurrent calls, preserves unchanged revision, and observes updated snapshots', async () => {
+		const { session, mockSession, runtime, stateManager } = await createAgentSession(disposables);
+		const marker = () => stateManager.getSessionSummary(session.sessionUri.toString())?._meta?.['vscode.policyHelper'] as { revision?: string } | undefined;
+		const capabilities = { structuredFailure: true, recheck: true, diagnostics: true };
+		const initialPayload = {
+			source: 'policyHelper',
+			serverManaged: false,
+			deviceManaged: true,
+			managedKeys: [],
+			bypassPermissionsDisabled: false,
+			failClosed: false,
+			policyHelperCapabilities: capabilities,
+			policyHelperDiagnostics: [{ code: 'proxy', severity: 'warning', message: 'Check proxy.' }],
+		};
+
+		runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy-init', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: initialPayload as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+		const initialRevision = marker()?.revision;
+
+		// Concurrent recheck calls coalesce to a single RPC and preserve the revision when state is unchanged.
+		const gate = new DeferredPromise<unknown>();
+		mockSession.recheckPolicyHelperHandler = () => gate.p;
+		const [firstRecheck, secondRecheck] = [session.recheckPolicyHelper(), session.recheckPolicyHelper()];
+		gate.complete(initialPayload);
+		const [firstResult, secondResult] = await Promise.all([firstRecheck, secondRecheck]);
+		const unchangedRevision = marker()?.revision;
+
+		// Recheck returning a resolved snapshot clears the notice and revision cleanly, and a subsequent matching event stays a no-op.
+		const resolvedPayload = {
+			source: 'policyHelper',
+			serverManaged: false,
+			deviceManaged: true,
+			managedKeys: [],
+			bypassPermissionsDisabled: false,
+			failClosed: false,
+			policyHelperCapabilities: { structuredFailure: true, recheck: false, diagnostics: true },
+			policyHelperFailure: null,
+			policyHelperDiagnostics: [],
+		};
+		mockSession.recheckPolicyHelperHandler = async () => resolvedPayload;
+		const clearedResult = await session.recheckPolicyHelper();
+		const clearedMarkerAfterRpc = marker();
+		runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy-after-rpc', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: resolvedPayload as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+
+		assert.deepStrictEqual({
+			rpcCalls: mockSession.recheckPolicyHelperCalls,
+			firstResult,
+			secondResult,
+			unchangedRevisionSame: unchangedRevision === initialRevision,
+			clearedResult,
+			clearedMarkerAfterRpc,
+			markerAfterEvent: marker(),
+		}, {
+			rpcCalls: 2,
+			firstResult: {
+				diagnostics: [{ code: 'proxy', severity: 'warning', message: 'Check proxy.' }],
+				canRecheck: true,
+			},
+			secondResult: {
+				diagnostics: [{ code: 'proxy', severity: 'warning', message: 'Check proxy.' }],
+				canRecheck: true,
+			},
+			unchangedRevisionSame: true,
+			clearedResult: { diagnostics: [], canRecheck: false },
+			clearedMarkerAfterRpc: undefined,
+			markerAfterEvent: undefined,
 		});
 	});
 
@@ -8166,6 +8257,7 @@ suite('CopilotAgentSession', () => {
 			state: {
 				failure: { level: 'warning' },
 				diagnostics: [{ code: 'proxy', severity: 'info', message: 'Proxy enabled' }],
+				canRecheck: true,
 			},
 		});
 	});
