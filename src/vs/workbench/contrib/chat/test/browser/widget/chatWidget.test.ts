@@ -59,7 +59,7 @@ import { acceptAndAwaitSentRequest, ChatWidget, computeChatSessionStateIndicator
 import { IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
 import { ChatViewPaneTarget, IChatAcceptInputOptions, IChatListItemRendererOptions, IChatScrollAnchor, IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent, IChatWidgetViewOptions } from '../../../browser/chat.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
-import { ChatRequestVariableSet, ChatSessionReferenceVariableId } from '../../../common/attachments/chatVariableEntries.js';
+import { ChatRequestVariableSet, ChatSessionReferenceVariableId, IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatOpenDiagnosticsService } from '../../../common/chatOpenDiagnosticsService.js';
 import { clearChatMarks } from '../../../common/chatPerf.js';
 import { CloudSandboxSessionTrace } from '../../../common/cloudSandboxSessionTrace.js';
@@ -67,7 +67,7 @@ import { ChatRequestQueueKind, ChatSendResult, ChatSendResultSent, IChatSendRequ
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel } from '../../../common/constants.js';
 import { IChatMode } from '../../../common/chatModes.js';
 import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
-import { ChatResponseModelChangeReason, IChatChangeEvent, IChatModel, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel } from '../../../common/model/chatModel.js';
+import { ChatResponseModelChangeReason, IChatChangeEvent, IChatModel, IChatModelInputState, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { computeChatModelIsIdle } from '../../../common/model/chatModelIdle.js';
 import { ChatViewModel, IChatRequestViewModel, IChatScheduledRequestEditing } from '../../../common/model/chatViewModel.js';
 import { IIntendedModelSelection, ModelSelectionReason } from '../../../common/modelSelection.js';
@@ -3346,6 +3346,7 @@ suite('ChatWidget - acceptInput submission', () => {
 				requestModelByIdentifier: fixture.input.requestModelByIdentifier,
 				setChatMode: fixture.input.setChatMode,
 				setPermissionLevel: fixture.input.setPermissionLevel,
+				acceptInput: fixture.input.acceptInput,
 				focus: fixture.input.focus,
 				dispose: () => { },
 			});
@@ -3378,6 +3379,7 @@ suite('ChatWidget - acceptInput submission', () => {
 					userSelectedTools: constObservable(editedTools),
 				}),
 				getPromptText: () => 'Edited request',
+				finishSubmittedInput: () => upcastPartial<IChatModelInputState>({ inputText: 'Edited request' }),
 				dispose: () => { },
 			});
 			let editing: IChatRequestViewModel | undefined = upcastPartial<IChatRequestViewModel>({
@@ -3480,6 +3482,111 @@ suite('ChatWidget - acceptInput submission', () => {
 				intendedModel: { modelId: keepsEditedModel ? editedModelId : mainModelId, reason: ModelSelectionReason.UserSelection },
 				modelSwitches: keepsEditedModel ? [[editedModelId, false, true, editedConfiguration]] : [],
 				otherPickerWrites: [0, 0, 0, 0],
+			});
+		});
+	}
+
+	for (const scenario of [
+		{ editRequests: 'inline', request: 'queued', pendingKind: ChatRequestQueueKind.Queued, opensAnotherChat: false },
+		{ editRequests: 'inline', request: 'steering', pendingKind: ChatRequestQueueKind.Steering, opensAnotherChat: false },
+		{ editRequests: 'inline', request: 'sent', pendingKind: undefined, opensAnotherChat: false },
+		{ editRequests: 'hover', request: 'queued', pendingKind: ChatRequestQueueKind.Queued, opensAnotherChat: false },
+		{ editRequests: 'inline', request: 'queued', pendingKind: ChatRequestQueueKind.Queued, opensAnotherChat: true },
+		{ editRequests: 'input', request: 'queued', pendingKind: ChatRequestQueueKind.Queued, opensAnotherChat: false },
+	] as const) {
+		const opensAnotherChat = scenario.opensAnotherChat;
+		test(`resubmitting a ${scenario.request} request edited with chat.editRequests ${scenario.editRequests} only clears the input it was edited in${opensAnotherChat ? ', and stays out of the history of a chat opened meanwhile' : ''}`, async () => {
+			const fixture = createSubmissionWidget(undefined, 'Unsent draft');
+			await fixture.configurationService.setUserConfiguration('chat.editRequests', scenario.editRequests);
+			const editsInline = scenario.editRequests !== 'input';
+			const draftFile: IChatRequestVariableEntry = { kind: 'file', id: 'draft-file', name: 'draft.ts', value: URI.file('/workspace/draft.ts') };
+			const editedFile: IChatRequestVariableEntry = { kind: 'file', id: 'edited-file', name: 'edited.ts', value: URI.file('/workspace/edited.ts') };
+			fixture.attachments.add(editsInline ? draftFile : editedFile);
+			const editedAttachments = new ChatRequestVariableSet();
+			editedAttachments.add(editedFile);
+			const editedEntry = upcastPartial<IChatModelInputState>({ inputText: 'Edited request', attachments: [editedFile] });
+			Object.defineProperty(fixture.input, 'currentModeObs', { value: constObservable(upcastPartial<IChatMode>({ id: 'ask' })) });
+			fixture.inputPartDisposable.value = upcastPartial<ChatInputPart>({
+				dnd: upcastPartial<ChatInputPart['dnd']>({ setDisabledOverlay: () => { } }),
+				element: dom.$('div'),
+				clearToolConfirmationCarousel: fixture.input.clearToolConfirmationCarousel,
+				toggleChatInputOverlay: fixture.input.toggleChatInputOverlay,
+				setEditing: fixture.input.setEditing,
+				acceptInput: fixture.input.acceptInput,
+				focus: fixture.input.focus,
+				dispose: () => { },
+			});
+			Object.defineProperty(fixture.original.model, 'setCheckpoint', { value: () => { } });
+
+			let editedInputFinished = 0;
+			const inlineInput = store.add(new MutableDisposable<ChatInputPart>());
+			inlineInput.value = upcastPartial<ChatInputPart>({
+				inputEditor: fixture.input.inputEditor,
+				getAttachedContext: () => editedAttachments,
+				getAttachedAndImplicitContext: () => editedAttachments,
+				currentLanguageModel: undefined,
+				hasUserSelectedModel: false,
+				getModelConfiguration: () => undefined,
+				currentModeKind: ChatModeKind.Ask,
+				currentModeInfo: fixture.input.currentModeInfo,
+				currentModeObs: constObservable(upcastPartial<IChatMode>({ id: 'ask' })),
+				selectedToolsModel: upcastPartial<ChatInputPart['selectedToolsModel']>({ userSelectedTools: constObservable({}) }),
+				getPromptText: () => 'Edited request',
+				finishSubmittedInput: () => {
+					editedInputFinished++;
+					return editedEntry;
+				},
+				dispose: () => { },
+			});
+			let editing: IChatRequestViewModel | undefined = upcastPartial<IChatRequestViewModel>({ id: 'edited-request', pendingKind: scenario.pendingKind });
+			Object.defineProperties(fixture.original.viewModel, {
+				editing: { get: () => editing },
+				setEditing: { value: (request: IChatRequestViewModel | undefined) => { editing = request; } },
+			});
+			Object.defineProperties(fixture.widget, {
+				input: { get: () => editing && editsInline ? inlineInput.value! : fixture.input },
+				inputContainer: { value: dom.$('div'), writable: true },
+				inlineInputPartDisposable: { value: inlineInput },
+				inlinePasteTargetRegistration: { value: store.add(new MutableDisposable()) },
+				_editingAutoScrollHold: { value: store.add(new MutableDisposable()) },
+				_editingDisposables: { value: store.add(new MutableDisposable()) },
+				_onDidChangeActiveInputEditor: { value: store.add(new Emitter<void>()) },
+				onDidChangeItems: { value: () => { } },
+				_attachmentCapabilities: { value: {} },
+				_viewModelObs: { value: constObservable(fixture.original.viewModel) },
+				_requestToolsWidget: { value: constObservable(fixture.widget) },
+				_requestToolsSources: { value: new WeakMap() },
+			});
+			if (!editsInline) {
+				fixture.parsedInput.text = 'Edited request';
+			}
+			if (opensAnotherChat) {
+				const other = createSession(URI.parse('agent-host-copilot:/existing-b'));
+				fixture.chatService.sendRequest.callsFake(async () => {
+					Reflect.set(fixture.widget, '_viewModel', other.viewModel);
+					return fixture.sent;
+				});
+			}
+
+			await fixture.widget.acceptInput();
+
+			assert.deepStrictEqual({
+				sent: fixture.chatService.sendRequest.getCalls().map(call => {
+					const options: IChatSendRequestOptions = call.args[2];
+					return { input: call.args[1], attachments: options.attachedContext?.map(entry => entry.id), queue: options.queue };
+				}),
+				replacedPendingRequests: fixture.chatService.removePendingRequest.getCalls().map(call => call.args[1]),
+				stillEditing: !!editing,
+				editedInputFinished,
+				mainInputAccepted: fixture.input.acceptInput.getCalls().map(call => ({ storesHistory: call.args[0], keepsDraft: !!call.args[2], historyEntry: call.args[3] })),
+			}, {
+				sent: [{ input: 'Edited request', attachments: ['edited-file'], queue: scenario.pendingKind }],
+				replacedPendingRequests: scenario.pendingKind === undefined ? [] : ['edited-request'],
+				stillEditing: false,
+				editedInputFinished: editsInline ? 1 : 0,
+				mainInputAccepted: [editsInline
+					? { storesHistory: !opensAnotherChat, keepsDraft: true, historyEntry: editedEntry }
+					: { storesHistory: true, keepsDraft: false, historyEntry: undefined }],
 			});
 		});
 	}

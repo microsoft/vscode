@@ -61,7 +61,7 @@ import { LocalChatSessionUri } from '../../../../common/model/chatUri.js';
 import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetInstance, IChatAttachmentWidgetRegistry, IChatImageAttachmentEditor } from '../../../../browser/attachments/chatAttachmentWidgetRegistry.js';
 import { ChatAttachmentModel } from '../../../../browser/attachments/chatAttachmentModel.js';
 import { ImageAttachmentWidget } from '../../../../browser/attachments/chatAttachmentWidgets.js';
-import { createChatReferenceVariableEntry, IImageVariableEntry } from '../../../../common/attachments/chatVariableEntries.js';
+import { createChatReferenceVariableEntry, IChatRequestVariableEntry, IImageVariableEntry } from '../../../../common/attachments/chatVariableEntries.js';
 import { MockChatModel } from '../../../common/model/mockChatModel.js';
 import { ChatQuestionCarouselData } from '../../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { ChatPlanReviewData } from '../../../../common/model/chatProgressTypes/chatPlanReviewData.js';
@@ -228,6 +228,34 @@ suite('ChatInputPart', () => {
 			{ fontSize: 24, lineHeight: 32 },
 		]);
 	});
+
+	for (const submittedFromAnotherInput of [false, true]) {
+		test(`accepting input ${submittedFromAnotherInput ? 'that another input submitted records that input and keeps the draft' : 'records and clears the draft'}`, async () => {
+			const draftFile: IChatRequestVariableEntry = { kind: 'file', id: 'draft-file', name: 'draft.ts', value: URI.file('/workspace/draft.ts') };
+			const draft = { text: 'Unsent draft', attachments: [draftFile] };
+			const draftEntry = upcastPartial<IChatModelInputState>({ inputText: 'Unsent draft', attachments: [draftFile] });
+			const submittedEntry = upcastPartial<IChatModelInputState>({ inputText: 'Edited request', attachments: [] });
+			const history: IChatModelInputState[] = [];
+			const input: ChatInputPart = Object.assign(Object.create(ChatInputPart.prototype), {
+				history: { append: (entry: IChatModelInputState) => history.push(entry) },
+				getCurrentInputState: () => draftEntry,
+				resetScrollbarVisibilityAfterAccept: () => { },
+				chatInputNotificationService: { handleMessageSent: () => { } },
+				getNotificationContext: () => undefined,
+				_inputEditor: { focus: () => { }, setValue: (value: string) => { draft.text = value; } },
+				_attachmentModel: { clear: () => { draft.attachments = []; } },
+				_onDidLoadInputState: store.add(new Emitter<void>()),
+				accessibilityService: { isScreenReaderOptimized: () => false },
+				logService: new NullLogService(),
+			});
+
+			await (submittedFromAnotherInput ? input.acceptInput(true, false, true, submittedEntry) : input.acceptInput(true));
+
+			assert.deepStrictEqual({ history, draft }, submittedFromAnotherInput
+				? { history: [submittedEntry], draft: { text: 'Unsent draft', attachments: [draftFile] } }
+				: { history: [draftEntry], draft: { text: '', attachments: [] } });
+		});
+	}
 
 	test('refreshes session toolbars synchronously before scheduling layout', () => {
 		const updates: string[] = [];
