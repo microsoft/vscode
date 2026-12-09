@@ -13,9 +13,12 @@ import { observableValue } from '../../../../../base/common/observable.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IInlineCompletionsService } from '../../../../../editor/browser/services/inlineCompletionsService.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, type IConfigurationOverrides, type IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyExpression, ContextKeyValue, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
+import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
@@ -24,7 +27,10 @@ import { ChatEntitlement, IChatEntitlementService } from '../../../../services/c
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ChatStatusDashboard, IChatStatusDashboardOptions } from '../../../chat/browser/chatStatus/chatStatusDashboard.js';
-import { IChatStatusItemService } from '../../../chat/browser/chatStatus/chatStatusItemService.js';
+import { ChatStatusEntry, IChatStatusItemService } from '../../../chat/browser/chatStatus/chatStatusItemService.js';
+import { getCopilotHomeDashboardOptions } from '../../../chat/browser/chatStatus/copilotHome.js';
+import { getInlineSuggestionsDashboardOptions } from '../../../chat/browser/chatStatus/inlineSuggestionsStatusEntry.js';
+import { ChatConfiguration, OPEN_AGENTS_WINDOW_COMMAND_ID } from '../../../chat/common/constants.js';
 
 interface IQuotaConfig {
 	percentRemaining: number;
@@ -251,6 +257,9 @@ suite('ChatStatusDashboard', () => {
 		defaultAccountService?: IDefaultAccountService;
 		openerService?: IOpenerService;
 		notificationService?: INotificationService;
+		commandService?: ICommandService;
+		contextKeyService?: IContextKeyService;
+		entries?: ChatStatusEntry[];
 	} = {}): ChatStatusDashboard {
 		const configurationService = options.configurationService;
 		const instantiationService = workbenchInstantiationService(configurationService ? { configurationService: () => configurationService } : undefined, store);
@@ -261,7 +270,7 @@ suite('ChatStatusDashboard', () => {
 			onDidChange: Event.None,
 			setOrUpdateEntry: () => { },
 			deleteEntry: () => { },
-			getEntries: () => [],
+			getEntries: () => options.entries ?? [],
 		});
 		instantiationService.stub(IInlineCompletionsService, {
 			_serviceBrand: undefined,
@@ -281,6 +290,12 @@ suite('ChatStatusDashboard', () => {
 		}
 		if (options.notificationService) {
 			instantiationService.stub(INotificationService, options.notificationService);
+		}
+		if (options.commandService) {
+			instantiationService.stub(ICommandService, options.commandService);
+		}
+		if (options.contextKeyService) {
+			instantiationService.stub(IContextKeyService, options.contextKeyService);
 		}
 		if (options.activeTextEditorLanguageId) {
 			const activeTextEditorLanguageId = options.activeTextEditorLanguageId;
@@ -335,6 +350,138 @@ suite('ChatStatusDashboard', () => {
 			});
 		});
 	}
+
+	function createContextKeyService(values: Record<string, unknown>): IContextKeyService {
+		return new class extends MockContextKeyService {
+			override contextMatchesRules(rules: ContextKeyExpression): boolean {
+				return rules.evaluate({ getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined });
+			}
+		}();
+	}
+
+	function describeHeader(dashboard: ChatStatusDashboard) {
+		return {
+			headers: Array.from(dashboard.element.querySelectorAll('.header .header-label'), element => element.textContent),
+			headerActions: Array.from(dashboard.element.querySelectorAll('.header .action-label'), element => element.getAttribute('aria-label')),
+		};
+	}
+
+	test('splits into the plan with its own header actions, and the inline suggestion settings with the entries that go along', () => {
+		store.add(CommandsRegistry.registerCommand(OPEN_AGENTS_WINDOW_COMMAND_ID, () => { }));
+		const entries: ChatStatusEntry[] = [
+			{ id: 'copilot.workspaceIndexStatus', label: 'Codebase Semantic Index', description: 'Ready', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.sessionSyncStatus', label: 'Session Sync', description: 'Enabled', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.otelStatus', label: 'Monitoring', description: 'Off', detail: undefined, tooltip: undefined },
+		];
+		const executed: string[] = [];
+		const commandService = new class extends mock<ICommandService>() {
+			override async executeCommand<R>(id: string): Promise<R | undefined> {
+				executed.push(id);
+				return undefined;
+			}
+		}();
+		const entitlementService = createEntitlementService({
+			entitlement: ChatEntitlement.ProPlus,
+			premiumChat: { percentRemaining: 50, unlimited: false },
+		});
+		const describe = (dashboard: ChatStatusDashboard) => ({
+			...describeHeader(dashboard),
+			usage: getQuotaLabels(dashboard.element),
+			inlineSuggestionSettings: dashboard.element.querySelectorAll('.settings .setting').length,
+			entries: Array.from(dashboard.element.querySelectorAll('.contributed-section .collapsible-label'), element => element.textContent),
+		});
+
+		const home = createDashboard(entitlementService, {
+			entries,
+			commandService,
+			contextKeyService: createContextKeyService({ [`config.${ChatConfiguration.AgentEnabled}`]: true }),
+			dashboardOptions: getCopilotHomeDashboardOptions(),
+		});
+		const homeWithoutAgents = createDashboard(entitlementService, {
+			contextKeyService: createContextKeyService({ [`config.${ChatConfiguration.AgentEnabled}`]: false }),
+			dashboardOptions: getCopilotHomeDashboardOptions(),
+		});
+		const inline = createDashboard(entitlementService, {
+			entries,
+			activeTextEditorLanguageId: 'typescript',
+			dashboardOptions: getInlineSuggestionsDashboardOptions(),
+		});
+		home.element.querySelector<HTMLElement>('[aria-label="Open Chat"]')?.click();
+
+		assert.deepStrictEqual({ home: describe(home), homeWithoutAgents: describeHeader(homeWithoutAgents).headerActions, inline: describe(inline), executed }, {
+			home: {
+				headers: ['Copilot Pro+'],
+				headerActions: ['Open Chat', 'Open Agents Window', 'Manage Subscription'],
+				usage: ['Premium requests'],
+				inlineSuggestionSettings: 0,
+				entries: ['Monitoring'],
+			},
+			homeWithoutAgents: ['Open Chat', 'Manage Subscription'],
+			inline: {
+				headers: ['Inline Suggestions'],
+				headerActions: [],
+				usage: [],
+				inlineSuggestionSettings: 3,
+				entries: ['Codebase Semantic Index', 'Session Sync'],
+			},
+			executed: ['workbench.action.chat.open'],
+		});
+	});
+
+	test('Copilot\'s home keeps its actions while the usage of its plan is unknown', () => {
+		const describe = (entitlement: ChatEntitlement) => {
+			const dashboard = createDashboard(createEntitlementService({ entitlement }), { dashboardOptions: getCopilotHomeDashboardOptions() });
+			return {
+				...describeHeader(dashboard),
+				description: dashboard.element.querySelector('.description')?.textContent,
+			};
+		};
+
+		assert.deepStrictEqual({
+			signedIn: describe(ChatEntitlement.Business),
+			resolving: describe(ChatEntitlement.Unresolved),
+			signedOut: describe(ChatEntitlement.Unknown),
+		}, {
+			signedIn: { headers: ['Copilot Business'], headerActions: ['Open Chat', 'Manage Subscription'], description: 'Usage details are not available right now.' },
+			resolving: { headers: ['Copilot'], headerActions: ['Open Chat', 'Manage Subscription'], description: 'Usage details are not available right now.' },
+			signedOut: { headers: [], headerActions: [], description: 'Sign in to use GitHub Copilot AI features.' },
+		});
+	});
+
+	test('a header action that fails says why', async () => {
+		const errors: string[] = [];
+		const dashboard = createDashboard(createEntitlementService({ entitlement: ChatEntitlement.ProPlus, premiumChat: { percentRemaining: 50, unlimited: false } }), {
+			dashboardOptions: getCopilotHomeDashboardOptions(),
+			commandService: new class extends mock<ICommandService>() {
+				override async executeCommand<R>(): Promise<R | undefined> {
+					throw new Error('The GitHub Enterprise URL is unavailable. Sign in and try again.');
+				}
+			}(),
+			notificationService: new class extends mock<INotificationService>() {
+				override error(message: Parameters<INotificationService['error']>[0]): void {
+					errors.push(String(message));
+				}
+			}(),
+		});
+
+		dashboard.element.querySelector<HTMLElement>('[aria-label="Manage Subscription"]')?.click();
+		await timeout(0);
+
+		assert.deepStrictEqual(errors, ['Error: The GitHub Enterprise URL is unavailable. Sign in and try again.']);
+	});
+	test('a dashboard with only the sign in section starts with it', () => {
+		const signedOut = createEntitlementService({ entitlement: ChatEntitlement.Unknown });
+
+		const dashboard = createDashboard(signedOut);
+
+		assert.deepStrictEqual({
+			firstElement: dashboard.element.firstElementChild?.tagName,
+			button: dashboard.element.querySelector('.monaco-button')?.textContent,
+		}, {
+			firstElement: 'DIV',
+			button: 'Sign in to use GitHub Copilot',
+		});
+	});
 
 	test('preserves inline suggestion language setting state across writes', async () => {
 		const defaultChat = product.defaultChatAgent;
