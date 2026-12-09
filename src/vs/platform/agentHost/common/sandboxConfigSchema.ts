@@ -501,15 +501,25 @@ export function isHostSandboxEnabled(config: { readonly schema: SessionConfigSch
 	)?.enabled === AgentSandboxEnabledValue.On;
 }
 
-/** The enablement a chat following the default gets: its VS Code policy part when that sets enablement, otherwise the host's. */
+/**
+ * The enablement a chat following the default gets, resolved as the host does: the host's, its User Settings layers
+ * unless a host sandbox profile is assigned, then its VS Code policy part.
+ */
 export function isChatDefaultSandboxEnabled(rootConfig: { readonly schema: SessionConfigSchema; readonly values: Readonly<Record<string, unknown>> } | undefined, chatValues: Readonly<Record<string, unknown>> | undefined): boolean {
-	let policy: SandboxPolicyRules | undefined;
+	let preferences: SandboxPreferences | undefined;
 	try {
-		policy = readSandboxPreferences(chatValues)?.policy;
+		preferences = readSandboxPreferences(chatValues);
 	} catch {
 		// Invalid stored preferences are rejected by the host; show the host's default.
 	}
-	return policy?.enabled !== undefined ? policy.enabled === AgentSandboxEnabledValue.On : isHostSandboxEnabled(rootConfig);
+	let enabled = isHostSandboxEnabled(rootConfig) ? AgentSandboxEnabledValue.On : AgentSandboxEnabledValue.Off;
+	const assignment = rootConfig?.values[AgentHostSandboxConfigKey.SandboxProfile];
+	if (!(sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxProfile, assignment) && getSandboxProfileAssignment(assignment))) {
+		for (const layer of preferences?.userSettings ?? []) {
+			enabled = layer.rules.enabled ?? enabled;
+		}
+	}
+	return (preferences?.policy?.enabled ?? enabled) === AgentSandboxEnabledValue.On;
 }
 
 /**

@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { isHostSandboxEnabled, withNewChatSandboxPreferences } from '../../common/sandboxConfigSchema.js';
+import { isChatDefaultSandboxEnabled, isHostSandboxEnabled, withNewChatSandboxPreferences } from '../../common/sandboxConfigSchema.js';
 import type { SessionConfigSchema } from '../../common/state/protocol/commands.js';
 
 suite('Sandbox config schema', () => {
@@ -31,5 +31,18 @@ suite('Sandbox config schema', () => {
 	test('a new chat\'s default enablement is the host defaults, or the shared values on an older host', () => {
 		const values = { sandbox: { enabled: 'on' }, sandboxDefaults: { enabled: 'off' } };
 		assert.deepStrictEqual([isHostSandboxEnabled({ schema: current, values }), isHostSandboxEnabled({ schema: older, values })], [false, true]);
+	});
+
+	test('the Default label follows the host order: layers over the host default unless a profile is assigned, then policy', () => {
+		const root = { schema: current, values: { sandboxDefaults: { enabled: 'off' } } };
+		const withProfile = { schema: current, values: { ...root.values, sandboxProfile: { id: 'p', name: 'P', sandbox: { enabled: 'off' } } } };
+		const layers = { sandboxPreferences: { userSettings: [{ source: 'a', rules: { enabled: 'off' } }, { source: 'b', rules: { enabled: 'on' } }] } };
+		const policyOff = { sandboxPreferences: { ...layers.sandboxPreferences, policy: { enabled: 'off' } } };
+		assert.deepStrictEqual([
+			isChatDefaultSandboxEnabled(root, { sandboxPreferences: {} }),
+			isChatDefaultSandboxEnabled(root, layers),
+			isChatDefaultSandboxEnabled(withProfile, layers),
+			isChatDefaultSandboxEnabled(root, policyOff),
+		], [false, true, false, false]);
 	});
 });
