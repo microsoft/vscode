@@ -62,6 +62,7 @@ import { AgentHostResumeAfterRestart, IAgentHostResumeAfterRestart } from './cha
 import { ChatMoveConfigKey, chatMoveRootConfigSchema } from '../common/agentHostChatMove.js';
 import { IAgentHostArchivedChatWorkspaceService } from './chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { IAgentHostTurnTracker } from './agentHostTurnTracker.js';
+import { IAgentHostToolCallTracker } from './agentHostToolCallTracker.js';
 import { IAgentHostTelemetryReporter } from './agentHostTelemetryReporter.js';
 import { AgentHostSessionLifecycle, type IAgentHostSessionLifecycleAccessor } from './agentHostSessionLifecycle.js';
 import { persistSessionMetadataValues } from './shared/persistSessionMetadata.js';
@@ -273,8 +274,10 @@ export function createAgentServiceComposition(
 			getChatModel: (session, chat) => providerService.getProviderForChat(session, chat)?.chats.getModel?.(URI.parse(chat), createAgentChatContext(stateManager, authenticationService, session, chat, stateManager.resolveChatStorageResource(session, chat), sessionStateStore.peek(URI.parse(session)))),
 		}));
 		services.set(IAgentHostResumeAfterRestart, resumeAfterRestart);
+		const toolCallTracker = accessor.get(IAgentHostToolCallTracker);
 		const sessionServerToolAccessor: ISessionServerToolAccessor = {
 			...callbackAdapter.sessionServerToolAccessor,
+			getToolCallSource: (chat, toolCallId, toolName) => toolCallTracker.getToolCallSource(chat, toolCallId, toolName),
 			getChatOwner: chat => chatOwnership.getChatOwner(chat),
 			getDefaultChat: session => chatOwnership.getDefaultChat(session),
 			canAskUser: chat => {
