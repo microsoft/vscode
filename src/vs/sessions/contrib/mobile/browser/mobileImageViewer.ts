@@ -19,6 +19,7 @@ import { ServicesAccessor } from '../../../../platform/instantiation/common/inst
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IOpenImageCarouselCollectionArgs, OPEN_IMAGE_CAROUSEL_COMMAND_ID, toImageCarouselCollectionArgs } from '../../../../workbench/contrib/imageCarousel/browser/imageCarouselCommand.js';
 import { ICarouselImage, isVideoMimeType } from '../../../../workbench/contrib/imageCarousel/browser/imageCarouselTypes.js';
+import { trackMobileSheetNavigation } from '../../../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
 // Chat skips the Images Preview unless its setting is registered.
 import '../../../../workbench/contrib/imageCarousel/common/imageCarouselConfiguration.js';
 
@@ -74,11 +75,12 @@ export class MobileImageViewer extends Disposable {
 				previousFocus.focus();
 			}
 		}));
+		this._register(trackMobileSheetNavigation(container, () => this.dispose()));
 		this._register(DOM.addDisposableListener(this.overlay, DOM.EventType.CONTEXT_MENU, e => e.preventDefault()));
 		this._register(DOM.addDisposableListener(this.overlay, DOM.EventType.KEY_DOWN, e => this.onKeyDown(e)));
 
 		const header = DOM.append(this.overlay, $('div.mobile-overlay-header'));
-		this.backButton = DOM.append(header, $('button.mobile-overlay-back-btn', { type: 'button' })) as HTMLButtonElement;
+		this.backButton = DOM.append(header, $('button.mobile-overlay-back-btn', { type: 'button', tabindex: 0 })) as HTMLButtonElement;
 		this.backButton.setAttribute('aria-label', localize('mobileImageViewer.back', "Back"));
 		DOM.append(this.backButton, $('span')).classList.add(...ThemeIcon.asClassNameArray(Codicon.chevronLeft));
 		this._register(Gesture.addTarget(this.backButton));
@@ -91,8 +93,9 @@ export class MobileImageViewer extends Disposable {
 		this.positionElement.setAttribute('aria-live', 'polite');
 
 		const body = DOM.append(this.overlay, $('div.mobile-overlay-body'));
-		this.track = DOM.append(body, $('div.mobile-image-viewer-track'));
+		this.track = DOM.append(body, $('div.mobile-image-viewer-track', { tabindex: -1 }));
 		this.captionElement = DOM.append(body, $('div.mobile-image-viewer-caption'));
+		this.trapTabFocus();
 
 		for (const section of args.collection.sections) {
 			for (const image of section.images) {
@@ -113,6 +116,24 @@ export class MobileImageViewer extends Disposable {
 		return this.currentIndex;
 	}
 
+	private trapTabFocus(): void {
+		const end = DOM.append(this.overlay, $('span', { tabindex: 0 }));
+		let wrappingBackwards = false;
+		this._register(DOM.addDisposableListener(end, DOM.EventType.FOCUS, () => {
+			if (!wrappingBackwards) {
+				this.backButton.focus();
+			}
+		}));
+		this._register(DOM.addDisposableListener(this.backButton, DOM.EventType.KEY_DOWN, e => {
+			if (e.key === 'Tab' && e.shiftKey) {
+				// Let the browser tab backwards from the end, including through the video's native controls.
+				wrappingBackwards = true;
+				end.focus();
+				wrappingBackwards = false;
+			}
+		}));
+	}
+
 	/** Pages to the image at `index`, as a swipe would. */
 	reveal(index: number): void {
 		if (index < 0 || index >= this.slides.length) {
@@ -131,6 +152,7 @@ export class MobileImageViewer extends Disposable {
 		if (isVideoMimeType(image.mimeType)) {
 			const video = DOM.append(element, $('video')) as HTMLVideoElement;
 			video.controls = true;
+			video.tabIndex = 0;
 			video.playsInline = true;
 			video.preload = 'metadata';
 			return { image, caption, element, media: video, video, requested: false };
@@ -168,7 +190,11 @@ export class MobileImageViewer extends Disposable {
 		this.overlay.classList.toggle('no-caption', !slide?.caption);
 
 		for (const [slideIndex, { element }] of this.slides.entries()) {
-			element.setAttribute('aria-hidden', String(slideIndex !== index));
+			if (slideIndex !== index && DOM.isAncestorOfActiveElement(element)) {
+				this.backButton.focus();
+			}
+			element.inert = slideIndex !== index;
+			element.setAttribute('aria-hidden', String(element.inert));
 		}
 		for (const neighbor of [index, index - 1, index + 1]) {
 			void this.load(neighbor);
@@ -196,6 +222,9 @@ export class MobileImageViewer extends Disposable {
 			}
 			slide.element.classList.remove('loading');
 			slide.element.classList.add('error');
+			if (DOM.isAncestorOfActiveElement(slide.media)) {
+				this.backButton.focus();
+			}
 			slide.media.remove();
 			DOM.append(slide.element, $('div.mobile-image-viewer-error')).textContent = localize('mobileImageViewer.loadError', "Couldn't load {0}", slide.image.name);
 		}
@@ -258,6 +287,7 @@ export class MobileOpenImageCarouselAction extends Action2 {
 			return;
 		}
 		const fileService = accessor.get(IFileService);
+		activeViewer.clear();
 		const viewer = new MobileImageViewer(accessor.get(ILayoutService).mainContainer, collectionArgs, async uri => (await fileService.readFile(uri)).value.buffer);
 		activeViewer.value = viewer;
 		Event.once(viewer.onDidDispose)(() => {
