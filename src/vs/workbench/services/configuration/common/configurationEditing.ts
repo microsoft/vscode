@@ -373,7 +373,14 @@ export class ConfigurationEditing {
 				}
 				break;
 			case EditableConfigurationTarget.LAYOUT:
-				this.preferencesService.openLayoutSettings(options);
+				// The settings of the layout that the value was written to, which need not be the active layout anymore
+				if (operation.resource) {
+					if (this.uriIdentityService.extUri.isEqual(operation.resource, this.configurationService.layoutSettings?.resource)) {
+						this.preferencesService.openLayoutSettings(options);
+					} else {
+						this.openFile(operation.resource);
+					}
+				}
 				break;
 		}
 	}
@@ -664,7 +671,8 @@ export class ConfigurationEditing {
 		const configurationScope = configurationProperties[key]?.scope;
 		let jsonPath = overrides.overrideIdentifiers?.length ? [keyFromOverrideIdentifiers(overrides.overrideIdentifiers), key] : [key];
 		if (target === EditableConfigurationTarget.LAYOUT) {
-			return { key, jsonPath, value: config.value, resource: layoutSettingsResource ?? this.configurationService.layoutSettings?.resource, target };
+			// Only the layout that was active when the value was updated: none means that no named layout was active, also when one is active now
+			return { key, jsonPath, value: config.value, resource: layoutSettingsResource, target };
 		}
 		if (target === EditableConfigurationTarget.USER_LOCAL || target === EditableConfigurationTarget.USER_REMOTE) {
 			return { key, jsonPath, value: config.value, resource: this.getConfigurationFileResource(target, key, '', null, configurationScope) ?? undefined, target };

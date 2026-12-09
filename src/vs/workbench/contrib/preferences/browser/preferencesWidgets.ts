@@ -387,10 +387,15 @@ export class SettingsTargetsWidget extends Widget {
 	}
 
 	private onLayoutSettingsChanged(): void {
+		// The Layout tab hides once no named layout is active: the focus that it has goes to the User tab
+		const layoutTabFocused = !this.configurationService.layoutSettings && this.settingsSwitcherBar.isFocused(this.settingsSwitcherBar.viewItems.findIndex(item => item.action === this.layoutSettings));
 		this.layoutSettings.label = this.getLayoutSettingsLabel();
 		this.update();
 		if (this.settingsTarget === ConfigurationTarget.LAYOUT && !this.configurationService.layoutSettings) {
 			this.updateTarget(ConfigurationTarget.USER_LOCAL);
+		}
+		if (layoutTabFocused) {
+			this.settingsSwitcherBar.focus(this.settingsSwitcherBar.viewItems.findIndex(item => item.action === this.userLocalSettings));
 		}
 	}
 

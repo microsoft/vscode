@@ -77,6 +77,42 @@ suite('SettingsTargetsWidget Agents mode', () => {
 			targets: [ConfigurationTarget.WORKSPACE, ConfigurationTarget.USER_LOCAL],
 		});
 	});
+
+	test('the focus in the Layout tab goes to the User tab as the tab hides, as no named layout is active anymore, and the focus elsewhere stays', () => {
+		const onDidChangeLayoutSettings = store.add(new Emitter<void>());
+		const configuration = new class extends TestConfigurationService {
+			readonly onDidChangeLayoutSettings = onDidChangeLayoutSettings.event;
+			layoutSettings: ILayoutSettings | undefined;
+		}();
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configuration }, store);
+		const parent = DOM.append(document.body, DOM.$('div'));
+		store.add(toDisposable(() => parent.remove()));
+		const outside = DOM.append(parent, DOM.$('input'));
+		const widget = store.add(instantiationService.createInstance(SettingsTargetsWidget, parent, undefined));
+		const tab = (label: string) => [...parent.querySelectorAll<HTMLElement>('.action-label')].find(element => element.textContent?.startsWith(label))!;
+		const setLayout = (name: string | undefined) => {
+			configuration.layoutSettings = name ? { name, resource: URI.file(`/layouts/${name}/settings.json`) } : undefined;
+			onDidChangeLayoutSettings.fire();
+		};
+		const focused = () => DOM.getActiveElement() === outside ? 'outside' : DOM.getActiveElement()?.textContent;
+
+		setLayout('Debug');
+		widget.updateTarget(ConfigurationTarget.LAYOUT);
+		tab('Layout').focus();
+		setLayout(undefined);
+		const tabFocused = { target: widget.settingsTarget, focused: focused() };
+
+		setLayout('Debug');
+		widget.updateTarget(ConfigurationTarget.LAYOUT);
+		outside.focus();
+		setLayout(undefined);
+
+		assert.deepStrictEqual({ tabFocused, focusedElsewhere: { target: widget.settingsTarget, focused: focused() } }, {
+			tabFocused: { target: ConfigurationTarget.USER_LOCAL, focused: 'User' },
+			focusedElsewhere: { target: ConfigurationTarget.USER_LOCAL, focused: 'outside' },
+		});
+	});
 });
 
 suite('SettingsEditor2', () => {

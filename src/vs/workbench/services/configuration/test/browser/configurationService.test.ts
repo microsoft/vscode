@@ -15,7 +15,7 @@ import { ConfigurationDefaultOverridesContribution, WorkspaceService } from '../
 import { ConfigurationEditingErrorCode } from '../../common/configurationEditing.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceContextService, WorkbenchState, IWorkspaceFoldersChangeEvent, ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier, IAnyWorkspaceIdentifier, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
-import { ConfigurationTarget, IConfigurationService, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService, IConfigurationChangeEvent, IConfigurationUpdateOptions } from '../../../../../platform/configuration/common/configuration.js';
 import { workbenchInstantiationService, RemoteFileSystemProvider, TestEnvironmentService, TestTextFileService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ITextFileService } from '../../../textfile/common/textfiles.js';
@@ -3063,19 +3063,24 @@ suite('WorkspaceConfigurationService - Folder', () => {
 		});
 	}));
 
-	test('a change of the settings of a layout is not written to another layout that became active before it was written', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+	test('a change of the settings of a layout is not written to another layout that became active before it was written, nor a change made while no named layout was active', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const key = 'configurationLayoutTest.layoutSetting';
 		const debugResource = joinPath(ROOT, 'layouts', 'debug', 'settings.json');
 		const focusResource = joinPath(ROOT, 'layouts', 'focus', 'settings.json');
 		const readFile = (resource: URI) => fileService.readFile(resource).then(content => content.value.toString(), () => undefined);
-		testObject.setLayoutSettings({ name: 'Debug', resource: debugResource });
+		const write = (options?: IConfigurationUpdateOptions) => testObject.updateValue(key, 'value', {}, ConfigurationTarget.LAYOUT, { donotNotifyError: true, ...options }).then(() => undefined, error => error.message);
 
 		// The write waits for the configuration editing, meanwhile another layout becomes active
-		const untargeted = testObject.updateValue(key, 'debugValue', {}, ConfigurationTarget.LAYOUT, { donotNotifyError: true }).then(() => undefined, error => error.message);
-		const fromDebugSettingsFile = testObject.updateValue(key, 'debugValue', {}, ConfigurationTarget.LAYOUT, { donotNotifyError: true, layoutSettingsResource: debugResource }).then(() => undefined, error => error.message);
+		const onDefault = write();
+		testObject.setLayoutSettings({ name: 'Debug', resource: debugResource });
+		const fromDefault = await onDefault;
+
+		const untargeted = write();
+		const fromDebugSettingsFile = write({ layoutSettingsResource: debugResource });
 		testObject.setLayoutSettings({ name: 'Focus', resource: focusResource });
 
-		assert.deepStrictEqual({ untargeted: await untargeted, fromDebugSettingsFile: await fromDebugSettingsFile, debug: await readFile(debugResource), focus: await readFile(focusResource) }, {
+		assert.deepStrictEqual({ fromDefault, untargeted: await untargeted, fromDebugSettingsFile: await fromDebugSettingsFile, debug: await readFile(debugResource), focus: await readFile(focusResource) }, {
+			fromDefault: `Unable to write ${key} to Layout Settings because no named layout is active.`,
 			untargeted: `Unable to write ${key} to Layout Settings because the layout it was changed in is no longer active.`,
 			fromDebugSettingsFile: `Unable to write ${key} to Layout Settings because the layout it was changed in is no longer active.`,
 			debug: undefined,

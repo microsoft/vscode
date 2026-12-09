@@ -193,8 +193,13 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		this._register(this.paneCompositePartService.onDidChangePinnedViewContainers(location => this.onDidChangePinnedViewContainers(location)));
 
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(NAMED_LAYOUTS_ENABLED_SETTING) && this.baseline) {
-				this.onDidChangeEnablement();
+			if (e.affectsConfiguration(NAMED_LAYOUTS_ENABLED_SETTING)) {
+				if (this.baseline) {
+					this.onDidChangeEnablement();
+				} else {
+					// The window still restores: it has the settings of the active layout already, and gets its pinned view containers once restored
+					this.applyLayoutSettings();
+				}
 			}
 		}));
 

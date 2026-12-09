@@ -982,6 +982,25 @@ suite('NamedLayoutsService', () => {
 		});
 	});
 
+	test('enabling or disabling named layouts while the window still restores gives the window the settings of the active layout or removes them', async () => {
+		const whenRestored = new DeferredPromise<void>();
+		const { configurationService, setEnabled } = createWindow({ layout: { name: 'Debug', settings: '{ "workbench.editor.showTabs": "single" }' }, whenRestored: whenRestored.p });
+		const current = () => ({ name: configurationService.layoutSettings?.name, settings: configurationService.layoutConfiguration });
+
+		const onStart = current();
+		await setEnabled(false);
+		const disabled = current();
+		await setEnabled(true);
+		const enabledAgain = current();
+		await whenRestored.complete();
+
+		assert.deepStrictEqual({ onStart, disabled, enabledAgain }, {
+			onStart: { name: 'Debug', settings: { 'workbench.editor.showTabs': 'single' } },
+			disabled: { name: undefined, settings: {} },
+			enabledAgain: { name: 'Debug', settings: { 'workbench.editor.showTabs': 'single' } },
+		});
+	});
+
 	test('lists the default layout first and the others by name, also those that another window creates, and ignores what is stored that is not valid', async () => {
 		const { service, window, storeFromOtherWindow } = createWindow();
 		const zeta = (await service.createLayout('Zeta'))!;
