@@ -45,6 +45,7 @@ import { editorBackground } from '../../../../../../platform/theme/common/colorR
 import { ChatViewTitleControl } from './chatViewTitleControl.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { isDark } from '../../../../../../platform/theme/common/theme.js';
+import { SIDE_BAR_FOREGROUND } from '../../../../../common/theme.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { IViewPaneOptions, ViewPane } from '../../../../../browser/parts/views/viewPane.js';
 import { Memento } from '../../../../../common/memento.js';
@@ -1287,7 +1288,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 				dndContainer: parent,
 			},
 			{
-				listForeground: locationBasedColors.foreground,
+				listForeground: locationBasedColors.foreground && this.themeService.getColorTheme().getColor(locationBasedColors.foreground) ? locationBasedColors.foreground : SIDE_BAR_FOREGROUND,
 				listBackground: locationBasedColors.background,
 				listShadow: locationBasedColors.listOverrideStyles.treeStickyScrollShadow,
 				overlayBackground: locationBasedColors.overlayBackground,
