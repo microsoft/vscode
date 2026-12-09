@@ -65,10 +65,11 @@ export type CustomEndpointBridgeReason =
 	| 'apiPath'
 	/** The URL has query parameters the runtime would drop. */
 	| 'query'
-	/**
-	 * The extension's thinking settings differ from the runtime's: it sends no reasoning fields to a Responses
-	 * model without `thinking`, and applies its own thinking settings to Messages models.
-	 */
+	/** The runtime always asks a Responses model for encrypted reasoning, which the extension asks only a model with `thinking` for. */
+	| 'responsesReasoning'
+	/** The extension sends a Messages model with both thinking budgets a thinking budget, which the runtime can't set. */
+	| 'thinkingBudget'
+	/** The extension applies the model's other thinking settings to a Messages model, which the runtime decides from the model ID. */
 	| 'thinking'
 	/** The reasoning effort is sent in another format than the runtime uses for the API. */
 	| 'reasoningEffortFormat';
@@ -132,8 +133,12 @@ export function resolveCustomEndpointRuntimeEndpoint(route: ICustomEndpointModel
 		return { bridgeReason: 'reasoningEffortFormat' };
 	}
 	// The runtime always asks Responses models for encrypted reasoning, and decides Messages thinking from the model ID.
-	if (apiType === 'responses' ? route.thinking !== true : apiType === 'messages' && (route.thinking === true || route.adaptiveThinking === true || route.minThinkingBudget !== undefined || route.maxThinkingBudget !== undefined)) {
-		return { bridgeReason: 'thinking' };
+	if (apiType === 'responses' && route.thinking !== true) {
+		return { bridgeReason: 'responsesReasoning' };
+	}
+	if (apiType === 'messages' && (route.thinking === true || route.adaptiveThinking === true || route.minThinkingBudget !== undefined || route.maxThinkingBudget !== undefined)) {
+		// The extension asks for adaptive thinking, else for a thinking budget when the model has both budgets.
+		return { bridgeReason: !route.adaptiveThinking && !!route.minThinkingBudget && !!route.maxThinkingBudget ? 'thinkingBudget' : 'thinking' };
 	}
 	const headers = resolveHeaders(route.requestHeaders, apiType, url);
 	if (!headers) {
