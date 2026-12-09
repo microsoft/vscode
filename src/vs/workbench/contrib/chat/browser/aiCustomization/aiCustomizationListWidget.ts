@@ -567,6 +567,7 @@ class AICustomizationItemRenderer implements IListRenderer<IFileItemEntry, IAICu
 			promptType: element.promptType,
 			source: element.source,
 			pluginUri: element.pluginUri?.toString(),
+			pluginLabel: element.origin?.kind === 'plugin' ? element.origin.label : undefined,
 			itemId: element.id,
 		};
 
@@ -1200,6 +1201,7 @@ export class AICustomizationListWidget extends Disposable {
 			promptType: item.promptType,
 			source: item.source,
 			pluginUri: item.pluginUri?.toString(),
+			pluginLabel: item.origin?.kind === 'plugin' ? item.origin.label : undefined,
 			itemId: item.id,
 		};
 

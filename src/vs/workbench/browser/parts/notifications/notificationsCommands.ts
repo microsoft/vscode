@@ -27,7 +27,7 @@ import { logNotificationAction, logNotificationExpansion, logNotificationInterac
 // Center
 export const SHOW_NOTIFICATIONS_CENTER = 'notifications.showList';
 export const HIDE_NOTIFICATIONS_CENTER = 'notifications.hideList';
-const TOGGLE_NOTIFICATIONS_CENTER = 'notifications.toggleList';
+export const TOGGLE_NOTIFICATIONS_CENTER = 'notifications.toggleList';
 
 // Toasts
 export const HIDE_NOTIFICATION_TOAST = 'notifications.hideToasts';

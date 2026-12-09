@@ -5,6 +5,7 @@
 
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IMarkdownString } from '../../../../../base/common/htmlContent.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -528,6 +529,348 @@ export interface IDebugVariableEntry extends IBaseChatRequestVariableEntry {
 	readonly type?: string;
 }
 
+export interface IDebugSessionStoppedDetails {
+	readonly reason?: string;
+	readonly description?: string;
+	readonly text?: string;
+}
+
+export interface IDebugSessionCallStackFrameEntry {
+	readonly threadName: string;
+	readonly frameName: string;
+	readonly uri?: URI;
+	readonly sourceName?: string;
+	readonly line?: number;
+	readonly column?: number;
+}
+
+export interface IDebugSessionBreakpointEntry {
+	readonly uri: URI;
+	readonly line: number;
+	readonly enabled: boolean;
+	readonly condition?: string;
+	readonly hitCondition?: string;
+	readonly logMessage?: string;
+}
+
+export interface IDebugSessionVariableSummary {
+	readonly name: string;
+	readonly value: string;
+	readonly type?: string;
+}
+
+export interface IDebugSessionWatchSummary {
+	readonly name: string;
+}
+
+export interface IDebugSessionScopeSummary {
+	readonly name: string;
+	readonly variables: readonly IDebugSessionVariableSummary[];
+}
+
+export interface IDebugSessionVariableEntry extends IBaseChatRequestVariableEntry {
+	readonly kind: 'debugSession';
+	readonly debugSessionId: string;
+	readonly sessionName: string;
+	readonly sessionType: string;
+	readonly sessionState: string;
+	readonly requestType?: string;
+	readonly value: string;
+	/** The value is a restored snapshot already formatted in agent-host URI space. */
+	readonly isRestoredAgentHostSnapshot?: true;
+	readonly stoppedDetails?: IDebugSessionStoppedDetails;
+	readonly callStack?: readonly IDebugSessionCallStackFrameEntry[];
+	readonly breakpoints?: readonly IDebugSessionBreakpointEntry[];
+	readonly watches?: readonly IDebugSessionWatchSummary[];
+	readonly scopes?: readonly IDebugSessionScopeSummary[];
+	readonly consoleOutput?: string;
+}
+
+export function isDebugVariableEntry(entry: IChatRequestVariableEntry): entry is IDebugVariableEntry {
+	return entry.kind === 'debugVariable';
+}
+
+export function isDebugSessionVariableEntry(entry: IChatRequestVariableEntry): entry is IDebugSessionVariableEntry {
+	return entry.kind === 'debugSession';
+}
+
+const MAX_INLINE_DEBUG_CONSOLE_CHARS = 8_000;
+const MAX_DEBUG_SESSION_SNAPSHOT_CHARS = 32_000;
+const MAX_DEBUG_SESSION_SNAPSHOT_FIELD_CHARS = 2_000;
+const MAX_DEBUG_SESSION_SNAPSHOT_SCOPES = 10;
+
+function limitDebugSessionSnapshotField(value: string): string {
+	return value.length > MAX_DEBUG_SESSION_SNAPSHOT_FIELD_CHARS
+		? `${value.slice(0, MAX_DEBUG_SESSION_SNAPSHOT_FIELD_CHARS - 1)}…`
+		: value;
+}
+
+export interface IFormatDebugSessionSnapshotOptions {
+	readonly formatUri?: (uri: URI) => string;
+	readonly consoleAttachmentLabel?: string;
+	readonly omitConsoleOutput?: boolean;
+}
+
+export function formatDebugVariableSnapshot(entry: Pick<IDebugVariableEntry, 'name' | 'fullName' | 'expression' | 'value' | 'type' | 'modelDescription'>): string {
+	if (entry.modelDescription) {
+		return entry.modelDescription;
+	}
+	const name = entry.expression || entry.fullName || entry.name;
+	let description = `Debug variable "${name}"`;
+	if (entry.type) {
+		description += ` of type ${entry.type}`;
+	}
+	description += ` with value: ${entry.value}`;
+	return description;
+}
+
+export function formatDebugSessionSnapshot(
+	entry: Pick<IDebugSessionVariableEntry, 'debugSessionId' | 'sessionName' | 'sessionType' | 'sessionState' | 'requestType' | 'stoppedDetails' | 'callStack' | 'breakpoints' | 'watches' | 'scopes' | 'consoleOutput'>,
+	options?: IFormatDebugSessionSnapshotOptions,
+): string {
+	const formatUri = (uri: URI) => limitDebugSessionSnapshotField(
+		options?.formatUri?.(uri) ?? (uri.scheme === Schemas.file ? uri.fsPath : uri.toString())
+	);
+	const sections: string[] = [];
+
+	const headerParts = [
+		`id: ${limitDebugSessionSnapshotField(entry.debugSessionId)}`,
+		`type: ${limitDebugSessionSnapshotField(entry.sessionType)}`,
+		...(entry.requestType ? [`request: ${limitDebugSessionSnapshotField(entry.requestType)}`] : []),
+		`state: ${limitDebugSessionSnapshotField(entry.sessionState)}`,
+	];
+	sections.push(`Debug session "${limitDebugSessionSnapshotField(entry.sessionName)}" (${headerParts.join(', ')})`);
+
+	if (entry.stoppedDetails && (entry.stoppedDetails.reason || entry.stoppedDetails.description || entry.stoppedDetails.text)) {
+		const summaryParts = [entry.stoppedDetails.reason, entry.stoppedDetails.description]
+			.filter((value): value is string => !!value)
+			.map(limitDebugSessionSnapshotField);
+		const lines = [`Stopped: ${summaryParts.join(' - ') || 'paused'}`];
+		if (entry.stoppedDetails.text) {
+			lines.push(limitDebugSessionSnapshotField(entry.stoppedDetails.text));
+		}
+		sections.push(lines.join('\n'));
+	}
+
+	if (entry.callStack && entry.callStack.length > 0) {
+		const frameLines = entry.callStack.map(frame => {
+			const location = frame.uri
+				? `${formatUri(frame.uri)}${frame.line && frame.line > 0 ? `:${frame.line}${frame.column && frame.column > 0 ? `:${frame.column}` : ''}` : ''}`
+				: frame.sourceName ? limitDebugSessionSnapshotField(frame.sourceName) : undefined;
+			return location
+				? `- [${limitDebugSessionSnapshotField(frame.threadName)}] ${limitDebugSessionSnapshotField(frame.frameName)} (${location})`
+				: `- [${limitDebugSessionSnapshotField(frame.threadName)}] ${limitDebugSessionSnapshotField(frame.frameName)}`;
+		});
+		sections.push(`Call stack:\n${frameLines.join('\n')}`);
+	}
+
+	if (entry.breakpoints && entry.breakpoints.length > 0) {
+		const bpLines = entry.breakpoints.map(bp => {
+			const details = [bp.enabled ? 'enabled' : 'disabled'];
+			if (bp.condition) {
+				details.push(`condition: ${limitDebugSessionSnapshotField(bp.condition)}`);
+			}
+			if (bp.hitCondition) {
+				details.push(`hitCondition: ${limitDebugSessionSnapshotField(bp.hitCondition)}`);
+			}
+			if (bp.logMessage) {
+				details.push(`logMessage: ${limitDebugSessionSnapshotField(bp.logMessage)}`);
+			}
+			return `- ${formatUri(bp.uri)}:${bp.line} (${details.join(', ')})`;
+		});
+		sections.push(`Breakpoints:\n${bpLines.join('\n')}`);
+	}
+
+	if (entry.watches && entry.watches.length > 0) {
+		const watchLines = entry.watches.map(w => `- ${limitDebugSessionSnapshotField(w.name)}`);
+		sections.push(`Watch expressions:\n${watchLines.join('\n')}`);
+	}
+
+	if (entry.scopes && entry.scopes.length > 0) {
+		for (const scope of entry.scopes.slice(0, MAX_DEBUG_SESSION_SNAPSHOT_SCOPES)) {
+			if (scope.variables.length === 0) {
+				continue;
+			}
+			const varLines = scope.variables.map(v => `- ${limitDebugSessionSnapshotField(v.name)}${v.type ? ` (${limitDebugSessionSnapshotField(v.type)})` : ''}: ${limitDebugSessionSnapshotField(v.value)}`);
+			sections.push(`Variables (${limitDebugSessionSnapshotField(scope.name)}):\n${varLines.join('\n')}`);
+		}
+	}
+
+	if (entry.consoleOutput) {
+		if (options?.consoleAttachmentLabel) {
+			sections.push(`Debug console output is attached as a read-only snapshot file: ${limitDebugSessionSnapshotField(options.consoleAttachmentLabel)}`);
+		} else if (!options?.omitConsoleOutput) {
+			const trimmed = entry.consoleOutput.length > MAX_INLINE_DEBUG_CONSOLE_CHARS
+				? entry.consoleOutput.slice(entry.consoleOutput.length - MAX_INLINE_DEBUG_CONSOLE_CHARS)
+				: entry.consoleOutput;
+			sections.push(`Debug console output:\n${trimmed}`);
+		}
+	}
+
+	const snapshot = sections.join('\n\n');
+	return snapshot.length > MAX_DEBUG_SESSION_SNAPSHOT_CHARS
+		? `${snapshot.slice(0, MAX_DEBUG_SESSION_SNAPSHOT_CHARS - 1)}…`
+		: snapshot;
+}
+
+export interface ITestResultStackFrameEntry {
+	readonly label?: string;
+	readonly uri?: URI;
+	readonly line?: number;
+	readonly column?: number;
+}
+
+export interface ITestResultFailureMessageEntry {
+	readonly message?: string;
+	readonly expected?: string;
+	readonly actual?: string;
+	readonly stackTrace?: readonly ITestResultStackFrameEntry[];
+	readonly locationUri?: URI;
+	readonly locationLine?: number;
+	readonly locationColumn?: number;
+}
+
+export interface ITestResultFailureEntry {
+	readonly testName: string;
+	readonly testPath?: string;
+	readonly uri?: URI;
+	readonly line?: number;
+	readonly column?: number;
+	readonly messages: readonly ITestResultFailureMessageEntry[];
+}
+
+export interface ITestResultVariableEntry extends IBaseChatRequestVariableEntry {
+	readonly kind: 'testResult';
+	readonly resultId: string;
+	readonly testExtId?: string;
+	readonly testLabel: string;
+	readonly state?: string;
+	readonly passedCount?: number;
+	readonly failedCount?: number;
+	readonly skippedCount?: number;
+	readonly uri?: URI;
+	readonly testRange?: IRange;
+	readonly failures?: readonly ITestResultFailureEntry[];
+	readonly coverageSummary?: string;
+	readonly rawOutput?: string;
+	readonly value: string;
+	/** The value is a restored snapshot already formatted in agent-host URI space. */
+	readonly isRestoredAgentHostSnapshot?: true;
+}
+
+export function isTestResultVariableEntry(entry: IChatRequestVariableEntry): entry is ITestResultVariableEntry {
+	return entry.kind === 'testResult';
+}
+
+export const MAX_INLINE_TEST_RESULT_OUTPUT_CHARS = 8_000;
+const MAX_TEST_RESULT_SNAPSHOT_CHARS = 32_000;
+const MAX_TEST_RESULT_SNAPSHOT_FIELD_CHARS = 4_000;
+
+function limitTestResultSnapshotField(value: string): string {
+	return value.length > MAX_TEST_RESULT_SNAPSHOT_FIELD_CHARS
+		? `${value.slice(0, MAX_TEST_RESULT_SNAPSHOT_FIELD_CHARS - 1)}…`
+		: value;
+}
+
+export interface IFormatTestResultSnapshotOptions {
+	readonly formatUri?: (uri: URI) => string;
+	readonly outputAttachmentLabel?: string;
+}
+
+export function formatTestResultFailureEntries(
+	failures: readonly ITestResultFailureEntry[],
+	formatUriOption?: (uri: URI) => string,
+	limitField: (value: string) => string = value => value,
+): string {
+	const formatUri = (uri: URI) => formatUriOption?.(uri) ?? (uri.scheme === Schemas.file ? uri.fsPath : uri.toString());
+	let str = '';
+	for (const failure of failures) {
+		str += `<testFailure name=${JSON.stringify(limitField(failure.testName))} path=${JSON.stringify(limitField(failure.testPath ?? ''))}>\n`;
+		for (const message of failure.messages) {
+			if (message.expected !== undefined && message.actual !== undefined) {
+				str += `<expectedOutput>\n${limitField(message.expected)}\n</expectedOutput>\n`;
+				str += `<actualOutput>\n${limitField(message.actual)}\n</actualOutput>\n`;
+			} else if (message.message !== undefined) {
+				str += `<message>\n${limitField(message.message)}\n</message>\n`;
+			}
+
+			if (message.stackTrace && message.stackTrace.length > 0) {
+				for (const frame of message.stackTrace.slice(0, 10)) {
+					if (frame.uri && frame.line !== undefined && frame.column !== undefined) {
+						str += `<stackFrame path="${formatUri(frame.uri)}" line="${frame.line}" col="${frame.column}" />\n`;
+					} else if (frame.uri) {
+						str += `<stackFrame path="${formatUri(frame.uri)}">${limitField(frame.label ?? '')}</stackFrame>\n`;
+					} else {
+						str += `<stackFrame>${limitField(frame.label ?? '')}</stackFrame>\n`;
+					}
+				}
+			}
+
+			if (message.locationUri && message.locationLine !== undefined && message.locationColumn !== undefined) {
+				str += `<location path="${formatUri(message.locationUri)}" line="${message.locationLine}" col="${message.locationColumn}" />\n`;
+			}
+		}
+		str += `</testFailure>\n`;
+	}
+	return str;
+}
+
+export function formatTestResultSnapshot(
+	entry: Pick<ITestResultVariableEntry, 'resultId' | 'testExtId' | 'testLabel' | 'state' | 'passedCount' | 'failedCount' | 'skippedCount' | 'uri' | 'testRange' | 'failures' | 'coverageSummary' | 'rawOutput'>,
+	options?: IFormatTestResultSnapshotOptions,
+): string {
+	const formatUri = (uri: URI) => limitTestResultSnapshotField(
+		options?.formatUri?.(uri) ?? (uri.scheme === Schemas.file ? uri.fsPath : uri.toString())
+	);
+	const sections: string[] = [];
+
+	const headerParts: string[] = [];
+	if (entry.state) {
+		headerParts.push(`state: ${limitTestResultSnapshotField(entry.state)}`);
+	}
+	if (entry.passedCount !== undefined) {
+		headerParts.push(`passed: ${entry.passedCount}`);
+	}
+	if (entry.failedCount !== undefined) {
+		headerParts.push(`failed: ${entry.failedCount}`);
+	}
+	if (entry.skippedCount !== undefined && entry.skippedCount > 0) {
+		headerParts.push(`skipped: ${entry.skippedCount}`);
+	}
+	const headerSuffix = headerParts.length > 0 ? ` (${headerParts.join(', ')})` : '';
+	const headerLines = [`Test result "${limitTestResultSnapshotField(entry.testLabel)}"${headerSuffix}`];
+	if (entry.uri) {
+		const line = entry.testRange?.startLineNumber;
+		const location = line && line > 0 ? `${formatUri(entry.uri)}:${line}` : formatUri(entry.uri);
+		headerLines.push(`Location: ${location}`);
+	}
+	sections.push(headerLines.join('\n'));
+
+	if (entry.failures && entry.failures.length > 0) {
+		sections.push(formatTestResultFailureEntries(entry.failures, formatUri, limitTestResultSnapshotField).trimEnd());
+	}
+
+	if (entry.coverageSummary) {
+		sections.push(limitTestResultSnapshotField(entry.coverageSummary).trimEnd());
+	}
+
+	if (entry.rawOutput) {
+		if (options?.outputAttachmentLabel) {
+			sections.push(`Test output is attached as a read-only snapshot file: ${limitTestResultSnapshotField(options.outputAttachmentLabel)}`);
+		} else {
+			const trimmed = entry.rawOutput.length > MAX_INLINE_TEST_RESULT_OUTPUT_CHARS
+				? entry.rawOutput.slice(entry.rawOutput.length - MAX_INLINE_TEST_RESULT_OUTPUT_CHARS)
+				: entry.rawOutput;
+			sections.push(`<output>\n${trimmed}\n</output>`);
+		}
+	}
+
+	const snapshot = sections.join('\n\n');
+	return snapshot.length > MAX_TEST_RESULT_SNAPSHOT_CHARS
+		? `${snapshot.slice(0, MAX_TEST_RESULT_SNAPSHOT_CHARS - 1)}…`
+		: snapshot;
+}
+
 export interface IAgentFeedbackVariableEntry extends IBaseChatRequestVariableEntry {
 	readonly kind: 'agentFeedback';
 	readonly sessionResource: URI;
@@ -745,7 +1088,7 @@ export type IChatRequestVariableEntry = IGenericChatRequestVariableEntry | IChat
 	| IChatRequestDirectoryEntry | IChatRequestFileEntry | INotebookOutputVariableEntry | IElementVariableEntry
 	| IPromptFileVariableEntry | IPromptTextVariableEntry
 	| ISCMHistoryItemVariableEntry | ISCMHistoryItemChangeVariableEntry | ISCMHistoryItemChangeRangeVariableEntry | ITerminalVariableEntry
-	| IChatRequestStringVariableEntry | IChatRequestWorkspaceVariableEntry | IDebugVariableEntry | IAgentFeedbackVariableEntry
+	| IChatRequestStringVariableEntry | IChatRequestWorkspaceVariableEntry | IDebugVariableEntry | IDebugSessionVariableEntry | ITestResultVariableEntry | IAgentFeedbackVariableEntry
 	| IChatRequestDebugEventsVariableEntry | IChatRequestSessionReferenceVariableEntry | IBrowserViewVariableEntry | IChatRequestChatReferenceVariableEntry
 	| IChatRequestTranscriptContextVariableEntry | IChatRequestSessionLinkVariableEntry;
 

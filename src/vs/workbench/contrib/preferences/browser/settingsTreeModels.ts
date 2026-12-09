@@ -161,6 +161,12 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 	policyValueDescription: string | undefined;
 
 	/**
+	 * Explains a default the organization supplies without locking the setting. Never set alongside
+	 * {@link hasPolicyValue}.
+	 */
+	managedDefaultDescription: string | undefined;
+
+	/**
 	 * Whether the setting is read-only in the Agents window.
 	 */
 	isAgentsReadOnly = false;
@@ -368,6 +374,7 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 		this.policyValueDescription = inspected.policyValue !== undefined
 			? Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties()[this.setting.key]?.policyValueDescription?.(inspected.policyValue, inspected[targetSelector])
 			: undefined;
+		this.managedDefaultDescription = this.hasPolicyValue ? undefined : this.managedSettingsPresentationService.getDefaultDescription(this.setting.key);
 		if (this.hasPolicyValue) {
 			isConfigured = false; // The user did not manually configure the setting themselves.
 			displayValue = policyValue;
