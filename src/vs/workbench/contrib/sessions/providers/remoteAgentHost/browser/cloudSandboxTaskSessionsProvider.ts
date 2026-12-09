@@ -367,7 +367,7 @@ export class CloudSandboxTaskSessionsProvider extends BaseAgentHostSessionsProvi
 			store.add(provider.onDidChangeSessionConfig(id => this._onDidChangeSessionConfig.fire(id)));
 			store.add(provider.onDidChangeRootConfig(() => this._onDidChangeRootConfig.fire()));
 			store.add(provider.onDidChangeCustomAgents(() => this._onDidChangeCustomAgents.fire()));
-			store.add(provider.onDidChangeCustomizations(() => this._onDidChangeCustomizations.fire()));
+			store.add(provider.onDidChangeCustomizations(session => this._onDidChangeCustomizations.fire(session && this._publicSession(session))));
 			store.add(provider.onDidChangeSessionTypes(() => this._onDidChangeSessionTypes.fire()));
 			store.add(provider.onDidChangeModels(() => this._onDidChangeProviderModels.fire()));
 			this._acceptRuntimeSessions(provider, { added: provider.getSessions(), changed: [], removed: [] });

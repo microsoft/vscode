@@ -489,12 +489,17 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 		]);
 	}
 
-	showMcpServerLog(sessionResource: URI, serverId: string, beforeShow?: () => Promise<void>): Promise<void> {
+	protected _getMcpLogSessionResource(resource: URI): URI {
+		return resource;
+	}
+
+	showMcpServerLog(resource: URI, serverId: string, beforeShow?: () => Promise<void>): Promise<void> {
+		const sessionResource = this._getMcpLogSessionResource(resource);
 		const target = this._resolveTarget(sessionResource);
 		if (!target) {
 			return Promise.resolve();
 		}
-		const entry = flattenMcpServerCustomizations(target.customizations).find(({ server }) => scopedMcpServerId(sessionResource, server.id) === serverId);
+		const entry = flattenMcpServerCustomizations(target.customizations).find(({ server }) => scopedMcpServerId(resource, server.id) === serverId);
 		if (!entry) {
 			return Promise.resolve();
 		}
