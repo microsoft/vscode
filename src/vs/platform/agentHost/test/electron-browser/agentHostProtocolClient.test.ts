@@ -522,15 +522,19 @@ suite('AgentHostProtocolClient', () => {
 				},
 			};
 			const sent = Event.toPromise(Event.filter(transport.onDidSend, () => transport.sentMessages.some(message => hasKey(message, { method: true }) && message.method === 'completions')));
-			const completion = client.completions({ kind: CompletionItemKind.UserMessage, channel: 'custom-session:/session', text: '/', offset: 1 });
+			const chat = URI.parse('ahp-chat:/session-chat');
+			const completion = client.completions(chat, { kind: CompletionItemKind.UserMessage, text: '/', offset: 1 });
 			await sent;
 			const request = transport.sentMessages.findLast((message): message is JsonRpcRequest => hasKey(message, { id: true, method: true }) && message.method === 'completions')!;
 			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { items: [legacy, resource] } });
-			assert.deepStrictEqual(await completion, {
-				items: [nativeHost ? {
-					...legacy,
-					attachment: { ...legacy.attachment, type: MessageAttachmentKind.Resource, displayKind: 'skill', uri: legacy.attachment._meta.uri },
-				} : legacy, resource],
+			assert.deepStrictEqual({ params: request.params, result: await completion }, {
+				params: { kind: CompletionItemKind.UserMessage, channel: chat.toString(), text: '/', offset: 1 },
+				result: {
+					items: [nativeHost ? {
+						...legacy,
+						attachment: { ...legacy.attachment, type: MessageAttachmentKind.Resource, displayKind: 'skill', uri: legacy.attachment._meta.uri },
+					} : legacy, resource],
+				},
 			});
 		});
 	}

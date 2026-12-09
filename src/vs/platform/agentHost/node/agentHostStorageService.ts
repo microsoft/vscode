@@ -33,7 +33,7 @@ export interface IAgentHostStorageWriter {
 	rm(path: string): Promise<void>;
 }
 
-export const defaultAgentHostStorageWriter: IAgentHostStorageWriter = {
+const defaultStorageWriter: IAgentHostStorageWriter = {
 	mkdir: path => fs.promises.mkdir(path, { recursive: true }).then(() => undefined),
 	writeFile: (path, contents) => fs.promises.writeFile(path, contents, 'utf8'),
 	rename: (from, to) => fs.promises.rename(from, to),
@@ -59,7 +59,7 @@ export class AgentHostStorageService extends Disposable implements IAgentHostSto
 	constructor(
 		private readonly _resource: URI | undefined,
 		@ILogService private readonly _logService: ILogService,
-		private readonly _writer: IAgentHostStorageWriter = defaultAgentHostStorageWriter,
+		private readonly _writer: IAgentHostStorageWriter = defaultStorageWriter,
 	) {
 		super();
 		this._data = this._load();
