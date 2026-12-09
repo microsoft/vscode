@@ -439,6 +439,11 @@ export interface ISessionsList {
 	reveal(sessionResource: URI): boolean;
 	revealPendingSession(id: string): boolean;
 	/**
+	 * Scrolls the row of the workspace of `uri`, a `.code-workspace` file, into view, expanding the sections that hold it,
+	 * and returns whether the list has the row.
+	 */
+	revealWorkspace(uri: URI): boolean;
+	/**
 	 * Returns the sessions currently visible in the list, in display order.
 	 * Sessions hidden by section capping ("show more") are excluded.
 	 */
@@ -3171,6 +3176,22 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.revealActiveItem(item);
 		this.tree.setFocus([item]);
 		this.tree.setSelection([item]);
+		return true;
+	}
+
+	revealWorkspace(uri: URI): boolean {
+		// The list may not have rendered the workspace yet, such as one just created
+		this.update();
+		const extUri = this.uriIdentityService.extUri;
+		const row = this.findTreeElement((element): element is ISessionSection => isSessionSection(element)
+			&& (!!element.workspace && extUri.isEqual(element.workspace.uri, uri) || !!element.listedWorkspaces?.some(listed => extUri.isEqual(listed, uri))));
+		if (!row) {
+			return false;
+		}
+		this.withProgrammaticCollapseChange(() => this.tree.expandTo(row));
+		if (this.tree.getRelativeTop(row) === null) {
+			this.revealWithoutAcknowledging(row, 0.5);
+		}
 		return true;
 	}
 

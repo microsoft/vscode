@@ -5616,6 +5616,29 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('reveals a workspace just created where it sorts out of view, expanding the Workspaces section the user collapsed, which stays expanded, in both layouts', () => {
+			const zeta: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Zeta.code-workspace'), name: 'Zeta', folders: [URI.file('/work/zeta')], owned: true };
+			const run = (separate: boolean) => {
+				const { list, container, harness } = render(harness => {
+					void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+					harness.instantiationService.get(IStorageService).store('sessionsListControl.sectionCollapseState', JSON.stringify({ workspaces: true }), StorageScope.PROFILE, StorageTarget.USER);
+				}, undefined, () => separate);
+				list.layout(120, 400);
+				const shown = () => [...container.querySelectorAll('.monaco-list-row .session-section-label')].some(label => label.textContent === 'Zeta');
+				// Created, as the Workspace editor creates it
+				const workspacesService = harness.instantiationService.get(ISessionWorkspacesService) as TestSessionWorkspacesService;
+				workspacesService.managedWorkspaces.set([...workspacesService.managedWorkspaces.get(), zeta], undefined);
+				const before = shown();
+				const revealed = list.revealWorkspace(zeta.uri);
+				const after = shown();
+				list.update();
+				return { before, revealed, after, afterUpdate: shown(), unknown: list.revealWorkspace(URI.file('/user/AgentsWorkspaces/Gone.code-workspace')) };
+			};
+
+			const expected = { before: false, revealed: true, after: true, afterUpdate: true, unknown: false };
+			assert.deepStrictEqual({ separate: run(true), together: run(false) }, { separate: expected, together: expected });
+		});
+
 		test('a workspace row or group row pinned while groups and workspaces are separate, or before, shows once, in Pinned, and returns to its section when unpinned, in both sidebar layouts', () => {
 			const rows = (list: SessionsList) => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && (node.id === 'pinned' || node.id === 'groups' || node.id === 'workspaces')
 				? [{ [node.label]: node.children.flatMap(child => child.type !== 'session' ? [child.label] : []) }]

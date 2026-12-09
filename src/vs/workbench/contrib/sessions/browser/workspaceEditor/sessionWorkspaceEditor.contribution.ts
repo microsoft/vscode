@@ -33,7 +33,7 @@ import { Menus } from '../menus.js';
 import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext, SessionsGrouping } from '../views/sessionsListCommon.js';
-import { EditorWindowSessionsContext, SessionsViewGroupingContext } from '../views/sessionsView.js';
+import { EditorWindowSessionsContext, getSessionsViewResolver, SessionsViewGroupingContext } from '../views/sessionsView.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
@@ -45,7 +45,7 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceErr
 import { getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { SessionWorkspaceEditor } from './sessionWorkspaceEditor.js';
 import { SessionGroupEditorAccessibilityHelp, SessionWorkspaceEditorAccessibilityHelp } from './sessionWorkspaceEditorAccessibilityHelp.js';
-import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
+import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, INewSessionWorkspaceOptions, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from './sessionWorkspaceEditorInput.js';
 import { SessionWorkspaceRenamePlacementContribution } from './sessionWorkspaceRenamePlacement.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -140,18 +140,28 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 		});
 	}
 
-	/** @param arg The Workspaces section, when its header's toolbar runs the command. */
-	override async run(accessor: ServicesAccessor, arg?: unknown): Promise<IRecentSessionWorkspace | undefined> {
+	/**
+	 * @param options Where the user created the workspace, and whether a new session starts in it; or the Workspaces
+	 * section, when its header's toolbar runs the command.
+	 * @returns The workspace created once the editor closed, or `undefined` if none was.
+	 */
+	override async run(accessor: ServicesAccessor, options?: INewSessionWorkspaceOptions): Promise<IRecentSessionWorkspace | undefined> {
 		const navigationService = accessor.get(ISessionsNavigationService);
-		const source = isSessionsListSection(arg, WORKSPACES_SECTION_ID) ? 'sessionsList' : 'newMenuOrCommandPalette';
+		const getSessionsView = getSessionsViewResolver(accessor);
+		const source = isSessionsListSection(options, WORKSPACES_SECTION_ID) ? 'sessionsList' : isSessionWorkspaceActionSource(options?.source) ? options.source : 'newMenuOrCommandPalette';
 		const input = new SessionWorkspaceEditorInput({ kind: 'new', source }, accessor.get(IUriIdentityService).extUri);
 		await accessor.get(IEditorService).openEditor(input, { pinned: true });
 		const workspace = await input.whenClosed();
+		if (!workspace || workspace.folders.length === 0) {
+			return workspace;
+		}
 		// Once created, a new session starts in it, as a workspace's New Session does, whatever the window showed: the Agents
 		// window's new-session view selects it, and an editor window's composer starts in its default folder
-		if (workspace && workspace.folders.length > 0) {
+		if (options?.openNewSession !== false) {
 			await navigationService.openNewSessionInWorkspace({ uri: workspace.uri, name: workspace.name, folders: workspace.folders }, undefined);
 		}
+		// The sessions list sorts it among the others, which can be out of view
+		getSessionsView()?.sessionsControl?.revealWorkspace(workspace.uri);
 		return workspace;
 	}
 });
