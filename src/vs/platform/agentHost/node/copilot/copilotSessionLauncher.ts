@@ -194,7 +194,7 @@ function toSdkExpAssignments(rootConfig: Readonly<Record<string, unknown>>): { a
 	// An explicit adaptive prompt cache setting decides its experiment; otherwise the runtime's assignment applies.
 	if (rootConfig[CopilotCliConfigKey.AdaptivePromptCache] === true) {
 		parameters[ADAPTIVE_PROMPT_CACHE_EXP_FLAG] = ADAPTIVE_PROMPT_CACHE_ENABLED_ARM;
-	} else if (rootConfig[CopilotCliConfigKey.AdaptivePromptCacheDefaultControlled] !== true) {
+	} else if (rootConfig[CopilotCliConfigKey.AdaptivePromptCacheDefaultControlled] === false) {
 		delete parameters[ADAPTIVE_PROMPT_CACHE_EXP_FLAG];
 	}
 	const hasParameters = Object.keys(parameters).length > 0;
