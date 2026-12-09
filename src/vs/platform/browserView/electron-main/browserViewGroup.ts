@@ -198,11 +198,11 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 		this.debugger.registerTarget(target);
 
 		// Register sub-targets of the view
-		for (const targetInfo of view.debugger.knownTargets.values()) {
-			this.debugger.registerTarget(new BrowserViewCDPTarget(view, targetInfo));
+		for (const subTarget of target.subTargets) {
+			this.debugger.registerTarget(subTarget);
 		}
-		store.add(view.debugger.onTargetDiscovered(targetInfo => {
-			this.debugger.registerTarget(new BrowserViewCDPTarget(view, targetInfo));
+		store.add(target.onDidAddSubTarget(subTarget => {
+			this.debugger.registerTarget(subTarget);
 		}));
 
 		// Some sessions won't go through the proxy -- e.g. when auto-attaching to workers.
@@ -214,8 +214,8 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 
 	/**
 	 * Remove a {@link BrowserView} from this group.
-	 * Disposes the associated {@link BrowserViewCDPTarget}, which cascades
-	 * destruction to sub-targets and sessions via {@link ICDPTarget.onClose}.
+	 * Disposes the associated {@link BrowserViewCDPTarget}, which first disposes
+	 * the sub-targets it owns, then all of their sessions and its own.
 	 */
 	async removeView(viewId: string): Promise<void> {
 		const view = this.views.get(viewId);
