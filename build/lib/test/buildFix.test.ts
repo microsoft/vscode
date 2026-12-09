@@ -36,13 +36,15 @@ const lock = load(readFileSync(new URL('../../../.github/workflows/build-fix.loc
 
 const handlers = JSON.parse(lock.jobs.safe_outputs.steps!.find(step => step.id === 'process_safe_outputs')!.env!.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG);
 
-/** Whether gh-aw would publish a change to the file: its allowed files match it, and it isn't a protected file. */
+/** Whether gh-aw would publish a change to the file: its allowed files match it, git doesn't cut it from the patch, and it isn't a protected file. */
 function publishable(file: string): boolean {
 	const pullRequest = handlers.create_pull_request;
 	// gh-aw's glob: `**` matches across folders, `*` within one.
 	const allowed = (pullRequest.allowed_files as string[]).some(glob => new RegExp(`^${glob.replace(/\./g, '\\.').replace(/\*\*|\*/g, wildcard => wildcard === '**' ? '.*' : '[^/]*')}$`).test(file));
+	// git's `:(exclude)` pathspec, where `*` also matches `/`.
+	const excluded = ((pullRequest.excluded_files ?? []) as string[]).some(pattern => new RegExp(`^${pattern.replace(/\./g, '\\.').replace(/\*/g, '.*')}$`).test(file));
 	const protectedFile = (pullRequest.protected_files as string[]).includes(path.posix.basename(file)) || /^\.[^/]*\//.test(file);
-	return allowed && !protectedFile;
+	return allowed && !excluded && !protectedFile;
 }
 
 const gate = `github.event_name == 'workflow_dispatch' || github.event.label.name == '*build-fix'`;
@@ -202,6 +204,10 @@ suite('Build fix workflow', () => {
 		const dependencies = files.filter(file => /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.[cm]?js|\.npmrc|\.nvmrc|Cargo\.(toml|lock)|rust-toolchain(\.toml)?)$|^build\/checksums\/|^build\/setup-npm-registry\.ts$/.test(file));
 		assert.ok(dependencies.some(file => file.endsWith('Cargo.lock')) && dependencies.some(file => file.endsWith('pnpm-workspace.yaml')));
 		assert.deepEqual(dependencies.filter(publishable), []);
+		// New dependency files in the allowed folders too, not only the ones that exist today.
+		const added = ['cli/src/Cargo.toml', 'cli/src/build/Cargo.lock', 'cli/src/rust-toolchain', 'build/lib/rust-toolchain.toml', 'extensions/copilot/chat-lib/pnpm-workspace.yaml', 'extensions/git/src/.pnpmfile.cjs', 'scripts/.npmrc', 'src/vs/.nvmrc', 'src/vs/package.json', 'test/unit/pnpm-lock.yaml'];
+		assert.ok(added.every(file => !files.includes(file)));
+		assert.deepEqual(added.filter(publishable), []);
 		// .github/ and the other dot folders, and the root files of the repository and of each extension.
 		assert.deepEqual(files.filter(file => file.startsWith('.') || !file.includes('/') || /^extensions\/[^/]+\/[^/]+$/.test(file)).filter(publishable), []);
 		for (const file of ['src/vs/base/common/strings.ts', 'test/unit/node/index.ts', 'scripts/test.sh', 'extensions/git/src/git.ts', 'cli/src/lib.rs', 'build/lib/compilation.ts', 'build/azure-pipelines/product-build.yml', 'build/gulpfile.vscode.ts', 'build/ripple/src/main.rs']) {
