@@ -260,11 +260,16 @@ async function resolveDestination(pdfDocument: PDFDocumentProxy, destination: De
 
 /** Returns how far below the top of its page `PDFViewer.scrollPageIntoView` goes to `destination`, in pixels. */
 function getTopInPage(viewport: PageViewport, [, mode, ...args]: unknown[]): number {
+	const [x0, y0, x1, y1] = viewport.viewBox;
+	const [a, b, c, d] = args.map(arg => typeof arg === 'number' ? arg : undefined);
 	const name = (mode as { name?: string } | null)?.name;
-	// Like pdf.js, the top of the page without a top, or for FitH and FitBH, with a negative one, and for FitR, the top of the rectangle
-	const points: unknown[][] = name === 'XYZ' ? [args] : name === 'FitH' || name === 'FitBH' ? [[0, typeof args[0] === 'number' && args[0] >= 0 ? args[0] : undefined]] : name === 'FitR' ? [args, args.slice(2)] : [];
-	const tops = points.flatMap(([left, top]) => typeof top === 'number' ? [viewport.convertToViewportPoint(typeof left === 'number' ? left : 0, top)[1]] : []);
-	return tops.length ? Math.max(0, Math.min(...tops)) : 0;
+	// Like pdf.js, the corners of the place in page units, where null coordinates are 0, but a missing top, or a negative one of FitH, is the top of the page
+	const corners = name === 'XYZ' ? [[a ?? 0, b ?? y1 - y0]]
+		: name === 'FitH' || name === 'FitBH' ? [[0, a !== undefined && a >= 0 ? a : y1 - y0]]
+		: name === 'FitV' || name === 'FitBV' ? [[a ?? 0, 0], [(a ?? 0) + x1 - x0, y1 - y0]]
+		: name === 'FitR' ? [[a ?? 0, b ?? 0], [c ?? 0, d ?? 0]]
+		: []; // Fit and FitB go to the top of the page
+	return corners.length ? Math.max(0, Math.min(...corners.map(([x, y]) => viewport.convertToViewportPoint(x, y)[1]))) : 0;
 }
 
 /**
