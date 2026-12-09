@@ -29,6 +29,7 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 			.map(token => `--vscode-${token.replaceAll('.', '-')}: ${theme.colors[token]};`).join(' ');
 		themes[name] = `${tokens} --vscode-font-size: 13px; --vscode-font-family: "Segoe UI"; color-scheme: ${scheme};`;
 	}
+	themes.hcDark = '--vscode-editor-foreground: #FFFFFF; --vscode-editor-background: #000000; --vscode-descriptionForeground: rgba(255, 255, 255, 0.7); --vscode-button-background: #000000; --vscode-contrastBorder: #6FC3DF; --vscode-progressBar-background: #6FC3DF; --vscode-focusBorder: #F38518; --vscode-font-size: 13px; --vscode-font-family: "Segoe UI"; color-scheme: dark;';
 	const bundle = await esbuild.build({
 		stdin: {
 			resolveDir: extensionDir,
@@ -68,7 +69,7 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 					refreshProviders: () => factory.updateProviders([provider]),
 					setTheme: name => {
 						document.documentElement.style.cssText = themes[name];
-						document.body.dataset.vscodeThemeKind = name === 'light' ? 'vscode-light' : 'vscode-dark';
+						document.body.dataset.vscodeThemeKind = name === 'light' ? 'vscode-light' : name === 'hcDark' ? 'vscode-high-contrast' : 'vscode-dark';
 					},
 					dispose: () => { view.dispose(); factory.dispose(); },
 				};
@@ -172,6 +173,11 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 		await page.waitForFunction(() => Array.from(document.querySelectorAll('iframe')).every(frame =>
 			frame.contentDocument?.body.dataset.themeTest === 'same-document'
 			&& getComputedStyle(frame.contentDocument.getElementById('fill')!).backgroundColor === 'rgb(41, 122, 160)'));
+		await page.evaluate('window.taskProgressTest.setTheme("hcDark")');
+		await page.waitForFunction(() => Array.from(document.querySelectorAll('iframe')).every(frame =>
+			frame.contentDocument?.body.dataset.themeTest === 'same-document'
+			&& getComputedStyle(frame.contentDocument.getElementById('fill')!).backgroundColor === 'rgb(111, 195, 223)'
+			&& getComputedStyle(frame.contentDocument.getElementById('progress')!).outlineColor === 'rgb(111, 195, 223)'));
 		await page.evaluate('window.taskProgressTest.setTheme("light")');
 		await page.waitForFunction(() => Array.from(document.querySelectorAll('iframe')).every(frame =>
 			frame.contentDocument?.body.dataset.themeTest === 'same-document'
