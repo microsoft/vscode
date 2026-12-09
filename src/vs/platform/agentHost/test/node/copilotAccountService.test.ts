@@ -4,20 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { CopilotClient, CopilotSession, EntraTokenProvider } from '@github/copilot-sdk';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import type { CopilotClient, CopilotSession, EntraTokenProvider } from '@microsoft/copilot-sdk';
+import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { InstantiationService } from '../../../instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import type { AuthenticateParams, IAgent } from '../../common/agent.js';
 import { copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources } from '../../common/copilotEntraAuthentication.js';
-import { authenticationAccountMeta } from '../../common/meta/agentAuthenticationAccount.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { CopilotAccountService } from '../../node/copilot/copilotAccountService.js';
@@ -30,8 +30,8 @@ suite('Copilot account resource authentication', () => {
 	teardown(async () => { await Promise.all(contexts.splice(0).map(context => context.reset())); });
 
 	const choices = [
-		{ kind: 'loki' as const, host: 'https://m365.example', login: 'Microsoft name', selectionId: 'opaque-m365' },
-		{ kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', selectionId: 'opaque-emu' },
+		{ kind: 'microsoft365Copilot' as const, host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365' },
+		{ kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' },
 	];
 	const both: LoginStep = { kind: 'completed', result: { status: 'needs-account-selection', accounts: choices } };
 
@@ -45,7 +45,7 @@ suite('Copilot account resource authentication', () => {
 		const context = store.add(instantiation.createInstance(CopilotAccountService));
 		contexts.push(context);
 		const state = {
-			step: both as LoginStep, selected: '', created: 0, disconnected: 0, deleted: 0,
+			step: both as LoginStep, accounts: choices, selected: '', created: 0, disconnected: 0, deleted: 0,
 			discovery: undefined as DeferredPromise<LoginStep> | undefined,
 			starting: undefined as DeferredPromise<CopilotSession> | undefined,
 			started: new DeferredPromise<void>(),
@@ -55,7 +55,7 @@ suite('Copilot account resource authentication', () => {
 			override get sessionId() { return 'setup-session'; }
 			override get rpc() {
 				return upcastPartial<CopilotSession['rpc']>({
-					accounts: {
+					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
 						login: {
 							begin: async () => ({ flowId: 'opaque-flow', step: { kind: 'awaiting' } }),
 							advance: async request => {
@@ -68,13 +68,11 @@ suite('Copilot account resource authentication', () => {
 							},
 							cancel: async () => { },
 						},
-						get: async () => ({
-							kind: 'activeAccount',
-							account: { ...choices.find(choice => choice.selectionId === state.selected)!, active: true, derivedFrom: 'runtime-base' },
+						getActive: async () => ({
+							...state.accounts.find(choice => choice.accountId === state.selected)!, supportsInference: true, derivedFrom: 'runtime-base',
 						}),
-						enumerate: async () => ({ kind: 'accounts', items: [] }),
-						set: async () => { throw new Error('Verification must not change the active account'); },
-					},
+						setActive: async () => { throw new Error('Verification must not change the active account'); },
+					}),
 				});
 			}
 			override async disconnect() { state.disconnected++; }
@@ -108,7 +106,7 @@ suite('Copilot account resource authentication', () => {
 			return {
 				resource: service ? copilotEntraResources.get(audience)! : copilotEntraDiscoveryResource,
 				scopes: service ? [`${audience}/${service === 'github' ? 'user_impersonation' : '.default'}`] : ['User.Read'],
-				token: 'synthetic-only', _meta: authenticationAccountMeta({ providerId: 'microsoft', accountId }),
+				token: 'synthetic-only', accountId,
 			};
 		};
 		const authenticate = (params = credential()) => authentication.authenticate(params, [provider]);
@@ -117,9 +115,9 @@ suite('Copilot account resource authentication', () => {
 
 	function conversationSession(scenario: 'normal' | 'automatic' | 'duplicate' | 'wrong-host' | 'declined' | 'missing-active' | 'wrong-active-service' | 'wrong-active-handle' | 'wrong-active-login' = 'normal') {
 		const calls: string[] = [];
-		const offered = choices.map(choice => ({ ...choice, selectionId: `conversation-${choice.selectionId}`, login: `conversation-${choice.login}` }));
+		const offered = choices.map(choice => ({ ...choice, accountId: `conversation-${choice.accountId}`, login: `conversation-${choice.login}` }));
 		if (scenario === 'duplicate') {
-			offered.push({ ...offered[0], selectionId: 'duplicate' });
+			offered.push({ ...offered[0], accountId: 'duplicate' });
 		}
 		if (scenario === 'wrong-host') {
 			offered[0] = { ...offered[0], host: 'https://other.example' };
@@ -129,7 +127,7 @@ suite('Copilot account resource authentication', () => {
 			override get sessionId() { return 'conversation'; }
 			override get rpc() {
 				return upcastPartial<CopilotSession['rpc']>({
-					accounts: {
+					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
 						login: {
 							begin: async request => {
 								calls.push(`begin:${request.kind}`);
@@ -147,22 +145,19 @@ suite('Copilot account resource authentication', () => {
 									return { kind: 'completed', result: { status: 'needs-account-selection', accounts: offered } };
 								}
 								calls.push(`select:${request.input}`);
-								selected = offered.find(choice => choice.selectionId === request.input)!;
+								selected = offered.find(choice => choice.accountId === request.input)!;
 								return { kind: 'completed', result: { status: 'completed', host: selected.host, login: selected.login } };
 							},
 							cancel: async () => { calls.push('cancel'); },
 						},
-						get: async () => ({
-							kind: 'activeAccount', account: scenario === 'missing-active' ? undefined : {
-								...(scenario === 'wrong-active-service' ? offered[1] : selected),
-								...(scenario === 'wrong-active-handle' ? { selectionId: 'other-flow-selection' } : {}),
-								...(scenario === 'wrong-active-login' ? { login: 'other-flow-login' } : {}),
-								active: true, derivedFrom: 'conversation-specific-lineage',
-							},
+						getActive: async () => scenario === 'missing-active' ? null : ({
+							...(scenario === 'wrong-active-service' ? offered[1] : selected),
+							...(scenario === 'wrong-active-handle' ? { accountId: 'other-flow-selection' } : {}),
+							...(scenario === 'wrong-active-login' ? { login: 'other-flow-login' } : {}),
+							supportsInference: true, derivedFrom: 'conversation-specific-lineage',
 						}),
-						enumerate: async () => ({ kind: 'accounts', items: [] }),
-						set: async () => { assert.fail('Restoration must never switch account'); },
-					},
+						setActive: async () => { assert.fail('Restoration must never switch account'); },
+					}),
 				});
 			}
 			override async disconnect() { calls.push('disconnect'); }
@@ -180,11 +175,63 @@ suite('Copilot account resource authentication', () => {
 			const current = f.context.requireReady();
 			assert.deepStrictEqual({ discovery, beforeChoice, offered, selection, service: current.choice.service, selected: f.state.selected }, {
 				discovery: { authenticated: true }, beforeChoice: 'choiceRequired',
-				offered: [copilotEntraDiscoveryResource, ...choices.map(choice => copilotEntraResources.get(choice.kind === 'loki' ? copilotEntraM365Audience : copilotEntraEmuAudience))],
+				offered: [copilotEntraDiscoveryResource, ...choices.map(choice => copilotEntraResources.get(choice.kind === 'microsoft365Copilot' ? copilotEntraM365Audience : copilotEntraEmuAudience))],
 				selection: { authenticated: true }, service, selected: service === 'github' ? 'opaque-emu' : 'opaque-m365',
 			});
 		});
 	}
+
+	test('the published resources name each offered service and leave a credential request unnamed', async () => {
+		const published = (f: ReturnType<typeof fixture>) => f.context.getProtectedResources().map(resource => ({ resource: resource.resource, name: resource.resource_name }));
+		const requestToken = (f: ReturnType<typeof fixture>, service: 'github' | 'm365', cancellation = CancellationToken.None) => f.context.authenticationOptions!.tokenProvider!({
+			kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+			audience: service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience, scopes: [...f.credential(service).scopes!], skipCachedAccessToken: false,
+		}, cancellation as Parameters<EntraTokenProvider>[1]);
+
+		const both = fixture();
+		await both.authenticate();
+		const offeredBoth = published(both);
+		await requestToken(both, 'github');
+		const offeredBothOneRequested = published(both);
+
+		// Discovery asks for the Microsoft 365 credential, gives up on it, and completes with GitHub Copilot alone.
+		const one = fixture();
+		one.state.selected = 'opaque-emu';
+		one.state.discovery = new DeferredPromise<LoginStep>();
+		const discovering = one.authenticate();
+		await one.state.started.p;
+		const cancellation = store.add(new CancellationTokenSource());
+		const requested = requestToken(one, 'm365', cancellation.token);
+		cancellation.cancel();
+		await requested;
+		one.state.discovery.complete({ kind: 'completed', result: { status: 'completed', host: choices[1].host, login: choices[1].login } });
+		await discovering;
+
+		const discovery = { resource: copilotEntraDiscoveryResource, name: undefined };
+		const github = { resource: both.credential('github').resource, name: 'GitHub Copilot' };
+		const m365 = { resource: both.credential('m365').resource, name: 'Microsoft 365 Copilot' };
+		assert.deepStrictEqual({ offeredBoth, offeredBothOneRequested, offeredOneOtherNotGiven: published(one) }, {
+			offeredBoth: [discovery, m365, github],
+			offeredBothOneRequested: [discovery, m365, github],
+			offeredOneOtherNotGiven: [discovery, github, { resource: m365.resource, name: undefined }],
+		});
+	});
+
+	test('the Microsoft sign-in delivered again while two services are offered keeps the offer and starts no second login', async () => {
+		const f = fixture();
+		await f.authenticate();
+		const offered = () => f.context.getProtectedResources().map(resource => resource.resource_name);
+		const before = { kind: f.context.state.get().kind, offered: offered(), logins: f.state.created };
+		const again = await f.authenticate();
+		const after = { kind: f.context.state.get().kind, offered: offered(), logins: f.state.created, released: f.state.disconnected };
+		const selection = await f.authenticate(f.credential('m365'));
+		assert.deepStrictEqual({ before, again, after, selection, selected: f.state.selected }, {
+			before: { kind: 'choiceRequired', offered: [undefined, 'Microsoft 365 Copilot', 'GitHub Copilot'], logins: 1 },
+			again: { authenticated: true },
+			after: { kind: 'choiceRequired', offered: [undefined, 'Microsoft 365 Copilot', 'GitHub Copilot'], logins: 1, released: 0 },
+			selection: { authenticated: true }, selected: 'opaque-m365',
+		});
+	});
 
 	test('a target is not accepted before discovery or for a different Microsoft identity', async () => {
 		const f = fixture();
@@ -228,7 +275,7 @@ suite('Copilot account resource authentication', () => {
 		});
 	});
 
-	test('a ready conversation returns a credential challenge without waiting and retries after delivery', async () => {
+	test('a ready conversation returns a credential challenge for the other service without waiting and retries after delivery', async () => {
 		const f = fixture();
 		await f.authenticate();
 		await f.authenticate(f.credential('github'));
@@ -244,6 +291,70 @@ suite('Copilot account resource authentication', () => {
 		assert.deepStrictEqual({ challenged, accepted, retried, selectionUnchanged: f.context.state.get() === context }, {
 			challenged: { kind: 'unavailable' }, accepted: { authenticated: true },
 			retried: { kind: 'token', accountId: 'entra-identity', accessToken: 'synthetic-only' }, selectionUnchanged: true,
+		});
+	});
+
+	test('a context ready on Microsoft 365 Copilot declines the GitHub Copilot credential without asking a client for it', async () => {
+		const published = (f: ReturnType<typeof fixture>) => f.context.getProtectedResources().map(resource => ({ resource: resource.resource, name: resource.resource_name }));
+		const requestToken = (f: ReturnType<typeof fixture>, service: 'github' | 'm365', skipCachedAccessToken = false) => f.context.authenticationOptions!.tokenProvider!({
+			kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+			audience: service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience, scopes: [...f.credential(service).scopes!], skipCachedAccessToken,
+		}, CancellationToken.None as Parameters<EntraTokenProvider>[1]);
+
+		// A client supplies the GitHub Copilot credential while both services are being discovered, so the host holds it.
+		const m365 = fixture();
+		m365.state.discovery = new DeferredPromise<LoginStep>();
+		const discovering = m365.authenticate();
+		await m365.state.started.p;
+		const discoveryToken = requestToken(m365, 'github');
+		await m365.authenticate(m365.credential('github'));
+		await discoveryToken;
+		m365.state.discovery.complete(both);
+		await discovering;
+		await m365.authenticate(m365.credential('m365'));
+		const publishedBefore = published(m365);
+		const readyOnM365 = { github: await requestToken(m365, 'github'), githubRejected: await requestToken(m365, 'github', true), m365: await requestToken(m365, 'm365') };
+
+		const github = fixture();
+		await github.authenticate();
+		await github.authenticate(github.credential('github'));
+
+		const token = { kind: 'token', accountId: 'entra-identity', accessToken: 'synthetic-only' };
+		assert.deepStrictEqual({ readyOnM365, publishedUnchanged: published(m365), readyOnGitHub: { github: await requestToken(github, 'github') } }, {
+			readyOnM365: { github: { kind: 'unavailable' }, githubRejected: { kind: 'unavailable' }, m365: token },
+			publishedUnchanged: publishedBefore,
+			readyOnGitHub: { github: token },
+		});
+	});
+
+	test('a ready conversation waits for a client to replace the expired credential of its own service', async () => {
+		await runWithFakedTimers({}, async () => {
+			const readyWithExpiredCredential = async () => {
+				const f = fixture();
+				await f.authenticate();
+				await f.authenticate({ ...f.credential('m365'), expiresIn: 1 });
+				await timeout(1_001);
+				return f;
+			};
+			const requestToken = (f: ReturnType<typeof fixture>) => f.context.authenticationOptions!.tokenProvider!({
+				kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+				audience: copilotEntraM365Audience, scopes: [...f.credential('m365').scopes!], skipCachedAccessToken: false,
+			}, CancellationToken.None as Parameters<EntraTokenProvider>[1]);
+
+			const replaced = await readyWithExpiredCredential();
+			const requested = Promise.resolve(requestToken(replaced));
+			const answeredBeforeDelivery = await raceTimeout(requested, 3_000);
+			await replaced.authenticate({ ...replaced.credential('m365'), token: 'replacement-credential' });
+
+			const unanswered = await readyWithExpiredCredential();
+			const asked = Date.now();
+			const refused = await requestToken(unanswered);
+
+			assert.deepStrictEqual({ answeredBeforeDelivery, replaced: await requested, unanswered: { refused, waitedSeconds: (Date.now() - asked) / 1000 } }, {
+				answeredBeforeDelivery: undefined,
+				replaced: { kind: 'token', accountId: 'entra-identity', accessToken: 'replacement-credential' },
+				unanswered: { refused: { kind: 'unavailable' }, waitedSeconds: 30 },
+			});
 		});
 	});
 
@@ -284,6 +395,23 @@ suite('Copilot account resource authentication', () => {
 			contextUnchanged: true, created: 2, released: 1,
 		});
 	});
+
+	for (const service of ['m365', 'github'] as const) {
+		test(`a restoring sign-in that names the ${service} account differently ${service === 'm365' ? 'restores it and signs in a new conversation' : 'is refused'}`, async () => {
+			const f = fixture();
+			await f.authenticate();
+			await f.authenticate(f.credential(service));
+			const selected = f.context.requireReady();
+			await f.context.releaseSession();
+			f.state.accounts = choices.map(choice => ({ ...choice, accountId: `restored-${choice.accountId}`, login: `restored-${choice.login}` }));
+			f.state.step = { kind: 'completed', result: { status: 'needs-account-selection', accounts: f.state.accounts } };
+			const conversation = conversationSession();
+			const restored = await f.context.authenticateSession(conversation.session, f.client, selected, CancellationToken.None).then(() => true, error => error.message);
+			assert.deepStrictEqual({ restored, activated: f.state.selected, contextUnchanged: f.context.state.get() === selected, calls: conversation.calls }, service === 'm365'
+				? { restored: true, activated: 'restored-opaque-m365', contextUnchanged: true, calls: ['begin:entra', 'select:conversation-opaque-m365', 'cancel'] }
+				: { restored: 'The selected Copilot service is no longer available.', activated: 'opaque-emu', contextUnchanged: false, calls: [] });
+		});
+	}
 
 	test('a failed runtime restoration can be retried unless the runtime disowns the selected service', async () => {
 		const f = fixture();

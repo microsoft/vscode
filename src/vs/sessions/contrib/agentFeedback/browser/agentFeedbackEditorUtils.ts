@@ -6,16 +6,100 @@
 import { URI } from '../../../../base/common/uri.js';
 import { ResourceSet } from '../../../../base/common/map.js';
 import { isEqual } from '../../../../base/common/resources.js';
-import { ICodeEditor, IDiffEditor } from '../../../../editor/browser/editorBrowser.js';
+import { ICodeEditor, IDiffEditor, IOverlayWidgetPosition } from '../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
+import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
+import { IPosition } from '../../../../editor/common/core/position.js';
 import { IRange } from '../../../../editor/common/core/range.js';
+import { localize } from '../../../../nls.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../../workbench/common/editor.js';
 import { MultiDiffEditorInput } from '../../../../workbench/contrib/multiDiffEditor/browser/multiDiffEditorInput.js';
-import { ISessionFileChange } from '../../../../workbench/services/sessions/common/session.js';
+import { ISessionFileChange, IGitHubPullRequestRef } from '../../../../workbench/services/sessions/common/session.js';
 import { SessionChangesEditorInput } from '../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
 import { type IAgentFeedbackService, IAgentFeedbackContext } from '../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import { isIChatSessionFileChange2 } from '../../../../workbench/common/chatSessionFileChange.js';
+import { type IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { type ICodeReviewService } from '../../../../workbench/contrib/sessions/browser/codeReviewService.js';
+
+export const AGENTS_WINDOW_PR_COMMENTS_SETTING = 'chat.experimental.agentsWindowPRComments';
+
+/**
+ * The pull requests that a comment on a file of a session can be added to as a review comment, rather than as agent
+ * feedback. None unless {@link AGENTS_WINDOW_PR_COMMENTS_SETTING} offers pull request comments.
+ */
+export function getPRCommentPullRequests(
+	configurationService: IConfigurationService,
+	codeReviewService: ICodeReviewService,
+	sessionResource: URI,
+	resource: URI,
+): readonly IGitHubPullRequestRef[] {
+	if (configurationService.getValue<boolean>(AGENTS_WINDOW_PR_COMMENTS_SETTING) !== true) {
+		return [];
+	}
+	return codeReviewService.getPRReviewCommentPullRequests(sessionResource, resource);
+}
+
+/**
+ * What adding a comment on a file is called: feedback when the file's session has changes for the agent to act on, and
+ * otherwise a comment.
+ */
+export function getAddFeedbackLabel(agentFeedbackService: IAgentFeedbackService, resource: URI): string {
+	const session = agentFeedbackService.getSessionForFile(resource);
+	const hasChanges = !!session && agentFeedbackService.getChatChanges(session.resource).length > 0;
+	return hasChanges
+		? localize('agentFeedback.addFeedback', "Add Feedback")
+		: localize('agentFeedback.addComment', "Add Comment");
+}
+
+/**
+ * Where an overlay widget about a selection goes in an editor: next to the line of the selection's anchor position,
+ * below it when that is preferred and the widget fits, and otherwise above it. `null` when the anchor position is not
+ * in view.
+ */
+export function getSelectionOverlayWidgetPosition(editor: ICodeEditor, anchorPosition: IPosition, preferBelow: boolean, widgetWidth: number, widgetHeight: number): IOverlayWidgetPosition | null {
+	const scrolledPosition = editor.getScrolledVisiblePosition(anchorPosition);
+	if (!scrolledPosition) {
+		return null;
+	}
+
+	const lineHeight = editor.getOption(EditorOption.lineHeight);
+	const layoutInfo = editor.getLayoutInfo();
+
+	// Compute vertical position, flipping if out of bounds
+	let top: number;
+	if (preferBelow) {
+		// Cursor at end (bottom) of selection → prefer below the cursor line
+		top = scrolledPosition.top + lineHeight;
+		if (top + widgetHeight > layoutInfo.height) {
+			// Not enough space below → place above the cursor line
+			top = scrolledPosition.top - widgetHeight;
+		}
+	} else {
+		// Cursor at start (top) of selection → prefer above the cursor line
+		top = scrolledPosition.top - widgetHeight;
+		if (top < 0) {
+			// Not enough space above → place below the cursor line
+			top = scrolledPosition.top + lineHeight;
+		}
+	}
+
+	// Clamp vertical position within editor bounds
+	top = Math.max(0, Math.min(top, layoutInfo.height - widgetHeight));
+
+	// Clamp horizontal position so the widget stays within the editor and
+	// never renders on top of the line numbers/glyph margin (content left).
+	// When the editor is scrolled horizontally the cursor position can fall
+	// behind the content area, so stick the widget to the content left edge.
+	// Guard that the left edge (content left) never exceeds the right-most
+	// valid position, otherwise the widget would overflow the editor's right
+	// edge on very narrow editors or with a wide widget.
+	const minLeft = layoutInfo.contentLeft;
+	const maxLeft = Math.max(minLeft, layoutInfo.width - widgetWidth);
+	const left = Math.max(minLeft, Math.min(scrolledPosition.left, maxLeft));
+
+	return { preference: { top, left } };
+}
 
 export function changeMatchesResource(change: ISessionFileChange, resourceUri: URI): boolean {
 	if (isIChatSessionFileChange2(change)) {

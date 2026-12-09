@@ -1,7 +1,7 @@
 {
   "name": "code-oss-dev-build",
   "version": "1.0.0",
-  "packageManager": "pnpm@12.16.0",
+  "packageManager": "pnpm@12.26.0",
   "nativeBuild": {
     "runtime": "node",
     "disturl": "https://nodejs.org/dist",
@@ -13,7 +13,7 @@
     "@azure/core-auth": "^1.9.0",
     "@azure/cosmos": "^4",
     "@azure/identity": "^4.13.1",
-    "@azure/msal-node": "^5.2.2",
+    "@azure/msal-node": "^5.6.0",
     "@azure/storage-blob": "^12.25.0",
     "@electron/get": "^2.0.0",
     "@electron/osx-sign": "^2.0.0",
@@ -46,7 +46,6 @@
     "@types/vinyl": "^2.0.12",
     "@types/vinyl-fs": "^2.4.9",
     "@types/xml2js": "0.0.33",
-    "@vscode/iconv-lite-umd": "0.7.1",
     "@vscode/vsce": "4.1.1",
     "ansi-colors": "^3.2.3",
     "debug": "^4.3.2",
@@ -57,6 +56,7 @@
     "gulp-sort": "^2.0.0",
     "jsonc-parser": "^2.3.0",
     "jws": "^4.0.1",
+    "merge-stream": "^2.0.0",
     "mime": "^1.4.1",
     "minimatch": "^3.1.5",
     "source-map": "0.6.1",

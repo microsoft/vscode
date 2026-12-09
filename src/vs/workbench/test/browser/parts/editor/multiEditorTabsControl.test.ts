@@ -19,10 +19,11 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TreeViewsDnDService } from '../../../../../editor/common/services/treeViewsDnd.js';
 import { ITreeViewsDnDService } from '../../../../../editor/common/services/treeViewsDndService.js';
-import { IMenu, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuActionOptions, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { Action } from '../../../../../base/common/actions.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuMenuDelegate, IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../../../platform/telemetry/test/common/testTelemetryService.js';
@@ -33,15 +34,17 @@ import { DEFAULT_EDITOR_PART_OPTIONS, IEditorGroupMenuIds, IEditorGroupsView, IE
 import { MultiEditorTabsControl } from '../../../../browser/parts/editor/multiEditorTabsControl.js';
 import { EditorAddTabControl } from '../../../../browser/parts/editor/editorAddTabControl.js';
 import { MultiRowEditorControl } from '../../../../browser/parts/editor/multiRowEditorTabsControl.js';
-import { EditorInputCapabilities, EditorsOrder, IEditorPartOptions, Verbosity } from '../../../../common/editor.js';
+import { EditorInputCapabilities, EditorsOrder, IEditorCommandsContext, IEditorPartOptions, Verbosity } from '../../../../common/editor.js';
 import { EditorGroupModel } from '../../../../common/editor/editorGroupModel.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
+import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { DecorationsService } from '../../../../services/decorations/browser/decorationsService.js';
 import { IDecorationsService } from '../../../../services/decorations/common/decorations.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { INotebookDocumentService, NotebookDocumentWorkbenchService } from '../../../../services/notebook/common/notebookDocumentService.js';
 import { createEditorPart, TestFileEditorInput, TestHostService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 import { IEditorTransferVeto } from '../../../../browser/parts/editor/editorTransferVeto.js';
+import { IEditorTabContextMenuAdapter, IEditorTabContextMenuContext, registerEditorTabContextMenuAdapter } from '../../../../browser/parts/editor/editorTabContextMenu.js';
 import { IAuxiliaryEditorPart, IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import '../../../../contrib/modernUI/browser/media/tabs.css';
 import '../../../../contrib/modernUI/browser/connectedEditorTabs.js';
@@ -282,6 +285,28 @@ suite('MultiEditorTabsControl', () => {
 		assert.deepStrictEqual(newWindowTransfers, ['veto: Cannot leave']);
 	});
 
+	function setModalEditorOptions(editor: EditorInput, options: IModalEditorOptions): void {
+		const provider: IModalEditorOptionsProvider = { getModalEditorOptions: () => options };
+		Object.assign(editor, provider);
+	}
+
+	test('a tab whose editor is always modal and cannot move into an editor area is not dragged', async () => {
+		setModalEditorOptions(model.getEditorByIndex(0)!, { alwaysModal: true, canMoveToEditorArea: false });
+
+		await dragTabOutOfWindow(0);
+
+		assert.deepStrictEqual(newWindowTransfers, []);
+	});
+
+	test('a tab whose editor is only always modal, or only cannot move into an editor area, is still dragged', async () => {
+		setModalEditorOptions(model.getEditorByIndex(0)!, { alwaysModal: true });
+		await dragTabOutOfWindow(0);
+		setModalEditorOptions(model.getEditorByIndex(0)!, { canMoveToEditorArea: false });
+		await dragTabOutOfWindow(0);
+
+		assert.deepStrictEqual(newWindowTransfers, ['new window', 'move file0.txt', 'new window', 'move file0.txt']);
+	});
+
 	test('modern tab scrollbars overlay the top edge without changing header or body geometry', async () => {
 		const group = connectedGroup();
 		const root = group.closest<HTMLElement>('.monaco-workbench')!;
@@ -422,7 +447,6 @@ suite('MultiEditorTabsControl', () => {
 					visibleEditors: tabs.every(tab => tab.offsetWidth > 0 && !tab.classList.contains('connected-tab-hidden')),
 					terminalEditor: tabs.map(tab => tab.classList.contains('connected-tab-last')),
 					addTab: {
-						visible: !addTab.classList.contains('hidden'),
 						isLast: addTab === addTab.parentElement!.lastElementChild,
 						terminalEditor: addTab.classList.contains('connected-tab-last'),
 						upperRow: addTab.classList.contains('connected-tab-upper-row'),
@@ -439,7 +463,7 @@ suite('MultiEditorTabsControl', () => {
 				renderedHeight: tabHeight === 'compact' ? 28 : 32,
 				visibleEditors: true,
 				terminalEditor: [false, true],
-				addTab: { visible: true, isLast: true, terminalEditor: false, upperRow: false },
+				addTab: { isLast: true, terminalEditor: false, upperRow: false },
 			}))),
 		});
 	});
@@ -715,22 +739,22 @@ suite('MultiEditorTabsControl', () => {
 					control.updateOptions(oldOptions, partOptions);
 					await layoutConnectedGroup(group, 300);
 					const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
-					const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
 					for (const visible of [false, true, false, true]) {
 						addMenuVisible = visible;
 						addMenuChange.fire();
 						await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+						const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab');
 						results.push({
 							connected, direction, wrapTabs, visible,
-							hidden: add.classList.contains('hidden'),
-							widthCurrent: Number.parseFloat(tabs.style.getPropertyValue('--last-tab-add-tab-width')) === add.offsetWidth,
-							clippingCurrent: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).some(tab => !!tab.style.clipPath) === (connected && !wrapTabs && visible),
+							shown: !!add,
+							widthCurrent: Number.parseFloat(tabs.style.getPropertyValue('--last-tab-add-tab-width')) === (add?.offsetWidth ?? 0),
+							clippingCurrent: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).some(tab => !!tab.style.clipPath) === (!wrapTabs && visible),
 						});
 					}
 				}
 			}
 		}
-		assert.deepStrictEqual(results, results.map(result => ({ ...result, hidden: !result.visible, widthCurrent: true, clippingCurrent: true })));
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, shown: result.visible, widthCurrent: true, clippingCurrent: true })));
 	});
 
 	test('wrapped fit check includes the terminal gutter and the independent controls row', async () => {
@@ -755,7 +779,10 @@ suite('MultiEditorTabsControl', () => {
 					const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
 					const addWidth = container.querySelector<HTMLElement>('.tabs-bar-add-tab')?.offsetWidth ?? 0;
 					const terminal = Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).at(-1)!;
-					const gutter = Number.parseFloat(mainWindow.getComputedStyle(terminal).marginInlineEnd) - (hasAdd ? 0 : toolbar.offsetWidth);
+					// Following the last tab, the Add Tab control and the toolbar add to the margin of the last tab around a second gutter
+					const margin = Number.parseFloat(mainWindow.getComputedStyle(terminal).marginInlineEnd);
+					const follows = tabs.closest<HTMLElement>('.tabs-and-actions-container')!.classList.contains('add-tab-follows-last-tab');
+					const gutter = follows ? (margin - addWidth - toolbar.offsetWidth) / 2 : margin - (hasAdd ? 0 : toolbar.offsetWidth);
 					const threshold = (hasAdd ? Math.max(80, toolbar.offsetWidth + addWidth) : 80 + toolbar.offsetWidth) + gutter;
 					for (const delta of [-2, 2, -2, 2]) {
 						await layoutConnectedGroup(group, threshold + delta);
@@ -2156,6 +2183,42 @@ suite('MultiEditorTabsControl', () => {
 			}
 		}
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, addTabIsLastChild: true, closeFullyVisible: true, closeReceivesPointer: true, shoulderFullyVisible: true, noClipping: true, noMask: true })));
+	});
+
+	test('Pill tabs keep the revealed Close action clear of the sticky Add Tab and clip tabs scrolling beneath it', async () => {
+		const group = connectedGroup();
+		group.closest<HTMLElement>('.monaco-workbench')!.classList.remove('modern-ui-connected-editor-tabs');
+		control.dispose();
+		reset(container);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, wrapTabs: false, tabSizing: 'fixed', tabSizingFixedMinWidth: 120, tabSizingFixedMaxWidth: 120, editorActionsLocation: 'hidden' };
+		control = createControl({ tabsBarAddTab: MenuId.for('test.pillTabs.stickyAddTab') });
+		control.updateOptions(oldOptions, partOptions);
+		const editors = openNamedEditors(['first.ts', 'second.ts', 'third.ts', 'last.ts']);
+		await layoutConnectedGroup(group, 240);
+		model.openEditor(editors[3], { active: true });
+		control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+		control.layout({ container: new Dimension(240, 33), available: new Dimension(240, 300) }, { forceRevealActiveTab: true });
+		await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+		const close = container.querySelector<HTMLElement>('.tab.active .tab-actions .action-label')!;
+		const closeBounds = close.getBoundingClientRect();
+		const target = mainWindow.document.elementFromPoint(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
+		const revealed = {
+			addPosition: mainWindow.getComputedStyle(add).position,
+			closeBeforeAdd: closeBounds.right <= add.getBoundingClientRect().left,
+			closeReceivesPointer: !!target && close.contains(target),
+		};
+		tabs.classList.add('scroll');
+		tabs.scrollLeft = 0;
+		tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
+		const addLeft = add.getBoundingClientRect().left;
+		const beneathAdd = Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).filter(tab => tab.getBoundingClientRect().right > addLeft && tab.getBoundingClientRect().left < addLeft);
+		assert.deepStrictEqual({ revealed, scrolledBeneathAddClipped: beneathAdd.map(tab => !!tab.style.clipPath && mainWindow.getComputedStyle(tab).clipPath !== 'none') }, {
+			revealed: { addPosition: 'sticky', closeBeforeAdd: true, closeReceivesPointer: true },
+			scrolledBeneathAddClipped: [true],
+		});
 	});
 
 	test('reveals the left shoulder of non-first tabs and keeps the first tab flush', async () => {
@@ -4925,10 +4988,43 @@ suite('MultiEditorTabsControl', () => {
 		]);
 	});
 
+	test('dragging a tab after the last tab shows the drop indicator on the last tab, with and without the add tab button', async () => {
+		const group = connectedGroup();
+		const dropTargetsAfterLastTab = async (withAddTab: boolean) => {
+			control.dispose();
+			reset(container);
+			control = createControl(withAddTab ? { tabsBarAddTab: MenuId.for('test.addTab.dropTarget') } : undefined);
+			await layoutConnectedGroup(group, 2000);
+			const tabsContainer = container.querySelector<HTMLElement>('.tabs-container')!;
+			const tabs = [...tabsContainer.querySelectorAll<HTMLElement>(':scope > .tab')];
+			const dropTargets = () => [...tabsContainer.children].filter(child => child.classList.contains('drop-target-left')).map(child => child.classList.contains('tab')
+				? `tab ${tabs.indexOf(child as HTMLElement)}${mainWindow.getComputedStyle(child, '::after').display === 'none' ? ' (hidden)' : ''}`
+				: child.className);
+			const dragOver = (target: HTMLElement) => {
+				target.dispatchEvent(new DragEvent(EventType.DRAG_ENTER, { dataTransfer: new DataTransfer(), bubbles: true }));
+				const result = dropTargets();
+				target.dispatchEvent(new DragEvent(EventType.DRAG_LEAVE, { dataTransfer: new DataTransfer(), bubbles: true }));
+				return result;
+			};
+			tabs[0].dispatchEvent(new DragEvent(EventType.DRAG_START, { dataTransfer: new DataTransfer(), bubbles: true }));
+			const result = {
+				emptySpace: dragOver(tabsContainer),
+				addTabButton: withAddTab ? dragOver(container.querySelector<HTMLElement>('.tabs-bar-add-tab .action-label')!) : undefined,
+			};
+			tabs[0].dispatchEvent(new DragEvent(EventType.DRAG_END, { dataTransfer: new DataTransfer(), bubbles: true }));
+			return result;
+		};
+
+		assert.deepStrictEqual({ without: await dropTargetsAfterLastTab(false), with: await dropTargetsAfterLastTab(true) }, {
+			without: { emptySpace: [`tab ${model.count - 1}`], addTabButton: undefined },
+			with: { emptySpace: [`tab ${model.count - 1}`], addTabButton: [`tab ${model.count - 1}`] },
+		});
+	});
+
 	test('the new tab button lists the entry picked last above its entries, as its default entry that a second press picks', async () => {
 		const executed: string[] = [];
 		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
-			override async executeCommand<R>(id: string): Promise<R> { executed.push(id); return undefined as R; }
+			override async executeCommand<R>(id: string, ...args: unknown[]): Promise<R> { executed.push(`${id} in group ${(args[0] as IEditorCommandsContext | undefined)?.groupId}`); return undefined as R; }
 		}());
 		instantiationService.stub(IMenuService, new class extends TestMenuService {
 			override createMenu(): IMenu {
@@ -4950,10 +5046,10 @@ suite('MultiEditorTabsControl', () => {
 			override hideContextView(): void { const menu = shownMenu; shownMenu = undefined; menu?.onHide?.(true); }
 		}());
 
-		const createButton = () => disposables.add(instantiationService.createInstance(EditorAddTabControl, container, MenuId.for('test.newTabButton'), instantiationService.get(IContextKeyService), { recentFirst: true, defaultEntry: true }));
-		const press = (button: EditorAddTabControl) => {
+		const createButton = () => disposables.add(instantiationService.createInstance(EditorAddTabControl, container, MenuId.for('test.newTabButton'), instantiationService.get(IContextKeyService), { recentFirst: true, defaultEntry: true, context: { groupId: 7 } }));
+		const press = (button: EditorAddTabControl, clientX?: number) => {
 			const bounds = button.element.getBoundingClientRect();
-			button.element.querySelector<HTMLElement>('.action-label')!.dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, detail: 1, bubbles: true, clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 }));
+			button.element.querySelector<HTMLElement>('.action-label')!.dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, detail: 1, bubbles: true, clientX: clientX ?? bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 }));
 		};
 		const open = (button: EditorAddTabControl) => {
 			press(button);
@@ -4975,6 +5071,14 @@ suite('MultiEditorTabsControl', () => {
 		press(button);
 		await timeout(0);
 		const menuOpen = !!shownMenu;
+		// Also on the part of the visible button outside the control, as with the negative margin of the Connected tab style
+		const label = button.element.querySelector<HTMLElement>('.action-label')!;
+		label.style.marginInlineStart = '-5px';
+		const labelLeft = label.getBoundingClientRect().left;
+		press(button);
+		press(button, labelLeft + 1);
+		await timeout(0);
+		const menuOpenAfterEdgePress = !!shownMenu;
 
 		assert.deepStrictEqual({
 			initially,
@@ -4982,12 +5086,17 @@ suite('MultiEditorTabsControl', () => {
 			inAnotherButton: open(createButton()),
 			executed,
 			menuOpen,
+			pressedOutsideControl: labelLeft + 1 < button.element.getBoundingClientRect().left,
+			menuOpenAfterEdgePress,
 		}, {
 			initially: ['test.newTabButton.first', 'test.newTabButton.second'],
 			afterPickingSecond: ['test.newTabButton.second', 'test.newTabButton.first'],
 			inAnotherButton: ['test.newTabButton.second', 'test.newTabButton.first'],
-			executed: ['test.newTabButton.second', 'test.newTabButton.second'],
+			// Each pick runs in the group of the button, also when a second press picks it
+			executed: ['test.newTabButton.second in group 7', 'test.newTabButton.second in group 7', 'test.newTabButton.second in group 7'],
 			menuOpen: false,
+			pressedOutsideControl: true,
+			menuOpenAfterEdgePress: false,
 		});
 	});
 
@@ -5039,6 +5148,55 @@ suite('MultiEditorTabsControl', () => {
 			onOpen: ['* test.newTabButton.secondrecently used', 'test.newTabButton.first'],
 			pointerElsewhere: ['test.newTabButton.secondrecently used', 'test.newTabButton.first'],
 			pointerOnButton: ['* test.newTabButton.secondrecently used', 'test.newTabButton.first'],
+		});
+	});
+
+	test('an editor type adapts the context menu of its clicked tab, also when inactive, and other menus stay registry built', () => {
+		instantiationService.stub(IMenuService, new class extends TestMenuService {
+			override getMenuActions(id: MenuId, _contextKeyService: IContextKeyService, options?: IMenuActionOptions): [string, MenuItemAction[]][] {
+				return id === MenuId.EditorTitleContext ? [['1_test', ['test.contributed', 'test.replaced'].map(id => instantiationService.createInstance(MenuItemAction, { id, title: id }, undefined, options, undefined, undefined))]] : [];
+			}
+		}());
+		let shownMenu: IContextMenuMenuDelegate | undefined;
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+			override readonly onDidShowContextMenu = Event.None;
+			override readonly onDidHideContextMenu = Event.None;
+			override showContextMenu(delegate: IContextMenuMenuDelegate): void { shownMenu = delegate; }
+		}());
+		control.dispose();
+		reset(container);
+		control = createControl();
+		Object.assign(groupView, { focus: () => { } });
+
+		const tabs = [...container.querySelectorAll<HTMLElement>('.tabs-container > .tab')];
+		const adapted: string[] = [];
+		const registration = registerEditorTabContextMenuAdapter('testEditorInput', class implements IEditorTabContextMenuAdapter {
+			adapt(context: IEditorTabContextMenuContext) {
+				adapted.push(`${context.editor.getName()} at ${context.tab === tabs[1] ? 'its tab' : 'another element'}${context.fromKeyboard ? ' from keyboard' : ''}: ${context.actions.map(action => action.id).join(', ')}`);
+				const replacement = new Action('test.content');
+				return { actions: context.actions.map(action => action.id === 'test.replaced' ? replacement : action), dispose: () => { adapted.push('disposed'); replacement.dispose(); } };
+			}
+		});
+		const open = (event: MouseEvent | KeyboardEvent) => {
+			tabs[1].dispatchEvent(event);
+			const menu = { menuId: shownMenu?.menuId?.id, actions: shownMenu?.getActions?.().map(action => action.id) };
+			shownMenu?.onHide?.(true);
+			return menu;
+		};
+		const pointer = open(new MouseEvent(EventType.CONTEXT_MENU, { button: 2, detail: 1, bubbles: true }));
+		const keyboard = open(new KeyboardEvent(EventType.KEY_DOWN, { key: 'F10', keyCode: 121, shiftKey: true, bubbles: true }));
+		registration.dispose();
+		const unadapted = open(new MouseEvent(EventType.CONTEXT_MENU, { button: 2, detail: 1, bubbles: true }));
+
+		assert.deepStrictEqual({ activeEditor: model.activeEditor?.getName(), adapted, pointer, keyboard, unadapted }, {
+			activeEditor: 'file0.txt',
+			adapted: [
+				'file1.txt at its tab: test.contributed, test.replaced', 'disposed',
+				'file1.txt at its tab from keyboard: test.contributed, test.replaced', 'disposed',
+			],
+			pointer: { menuId: undefined, actions: ['test.contributed', 'test.content'] },
+			keyboard: { menuId: undefined, actions: ['test.contributed', 'test.content'] },
+			unadapted: { menuId: MenuId.EditorTitleContext.id, actions: undefined },
 		});
 	});
 	ensureNoDisposablesAreLeakedInTestSuite();

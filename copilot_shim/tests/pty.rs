@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const CLEAR_SEQUENCE: &[u8] = b"\x1b[2J\x1b[H";
 const INSTALL_PROMPT: &[u8] = b"Install GitHub Copilot CLI? [y/N] ";
+const WAIT_ON_ERROR_PROMPT: &[u8] = b"Press Enter to close this terminal. ";
 
 struct PtyProcess {
 	master: File,
@@ -737,6 +738,53 @@ fn unix_pty_ctrl_c_cancels_without_fallback() {
 		(Some(130), false, false, false, false, false, 1),
 		"PTY transcript:\n{}",
 		String::from_utf8_lossy(process.transcript())
+	);
+}
+
+#[test]
+fn unix_pty_waits_for_enter_after_a_failure_only_when_vs_code_asks() {
+	let root = tempfile::tempdir().expect("create wait-on-error test directory");
+	let cli_path = root.path().join("cli-path");
+	let working_directory = root.path().join("working");
+	fs::create_dir_all(&cli_path).expect("create CLI PATH");
+	fs::create_dir_all(&working_directory).expect("create working directory");
+	// A copilot that can't start, like an install whose interpreter was removed.
+	write_executable(
+		&cli_path.join("copilot"),
+		b"#!/nonexistent/copilot-interpreter\n",
+	);
+
+	let mut waiting = PtyProcess::spawn(
+		&[],
+		cli_path.as_os_str(),
+		&working_directory,
+		&[("VSCODE_COPILOT_SHIM_WAIT_ON_ERROR", OsStr::new("1"))],
+	);
+	waiting.wait_for(WAIT_ON_ERROR_PROMPT);
+	thread::sleep(Duration::from_millis(200));
+	let still_waiting = waiting
+		.try_wait()
+		.expect("check the waiting shim")
+		.is_none();
+	waiting.write(b"\n");
+	let waiting_status = waiting.wait_for_exit();
+
+	let mut quiet = PtyProcess::spawn(&[], cli_path.as_os_str(), &working_directory, &[]);
+	let quiet_status = quiet.wait_for_exit();
+
+	assert_eq!(
+		(
+			contains_bytes(waiting.transcript(), b"Could not start GitHub Copilot CLI"),
+			still_waiting,
+			waiting_status.code(),
+			contains_bytes(quiet.transcript(), b"Could not start GitHub Copilot CLI"),
+			contains_bytes(quiet.transcript(), WAIT_ON_ERROR_PROMPT),
+			quiet_status.code(),
+		),
+		(true, true, Some(1), true, false, Some(1)),
+		"waiting transcript:\n{}\nquiet transcript:\n{}",
+		String::from_utf8_lossy(waiting.transcript()),
+		String::from_utf8_lossy(quiet.transcript())
 	);
 }
 

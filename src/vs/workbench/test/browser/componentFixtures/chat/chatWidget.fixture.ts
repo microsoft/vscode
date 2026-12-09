@@ -29,7 +29,7 @@ import { ChatInputPart, IChatInputPartOptions, IChatInputStyles } from '../../..
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IChatWidget, IChatWidgetService } from '../../../../contrib/chat/browser/chat.js';
-import { ChatMcpServersStarting, ChatRequestQueueKind, ElicitationState, IChatExternalEdit, IChatGeneratedImageData, IChatQuestion, IChatQuestionAnswers, IChatSearchToolInvocationData, IChatService, IChatSimpleToolInvocationData, IChatSystemNotificationPart, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../contrib/chat/common/chatService/chatService.js';
+import { ChatMcpServersStarting, ChatRequestQueueKind, ElicitationState, IChatAutoModeResolutionPart, IChatExternalEdit, IChatGeneratedImageData, IChatQuestion, IChatQuestionAnswers, IChatSearchToolInvocationData, IChatService, IChatSimpleToolInvocationData, IChatSystemNotificationPart, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../contrib/chat/common/chatService/chatService.js';
 import { IChatSideChatService } from '../../../../contrib/chat/common/chatSideChatService.js';
 import { ChatElicitationRequestPart } from '../../../../contrib/chat/common/model/chatProgressTypes/chatElicitationRequestPart.js';
 import { ChatQuestionCarouselData } from '../../../../contrib/chat/common/model/chatProgressTypes/chatQuestionCarouselData.js';
@@ -91,6 +91,7 @@ export interface IFixtureMessage {
 		| { kind: 'progress'; text: string }
 		| { kind: 'thinking'; text: string; id?: string; generatedTitle?: string }
 		| IChatExternalEdit
+		| IChatAutoModeResolutionPart
 		| { kind: 'systemNotification'; notification: IChatSystemNotificationPart }
 		| { kind: 'tool'; toolId: string; displayName: string; invocationMessage: string; pastTenseMessage?: string; progressMessage?: string; streaming?: boolean; complete?: boolean; source?: ToolDataSource; approval?: 'pre' | 'post' | 'denied'; toolSpecificData?: IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatGeneratedImageData | IChatToolInputInvocationData; resultDetails?: IToolResultInputOutputDetails; resultError?: string | true }
 		| { kind: 'questionCarousel'; questions: IChatQuestion[]; message?: string; allowSkip?: boolean; data?: IChatQuestionAnswers; isUsed?: boolean; autoReply?: boolean; answerPresentation?: 'conversation' }
@@ -184,6 +185,10 @@ export interface IChatWidgetFixtureOptions {
 	readonly inlineAttachments?: boolean;
 	/** Mirrors the `chat.fontSize` and `chat.fontFamily` settings, which `ChatWidget` applies to its container. */
 	readonly chatFont?: { readonly size?: number; readonly family?: string };
+	/** Mirrors the `chat.editor.wordWrap` setting for code blocks. Defaults to `off`. */
+	readonly codeBlockWordWrap?: 'on' | 'off';
+	/** Shows the logo of a model's provider where the chat names the model, see `chat.modelLogos.enabled`. */
+	readonly modelLogos?: boolean;
 }
 
 export interface IChatWidgetFixtureHandle {
@@ -301,6 +306,7 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 				override readonly onDidRemoveWidget = Event.None;
 				override readonly onDidBackgroundSession = Event.None;
 				override readonly onDidChangeFocusedWidget = Event.None;
+				override readonly onDidChangeWidgetVisibility = Event.None;
 				override readonly onDidChangeFocusedSession = Event.None;
 				override getAllWidgets() { return widgetHolder.current ? [widgetHolder.current] : []; }
 				override getWidgetByInputUri() { return undefined; }
@@ -378,7 +384,7 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 
 	const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
 	configService.setUserConfiguration('chat', {
-		editor: { fontSize: 13, fontFamily: 'default', fontWeight: 'default', lineHeight: 0, wordWrap: 'off' },
+		editor: { fontSize: 13, fontFamily: 'default', fontWeight: 'default', lineHeight: 0, wordWrap: options.codeBlockWordWrap ?? 'off' },
 	});
 	configService.setUserConfiguration('editor', { fontFamily: 'monospace', fontLigatures: false });
 	instantiationService.get(IMarkdownRendererService).setDefaultCodeBlockRenderer(instantiationService.createInstance(EditorMarkdownCodeBlockRenderer));
@@ -388,6 +394,9 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 	}
 	if (options.persistentProgressVerbosity !== undefined) {
 		configService.setUserConfiguration(ChatConfiguration.PersistentProgressVerbosity, options.persistentProgressVerbosity);
+	}
+	if (options.modelLogos !== undefined) {
+		configService.setUserConfiguration(ChatConfiguration.ModelLogos, options.modelLogos);
 	}
 	if (options.thinkingStyle !== undefined) {
 		configService.setUserConfiguration(ChatConfiguration.ThinkingStyle, options.thinkingStyle);
@@ -487,7 +496,7 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 				model.acceptResponseProgress(request, { kind: 'progressMessage', content: new MarkdownString(part.text) });
 			} else if (part.kind === 'thinking') {
 				model.acceptResponseProgress(request, { kind: 'thinking', id: part.id ?? generateUuid(), value: part.text, generatedTitle: part.generatedTitle });
-			} else if (part.kind === 'externalEdit') {
+			} else if (part.kind === 'externalEdit' || part.kind === 'autoModeResolution') {
 				model.acceptResponseProgress(request, part);
 			} else if (part.kind === 'systemNotification') {
 				model.acceptResponseProgress(request, part.notification);
@@ -1052,6 +1061,51 @@ const ISSUE_309796_MISSING_BACKSLASH: IFixtureMessage[] = [
 	},
 ];
 
+// https://github.com/microsoft/vscode/issues/349335
+const ISSUE_349335_REQUEST_CODE_BLOCK_WIDTH: IFixtureMessage[] = [
+	{
+		user: [
+			'i need to update the status bar button script to install from pnpm for vscode:',
+			'',
+			'```json',
+			'{',
+			'	"text": "",',
+			'	"icon": "rocket",',
+			'	"command": "nvm use default; npm install && npm run watch",',
+			'	"tooltip": "Set up Code OSS for development",',
+			'	"color": "button.background",',
+			'	"alignment": "left",',
+			'	"priority": 85',
+			'},',
+			'```',
+		].join('\n'),
+		assistant: [{ kind: 'markdown', text: 'Replace `npm install` with `pnpm install` in the `command`.' }],
+	},
+];
+
+// https://github.com/microsoft/vscode/issues/349335, each blockquote level narrows the code block. The last token of
+// the long lines must stay visible: scrolled into view without word wrap, or wrapped onto the next line with it.
+const ISSUE_349335_REQUEST_CODE_BLOCK_IN_BLOCKQUOTES: IFixtureMessage[] = [
+	{
+		user: [
+			'my colleague wrote:',
+			'',
+			'> this command fails for me:',
+			'>',
+			'> ```sh',
+			'> nvm use default; npm install && npm run watch --some-long-option LAST_TOKEN',
+			'> ```',
+			'>',
+			'> > and this one too:',
+			'> >',
+			'> > ```sh',
+			'> > nvm use default; npm install && npm run watch --some-long-option LAST_TOKEN',
+			'> > ```',
+		].join('\n'),
+		assistant: [{ kind: 'markdown', text: 'Run `pnpm install` instead of `npm install`.' }],
+	},
+];
+
 const STREAMING: IFixtureMessage[] = [
 	{
 		user: 'Search the workspace for TODO comments',
@@ -1437,15 +1491,19 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 		throw new Error('Persistent progress indicator was not rendered in the active response');
 	}
 	const visibleParts = [...value.children].filter(part => part.getBoundingClientRect().height > 0);
-	// Check in-flow spacing independently of the footer's applied subpixel alignment.
-	const footerTranslation = footer ? targetWindow.getComputedStyle(footer).translate : 'none';
-	const footerRounding = Number.parseFloat(footerTranslation.split(' ')[1] ?? '0');
-	if (!Number.isFinite(footerRounding) || footerRounding < 0 || footerRounding >= 1) {
-		throw new Error(`Unexpected progress footer alignment: ${footerTranslation}`);
+	// Check in-flow spacing independently of the footer's applied subpixel alignment: a layout offset by
+	// the rounding of the response height, less the distance the list moved its rows onto device pixels.
+	const footerTop = footer ? targetWindow.getComputedStyle(footer).top : 'auto';
+	const footerAlignment = footerTop === 'auto' ? 0 : Number.parseFloat(footerTop);
+	// The rows only move at a fractional device pixel ratio, and by at most half a device pixel. The
+	// tolerance covers the offset being scaled up slightly so that layout does not truncate it.
+	const rowsAlignmentLimit = Number.isInteger(targetWindow.devicePixelRatio) ? 0 : 0.5 / targetWindow.devicePixelRatio;
+	if (!Number.isFinite(footerAlignment) || footerAlignment < -rowsAlignmentLimit - 0.01 || footerAlignment >= 1 + rowsAlignmentLimit + 0.01) {
+		throw new Error(`Unexpected progress footer alignment: ${footerTop}`);
 	}
 	const getItemGap = (previous: Element, next: Element) => {
-		const previousOffset = footer?.contains(previous) ? footerRounding : 0;
-		const nextOffset = footer?.contains(next) ? footerRounding : 0;
+		const previousOffset = footer?.contains(previous) ? footerAlignment : 0;
+		const nextOffset = footer?.contains(next) ? footerAlignment : 0;
 		return next.getBoundingClientRect().top - previous.getBoundingClientRect().bottom + previousOffset - nextOffset;
 	};
 	const partGaps = visibleParts.slice(1).map((part, index) => getItemGap(visibleParts[index], part));
@@ -1514,7 +1572,7 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 	if (targetWindow.getComputedStyle(logo).visibility !== (noIcon ? 'hidden' : 'visible')) {
 		throw new Error('The progress icon visibility does not match the selected style');
 	}
-	const reasoningIcons = response.querySelectorAll<HTMLElement>('.chat-persistent-reasoning > .chat-used-context-label .monaco-button > .codicon-thinking[aria-hidden="true"]');
+	const reasoningIcons = response.querySelectorAll<HTMLElement>('.chat-persistent-reasoning > .chat-used-context-label .monaco-button > .codicon-thinking-compact[aria-hidden="true"]');
 	if (reasoningIcons.length !== response.querySelectorAll('.chat-persistent-reasoning').length) {
 		throw new Error('Collapsible reasoning must retain its thinking icon');
 	}
@@ -1532,7 +1590,7 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 		const activityLabelSelector = '.chat-tool-chain:not(.chat-used-context-collapsed) .progress-container p, .chat-tool-chain.chat-used-context-collapsed > .chat-used-context-label .monaco-button-mdlabel, .chat-persistent-reasoning > .chat-used-context-label .monaco-button-mdlabel, :scope > .chat-tool-call-with-icon .progress-container p, .chat-working-progress p';
 		if (options.activityRowSpacing) {
 			const labels = [...value.querySelectorAll<HTMLElement>(`${activityLabelSelector}, :scope > .chat-markdown-part > p`)];
-			const labelGaps = labels.slice(1).map((label, index) => getItemGap(labels[index], label));
+			const labelGaps = labels.slice(1).map((label, index) => getItemGap(labels[index].closest('.chat-persistent-reasoning') ?? labels[index], label));
 			if (labelGaps.some(gap => Math.abs(gap - 16) > 0.1)) {
 				throw new Error(`Visible tool summaries, tools, reasoning, markdown, and working rows must share the same item gap; measured ${labelGaps.join(', ')}`);
 			}
@@ -3079,6 +3137,15 @@ export default defineThemedFixtureGroup({ path: 'chat/widget/' }, {
 	}),
 	bugs: defineThemedFixtureGroup({
 		'issue-309796-missing-backslash': defineComponentFixture({ render: ctx => renderChatWidget(ctx, { messages: ISSUE_309796_MISSING_BACKSLASH }) }),
+		'issue-349335-request-code-block-width': defineComponentFixture({
+			render: ctx => renderChatWidget(ctx, { messages: ISSUE_349335_REQUEST_CODE_BLOCK_WIDTH, width: 400, inputVisible: false }),
+		}),
+		'issue-349335-request-code-block-in-blockquotes': defineComponentFixture({
+			render: ctx => renderChatWidget(ctx, { messages: ISSUE_349335_REQUEST_CODE_BLOCK_IN_BLOCKQUOTES, width: 400, inputVisible: false }),
+		}),
+		'issue-349335-request-code-block-in-blockquotes-word-wrap': defineComponentFixture({
+			render: ctx => renderChatWidget(ctx, { messages: ISSUE_349335_REQUEST_CODE_BLOCK_IN_BLOCKQUOTES, width: 400, inputVisible: false, codeBlockWordWrap: 'on' }),
+		}),
 	}),
 	MultiTurn: defineComponentFixture({ render: ctx => renderChatWidget(ctx, { messages: MULTI_TURN }) }),
 	LastResponseContentHover: defineComponentFixture({ render: renderLastResponseHover }),

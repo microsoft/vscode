@@ -7,7 +7,9 @@ import assert from 'assert';
 import { once } from 'events';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { CopilotClient, CopilotRequestHandler, RuntimeConnection, type CopilotSession } from '@github/copilot-sdk';
+import { CopilotClient, CopilotRequestHandler, RuntimeConnection, type CopilotSession } from '@microsoft/copilot-sdk';
+import { timeout } from '../../../../../base/common/async.js';
+import { encodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
 import { join } from '../../../../../base/common/path.js';
 import { isLinux } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -19,7 +21,7 @@ import { ServiceCollection } from '../../../../instantiation/common/serviceColle
 import { ILogService, NullLogService } from '../../../../log/common/log.js';
 import type { AuthenticateParams, IAgent } from '../../../common/agent.js';
 import { copilotEntraDiscoveryResource, copilotEntraM365Audience, copilotEntraResources } from '../../../common/copilotEntraAuthentication.js';
-import { authenticationAccountMeta } from '../../../common/meta/agentAuthenticationAccount.js';
+import { AuthRequiredReason } from '../../../common/state/sessionActions.js';
 import { waitForState } from '../../../../../base/common/observable.js';
 import { IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../../node/agentHostAuthenticationService.js';
@@ -50,7 +52,7 @@ suite('Copilot account context native SDK', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	// Native Entra accounts support Windows/macOS only; see e2e/KNOWN_ISSUES.md.
-	(isLinux ? test.skip : test)('authenticates and configures a new conversation and resumes its live SDK binding without global login', async function () {
+	(isLinux ? test.skip : test)('authenticates and configures a new conversation and signs a reopened one in again, also after a runtime restart', async function () {
 		this.timeout(90_000);
 		const { createServer } = await import('http');
 		const home = await mkdtemp(join(tmpdir(), 'copilot-account-context-'));
@@ -63,7 +65,7 @@ suite('Copilot account context native SDK', () => {
 				response.end();
 				return;
 			}
-			const authenticated = request.headers.authorization === 'Bearer synthetic-m365-token';
+			const authenticated = ['Bearer synthetic-m365-token', 'Bearer synthetic-m365-replacement'].includes(request.headers.authorization ?? '');
 			requests.push({ path: request.url!, authenticated });
 			response.writeHead(authenticated ? 200 : 401, { 'content-type': 'application/json' });
 			response.end(JSON.stringify(request.url === '/quota' ? {} : {
@@ -96,12 +98,24 @@ suite('Copilot account context native SDK', () => {
 				[IAgentConfigurationService, upcastPartial<IAgentConfigurationService>({ copilotM365EnabledAtStartup: true })],
 			), true));
 			accounts = store.add(instantiation.createInstance(CopilotAccountService));
-			client = new CopilotClient({
-				connection: RuntimeConnection.forStdio(), env, useLoggedInUser: false,
-				requestHandler: new LocalAccountRequests(origin), logLevel: 'error',
-				entra: accounts.authenticationOptions,
-			});
 			const accountService = accounts;
+			const createClient = () => new CopilotClient({
+				mode: 'coding-agent',
+				runtime: RuntimeConnection.forSpawnedStdio({
+					env: env,
+				}),
+				github: {
+					useLoggedInUser: false,
+				},
+				models: {
+					requestHandler: new LocalAccountRequests(origin),
+				},
+				observability: {
+					logLevel: 'error',
+				},
+				entra: accountService.authenticationOptions,
+			});
+			client = createClient();
 			const runtime = client;
 			const provider = new class extends mock<IAgent>() {
 				override readonly id = 'copilotcli';
@@ -124,22 +138,22 @@ suite('Copilot account context native SDK', () => {
 			}();
 			const discovery: AuthenticateParams = {
 				resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: 'synthetic-identity-token',
-				_meta: authenticationAccountMeta({ providerId: 'microsoft', accountId }),
+				accountId, idToken: `e30.${encodeBase64(VSBuffer.fromString('{"tid":"tenant"}'))}.signature`,
 			};
 			const challenged = waitForState(accounts.authentication!.authenticationRequired, requirement => requirement?.resource.resource === copilotEntraResources.get(copilotEntraM365Audience));
 			const discovering = authentication.authenticate(discovery, [provider]);
 			await challenged;
 			assert.deepStrictEqual(await authentication.authenticate({
 				resource: copilotEntraResources.get(copilotEntraM365Audience)!, scopes: [`${copilotEntraM365Audience}/.default`], token: 'synthetic-m365-token',
-				_meta: authenticationAccountMeta({ providerId: 'microsoft', accountId }),
+				accountId,
 			}, [provider]), { authenticated: true });
 			assert.deepStrictEqual(await discovering, { authenticated: true });
 			const context = accounts.requireReady();
 			const setup = await accounts.getSession(context, Promise.resolve(client));
 			const catalog = toCopilotAccountModelCatalog(await setup.rpc.model.list());
-			await assert.rejects(client.rpc.models.list({ selectionId: context.choice.selectionId }), /Selected authentication is no longer available/);
+			await assert.rejects(client.rpc.models.list({ selectionId: context.choice.accountId }), /Selected authentication is no longer available/);
 			// The runtime cannot resolve this account's managed settings yet, so the host applies none to its catalog.
-			await assert.rejects(client.rpc.managedSettings.resolve({ selectionId: context.choice.selectionId, clientName: 'vscode-agent-host' }), /Selected authentication is no longer available/);
+			await assert.rejects(client.rpc.managedSettings.resolve({ selectionId: context.choice.accountId, clientName: 'vscode-agent-host' }), /Selected authentication is no longer available/);
 			const policyRequests: Parameters<CopilotClient['rpc']['managedSettings']['resolve']>[0][] = [];
 			let policyCompletions = 0;
 			const resolvePolicy = client.rpc.managedSettings.resolve;
@@ -151,35 +165,35 @@ suite('Copilot account context native SDK', () => {
 			};
 			const launcher = createTestLauncher(undefined, {}, undefined, undefined, undefined, undefined, undefined, accounts);
 			const opens: string[] = [];
+			const sessionClient = (sdk: CopilotClient): CopilotSessionLaunchPlan['client'] => ({
+				rpc: sdk.rpc,
+				createSession: config => { opens.push(`create:${config?.sessionId}`); return sdk.createSession(config); },
+				resumeSession: (id, config) => { opens.push(`resume:${id}`); return sdk.resumeSession(id, config); },
+				deleteSession: id => sdk.deleteSession(id),
+			});
 			const plan = {
-				client: {
-					rpc: client.rpc,
-					createSession: config => { opens.push(`create:${config?.sessionId}`); return runtime.createSession(config); },
-					resumeSession: (id, config) => { opens.push(`resume:${id}`); return runtime.resumeSession(id, config); },
-					deleteSession: id => runtime.deleteSession(id),
-				} satisfies CopilotSessionLaunchPlan['client'],
+				client: sessionClient(client),
 				sessionId: 'account-conversation', workingDirectory: URI.file(home), resolvedAgentName: undefined, isEphemeral: true,
 				snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
 				activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
 				githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication(undefined), accountContext: context,
 			};
-			const activeAccount = async (session: CopilotSession) => {
-				const active = await session.rpc.accounts.get({ query: { kind: 'activeAccount' } });
-				return active.kind === 'activeAccount' ? active.account?.kind : undefined;
-			};
+			const activeAccount = async (session: CopilotSession) => (await session.rpc.accounts.getActive())?.kind;
 			const conversation = store.add(await launcher.launch({ ...plan, kind: 'create', model: { id: modelId } }, testRuntime));
 			assert.deepStrictEqual({ requests: policyRequests, completions: policyCompletions }, {
 				requests: [{ clientName: 'vscode-agent-host', workingDirectory: plan.workingDirectory.fsPath }], completions: 1,
 			});
 			const conversationAccount = await activeAccount(conversation.session);
 			const conversationModels = toCopilotAccountModelCatalog(await conversation.session.rpc.model.list());
+			// The fixture serves no inference, but the failed turn gives the conversation history, so the runtime accepts its resume. Closing it drops the runtime's sign-in for it.
+			await conversation.session.sendAndWait('hello', 20_000).catch(() => undefined);
+			await conversation.disconnect();
 			const resumed = store.add(await launcher.launch({ ...plan, kind: 'resume', fallback: { model: { id: modelId } } }, testRuntime));
 			const resumedAccount = await activeAccount(resumed.session);
 			const resumedModels = toCopilotAccountModelCatalog(await resumed.session.rpc.model.list());
 			const currentModel = await resumed.session.rpc.model.getCurrent();
 			const tools = await resumed.session.rpc.tools.getBuiltinDescriptors({});
 			await resumed.session.disconnect();
-			await client.deleteSession('account-conversation');
 			// A conversation closed before its first message has no history, so the runtime rejects its resume and a replacement is created and signed in.
 			const draftPlan = { ...plan, sessionId: 'account-draft' };
 			const draft = store.add(await launcher.launch({ ...draftPlan, kind: 'create', model: { id: modelId } }, testRuntime));
@@ -206,14 +220,38 @@ suite('Copilot account context native SDK', () => {
 				authenticatedRequests: requests.every(request => request.authenticated),
 			}, {
 				opens: ['create:account-conversation', 'resume:account-conversation', 'create:account-draft', 'resume:account-draft', 'create:account-draft'],
-				reopenedAccount: 'loki', reopenedModels: [modelId],
+				reopenedAccount: 'microsoft365Copilot', reopenedModels: [modelId],
 				service: 'm365', setupModels: [modelId], conversationModels: [modelId], resumedModels: [modelId],
-				conversationAccount: 'loki', resumedAccount: 'loki',
+				conversationAccount: 'microsoft365Copilot', resumedAccount: 'microsoft365Copilot',
 				selectedModel: modelId, readToolAvailable: true,
 				policyRequests: Array.from({ length: 4 }, () => ({ clientName: 'vscode-agent-host', workingDirectory: plan.workingDirectory.fsPath })),
 				policyCompletions: 4,
 				globalAuthentication: false, sourceUnchanged: true, catalogFetched: true, authenticatedRequests: true,
 			});
+			// The runtime checks an Auto tier against the account's models, so the tier follows the sign-in. This account's models include no Auto.
+			await assert.rejects(launcher.launch({ ...plan, sessionId: 'account-auto', kind: 'create', model: { id: 'auto', config: { tier: 'balance' } } }, testRuntime), /Auto is unavailable for this account/);
+			// A conversation that starts after the service's credential has expired waits for a client to replace it, and is then signed in.
+			const serviceCredential = { resource: copilotEntraResources.get(copilotEntraM365Audience)!, scopes: [`${copilotEntraM365Audience}/.default`], accountId };
+			await authentication.authenticate({ ...serviceCredential, token: 'synthetic-m365-token', expiresIn: 1 }, [provider]);
+			await timeout(1_100);
+			const expired = waitForState(accounts.authentication!.authenticationRequired, requirement => requirement?.reason === AuthRequiredReason.Expired);
+			const renewing = launcher.launch({ ...plan, sessionId: 'account-expired', kind: 'create', model: { id: modelId } }, testRuntime);
+			await expired;
+			await authentication.authenticate({ ...serviceCredential, token: 'synthetic-m365-replacement' }, [provider]);
+			const renewed = store.add(await renewing);
+			assert.strictEqual(await activeAccount(renewed.session), 'microsoft365Copilot');
+			await renewed.session.disconnect();
+			await client.deleteSession('account-expired');
+			// A restarted runtime signs back in under a new registration, which names the Microsoft 365 account differently, and has no sign-in for the conversation it reopens.
+			await accounts.releaseSession();
+			assert.deepStrictEqual(await client.stop(), []);
+			client = createClient();
+			await client.start();
+			const afterRestart = store.add(await launcher.launch({ ...plan, kind: 'resume', fallback: { model: { id: modelId } }, client: sessionClient(client) }, testRuntime));
+			// The reopened conversation is not replaced; signing it in opens the restarted runtime's setup session.
+			assert.deepStrictEqual({ opened: opens.slice(-2), account: await activeAccount(afterRestart.session), sourceUnchanged: accounts.requireReady() === context }, { opened: ['resume:account-conversation', 'create:undefined'], account: 'microsoft365Copilot', sourceUnchanged: true });
+			await afterRestart.session.disconnect();
+			await client.deleteSession('account-conversation');
 			await accounts.reset();
 			await assert.rejects(accounts.getSession(context, Promise.resolve(client)), /no longer available/);
 		} finally {

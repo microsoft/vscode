@@ -6,13 +6,14 @@
 import assert from 'assert';
 import { addDisposableListener } from '../../../../browser/dom.js';
 import { IIdentityProvider, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
-import { TreeRenderer } from '../../../../browser/ui/tree/abstractTree.js';
+import { RenderIndentGuides, TreeRenderer } from '../../../../browser/ui/tree/abstractTree.js';
 import { ICompressedTreeNode } from '../../../../browser/ui/tree/compressedObjectTreeModel.js';
 import { CompressibleObjectTree, ICompressibleTreeRenderer, ObjectTree } from '../../../../browser/ui/tree/objectTree.js';
 import { ObjectTreeModel } from '../../../../browser/ui/tree/objectTreeModel.js';
 import { ITreeNode, ITreeRenderer } from '../../../../browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../browser/window.js';
 import { timeout } from '../../../../common/async.js';
+import { errorHandler, setUnexpectedErrorHandler } from '../../../../common/errors.js';
 import { Emitter, Event } from '../../../../common/event.js';
 import { SetMap } from '../../../../common/map.js';
 import { runWithFakedTimers } from '../../../common/timeTravelScheduler.js';
@@ -622,6 +623,44 @@ suite('ObjectTree', function () {
 		}
 	});
 
+	test('active indent guides stay active while setChildren replaces their parent nodes', async function () {
+		const container = document.createElement('div');
+		container.style.width = '200px';
+		container.style.height = '400px';
+
+		const tree = new ObjectTree<number>('test', container, new Delegate(), [new Renderer()], { identityProvider: new IdentityProvider(), renderIndentGuides: RenderIndentGuides.OnHover });
+		const getRowsWithActiveGuide = () => [...container.querySelectorAll('.monaco-list-row')]
+			.filter(row => row.querySelector('.indent-guide.active'))
+			.sort((a, b) => parseInt(a.getAttribute('data-index')!) - parseInt(b.getAttribute('data-index')!))
+			.map(row => Number(row.querySelector('.monaco-tl-contents')!.textContent));
+
+		try {
+			tree.layout(400);
+			tree.setChildren(null, [{ element: 1, children: [{ element: 11 }, { element: 12 }] }, { element: 2, children: [{ element: 21 }] }]);
+			tree.setSelection([11]);
+			await timeout(0);
+			const selected = getRowsWithActiveGuide();
+
+			tree.setChildren(null, [{ element: 101, children: [{ element: 111 }, { element: 112 }] }, { element: 102, children: [{ element: 121 }] }]);
+			const replaced = getRowsWithActiveGuide();
+			await timeout(0);
+			const replacedSettled = getRowsWithActiveGuide();
+
+			tree.setChildren(null, [{ element: 201, children: [{ element: 212 }] }, { element: 202, children: [{ element: 221 }] }]);
+			await timeout(0);
+			const selectionRemovedSettled = getRowsWithActiveGuide();
+
+			assert.deepStrictEqual({ selected, replaced, replacedSettled, selectionRemovedSettled }, {
+				selected: [11, 12],
+				replaced: [111, 112],
+				replacedSettled: [111, 112],
+				selectionRemovedSettled: [],
+			});
+		} finally {
+			tree.dispose();
+		}
+	});
+
 	test('updateOptions preserves wrapped identity provider in view options', function () {
 		const container = document.createElement('div');
 		container.style.width = '200px';
@@ -755,6 +794,49 @@ suite('CompressibleObjectTree', function () {
 		]);
 
 		assert.deepStrictEqual(getRowsTextContent(container), ['0', '10', '11', '12', '1', '2']);
+	});
+
+	test('drops sticky nodes that do not fit in a short tree', function () {
+		const container = document.createElement('div');
+		container.style.width = '200px';
+		container.style.height = '100px';
+
+		const unexpectedErrors: unknown[] = [];
+		const previousHandler = errorHandler.getUnexpectedErrorHandler();
+		setUnexpectedErrorHandler(e => unexpectedErrors.push(e));
+
+		const tree = ds.add(new CompressibleObjectTree<number>('test', container, new Delegate(), [new Renderer()], {
+			enableStickyScroll: true,
+		}));
+		try {
+			tree.layout(100);
+			tree.setChildren(null, [{
+				element: 0,
+				children: [
+					{ element: 1 },
+					{ element: 2 },
+					{ element: 3 },
+					{ element: 4 },
+					{ element: 5 },
+					{ element: 6 },
+				]
+			}]);
+
+			const stickyText = () => container.querySelector<HTMLElement>('.monaco-tree-sticky-row')?.textContent;
+			tree.scrollTop = 1;
+			const stickyInTallTree = stickyText();
+			// The max sticky widget height (40% of 40px) is now smaller than a single row
+			tree.layout(40);
+			const stickyInShortTree = stickyText();
+
+			assert.deepStrictEqual({ stickyInTallTree, stickyInShortTree, unexpectedErrors }, {
+				stickyInTallTree: '0',
+				stickyInShortTree: undefined,
+				unexpectedErrors: [],
+			});
+		} finally {
+			setUnexpectedErrorHandler(previousHandler);
+		}
 	});
 
 	test('compressed', () => {

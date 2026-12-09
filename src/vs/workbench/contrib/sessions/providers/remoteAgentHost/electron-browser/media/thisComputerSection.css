@@ -6,9 +6,9 @@
 .remotes-this-computer {
 	display: flex;
 	flex-direction: column;
-	align-items: flex-start;
-	gap: var(--vscode-spacing-size60);
 	color: var(--vscode-foreground);
+	/* Lets the options stack when the section is too narrow for them to sit side by side. */
+	container-type: inline-size;
 }
 
 .remotes-this-computer-header,
@@ -16,34 +16,32 @@
 	display: flex;
 	align-items: center;
 	min-width: 0;
-	max-width: 100%;
 }
 
 .remotes-this-computer-header {
 	gap: var(--vscode-spacing-size80);
-	margin-bottom: var(--vscode-spacing-size40);
 }
 
-.remotes-this-computer-name-group {
-	gap: var(--vscode-spacing-size60);
-	margin-inline-start: var(--vscode-spacing-size40);
-}
-
-.remotes-this-computer-header > .codicon {
+.remotes-this-computer-header > .codicon,
+.remotes-this-computer-title,
+.remotes-this-computer-actions {
 	flex-shrink: 0;
 }
 
 .remotes-this-computer-title {
-	flex-shrink: 0;
 	margin: 0;
-	font-size: var(--vscode-fontSize-heading3);
+	font-size: var(--vscode-fontSize-heading2);
 	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.4;
 }
 
-.remotes-this-computer-name-label {
-	flex-shrink: 0;
-	color: var(--vscode-descriptionForeground);
-	font-size: var(--vscode-fontSize-body2);
+.remotes-this-computer-name-group {
+	gap: var(--vscode-spacing-size40);
+	margin-inline-start: var(--vscode-spacing-size40);
+}
+
+.remotes-this-computer-name-group[hidden] {
+	display: none;
 }
 
 .remotes-this-computer-name {
@@ -51,46 +49,62 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	color: var(--vscode-descriptionForeground);
 }
 
-.remotes-this-computer-actions {
+.remotes-this-computer-label {
+	margin-top: var(--vscode-spacing-size120);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.remotes-this-computer-options.monaco-custom-radio {
+	min-width: 0;
+	margin-top: var(--vscode-spacing-size60);
+}
+
+/* Next to the label: the neutral Preview tag, the same recipe as the Customizations editor's inline badge. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-preview {
 	flex-shrink: 0;
-}
-
-.remotes-this-computer-controls {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--vscode-spacing-size60) var(--vscode-spacing-size120);
-	max-width: 100%;
-}
-
-.remotes-this-computer .monaco-custom-radio {
-	min-width: 0;
-	max-width: 100%;
-}
-
-.remotes-this-computer .monaco-custom-radio > .monaco-button {
-	display: block;
-	width: auto;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
-	font-size: var(--vscode-fontSize-body1);
+	padding: 0 var(--vscode-spacing-size40);
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-xSmall);
+	background: var(--vscode-toolbar-hoverBackground);
+	/* The small text on the tag's fill needs the full foreground to reach 4.5:1. */
+	color: var(--vscode-foreground);
+	font-size: var(--vscode-fontSize-label3);
+	font-weight: var(--vscode-fontWeight-regular);
 	line-height: 16px;
 	white-space: nowrap;
 }
 
-/* Keep the short Off and Dev Tunnels labels whole; the GitHub Environments label between them ellipsizes when narrow. */
-.remotes-this-computer .monaco-custom-radio > .monaco-button:first-child,
-.remotes-this-computer .monaco-custom-radio > .monaco-button:last-child {
-	flex-shrink: 0;
+/* The second line of an option. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-description {
+	flex-basis: 100%;
+	min-width: 0;
+	font-weight: var(--vscode-fontWeight-regular);
+	color: var(--vscode-descriptionForeground);
 }
 
-.remotes-this-computer-status,
+/* A segmented radio reserves the bold width of every text child of an option; only the option's name turns bold. */
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > :is(.remotes-this-computer-preview, .remotes-this-computer-option-description)::after {
+	content: none;
+}
+
+@container (max-width: 360px) {
+	.remotes-this-computer .remotes-this-computer-options.monaco-custom-radio.segmented {
+		flex-direction: column;
+	}
+
+	/* Stacked options have no dividers between them. */
+	.remotes-this-computer .remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button::before {
+		display: none;
+	}
+}
+
 .remotes-this-computer-policy,
-.remotes-this-computer-description {
+.remotes-this-computer-status,
+.remotes-this-computer-failure-title,
+.remotes-this-computer-failure-detail {
 	margin: 0;
 }
 
@@ -98,15 +112,87 @@
 	display: flex;
 	align-items: baseline;
 	gap: var(--vscode-spacing-size40);
+	margin-top: var(--vscode-spacing-size80);
 }
 
 .remotes-this-computer-policy > .codicon {
 	flex-shrink: 0;
 	align-self: center;
+}
+
+.remotes-this-computer-policy,
+.remotes-this-computer-failure-detail {
 	color: var(--vscode-descriptionForeground);
 }
 
-.remotes-this-computer-status,
-.remotes-this-computer-description {
+/* Keeps a line while empty, so progress and sharing messages don't move the content below. */
+.remotes-this-computer-status {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size60);
+	min-height: 1lh;
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.remotes-this-computer-status.replaced {
+	min-height: 0;
+	margin-top: 0;
+}
+
+.remotes-this-computer-status-icon {
+	display: flex;
+	flex-shrink: 0;
+}
+
+.remotes-this-computer-status-icon:empty {
+	display: none;
+}
+
+.remotes-this-computer-status.invitation {
 	color: var(--vscode-descriptionForeground);
+}
+
+.remotes-this-computer-status.sharing .remotes-this-computer-status-icon {
+	color: var(--vscode-focusBorder);
+}
+
+/* The status repeats the sharing name, which can be a long unbroken string. */
+.remotes-this-computer-status-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.remotes-this-computer-failure {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size40);
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.remotes-this-computer-failure[hidden] {
+	display: none;
+}
+
+.remotes-this-computer-failure-title {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	color: var(--vscode-errorForeground);
+}
+
+.remotes-this-computer-failure-detail {
+	overflow-wrap: anywhere;
+}
+
+.remotes-this-computer-failure-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	margin-top: var(--vscode-spacing-size40);
+}
+
+.remotes-this-computer-failure-actions > .monaco-button {
+	width: auto;
 }

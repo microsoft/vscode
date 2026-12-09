@@ -138,33 +138,33 @@
       "editor/context/share": [
         {
           "command": "github.copyVscodeDevLink",
-          "when": "github.hasGitHubRepo && resourceScheme != untitled && !isInEmbeddedEditor && remoteName != 'codespaces'",
+          "when": "github.hasGitHubRepo && resourceScheme =~ /^(file|vscode-remote|vscode-notebook-cell|git)$/ && !isInEmbeddedEditor && remoteName != 'codespaces'",
           "group": "0_vscode@0"
         }
       ],
       "explorer/context/share": [
         {
           "command": "github.copyVscodeDevLinkWithoutRange",
-          "when": "github.hasGitHubRepo && resourceScheme != untitled && !isInEmbeddedEditor && remoteName != 'codespaces'",
+          "when": "github.hasGitHubRepo && resourceScheme =~ /^(file|vscode-remote|vscode-notebook-cell|git)$/ && !isInEmbeddedEditor && remoteName != 'codespaces'",
           "group": "0_vscode@0"
         }
       ],
       "editor/lineNumber/context": [
         {
           "command": "github.copyVscodeDevLink",
-          "when": "github.hasGitHubRepo && resourceScheme != untitled && activeEditor == workbench.editors.files.textFileEditor && config.editor.lineNumbers == on && remoteName != 'codespaces'",
+          "when": "github.hasGitHubRepo && resourceScheme =~ /^(file|vscode-remote|vscode-notebook-cell|git)$/ && activeEditor == workbench.editors.files.textFileEditor && config.editor.lineNumbers == on && remoteName != 'codespaces'",
           "group": "1_cutcopypaste@2"
         },
         {
           "command": "github.copyVscodeDevLink",
-          "when": "github.hasGitHubRepo && resourceScheme != untitled && activeEditor == workbench.editor.notebook && remoteName != 'codespaces'",
+          "when": "github.hasGitHubRepo && resourceScheme =~ /^(file|vscode-remote|vscode-notebook-cell|git)$/ && activeEditor == workbench.editor.notebook && remoteName != 'codespaces'",
           "group": "1_cutcopypaste@2"
         }
       ],
       "editor/title/context/share": [
         {
           "command": "github.copyVscodeDevLinkWithoutRange",
-          "when": "github.hasGitHubRepo && resourceScheme != untitled && remoteName != 'codespaces'",
+          "when": "github.hasGitHubRepo && resourceScheme =~ /^(file|vscode-remote|vscode-notebook-cell|git)$/ && remoteName != 'codespaces'",
           "group": "0_vscode@0"
         }
       ],
@@ -222,12 +222,12 @@
       {
         "view": "scm",
         "contents": "%welcome.publishFolder%",
-        "when": "config.git.enabled && git.state == initialized && workbenchState == folder && git.parentRepositoryCount == 0 && git.unsafeRepositoryCount == 0 && git.closedRepositoryCount == 0"
+        "when": "config.git.enabled && git.state == initialized && workbenchState == folder && git.parentRepositoryCount == 0 && git.unsafeRepositoryCount == 0 && git.closedRepositoryCount == 0 && !git.openingLocation"
       },
       {
         "view": "scm",
         "contents": "%welcome.publishWorkspaceFolder%",
-        "when": "config.git.enabled && git.state == initialized && workbenchState == workspace && workspaceFolderCount != 0 && git.parentRepositoryCount == 0 && git.unsafeRepositoryCount == 0 && git.closedRepositoryCount == 0"
+        "when": "config.git.enabled && git.state == initialized && workbenchState == workspace && workspaceFolderCount != 0 && git.parentRepositoryCount == 0 && git.unsafeRepositoryCount == 0 && git.closedRepositoryCount == 0 && !git.openingLocation"
       }
     ],
     "markdown.previewStyles": [

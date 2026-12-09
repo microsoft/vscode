@@ -15,6 +15,7 @@ import {
 	IByokLmStreamDeltaBody,
 	IByokLmTool,
 } from '../../common/agentHostByokLm.js';
+import { OPENAI_COMPATIBLE_MAX_TOOLS } from './toolSearchDeferral.js';
 
 interface IResponsesContentPart {
 	readonly type?: string;
@@ -308,7 +309,7 @@ export function responsesRequestToBridge(vendor: string, body: IResponsesRequest
  * requests with more, and the Copilot SDK runtime only defers tools behind
  * tool search for models it serves natively, so BYOK requests are capped here.
  */
-export const BYOK_MAX_TOOLS = 128;
+export const BYOK_MAX_TOOLS = OPENAI_COMPATIBLE_MAX_TOOLS;
 
 /**
  * Trims {@link IByokLmChatRequest.tools} to at most {@link maxTools}. Tools the
@@ -535,7 +536,7 @@ function usageEnvelope(result: IByokLmChatResult) {
 	const outputTokens = result.usage?.outputTokens ?? 0;
 	return {
 		input_tokens: inputTokens,
-		input_tokens_details: { cached_tokens: 0 },
+		input_tokens_details: { cached_tokens: result.usage?.cachedTokens ?? 0 },
 		output_tokens: outputTokens,
 		output_tokens_details: { reasoning_tokens: result.usage?.reasoningTokens ?? 0 },
 		total_tokens: inputTokens + outputTokens,

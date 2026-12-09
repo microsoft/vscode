@@ -11,7 +11,7 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { type MarkedExtension, type Token, type Tokens } from '../../../../../base/common/marked/marked.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { IMarkdownRenderer, IMarkdownRendererService, openLinkFromMarkdown } from '../../../../../platform/markdown/browser/markdownRenderer.js';
+import { getMarkdownLinkOpenOptions, IMarkdownRenderer, IMarkdownRendererService, openLinkFromMarkdown } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -20,6 +20,7 @@ import product from '../../../../../platform/product/common/product.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { AGENT_HOST_SCHEME, getLocalAgentHostWindowSchemes } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { AGENT_HOST_SESSION_LINK_SCHEME } from '../../../../../platform/agentHost/common/openSessionLink.js';
+import { AHP_CHAT_SCHEME } from '../../../../../platform/agentHost/common/state/sessionState.js';
 
 const trustedChatImageSources = new Map([
 	['raw.githubusercontent.com', '/'],
@@ -166,7 +167,7 @@ export function getChatMarkdownRenderOptions(options?: MarkdownRenderOptions): M
 				override: allowedChatMarkdownHtmlTags,
 			},
 			...options?.sanitizerConfig,
-			allowedLinkSchemes: { augment: [product.urlProtocol, 'copilot-skill', Schemas.vscodeBrowser, AGENT_HOST_SCHEME, AGENT_HOST_SESSION_LINK_SCHEME, ...getLocalAgentHostWindowSchemes()] },
+			allowedLinkSchemes: { augment: [product.urlProtocol, 'copilot-skill', Schemas.vscodeBrowser, AGENT_HOST_SCHEME, AGENT_HOST_SESSION_LINK_SCHEME, AHP_CHAT_SCHEME, ...getLocalAgentHostWindowSchemes()] },
 			remoteImageIsAllowed: uri => isRemoteImageAllowed(uri)
 				|| (uri.scheme === AGENT_HOST_SCHEME && options?.sanitizerConfig?.remoteImageIsAllowed?.(uri) === true),
 		}
@@ -180,7 +181,7 @@ export class ChatContentMarkdownRenderer implements IMarkdownRenderer {
 	constructor(
 		@ILanguageService languageService: ILanguageService,
 		@IOpenerService private readonly openerService: IOpenerService,
-		@IConfigurationService configurationService: IConfigurationService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
 		@ILabelService private readonly labelService: ILabelService,
@@ -196,7 +197,14 @@ export class ChatContentMarkdownRenderer implements IMarkdownRenderer {
 		if (!options.actionHandler) {
 			// Links open with the opener of the renderer's scope, such as of the window that shows the chat, not the global one.
 			const openerService = this.openerService;
-			options = { ...options, actionHandler: (link, markdownString) => openLinkFromMarkdown(openerService, link, markdownString.isTrusted) };
+			const configurationService = this.configurationService;
+			options = {
+				...options,
+				actionHandler: (link, markdownString, event) => {
+					const { openToSide, openInModal } = getMarkdownLinkOpenOptions(event, configurationService);
+					return openLinkFromMarkdown(openerService, link, markdownString.isTrusted, undefined, openToSide, openInModal);
+				}
+			};
 		}
 
 		const mdWithBody: IMarkdownString = (markdown && markdown.supportHtml) ?

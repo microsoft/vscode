@@ -321,6 +321,7 @@ export class FindDecorations implements IDisposable {
 		description: 'find-match-no-overview',
 		stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
 		className: 'findMatch',
+		inlineClassName: 'findMatchInline',
 		showIfCollapsed: true
 	});
 

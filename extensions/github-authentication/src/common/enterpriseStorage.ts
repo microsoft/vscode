@@ -23,6 +23,8 @@ export function getEnterpriseStorageKey(uri: vscode.Uri): string {
 
 //#region Legacy migration - TODO: delete in 1.144 (four releases after 1.140), including callers and migration tests.
 
+// Still moves account links within global state, where the engine no longer reads them:
+// they live in secret storage now.
 const accountLinksSuffix = '.microsoftAccountLinks';
 
 interface EnterpriseStorage {

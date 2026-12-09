@@ -3,8 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { runWhenGlobalIdle, ThrottledDelayer } from '../../../../../base/common/async.js';
 import { equals } from '../../../../../base/common/arrays.js';
+import { ThrottledDelayer, runWhenGlobalIdle } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
@@ -14,14 +14,16 @@ import { Disposable, DisposableStore } from '../../../../../base/common/lifecycl
 import { LRUCache } from '../../../../../base/common/map.js';
 import { revive } from '../../../../../base/common/marshalling.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { autorun, derived, IObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { IObservable, autorun, derived, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { isEqual, isEqualOrParent, joinPath, normalizePath, relativePath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
+import { readAgentPluginManifest } from '../../../../../platform/agentPlugins/common/agentPluginParser.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
+import { isGitObjectId } from '../../../../../platform/git/common/gitObjectId.js';
 import { toRepositoryRef } from '../../../../../platform/github/common/client/routing.js';
 import { GitHubRequestError } from '../../../../../platform/github/common/githubTypes.js';
 import { RequestError, RequestPriority } from '../../../../../platform/github/common/types.js';
@@ -31,22 +33,21 @@ import { IMeteredConnectionService } from '../../../../../platform/meteredConnec
 import { ObservableMemento, observableMemento } from '../../../../../platform/observable/common/observableMemento.js';
 import { COPILOT_STRICT_MARKETPLACES_KEY, IManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import type { Dto } from '../../../../services/extensions/common/proxyIdentifier.js';
 import { IWorkbenchGitHubService } from '../../../../services/github/common/githubService.js';
 import { AutoUpdateConfigurationKey, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
-import { ChatConfiguration } from '../constants.js';
 import { customizationSearchMatchesAny } from '../aiCustomizationSearch.js';
+import { ChatConfiguration } from '../constants.js';
 import { IAgentPluginRepositoryService } from './agentPluginRepositoryService.js';
 import { IAgentPluginEnablementService } from './agentPluginService.js';
 import { FileBackedInstalledPluginsStore, IStoredInstalledPlugin } from './fileBackedInstalledPluginsStore.js';
-import { IWorkspacePluginSettingsService } from './workspacePluginSettingsService.js';
-import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
-import { readAgentPluginManifest } from '../../../../../platform/agentPlugins/common/agentPluginParser.js';
-import { type IMarketplaceReference, deduplicateMarketplaceReferences, getGitUrlCacheSegments, gitRevisionCacheSuffix, MarketplaceReferenceKind, parseMarketplaceObjectEntry, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from './marketplaceReference.js';
+import { type IMarketplaceReference, MarketplaceReferenceKind, deduplicateMarketplaceReferences, getGitUrlCacheSegments, gitRevisionCacheSuffix, parseMarketplaceObjectEntry, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from './marketplaceReference.js';
 import { getStrictKnownMarketplaces, isMarketplaceReferenceAllowed } from './strictKnownMarketplaces.js';
+import { IWorkspacePluginSettingsService } from './workspacePluginSettingsService.js';
 
 // Re-export marketplace reference types for downstream consumers.
-export { deduplicateMarketplaceReferences, extraKnownMarketplacesToConfigDict, MarketplaceReferenceKind, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from './marketplaceReference.js';
+export { MarketplaceReferenceKind, deduplicateMarketplaceReferences, extraKnownMarketplacesToConfigDict, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from './marketplaceReference.js';
 export type { IConfiguredMarketplaces, IMarketplaceReference } from './marketplaceReference.js';
 
 export const enum MarketplaceType {
@@ -141,23 +142,6 @@ export function getMarketplacePluginRepositoryUri(plugin: Pick<IMarketplacePlugi
 	}
 }
 
-export function getMarketplacePluginSourceUri(plugin: Pick<IMarketplacePlugin, 'sourceDescriptor' | 'marketplaceReference'>): URI | undefined {
-	const repository = getMarketplacePluginRepositoryUri(plugin);
-	if (!repository) {
-		return undefined;
-	}
-	switch (plugin.sourceDescriptor.kind) {
-		case PluginSourceKind.GitHub:
-		case PluginSourceKind.GitUrl:
-			return getGitHubRepositorySourceUri(repository, plugin.sourceDescriptor.sha ?? plugin.sourceDescriptor.ref, plugin.sourceDescriptor.path);
-		case PluginSourceKind.RelativePath:
-			return getGitHubRepositorySourceUri(repository, plugin.marketplaceReference.ref, plugin.sourceDescriptor.path);
-		case PluginSourceKind.Npm:
-		case PluginSourceKind.Pip:
-			return undefined;
-	}
-}
-
 export function getGitHubRepositoryUri(repository: string | URI | undefined): URI | undefined {
 	if (!repository) {
 		return undefined;
@@ -182,19 +166,6 @@ export function getGitHubRepositoryUri(repository: string | URI | undefined): UR
 		return undefined;
 	}
 	return URI.from({ scheme: Schemas.https, authority: 'github.com', path: `/${segments[0]}/${segments[1]}` });
-}
-
-export function getGitHubRepositorySourceUri(repository: string | URI | undefined, ref: string | undefined, path: string | undefined): URI | undefined {
-	const repositoryUri = getGitHubRepositoryUri(repository);
-	if (!repositoryUri) {
-		return undefined;
-	}
-	const sourceRef = ref?.trim();
-	const sourcePath = path?.replace(/^\/+|\/+$/g, '');
-	if (!sourceRef && !sourcePath) {
-		return repositoryUri;
-	}
-	return repositoryUri.with({ path: `${repositoryUri.path}/tree/${sourceRef || 'HEAD'}${sourcePath ? `/${sourcePath}` : ''}` });
 }
 
 /** Raw JSON shape of a remote plugin source object in marketplace.json. */
@@ -398,6 +369,11 @@ const trustedMarketplacesMemento = observableMemento<readonly string[]>({
 		return Array.isArray(parsed) ? parsed : [];
 	},
 });
+
+function getMarketplaceTrustId(ref: IMarketplaceReference): string {
+	// Legacy Git IDs lost path case and cannot safely identify the repository the user trusted.
+	return ref.kind === MarketplaceReferenceKind.GitUri && !ref.githubRepo ? `case-sensitive:${ref.canonicalId}` : ref.canonicalId;
+}
 
 interface IStoredLastFetchedPlugins {
 	readonly plugins: readonly IMarketplacePlugin[];
@@ -747,19 +723,19 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 
 		let plugins: IMarketplacePlugin[];
 		const lifetime = new DisposableStore();
-		const signal = CancellationToken.toAbortSignal(token, lifetime);
+		const cancellationToken = token;
 		try {
-			const client = lifetime.add(await this._gitHubService.acquireAnonymousApiClient(signal));
+			const client = lifetime.add(await this._gitHubService.acquireAnonymousApiClient(cancellationToken));
 			const repository = toRepositoryRef(repo);
-			const commit = await client.content.resolveRef(repository, reference.ref ?? 'main', signal, { caller: 'pluginMarketplaceService.resolveRef', noCache: options?.refresh, priority: options?.priority });
+			const commit = await client.content.resolveRef(repository, reference.ref ?? 'main', cancellationToken, { caller: 'pluginMarketplaceService.resolveRef', noCache: options?.refresh, priority: options?.priority });
 			plugins = await this._readPluginsFromDefinitions(reference, async defPath => {
-				signal.throwIfAborted();
+				CancellationToken.throwIfCanceled(cancellationToken);
 				try {
-					const text = await client.content.getRawFile(repository, commit, defPath, signal, { caller: 'pluginMarketplaceService.fetchPluginList', priority: options?.priority });
+					const text = await client.content.getRawFile(repository, commit, defPath, cancellationToken, { caller: 'pluginMarketplaceService.fetchPluginList', priority: options?.priority });
 					const json: IMarketplaceJson | null = JSON.parse(text);
 					return json ?? undefined;
 				} catch (error) {
-					if (signal.aborted || isCancellationError(error) || RequestError.isResponseTooLarge(error)) {
+					if (cancellationToken.isCancellationRequested || isCancellationError(error) || RequestError.isResponseTooLarge(error)) {
 						throw error;
 					}
 					recordReadError(error);
@@ -767,7 +743,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 				}
 			});
 		} catch (error) {
-			if (signal.aborted || isCancellationError(error)) {
+			if (cancellationToken.isCancellationRequested || isCancellationError(error)) {
 				return [];
 			}
 			recordReadError(error);
@@ -940,7 +916,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		if (allowlist !== undefined) {
 			return isMarketplaceReferenceAllowed(allowlist, ref);
 		}
-		return this._trustedMarketplacesStore.get().includes(ref.canonicalId);
+		return this._trustedMarketplacesStore.get().includes(getMarketplaceTrustId(ref));
 	}
 
 	isStrictMarketplacePolicyActive(): boolean {
@@ -1080,8 +1056,9 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 
 	trustMarketplace(ref: IMarketplaceReference): void {
 		const current = this._trustedMarketplacesStore.get();
-		if (!current.includes(ref.canonicalId)) {
-			this._trustedMarketplacesStore.set([...current, ref.canonicalId], undefined);
+		const trustId = getMarketplaceTrustId(ref);
+		if (!current.includes(trustId)) {
+			this._trustedMarketplacesStore.set([...current, trustId], undefined);
 		}
 	}
 
@@ -1392,7 +1369,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (!isOptionalString(rawSource.path)) {
@@ -1428,7 +1405,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (rawSource.source === 'git-subdir') {
@@ -1498,30 +1475,11 @@ function isOptionalString(value: unknown): value is string | undefined {
 }
 
 function isOptionalGitSha(value: unknown): value is string | undefined {
-	return value === undefined || (typeof value === 'string' && /^[0-9a-fA-F]{40}$/.test(value));
+	return value === undefined || (typeof value === 'string' && isGitObjectId(value));
 }
 
 function isValidGitHubRepo(repo: string): boolean {
 	return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) && !!parseMarketplaceReference(repo);
-}
-
-/**
- * Returns a human-readable label for a plugin source descriptor,
- * suitable for error messages and UI display.
- */
-export function getPluginSourceLabel(descriptor: IPluginSourceDescriptor): string {
-	switch (descriptor.kind) {
-		case PluginSourceKind.RelativePath:
-			return descriptor.path || '.';
-		case PluginSourceKind.GitHub:
-			return descriptor.path ? `${descriptor.repo}/${descriptor.path}` : descriptor.repo;
-		case PluginSourceKind.GitUrl:
-			return descriptor.path ? `${descriptor.url}/${descriptor.path}` : descriptor.url;
-		case PluginSourceKind.Npm:
-			return descriptor.version ? `${descriptor.package}@${descriptor.version}` : descriptor.package;
-		case PluginSourceKind.Pip:
-			return descriptor.version ? `${descriptor.package}==${descriptor.version}` : descriptor.package;
-	}
 }
 
 /**

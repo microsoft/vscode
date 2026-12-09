@@ -6,9 +6,10 @@
 import assert from 'assert';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
-import { CopilotClient, RuntimeConnection, approveAll, type CopilotSession, type EntraTokenProvider } from '@github/copilot-sdk';
+import { CopilotClient, RuntimeConnection, approveAll, type CopilotSession, type EntraTokenProvider } from '@microsoft/copilot-sdk';
 import { Event } from '../../../../base/common/event.js';
 import { raceTimeout } from '../../../../base/common/async.js';
+import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
@@ -25,9 +26,8 @@ import { AgentHostLaunchKind } from '../../common/agentHostTelemetry.js';
 import type { IAgentService } from '../../common/agentService.js';
 import { copilotEntraDiscoveryResource, copilotEntraEmuAudience } from '../../common/copilotEntraAuthentication.js';
 import type { IDevContainerAgentHostMainService } from '../../common/devContainerAgentHost.js';
-import { authenticationAccountMeta } from '../../common/meta/agentAuthenticationAccount.js';
 import { NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
-import { ActionType } from '../../common/state/sessionActions.js';
+import { ActionType, type AuthRequiredParams } from '../../common/state/sessionActions.js';
 import { ROOT_STATE_URI } from '../../common/state/sessionState.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 import { AgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
@@ -37,6 +37,7 @@ import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { CopilotEntraAuthentication } from '../../node/copilot/copilotEntraAuthentication.js';
 import { createCopilotCliEnvironment } from '../../node/copilot/copilotCliEnvironment.js';
 import { ProtocolServerHandler } from '../../node/protocolServerHandler.js';
+import { NullAgentHostClientForwardingService } from '../../node/agentHostClientForwarding.js';
 import { WebSocketProtocolServer } from '../../node/webSocketTransport.js';
 import { createTestAgentHostProxyResolver } from './agentServiceTestUtils.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
@@ -63,7 +64,7 @@ suite('Copilot Entra authentication transport', () => {
 		}();
 		const service = new class extends mock<IAgentService>() {
 			override readonly onMcpNotification = Event.None;
-			override authenticate(...args: Parameters<IAgentService['authenticate']>) { return authentication.authenticate(args[0], [provider], args[1]); }
+			override authenticate(...args: Parameters<IAgentService['authenticate']>) { return authentication.authenticate(args[0], [provider], args[1], args[2]); }
 			override addSubscriber() { }
 			override unsubscribe() { }
 			override async subscribe(resource: URI) {
@@ -79,7 +80,7 @@ suite('Copilot Entra authentication transport', () => {
 			store.add(new AgentHostManagedSettingsService()), connections,
 			new class extends mock<IDevContainerAgentHostMainService>() { }(),
 			NullAgentHostOTelService, createTestChatOwnershipService(state),
-			createTestAgentHostProxyResolver(),
+			createTestAgentHostProxyResolver(), NullAgentHostClientForwardingService,
 		));
 		store.add(autorun(reader => {
 			const requirement = bridge.authenticationRequired.read(reader);
@@ -106,8 +107,18 @@ suite('Copilot Entra authentication transport', () => {
 			}
 		}
 		const runtime = new CopilotClient({
-			mode: 'empty', baseDirectory: root, connection: RuntimeConnection.forStdio(),
-			useLoggedInUser: false, env, logLevel: 'error', entra: bridge.options,
+			mode: 'empty',
+			runtime: RuntimeConnection.forSpawnedStdio({
+				baseDirectory: root,
+				env: env,
+			}),
+			github: {
+				useLoggedInUser: false,
+			},
+			observability: {
+				logLevel: 'error',
+			},
+			entra: bridge.options,
 		});
 		let stopping: ReturnType<CopilotClient['stop']> | undefined;
 		store.add(bridge.onDidRevoke(() => { stopping = runtime.stop(); }));
@@ -117,8 +128,17 @@ suite('Copilot Entra authentication transport', () => {
 			await client.call('initialize', { channel: ROOT_STATE_URI, clientId: 'entra-transport', protocolVersions: [PROTOCOL_VERSION], initialSubscriptions: [ROOT_STATE_URI] });
 			await runtime.start();
 			session = await runtime.createSession({
-				configDirectory: root, availableTools: [], disabledMcpServers: ['github-mcp-server'],
-				enableConfigDiscovery: false, onPermissionRequest: approveAll,
+				configDirectory: root,
+				tools: {
+					availableTools: [],
+				},
+				mcp: {
+					disabledServers: ['github-mcp-server'],
+				},
+				enableConfigDiscovery: false,
+				permissions: {
+					onRequest: approveAll,
+				},
 			});
 			const accountSession = session;
 			const login = async () => {
@@ -148,16 +168,17 @@ suite('Copilot Entra authentication transport', () => {
 			await client.call('authenticate', {
 				channel: ROOT_STATE_URI, resource: copilotEntraDiscoveryResource, scopes: ['User.Read'],
 				token: 'synthetic-graph-credential', expiresIn: 3600,
-				_meta: authenticationAccountMeta({ providerId: 'microsoft', accountId: 'transport-selected-account' }),
+				accountId: 'transport-selected-account', idToken: `e30.${encodeBase64(VSBuffer.fromString('{"tid":"tenant"}'))}.signature`,
 			});
 			const result = await completeWithoutCredential();
 			assert.ok(result, 'Missing resource credentials must complete without waiting for a negative AHP reply');
-			await client.waitForNotification(n => n.method === 'auth/required' && JSON.stringify(n.params).includes(copilotEntraEmuAudience));
-			const required = bridge.authenticationRequired.get();
-			assert.deepStrictEqual(required?.resource.scopes_supported, [`${copilotEntraEmuAudience}/user_impersonation`]);
+			// With the tenant known the runtime also asks for the Microsoft 365 resource, so the GitHub requirement is read from its own notification.
+			const githubChallenge = await client.waitForNotification(n => n.method === 'auth/required' && JSON.stringify(n.params).includes(copilotEntraEmuAudience));
+			const required = (githubChallenge.params as AuthRequiredParams).resource;
+			assert.deepStrictEqual(required.scopes_supported, [`${copilotEntraEmuAudience}/user_impersonation`]);
 			assert.strictEqual(stopping, undefined, 'An unavailable resource must not revoke the signed-in identity');
 			assert.deepStrictEqual(await bridge.options.tokenProvider?.({ kind: 'identity', clientId: bridge.options.clientId, accountId: 'transport-selected-account', reason: 'renewal' }, CancellationToken.None as Parameters<EntraTokenProvider>[1]), {
-				kind: 'identity', accountId: 'transport-selected-account',
+				kind: 'identity', accountId: 'transport-selected-account', tenantId: 'tenant',
 			});
 			// No synthetic resource token is sent to Microsoft or GitHub.
 			// Like GitHub, any connected client can withdraw the credential.
@@ -171,7 +192,7 @@ suite('Copilot Entra authentication transport', () => {
 			assert.ok(stopping);
 			assert.deepStrictEqual(await stopping, [], 'Withdrawing authority must stop the runtime connection');
 			assert.deepStrictEqual({
-				resource: required?.resource.resource,
+				resource: required.resource,
 				readvertised: [bridge.authenticationRequired.get()?.resource.resource, bridge.authenticationRequired.get()?.reason],
 				graphToken: authentication.getAuthToken({ resource: copilotEntraDiscoveryResource }),
 			}, {
@@ -184,7 +205,7 @@ suite('Copilot Entra authentication transport', () => {
 			await client.call('authenticate', {
 				channel: ROOT_STATE_URI, resource: copilotEntraDiscoveryResource, scopes: ['User.Read'],
 				token: 'synthetic-reconnected-graph-credential', expiresIn: 3600,
-				_meta: authenticationAccountMeta({ providerId: 'microsoft', accountId: 'transport-selected-account' }),
+				accountId: 'transport-selected-account', idToken: `e30.${encodeBase64(VSBuffer.fromString('{"tid":"tenant"}'))}.signature`,
 			});
 			await runtime.start();
 			stopping = undefined;
@@ -198,7 +219,7 @@ suite('Copilot Entra authentication transport', () => {
 				ping: (await runtime.ping('disconnected-host')).message,
 			}, {
 				stopping: undefined,
-				identity: { kind: 'identity', accountId: 'transport-selected-account' },
+				identity: { kind: 'identity', accountId: 'transport-selected-account', tenantId: 'tenant' },
 				graphToken: 'synthetic-reconnected-graph-credential',
 				ping: 'pong: disconnected-host',
 			});
@@ -209,11 +230,11 @@ suite('Copilot Entra authentication transport', () => {
 			await assert.rejects(reconnected.call('authenticate', {
 				channel: ROOT_STATE_URI, resource: copilotEntraDiscoveryResource, scopes: ['User.Read'],
 				token: 'synthetic-other-account', expiresIn: 3600,
-				_meta: authenticationAccountMeta({ providerId: 'microsoft', accountId: 'another-account' }),
+				accountId: 'another-account',
 			}), /original account/i);
 			assert.deepStrictEqual(await bridge.options.tokenProvider?.({
 				kind: 'identity', clientId: bridge.options.clientId, accountId: 'transport-selected-account', reason: 'renewal',
-			}, CancellationToken.None as Parameters<EntraTokenProvider>[1]), { kind: 'identity', accountId: 'transport-selected-account' });
+			}, CancellationToken.None as Parameters<EntraTokenProvider>[1]), { kind: 'identity', accountId: 'transport-selected-account', tenantId: 'tenant' });
 		} finally {
 			client.close();
 			try {

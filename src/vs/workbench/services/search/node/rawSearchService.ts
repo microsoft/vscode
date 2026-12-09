@@ -8,7 +8,8 @@ import { CancelablePromise, createCancelablePromise } from '../../../../base/com
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { canceled } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { compareItemsByFuzzyScore, FuzzyScorerCache, IItemAccessor, prepareQuery } from '../../../../base/common/fuzzyScorer.js';
+import { createItemsByFuzzyScoreComparator, IItemAccessor, prepareQuery } from '../../../../base/common/fuzzyScorer.js';
+import { LRUCache } from '../../../../base/common/map.js';
 import { revive } from '../../../../base/common/marshalling.js';
 import { basename, dirname, join, sep } from '../../../../base/common/path.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
@@ -24,6 +25,7 @@ type IFileProgressCallback = (p: IFileSearchProgressItem) => void;
 export class SearchService implements IRawSearchService {
 
 	private static readonly BATCH_SIZE = 512;
+	private static readonly MAX_CACHED_RANKING_SIZE = 512;
 
 	private caches: { [cacheKey: string]: Cache } = Object.create(null);
 
@@ -166,13 +168,13 @@ export class SearchService implements IRawSearchService {
 				});
 		});
 
-		let cache: Cache;
 		if (config.cacheKey) {
-			cache = this.getOrCreateCache(config.cacheKey);
+			const cache = this.getOrCreateCache(config.cacheKey);
 			const cacheRow: ICacheRow = {
 				promise: allResultsPromise,
 				event: emitter.event,
-				resolved: false
+				resolved: false,
+				rankings: config.filePattern ? undefined : new LRUCache(4)
 			};
 			cache.resultsToSearchCache[config.filePattern || ''] = cacheRow;
 			allResultsPromise.then(() => {
@@ -185,9 +187,8 @@ export class SearchService implements IRawSearchService {
 		}
 
 		return allResultsPromise.then(([result, results]) => {
-			const scorerCache: FuzzyScorerCache = cache ? cache.scorerCache : Object.create(null);
 			const sortSW = (typeof config.maxResults !== 'number' || config.maxResults > 0) && StopWatch.create(false);
-			return this.sortResults(config, results, scorerCache, token)
+			return this.sortResults(config, results, token)
 				.then<[ISerializedSearchSuccess, IRawFileMatch[]]>(sortedResults => {
 					// sortingTime: -1 indicates a "sorted" search that was not sorted, i.e. populating the cache when quickaccess is opened.
 					// Contrasting with findFiles which is not sorted and will have sortingTime: undefined
@@ -223,43 +224,68 @@ export class SearchService implements IRawSearchService {
 			return undefined;
 		}
 
-		const cached = this.getResultsFromCache(cache, config.filePattern || '', progressCallback, token);
-		if (cached) {
-			return cached.then(([result, results, cacheStats]) => {
-				const sortSW = StopWatch.create(false);
-				return this.sortResults(config, results, cache.scorerCache, token)
-					.then<[ISerializedSearchSuccess, IRawFileMatch[]]>(sortedResults => {
-						const sortingTime = sortSW.elapsed();
-						const stats: IFileSearchStats = {
-							fromCache: true,
-							detailStats: cacheStats,
-							type: this.processType,
-							resultCount: results.length,
-							sortingTime
-						};
-
-						return [
-							{
-								type: 'success',
-								limitHit: result.limitHit || typeof config.maxResults === 'number' && results.length > config.maxResults,
-								stats,
-								messages: [],
-							} satisfies ISerializedSearchSuccess,
-							sortedResults
-						];
-					});
-			});
+		const lookupSW = StopWatch.create(false);
+		const pattern = config.filePattern || '';
+		const row = this.getCacheRow(cache, pattern);
+		if (!row) {
+			return undefined;
 		}
-		return undefined;
+
+		const cacheLookupTime = lookupSW.elapsed();
+		const cacheWasResolved = row.resolved;
+		const filterSW = StopWatch.create(false);
+		const listener = row.event(progressCallback);
+		const cancellationListener = token?.onCancellationRequested(() => listener.dispose());
+
+		return row.promise.then(async ([complete, entries]): Promise<[ISerializedSearchSuccess, IRawFileMatch[]]> => {
+			if (token?.isCancellationRequested) {
+				throw canceled();
+			}
+
+			const limit = config.maxResults;
+			const canReuseRanking = pattern && !config.exists && !config.shouldGlobMatchFilePattern && !config.ignoreGlobCase
+				&& typeof limit === 'number' && limit > 0 && limit <= SearchService.MAX_CACHED_RANKING_SIZE;
+			const rankings = canReuseRanking ? row.rankings : undefined;
+			const cached = rankings?.get(pattern);
+			let ranking: ICachedRanking;
+			let cacheFilterTime = 0;
+			let sortingTime = 0;
+			if (cached && cached.limit === limit) {
+				ranking = cached;
+			} else {
+				const normalizedPattern = prepareQuery(pattern).normalizedLowercase;
+				const matches = entries.filter(entry => isFilePatternMatch(entry, normalizedPattern));
+				cacheFilterTime = filterSW.elapsed();
+				const sortSW = StopWatch.create(false);
+				const results = await this.sortResults(config, matches, token);
+				sortingTime = sortSW.elapsed();
+				if (token?.isCancellationRequested) {
+					throw canceled();
+				}
+				ranking = { results, matchCount: matches.length, limit };
+				rankings?.set(pattern, ranking);
+			}
+
+			const detailStats: ICachedSearchStats = { cacheWasResolved, cacheLookupTime, cacheFilterTime, cacheEntryCount: entries.length };
+			return [{
+				type: 'success',
+				limitHit: complete.limitHit || typeof limit === 'number' && ranking.matchCount > limit,
+				stats: { fromCache: true, detailStats, type: this.processType, resultCount: ranking.matchCount, sortingTime },
+				messages: []
+			}, ranking.results];
+		}).finally(() => {
+			listener.dispose();
+			cancellationListener?.dispose();
+		});
 	}
 
-	private sortResults(config: IFileQuery, results: IRawFileMatch[], scorerCache: FuzzyScorerCache, token?: CancellationToken): Promise<IRawFileMatch[]> {
+	private sortResults(config: IFileQuery, results: IRawFileMatch[], token?: CancellationToken): Promise<IRawFileMatch[]> {
 		// we use the same compare function that is used later when showing the results using fuzzy scoring
 		// this is very important because we are also limiting the number of results by config.maxResults
 		// and as such we want the top items to be included in this result set if the number of items
 		// exceeds config.maxResults.
 		const query = prepareQuery(config.filePattern || '');
-		const compare = (matchA: IRawFileMatch, matchB: IRawFileMatch) => compareItemsByFuzzyScore(matchA, matchB, query, true, FileMatchItemAccessor, scorerCache);
+		const compare = createItemsByFuzzyScoreComparator(query, true, FileMatchItemAccessor);
 
 		const maxResults = typeof config.maxResults === 'number' ? config.maxResults : DEFAULT_MAX_SEARCH_RESULTS;
 		return arrays.topAsync(results, compare, maxResults, 10000, token);
@@ -275,12 +301,9 @@ export class SearchService implements IRawSearchService {
 		}
 	}
 
-	private getResultsFromCache(cache: Cache, searchValue: string, progressCallback: IFileProgressCallback, token?: CancellationToken): Promise<[ISearchEngineSuccess, IRawFileMatch[], ICachedSearchStats]> | null {
-		const cacheLookupSW = StopWatch.create(false);
-
+	private getCacheRow(cache: Cache, searchValue: string): ICacheRow | undefined {
 		// Find cache entries by prefix of search value
 		const hasPathSep = searchValue.indexOf(sep) >= 0;
-		let cachedRow: ICacheRow | undefined;
 		for (const previousSearch in cache.resultsToSearchCache) {
 			// If we narrow down, we might be able to reuse the cached results
 			if (searchValue.startsWith(previousSearch)) {
@@ -288,54 +311,10 @@ export class SearchService implements IRawSearchService {
 					continue; // since a path character widens the search for potential more matches, require it in previous search too
 				}
 
-				const row = cache.resultsToSearchCache[previousSearch];
-				cachedRow = {
-					promise: this.preventCancellation(row.promise),
-					event: row.event,
-					resolved: row.resolved
-				};
-				break;
+				return cache.resultsToSearchCache[previousSearch];
 			}
 		}
-
-		if (!cachedRow) {
-			return null;
-		}
-
-		const cacheLookupTime = cacheLookupSW.elapsed();
-		const cacheFilterSW = StopWatch.create(false);
-
-		const listener = cachedRow.event(progressCallback);
-		const cancellationListener = token?.onCancellationRequested(() => listener.dispose());
-
-		return cachedRow.promise.then<[ISearchEngineSuccess, IRawFileMatch[], ICachedSearchStats]>(([complete, cachedEntries]) => {
-			if (token && token.isCancellationRequested) {
-				throw canceled();
-			}
-
-			// Pattern match on results
-			const results: IRawFileMatch[] = [];
-			const normalizedSearchValueLowercase = prepareQuery(searchValue).normalizedLowercase;
-			for (const entry of cachedEntries) {
-
-				// Check if this entry is a match for the search value
-				if (!isFilePatternMatch(entry, normalizedSearchValueLowercase)) {
-					continue;
-				}
-
-				results.push(entry);
-			}
-
-			return [complete, results, {
-				cacheWasResolved: cachedRow.resolved,
-				cacheLookupTime,
-				cacheFilterTime: cacheFilterSW.elapsed(),
-				cacheEntryCount: cachedEntries.length
-			}];
-		}).finally(() => {
-			listener.dispose();
-			cancellationListener?.dispose();
-		});
+		return undefined;
 	}
 
 
@@ -408,13 +387,19 @@ interface ICacheRow {
 	promise: CancelablePromise<[ISearchEngineSuccess, IRawFileMatch[]]>;
 	resolved: boolean;
 	readonly event: Event<IFileSearchProgressItem>;
+	/** Only the full file inventory keeps recent exact rankings. */
+	readonly rankings?: LRUCache<string, ICachedRanking>;
+}
+
+interface ICachedRanking {
+	readonly results: IRawFileMatch[];
+	readonly matchCount: number;
+	readonly limit: number | undefined;
 }
 
 class Cache {
 
 	resultsToSearchCache: { [searchValue: string]: ICacheRow } = Object.create(null);
-
-	scorerCache: FuzzyScorerCache = Object.create(null);
 }
 
 const FileMatchItemAccessor = new class implements IItemAccessor<IRawFileMatch> {

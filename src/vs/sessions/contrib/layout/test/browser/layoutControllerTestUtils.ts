@@ -43,7 +43,7 @@ import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../..
 import { ChatInteractivity, IChat, ISession, ISessionChangeset, ISessionFileChange, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionChangesService, SessionChangesService } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
 import { CHANGES_VIEW_CONTAINER_ID } from '../../../../../workbench/contrib/sessions/common/changes.js';
-import { SESSIONS_FILES_CONTAINER_ID } from '../../../files/browser/files.contribution.js';
+import { SESSIONS_FILES_CONTAINER_ID } from '../../../../../workbench/contrib/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { TestStorageService } from '../../../../../workbench/test/common/workbenchTestServices.js';
 import { ILifecycleService } from '../../../../../workbench/services/lifecycle/common/lifecycle.js';
@@ -239,6 +239,8 @@ export interface ITestLayoutHarness {
 	ciChecksObs: ISettableObservable<readonly IGitHubCICheck[]>;
 	visibleSessionsObs: ISettableObservable<readonly (ITestSessionWithChat | undefined)[]>;
 	additionalShownChatsObs: ISettableObservable<number>;
+	/** Whether a pane is maximized; tests hide the chats of the other panes with {@link additionalShownChatsObs}. */
+	paneMaximizedObs: ISettableObservable<boolean>;
 	onDidChangeSessions: Emitter<ISessionsChangeEvent>;
 	onDidReplaceSession: Emitter<{ readonly from: ISession; readonly to: ISession }>;
 	onDidDeleteChat: Emitter<IChatDeletedEvent>;
@@ -372,6 +374,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		ciChecksObs: observableValue<readonly IGitHubCICheck[]>('ciChecks', []),
 		visibleSessionsObs: observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []),
 		additionalShownChatsObs: observableValue('additionalShownChats', 0),
+		paneMaximizedObs: observableValue('paneMaximized', false),
 		onDidChangeSessions: store.add(new Emitter<ISessionsChangeEvent>()),
 		onDidReplaceSession: store.add(new Emitter<{ readonly from: ISession; readonly to: ISession }>()),
 		onDidDeleteChat: store.add(new Emitter<IChatDeletedEvent>()),
@@ -444,7 +447,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		}, sessionHostServiceOf(store, { mainWindowActiveSession: constObservable(undefined), gridShown: constObservable([]), windowSessions: constObservable([]) }), focusedSessionHostServiceOf(constObservable(undefined)), new class extends mock<ISessionsService>() {
 			override isActivePane() { return false; }
 			override isDetachedPane() { return false; }
-		}, new class extends mock<IDecorationsService>() {
+		}, new class extends mock<ISessionsManagementService>() { }, new class extends mock<IDecorationsService>() {
 			override registerDecorationsProvider() { return toDisposable(() => { }); }
 		}, new NullLogService())),
 		contextKeyService,
@@ -497,6 +500,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		override readonly onDidChangeSessions = harness.onDidChangeSessions.event;
 		override readonly onDidReplaceSession = harness.onDidReplaceSession.event;
 		override readonly onDidDeleteChat = harness.onDidDeleteChat.event;
+		override readonly onDidDiscardNewSession = Event.None;
 		override readonly onDidReplaceNewDraftSession = harness.onDidReplaceNewDraftSession.event;
 		override getSessions() { return []; }
 	});
@@ -505,17 +509,20 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		readonly mainWindowActiveSession = harness.activeSessionObs;
 		readonly gridShown = harness.visibleSessionsObs;
 		override readonly slotPanes = testGridPanes(harness.visibleSessionsObs);
+		override readonly panes = this.slotPanes;
 		readonly windowSessions = constObservable([]);
 	});
 	stubSessionHostsFromSessionsService(instaService);
 	instaService.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() {
 		override readonly shownChatCount = derived(reader =>
 			harness.visibleSessionsObs.read(reader).length + harness.additionalShownChatsObs.read(reader));
+		override readonly isPaneMaximized = harness.paneMaximizedObs;
 	});
 
 	instaService.stub(ISessionChangesService, new class extends mock<ISessionChangesService>() {
 		override readonly activeSessionUncommittedChangesCountObs = harness.sessionChangesService.activeSessionUncommittedChangesCountObs;
 		override getChangesEditorResource(sessionResource: URI): URI { return harness.sessionChangesService.getChangesEditorResource(sessionResource); }
+		override getChangesEditorFileCount(editorResource: URI) { return harness.sessionChangesService.getChangesEditorFileCount(editorResource); }
 		override getSessionResource(editorResource: URI): URI | undefined { return harness.sessionChangesService.getSessionResource(editorResource); }
 		override getChatResource(editorResource: URI): URI | undefined { return harness.sessionChangesService.getChatResource(editorResource); }
 		override async openChangesEditor(sessionResource: URI, options?: { index?: number; inactive?: boolean }): Promise<IEditorGroup> {
@@ -552,6 +559,9 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		override activeSessionPullRequestCIObs = constObservable(new class extends mock<GitHubPullRequestCIModel>() {
 			override readonly checks = harness.ciChecksObs;
 		}());
+		override getSessionPullRequest(): ReturnType<IGitHubService['getSessionPullRequest']> {
+			return { pullRequestObs: constObservable(undefined), pullRequestCIObs: this.activeSessionPullRequestCIObs, pullRequestReviewThreadsObs: constObservable(undefined) };
+		}
 	});
 	instaService.stub(ILifecycleService, new class extends mock<ILifecycleService>() {
 		// Resolves only when a test opts in via `activateAux`, so the desktop
@@ -587,6 +597,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 			}
 		}
 		override hasFocus(_part: Parts): boolean { return false; }
+		override focusPart(_part: Parts, _targetWindow?: Window): void { }
 		override getSize(part: Parts): IDimension {
 			return harness.partSizes.get(part) ?? { width: 0, height: 0 };
 		}

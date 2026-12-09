@@ -4,9 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../base/browser/dom.js';
+import { DEFAULT_FONT_FAMILY } from '../../../../base/browser/fonts.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { MOUSE_CURSOR_TEXT_CSS_CLASS_NAME } from '../../../../base/browser/ui/mouseCursor/mouseCursor.js';
-import { IAction } from '../../../../base/common/actions.js';
+import { ProgressBar } from '../../../../base/browser/ui/progressbar/progressbar.js';
+import { Action, IAction } from '../../../../base/common/actions.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, dispose } from '../../../../base/common/lifecycle.js';
 import { MarshalledId } from '../../../../base/common/marshallingIds.js';
 import { FileAccess, Schemas } from '../../../../base/common/network.js';
@@ -32,8 +36,21 @@ import { LayoutableEditor, MIN_EDITOR_HEIGHT, SimpleCommentEditor, calculateEdit
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { Position } from '../../../../editor/common/core/position.js';
+import { defaultProgressBarStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 
 let INMEM_MODEL_ID = 0;
+
+/** How long an action of the comment form runs before its progress is shown, so that quick actions don't flash it. */
+const FORM_ACTION_PROGRESS_DELAY = 200;
+
+function isCommentThreadReplyContext(context: unknown): context is { thread: languages.CommentThread; text: string } {
+	return typeof context === 'object'
+		&& context !== null
+		&& 'thread' in context
+		&& 'text' in context
+		&& typeof context.text === 'string';
+}
+
 export const COMMENTEDITOR_DECORATION_KEY = 'commenteditordecoration';
 
 export class CommentReply<T extends IRange | ICellRange> extends Disposable {
@@ -50,6 +67,26 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	private _commentEditorActions!: CommentFormActions;
 	private _reviewThreadReplyButton!: HTMLElement;
 	private _editorHeight = MIN_EDITOR_HEIGHT;
+	/** The tallest that the comment editor grows, when its thread has less room for it than suits the parent editor. */
+	private _editorHeightLimit: number | undefined;
+	/** Shows that an action of the form is running, below the comment editor. */
+	private readonly _progressBar: ProgressBar;
+	private _isRunningFormAction = false;
+	/** Resolves once the reply's editor has its model and the reply has its final content, such as its reply button. */
+	readonly whenInitialized: Promise<void>;
+	/** Whether the comment editor was to be focused while the reply wasn't in the document, where it can't take focus. */
+	private _isFocusPending = false;
+	/** The number of the comment editor's actions that are running, which can take focus from the reply, such as to show a file dialog. */
+	private _runningEditorActions = 0;
+
+	private readonly _onDidChangeHeight = this._register(new Emitter<void>());
+	/**
+	 * Fires when the reply changes its own height: when it's expanded or collapsed, or its comment editor grows or shrinks
+	 * with its content. It fires as soon as the reply is laid out, so that its thread can resize around it before the
+	 * browser renders, rather than a frame later, once a resize observer reports it. It doesn't fire when the reply is
+	 * laid out by its thread, such as by {@link layout} or {@link limitEditorHeight}.
+	 */
+	readonly onDidChangeHeight = this._onDidChangeHeight.event;
 
 	constructor(
 		readonly owner: string,
@@ -75,10 +112,24 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 		this._container = dom.append(container, dom.$('.comment-form-container'));
 		this._form = dom.append(this._container, dom.$('.comment-form'));
 		this.commentEditor = this._register(this._scopedInstatiationService.createInstance(SimpleCommentEditor, this._form, SimpleCommentEditor.getEditorOptions(configurationService), _contextKeyService, this._parentThread));
+		this._progressBar = this._register(new ProgressBar(dom.append(this._container, dom.$('.comment-form-progress')), defaultProgressBarStyles));
+		this._progressBar.hide();
+		if (container.closest('.comment-thread-floating-widget')) {
+			this.commentEditor.updateOptions({
+				fontFamily: DEFAULT_FONT_FAMILY,
+				fontWeight: 'normal',
+				wrappingStrategy: 'advanced',
+				padding: { top: 4, bottom: 4 },
+				scrollbar: { vertical: 'auto' },
+				overviewRulerLanes: 0,
+				overviewRulerBorder: false,
+				hideCursorInOverviewRuler: true
+			});
+		}
 		this.commentEditorIsEmpty = CommentContextKeys.commentIsEmpty.bindTo(this._contextKeyService);
 		this.commentEditorIsEmpty.set(!this._pendingComment);
 
-		this.initialize(focus);
+		this.whenInitialized = this.initialize(focus).catch(onUnexpectedError);
 	}
 
 	private async initialize(focus: boolean) {
@@ -112,6 +163,7 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 			if (this.calculateEditorHeight()) {
 				this.commentEditor.layout({ height: this._editorHeight, width: this.commentEditor.getLayoutInfo().width });
 				this.commentEditor.render(true);
+				this._onDidChangeHeight.fire();
 			}
 		}));
 
@@ -136,12 +188,41 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	}
 
 	private calculateEditorHeight(): boolean {
-		const newEditorHeight = calculateEditorHeight(this._parentEditor, this.commentEditor, this._editorHeight);
+		const newEditorHeight = calculateEditorHeight(this._parentEditor, this.commentEditor, this._editorHeight, this._editorHeightLimit);
 		if (newEditorHeight !== this._editorHeight) {
 			this._editorHeight = newEditorHeight;
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * The height of the comment editor.
+	 */
+	get editorHeight(): number {
+		return this._editorHeight;
+	}
+
+	/**
+	 * Limits how tall the comment editor grows as its content grows, such as to the room that a floating thread has for
+	 * it, so that the thread shows the whole editor. The editor then scrolls, which keeps its cursor in view.
+	 * @returns Whether the editor's height changed.
+	 */
+	limitEditorHeight(heightLimit: number): boolean {
+		if (heightLimit === this._editorHeightLimit) {
+			return false;
+		}
+		this._editorHeightLimit = heightLimit;
+		const previousHeight = this._editorHeight;
+		if (!this.calculateEditorHeight()) {
+			return false;
+		}
+		this.commentEditor.layout({ height: this._editorHeight, width: this.commentEditor.getLayoutInfo().width });
+		const position = this.commentEditor.getPosition();
+		if (this._editorHeight < previousHeight && position) {
+			this.commentEditor.revealPosition(position);
+		}
+		return true;
 	}
 
 	public updateCommentThread(commentThread: languages.CommentThread<IRange | ICellRange>) {
@@ -159,7 +240,7 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 		// A thread that is created without comments expands its reply area for the first comment. Once its comments
 		// arrive, an untouched reply area collapses to the reply button, as it does when it loses focus.
 		if (commentThread.comments?.length && this.isReplyExpanded && !this.commentEditor.hasWidgetFocus() && !this.commentEditor.getModel()?.getValueLength()) {
-			this._container.classList.remove('expand');
+			this.collapseReplyArea();
 		}
 
 		if (isReplying) {
@@ -168,9 +249,19 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	}
 
 	public getPendingComment(): languages.PendingComment | undefined {
+		// The editor of a disposed reply has no model either, but nothing is being written in it anymore, such as when
+		// its thread is discarded while it is still listed.
+		if (this._store.isDisposed) {
+			return undefined;
+		}
 		const model = this.commentEditor.getModel();
+		if (!model) {
+			// The editor gets its model once the reply is initialized. Until then, what is being written is the comment that
+			// the reply is to show, such as one restored after switching away from the file, which is lost if not reported.
+			return this._pendingComment?.body ? this._pendingComment : undefined;
+		}
 
-		if (model && model.getValueLength() > 0) { // checking length is cheap
+		if (model.getValueLength() > 0) { // checking length is cheap
 			return { body: model.getValue(), cursor: this.commentEditor.getPosition() ?? new Position(1, 1) };
 		}
 
@@ -185,7 +276,12 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	}
 
 	public layout(widthInPixel: number) {
-		this.commentEditor.layout({ height: this._editorHeight, width: widthInPixel - 54 /* margin 20px * 10 + scrollbar 14px*/ - this.getAvatarWidth() });
+		const width = this.getCommentEditorWidthInForm() ?? widthInPixel - 54 /* margin 20px * 10 + scrollbar 14px*/ - this.getAvatarWidth();
+		this.commentEditor.layout({ height: this._editorHeight, width });
+		// The comment wraps at the editor's width, so the height that fits it can change with the width.
+		if (this.calculateEditorHeight()) {
+			this.commentEditor.layout({ height: this._editorHeight, width });
+		}
 	}
 
 	/**
@@ -196,18 +292,29 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	}
 
 	/**
-	 * Sizes the comment editor to the space that the author's avatar leaves in the comment form.
+	 * The width of the space that the author's avatar leaves for the comment editor in the comment form, or `undefined`
+	 * when the form isn't rendered, so there is nothing to measure.
 	 */
-	private layoutCommentEditorInForm(): void {
+	private getCommentEditorWidthInForm(): number | undefined {
 		const editorNode = this.commentEditor.getDomNode();
 		const formWidth = dom.getContentWidth(this._form);
 		if (!editorNode || formWidth <= 0) {
-			// The form isn't rendered, so there is nothing to measure.
+			return undefined;
+		}
+		const editorFrameWidth = dom.getTotalWidth(editorNode) - dom.getContentWidth(editorNode);
+		return formWidth - this.getAvatarWidth() - editorFrameWidth;
+	}
+
+	/**
+	 * Sizes the comment editor to the space that the author's avatar leaves in the comment form.
+	 */
+	private layoutCommentEditorInForm(): void {
+		const width = this.getCommentEditorWidthInForm();
+		if (width === undefined) {
 			this.commentEditor.layout();
 			return;
 		}
-		const editorFrameWidth = dom.getTotalWidth(editorNode) - dom.getContentWidth(editorNode);
-		this.commentEditor.layout({ height: this._editorHeight, width: formWidth - this.getAvatarWidth() - editorFrameWidth });
+		this.commentEditor.layout({ height: this._editorHeight, width });
 	}
 
 	public focusIfNeeded() {
@@ -234,7 +341,8 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	private updateAuthorInfo() {
 		this.avatar.textContent = '';
 		if (typeof this._commentThread.canReply !== 'boolean' && this._commentThread.canReply.iconPath) {
-			this.avatar.style.display = 'block';
+			// The avatar's styles decide whether it's shown, such as in a floating widget, which doesn't show it.
+			this.avatar.style.display = '';
 			const img = dom.append(this.avatar, dom.$('img.avatar')) as HTMLImageElement;
 			img.src = FileAccess.uriToBrowserUri(URI.revive(this._commentThread.canReply.iconPath)).toString(true);
 		} else {
@@ -304,12 +412,12 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 
 				if (input.value === '') {
 					this._pendingComment = { body: '', cursor: new Position(1, 1) };
-					if (this.isReply) {
-						this._container.classList.remove('expand');
-					}
 					commentEditor.getDomNode()!.style.outline = '';
 					this._error.textContent = '';
 					this._error.classList.add('hidden');
+					if (this.isReply) {
+						this.collapseReplyArea();
+					}
 				}
 			}
 		}));
@@ -320,26 +428,52 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 	 */
 	private createCommentWidgetFormActions(container: HTMLElement, model: ITextModel) {
 		const menu = this._commentMenus.getCommentThreadActions(this._contextKeyService);
+		const controller = this.commentService.getCommentController(this.owner);
+		const submitLabel = controller?.submitCommentThread ? controller.getSubmitCommentThreadLabel?.(this._commentThread) : undefined;
+		const submitAction = controller?.submitCommentThread && submitLabel
+			? this._register(new Action(
+				`${controller.id}.submitCommentThread`,
+				submitLabel,
+				undefined,
+				model.getValueLength() > 0,
+				context => isCommentThreadReplyContext(context)
+					? controller.submitCommentThread!(context.thread, context.text)
+					: undefined,
+			))
+			: undefined;
+		const setActions = () => this._commentFormActions.setActions(menu, false, submitAction ? [submitAction] : []);
 
 		this._register(menu);
-		this._register(menu.onDidChange(() => {
-			this._commentFormActions.setActions(menu);
-		}));
+		this._register(menu.onDidChange(setActions));
 
 		this._commentFormActions = new CommentFormActions(this.keybindingService, this._contextKeyService, this.contextMenuService, container, async (action: IAction) => {
-			await this._actionRunDelegate?.();
+			if (this._isRunningFormAction) {
+				return;
+			}
+			this.setFormBusy(true);
+			try {
+				await this._actionRunDelegate?.();
 
-			await action.run({
-				thread: this._commentThread,
-				text: this.commentEditor.getValue(),
-				$mid: MarshalledId.CommentThreadReply
-			});
+				await action.run({
+					thread: this._commentThread,
+					text: this.commentEditor.getValue(),
+					$mid: MarshalledId.CommentThreadReply
+				});
 
-			this.hideReplyArea();
+				this.hideReplyArea();
+			} finally {
+				this.setFormBusy(false);
+			}
 		});
 
 		this._register(this._commentFormActions);
-		this._commentFormActions.setActions(menu);
+		setActions();
+		if (submitAction) {
+			this._register(model.onDidChangeContent(() => {
+				submitAction.enabled = model.getValueLength() > 0;
+				this._commentFormActions.updateAction(submitAction);
+			}));
+		}
 	}
 
 	private createCommentWidgetEditorActions(container: HTMLElement, model: ITextModel) {
@@ -352,13 +486,19 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 		this._commentEditorActions = new CommentFormActions(this.keybindingService, this._contextKeyService, this.contextMenuService, container, async (action: IAction) => {
 			this._actionRunDelegate?.();
 
-			action.run({
+			const result = action.run({
 				thread: this._commentThread,
 				text: this.commentEditor.getValue(),
 				$mid: MarshalledId.CommentThreadReply
 			});
 
 			this.focusCommentEditor();
+			this._runningEditorActions++;
+			try {
+				await result;
+			} finally {
+				this._runningEditorActions--;
+			}
 		});
 
 		this._register(this._commentEditorActions);
@@ -413,9 +553,36 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 		if (!this.isReplyExpanded) {
 			this._container.classList.add('expand');
 			if (focus) {
-				this.commentEditor.focus();
+				if (this._container.isConnected) {
+					this.commentEditor.focus();
+				} else {
+					// Focus can't move into an element that isn't in the document.
+					this._isFocusPending = true;
+				}
 			}
 			this.layoutCommentEditorInForm();
+			this._onDidChangeHeight.fire();
+		}
+	}
+
+	/**
+	 * Collapses the reply to its reply button.
+	 */
+	private collapseReplyArea(): void {
+		if (this.isReplyExpanded) {
+			this._container.classList.remove('expand');
+			this._onDidChangeHeight.fire();
+		}
+	}
+
+	/**
+	 * Focuses the comment editor if it was to be focused while the reply wasn't in the document yet, such as when the
+	 * reply is initialized before its thread is shown.
+	 */
+	focusIfPending(): void {
+		if (this._isFocusPending && this._container.isConnected) {
+			this._isFocusPending = false;
+			this.commentEditor.focus();
 		}
 	}
 
@@ -433,9 +600,29 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 		}
 		this.commentEditor.setValue('');
 		this._pendingComment = { body: '', cursor: new Position(1, 1) };
-		this._container.classList.remove('expand');
 		this._error.textContent = '';
 		this._error.classList.add('hidden');
+		this.collapseReplyArea();
+	}
+
+	/**
+	 * While an action of the form runs, such as one that posts the comment, the form shows its progress and takes no
+	 * other input, so that the action isn't run again and the comment it acts on isn't changed.
+	 */
+	private setFormBusy(isBusy: boolean): void {
+		// An action can remove its thread, which disposes the reply.
+		if (this._store.isDisposed) {
+			return;
+		}
+		this._isRunningFormAction = isBusy;
+		this._commentFormActions.setEnabled(!isBusy);
+		this._commentEditorActions.setEnabled(!isBusy);
+		this.commentEditor.updateOptions({ readOnly: isBusy });
+		if (isBusy) {
+			this._progressBar.infinite().show(FORM_ACTION_PROGRESS_DELAY);
+		} else {
+			this._progressBar.stop().hide();
+		}
 	}
 
 	private createReplyButton(commentEditor: ICodeEditor, commentForm: HTMLElement) {
@@ -447,9 +634,11 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 		this._register(dom.addDisposableListener(this._reviewThreadReplyButton, 'click', _ => this.clearAndExpandReplyArea()));
 		this._register(dom.addDisposableListener(this._reviewThreadReplyButton, 'focus', _ => this.clearAndExpandReplyArea()));
 
-		this._register(commentEditor.onDidBlurEditorWidget(() => {
-			if (this.isReply && commentEditor.getModel()!.getValueLength() === 0 && this.isReplyExpanded) {
-				this._container.classList.remove('expand');
+		// Focus moving to the reply's actions, or to a dialog that one of them shows, doesn't leave the reply.
+		const focusTracker = this._register(dom.trackFocus(this._container));
+		this._register(focusTracker.onDidBlur(() => {
+			if (this.isReply && !this._runningEditorActions && commentEditor.getModel()!.getValueLength() === 0 && this.isReplyExpanded) {
+				this.collapseReplyArea();
 			}
 		}));
 	}

@@ -14,13 +14,13 @@ import { basename, getComparisonKey } from '../../../../../base/common/resources
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../log/common/log.js';
-import { GitRefType, IAgentHostGitService, META_DIFF_BASE_BRANCH, type IAddWorktreeOptions, type IBranch } from '../../../common/agentHostGitService.js';
+import { GitRefType, IAgentHostGitService, META_DIFF_BASE_BRANCH, WorktreeAddError, type IAddWorktreeOptions, type IBranch, type ICommitOptions } from '../../../common/agentHostGitService.js';
 import { SessionConfigKey } from '../../../common/sessionConfigKeys.js';
 import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, MessageKind, ResponsePartKind, TurnState, type ISessionGitState, type Turn } from '../../../common/state/sessionState.js';
 import { AgentBranchNameGenerator, IAgentBranchNameGenerator } from '../../../node/shared/agentBranchNameGenerator.js';
-import { ICopilotApiService } from '../../../node/shared/copilotApiService.js';
+import { ICopilotUtilityModelService } from '../../../node/shared/copilotUtilityModelService.js';
 import type { IAgentHostPullRequestResolver, IResolvedPullRequest } from '../../../node/shared/pullRequestResolver.js';
-import { buildWorktreeFailureNotification, detachedWorktreeRecordUri, normalizeWorktreeFailureDiagnostic, NullAgentHostWorktreeIsolation, SessionWorkingDirectoryMissingError, WorktreeIsolation, getWorktreeName, getWorktreesRoot } from '../../../node/shared/worktreeIsolation.js';
+import { buildWorktreeFailureNotification, detachedWorktreeRecordUri, normalizeWorktreeFailureDiagnostic, NullAgentHostWorktreeIsolation, SessionWorkingDirectoryMissingError, WorktreeIsolation, getWorktreeName, getWorktreesRoot, type IPullRequestClone } from '../../../node/shared/worktreeIsolation.js';
 import { ADDITIONAL_WORKTREES_METADATA_KEY } from '../../../node/shared/sessionAdditionalWorktrees.js';
 import { TestSessionDatabase, createNoopGitService, createSessionDataService } from '../../common/sessionTestHelpers.js';
 import type { Database } from '@vscode/sqlite3';
@@ -32,16 +32,10 @@ import { SessionStateMirrorFlush, SessionStateNotASessionError } from '../../../
 import type { ISessionDataService } from '../../../common/sessionDataService.js';
 import { TestWarningLogService } from '../../../../log/test/common/testWarningLogService.js';
 
-function createNullCopilotApiService(): ICopilotApiService {
+function createNullCopilotUtilityModelService(): ICopilotUtilityModelService {
 	return {
 		_serviceBrand: undefined,
-		messages: (..._args: unknown[]): never => { throw new Error('not implemented'); },
-		countTokens: async () => { throw new Error('not implemented'); },
-		models: async () => [],
-		responses: async () => { throw new Error('not implemented'); },
-		utilityChatCompletion: async () => { throw new Error('not implemented'); },
-		resolveRestrictedTelemetryContext: async () => { throw new Error('not implemented'); },
-		resolveApiEndpoint: async () => undefined,
+		chatCompletion: async () => { throw new Error('not implemented'); },
 	};
 }
 
@@ -94,7 +88,7 @@ suite('WorktreeIsolation', () => {
 	let addWorktreeCalls: IAddWorktreeOptions[];
 	let addExistingCalls: { worktree: URI; branchName: string }[];
 	let removeCalls: { worktree: URI; force: boolean }[];
-	let commitCalls: { worktree: URI; message: string }[];
+	let commitCalls: { worktree: URI; message: string; options?: ICommitOptions }[];
 	let commitError: Error | undefined;
 	let copyIncludeCalls: { repositoryRoot: URI; worktree: URI; globs: readonly string[]; sessionId: string; excludedFolders: readonly string[] }[];
 	let copyIncludeError: Error | undefined;
@@ -138,8 +132,8 @@ suite('WorktreeIsolation', () => {
 			],
 			branchExists: async () => branchExists,
 			hasUncommittedChanges: async () => hasUncommittedChanges,
-			commitAll: async (worktree, message) => {
-				commitCalls.push({ worktree, message });
+			commit: async (worktree, message, options) => {
+				commitCalls.push({ worktree, message, options });
 				if (commitError) {
 					throw commitError;
 				}
@@ -149,6 +143,7 @@ suite('WorktreeIsolation', () => {
 				addWorktreeCalls.push(options);
 				mkdirSync(options.path.fsPath, { recursive: true });
 				writeFileSync(join(options.path.fsPath, '.git'), 'gitdir: fake');
+				return { gitLfsPointerFiles: false };
 			},
 			copyWorktreeIncludeFiles: async (repositoryRoot, worktree, globs, sessionId, _onProgress, excludedFolders = []) => {
 				worktreeSetupCalls.push('includeFiles');
@@ -169,6 +164,7 @@ suite('WorktreeIsolation', () => {
 				addExistingCalls.push({ worktree, branchName: branch });
 				mkdirSync(worktree.fsPath, { recursive: true });
 				writeFileSync(join(worktree.fsPath, '.git'), 'gitdir: fake');
+				return { gitLfsPointerFiles: false };
 			},
 			removeWorktree: async (_root, worktree, options) => {
 				removeCalls.push({ worktree, force: options?.force === true });
@@ -545,6 +541,29 @@ suite('WorktreeIsolation', () => {
 		assert.strictEqual(rootReads, 2);
 	});
 
+	test('folder isolation reads only the HEAD name without sharing incomplete reads with worktree requests', async () => {
+		let defaultReads = 0;
+		const nameOnlyReads: (boolean | undefined)[] = [];
+		const isolation = createIsolation(disposables, {
+			gitService: {
+				...createGitService(),
+				getHEAD: async (_root, options) => { nameOnlyReads.push(options?.nameOnly); return localBranch('feature'); },
+				getDefaultBranch2: async () => { defaultReads++; return localBranch('main'); },
+			}
+		});
+		const config = { [SessionConfigKey.Isolation]: 'folder' };
+		await isolation.resolveIsolationConfig({ workingDirectory: repoRoot, config });
+		const folderDefaultReads = defaultReads;
+		const results = await Promise.all([
+			isolation.resolveIsolationConfig({ workingDirectory: repoRoot, config }),
+			isolation.resolveIsolationConfig({ workingDirectory: repoRoot, config: undefined }),
+			isolation.resolveIsolationConfig({ workingDirectory: repoRoot, config: { ...config, [SessionConfigKey.PullRequestUrl]: 'https://github.com/microsoft/vscode/pull/1' } }),
+		]);
+		assert.deepStrictEqual({ folderDefaultReads, defaultReads, nameOnlyReads, branches: results.map(result => result.branchValue) }, {
+			folderDefaultReads: 0, defaultReads: 1, nameOnlyReads: [true, true, false], branches: ['feature', 'main', 'main'],
+		});
+	});
+
 	test('reads HEAD and the default branch concurrently without a redundant commit probe', async () => {
 		const finishHEAD = new DeferredPromise<IBranch>();
 		const calls: string[] = [];
@@ -556,7 +575,7 @@ suite('WorktreeIsolation', () => {
 				getDefaultBranch2: async () => { calls.push('default'); return undefined; },
 			}
 		});
-		const resolution = isolation.resolveIsolationConfig({ workingDirectory: repoRoot, config: { [SessionConfigKey.Isolation]: 'folder' } });
+		const resolution = isolation.resolveIsolationConfig({ workingDirectory: repoRoot, config: { [SessionConfigKey.Isolation]: 'worktree' } });
 		let callsBeforeCompletingHEAD: string[];
 		try {
 			await timeout(0);
@@ -655,7 +674,7 @@ suite('WorktreeIsolation', () => {
 					},
 				}
 			});
-			const request = { workingDirectory: repoRoot, config: { [SessionConfigKey.Isolation]: 'folder' } };
+			const request = { workingDirectory: repoRoot, config: { [SessionConfigKey.Isolation]: 'worktree' } };
 			const failed = await Promise.allSettled([isolation.resolveIsolationConfig(request)]);
 			fail = false;
 			const recovered = await isolation.resolveIsolationConfig(request);
@@ -673,8 +692,13 @@ suite('WorktreeIsolation', () => {
 		const isolation = createIsolation(disposables, {
 			gitService: {
 				...createGitService(),
-				getHEAD: async () => { branchRead.complete(); return localBranch(currentBranch); },
-				getDefaultBranch2: async () => { await finishRead.p; return localBranch('main'); },
+				getHEAD: async () => {
+					const branch = localBranch(currentBranch);
+					branchRead.complete();
+					await finishRead.p;
+					return branch;
+				},
+				getDefaultBranch2: async () => localBranch('main'),
 			}
 		});
 		const request = { workingDirectory: repoRoot, config: { [SessionConfigKey.Isolation]: 'folder' } };
@@ -829,7 +853,7 @@ suite('WorktreeIsolation', () => {
 			branchDefault: 'main',
 			branchEnum: ['main'],
 			startPoint: 'main',
-			diffBaseBranch: 'main',
+			diffBaseBranch: 'refs/heads/main',
 		});
 	});
 
@@ -870,6 +894,34 @@ suite('WorktreeIsolation', () => {
 		});
 	});
 
+	test('records the selected remote branch as the full base ref when the repository has no default branch', async () => {
+		const gitService = createGitService();
+		gitService.getDefaultBranch2 = async () => undefined;
+		gitService.getBranch = async (_root, name) => name === 'origin/feature'
+			? { ref: `refs/remotes/${name}`, name, remote: 'origin', kind: GitRefType.RemoteHead }
+			: undefined;
+		const isolation = createIsolation(disposables, { gitService });
+
+		await isolation.resolveWorkingDirectory({
+			sessionUri,
+			sessionId,
+			workingDirectory: repoRoot,
+			config: {
+				[SessionConfigKey.Isolation]: 'worktree',
+				[SessionConfigKey.Branch]: 'origin/feature',
+			},
+			prompt: 'do a thing',
+		});
+
+		assert.deepStrictEqual({
+			startPoint: addWorktreeCalls[0]?.commitish,
+			diffBaseBranch: await db.getMetadata(META_DIFF_BASE_BRANCH),
+		}, {
+			startPoint: 'origin/feature',
+			diffBaseBranch: 'refs/remotes/origin/feature',
+		});
+	});
+
 	test('uses an explicitly selected remote branch as the worktree start point', async () => {
 		const gitService = createGitService();
 		const operations: string[] = [];
@@ -889,6 +941,7 @@ suite('WorktreeIsolation', () => {
 			operations.push(`add:${options.commitish}`);
 			addWorktreeCalls.push(options);
 			mkdirSync(options.path.fsPath, { recursive: true });
+			return { gitLfsPointerFiles: false };
 		};
 		const isolation = createIsolation(disposables, { gitService });
 		await isolation.resolveWorkingDirectory({
@@ -908,7 +961,7 @@ suite('WorktreeIsolation', () => {
 			operations,
 		}, {
 			startPoint: 'origin/main',
-			diffBaseBranch: 'main',
+			diffBaseBranch: 'refs/heads/main',
 			operations: ['resolve:origin/main', 'fetch:origin:refs/remotes/origin/main', 'add:origin/main'],
 		});
 	});
@@ -933,6 +986,7 @@ suite('WorktreeIsolation', () => {
 			operations.push(`add:${options.commitish}`);
 			addWorktreeCalls.push(options);
 			mkdirSync(options.path.fsPath, { recursive: true });
+			return { gitLfsPointerFiles: false };
 		};
 		const isolation = createIsolation(disposables, { gitService, logService });
 
@@ -970,6 +1024,7 @@ suite('WorktreeIsolation', () => {
 
 	for (const kind of ['branch', 'pullRequest'] as const) {
 		test(`${kind} worktree creation refreshes a cached non-repository after external git init`, async () => {
+			branchExists = false;
 			let repositoryInitialized = false;
 			let cachedRoot: URI | undefined;
 			const refreshes: (boolean | undefined)[] = [];
@@ -1008,11 +1063,11 @@ suite('WorktreeIsolation', () => {
 	}
 
 	test('checks out a pull request on a new session branch tracking its head and diffs against its base', async () => {
-		// A local branch named after the pull request is never touched.
-		branchExists = true;
 		const fetched: { branch: string; timeout: number | undefined }[] = [];
 		const gitService: IAgentHostGitService = {
 			...createGitService(),
+			// A local branch named after the pull request is never touched.
+			branchExists: async (_root, name) => name === 'feature/pr' || name === 'pr-42',
 			getFetchRemotes: async () => [
 				// A fork workflow: the pull request's repository is not `origin`.
 				{ name: 'origin', url: 'git@github.com:someone/vscode.git' },
@@ -1047,13 +1102,45 @@ suite('WorktreeIsolation', () => {
 			worktree: URI.joinPath(worktreesRoot, 'pr-42-s1').toString(),
 			again: URI.joinPath(worktreesRoot, 'pr-42-s1').toString(),
 			fetched: [{ branch: 'upstream/feature/pr', timeout: 60_000 }, { branch: 'upstream/main', timeout: 60_000 }],
-			addWorktreeArgs: [{ commitish: 'upstream/feature/pr', newBranchName: 'agents/pr-42-s1', track: true }],
+			addWorktreeArgs: [{ commitish: 'refs/remotes/upstream/feature/pr', newBranchName: 'agents/pr-42-s1', track: true }],
 			branchName: 'agents/pr-42-s1',
-			diffBaseBranch: 'upstream/main',
+			diffBaseBranch: 'refs/remotes/upstream/main',
+		});
+	});
+
+	test('takes a numbered pull request branch when an earlier checkout took its branch or worktree folder', async () => {
+		// An earlier checkout's worktree folder is left over, and the branch after it exists too.
+		mkdirSync(URI.joinPath(worktreesRoot, 'pr-42-s1').fsPath, { recursive: true });
+		const isolation = createIsolation(disposables, {
+			gitService: {
+				...createGitService(),
+				branchExists: async (_root, name) => name === 'agents/pr-42-s1-2',
+				getFetchRemotes: async () => [{ name: 'origin', url: 'git@github.com:microsoft/vscode.git' }],
+				fetch: async () => { },
+			},
+			pullRequestResolver: createPullRequestResolver(),
+		});
+
+		const worktree = await isolation.resolveWorkingDirectory({
+			sessionUri,
+			sessionId,
+			workingDirectory: repoRoot,
+			config: { [SessionConfigKey.PullRequestUrl]: 'https://github.com/microsoft/vscode/pull/42' },
+		});
+
+		assert.deepStrictEqual({
+			worktree: worktree?.toString(),
+			newBranchNames: addWorktreeCalls.map(call => call.newBranchName),
+			branchName: await db.getMetadata('copilot.worktree.branchName'),
+		}, {
+			worktree: URI.joinPath(worktreesRoot, 'pr-42-s1-3').toString(),
+			newBranchNames: ['agents/pr-42-s1-3'],
+			branchName: 'agents/pr-42-s1-3',
 		});
 	});
 
 	test('names the pull request session branch with the client branch prefix', async () => {
+		branchExists = false;
 		const isolation = createIsolation(disposables, {
 			gitService: {
 				...createGitService(),
@@ -1121,6 +1208,148 @@ suite('WorktreeIsolation', () => {
 			noMatchingRemote: 'Pull request #42 belongs to microsoft/vscode, but the workspace repository has no remote for it.',
 			wrongHost: 'Pull request #42 belongs to microsoft/vscode, but the workspace repository has no remote for it.',
 			fetchFailure: 'Couldn\'t fetch branch \'feature/pr\' of pull request #42 from remote \'origin\': couldn\'t find remote ref',
+		});
+	});
+
+	test('finds each clone of a pull request\'s repository once, the chat\'s first, without reading a working tree', async () => {
+		const otherClone = URI.file('/clone-b');
+		let statusReads = 0;
+		const isolation = createIsolation(disposables, {
+			gitService: {
+				...createGitService(),
+				hasUncommittedChanges: async () => { statusReads++; return false; },
+				getRepositoryRoot: async folder => folder.path === '/plain' ? undefined
+					: folder.path === '/other' ? URI.file('/other')
+						: folder.path.startsWith(otherClone.path) ? otherClone
+							: repoRoot,
+				getFetchRemotes: async root => root.path === '/other' ? [{ name: 'origin', url: 'https://github.com/someone/other.git' }] : [{ name: 'origin', url: 'git@github.com:microsoft/vscode.git' }],
+			},
+		});
+
+		const found = await isolation.findPullRequestClones(
+			[URI.file('/other'), URI.joinPath(otherClone, 'src')],
+			[URI.joinPath(repoRoot, 'src'), repoRoot, otherClone, URI.parse('https://github.com/microsoft/vscode'), URI.file('/plain')],
+			{ webHost: 'github.com', owner: 'microsoft', repo: 'vscode', number: 42 },
+		);
+
+		assert.deepStrictEqual({
+			clones: found.clones.map(clone => `${clone.repositoryRoot.toString()} ${clone.remote.name}`),
+			chatClone: found.chatClone?.repositoryRoot.toString(),
+			statusReads,
+		}, {
+			clones: [`${otherClone.toString()} origin`, `${repoRoot.toString()} origin`],
+			chatClone: otherClone.toString(),
+			statusReads: 0,
+		});
+	});
+
+	test('checks a pull request out in a clone only while it is clean on its default branch, and restores only an untouched checkout', async () => {
+		let currentBranch = 'main';
+		let head = 'main-commit';
+		let dirty = false;
+		// What only a strict status reports: untracked files Git is configured to hide, or a status that fails.
+		let hiddenChanges = false;
+		let pullRequestBranchExists = false;
+		let hookFails = false;
+		let baseFetchFails = false;
+		let onFetch: (() => void) | undefined;
+		const calls: string[] = [];
+		// Git switches before it runs the post-checkout hook, whose failure fails the command.
+		const switchTo = (branch: string) => {
+			currentBranch = branch;
+			head = branch === 'pr-42' ? 'pull-request-commit' : 'main-commit';
+			if (hookFails) {
+				throw new Error('post-checkout hook failed');
+			}
+		};
+		const gitService: IAgentHostGitService = {
+			...createGitService(),
+			getCurrentBranch: async () => currentBranch,
+			// A fork's upstream remote has no default branch until one is set; the clone's own is used then.
+			getDefaultBranch2: async (_root, remote) => remote === 'upstream' ? undefined : localBranch('main'),
+			revParse: async (_root, expression) => expression === 'HEAD' ? head : expression === 'refs/heads/pr-42' ? 'pull-request-commit' : undefined,
+			hasUncommittedChanges: async (_root, options) => dirty || (hiddenChanges && options?.strict === true),
+			branchExists: async (_root, name) => name === 'pr-42' && pullRequestBranchExists,
+			fetch: async (_root, branch) => {
+				calls.push(`fetch ${branch.name}`);
+				onFetch?.();
+				if (baseFetchFails && branch.name === 'upstream/main') {
+					throw new Error('Could not fetch');
+				}
+			},
+			createBranch: async (_root, name, options) => { calls.push(`create ${name} at ${options?.startPoint} track=${options?.track} checkout=${options?.checkout}`); switchTo(name); },
+			checkout: async (_root, treeish) => { calls.push(`checkout ${treeish}`); switchTo(treeish); },
+			deleteRefs: async (_root, refs) => { calls.push(`delete ${refs.join(', ')}`); },
+		};
+		const isolation = createIsolation(disposables, { gitService });
+		const clone: IPullRequestClone = { repositoryRoot: repoRoot, remote: { name: 'upstream', url: 'git@github.com:microsoft/vscode.git' } };
+		const inPlace = () => isolation.canCheckOutPullRequestInPlace(clone, 42);
+		const resolved = { url: 'https://github.com/microsoft/vscode/pull/42', webHost: 'github.com', owner: 'microsoft', repo: 'vscode', number: 42, headRef: 'feature/pr', baseRef: 'main' };
+		const failureOf = (promise: Promise<unknown>) => promise.then(() => 'checked out', (error: Error) => error.message);
+
+		const cleanInPlace = await inPlace();
+		dirty = true;
+		const withChanges = await inPlace();
+		dirty = false;
+		hiddenChanges = true;
+		const withHiddenChanges = await inPlace();
+		hiddenChanges = false;
+		pullRequestBranchExists = true;
+		const withBranch = await inPlace();
+		pullRequestBranchExists = false;
+		currentBranch = 'feature';
+		const onAnotherBranch = await inPlace();
+		const refused = await failureOf(isolation.checkOutPullRequestInPlace(clone, resolved));
+		currentBranch = 'main';
+		onFetch = () => { dirty = true; };
+		const changedDuringFetch = await failureOf(isolation.checkOutPullRequestInPlace(clone, resolved));
+		onFetch = undefined;
+		dirty = false;
+		// A stale base does not stop the checkout.
+		baseFetchFails = true;
+		const checkout = await isolation.checkOutPullRequestInPlace(clone, resolved);
+		baseFetchFails = false;
+		await checkout.restore();
+		const committedTo = await isolation.checkOutPullRequestInPlace(clone, resolved);
+		head = 'new-commit';
+		calls.push('commit');
+		await committedTo.restore();
+		currentBranch = 'main';
+		head = 'main-commit';
+		const hidden = await isolation.checkOutPullRequestInPlace(clone, resolved);
+		hiddenChanges = true;
+		calls.push('hidden changes');
+		await hidden.restore();
+		hiddenChanges = false;
+		currentBranch = 'main';
+		head = 'main-commit';
+		hookFails = true;
+		const hookFailure = await failureOf(isolation.checkOutPullRequestInPlace(clone, resolved));
+
+		const cannotCheckOut = `Pull request #42 can no longer be checked out in '${repoRoot.fsPath}': it must be on its default branch with no uncommitted changes, and without a branch named 'pr-42'.`;
+		assert.deepStrictEqual({ cleanInPlace, withChanges, withHiddenChanges, withBranch, onAnotherBranch, refused, changedDuringFetch, hookFailure, branchAfterHookFailure: currentBranch, branchName: checkout.branchName, baseBranch: checkout.baseBranch, calls }, {
+			cleanInPlace: true,
+			withChanges: false,
+			withHiddenChanges: false,
+			withBranch: false,
+			onAnotherBranch: false,
+			refused: cannotCheckOut,
+			changedDuringFetch: cannotCheckOut,
+			hookFailure: 'post-checkout hook failed',
+			branchAfterHookFailure: 'main',
+			branchName: 'pr-42',
+			baseBranch: 'refs/remotes/upstream/main',
+			calls: [
+				// The clone changed while fetching
+				'fetch upstream/feature/pr', 'fetch upstream/main',
+				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'checkout main', 'delete refs/heads/pr-42',
+				// A commit on the branch keeps it
+				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'commit',
+				// So do changes only a strict status reports
+				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'hidden changes',
+				// A checkout that failed after it switched is undone, also when the hook fails switching back
+				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'checkout main', 'delete refs/heads/pr-42',
+			],
 		});
 	});
 
@@ -1202,6 +1431,19 @@ suite('WorktreeIsolation', () => {
 		});
 	});
 
+	test('resolveOnFirstSend shows a well-known worktree failure without shortening it', async () => {
+		// Longer than the limit applied to raw git output.
+		const explanation = `Another Git process is using the repository. If no Git process is running, delete the lock file '/${'nested/'.repeat(30)}.git/index.lock'.`;
+		const gitService = createGitService();
+		gitService.addWorktree = async () => { throw new WorktreeAddError(explanation); };
+		const isolation = createIsolation(disposables, { gitService });
+		isolation.notePending(sessionId);
+
+		await assert.rejects(isolation.resolveOnFirstSend({ sessionUri, sessionId, workingDirectory: repoRoot, config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main' } }), {
+			message: `Couldn't create the isolated worktree. This session cannot continue. Start a new session to try again.\n\n${explanation}`,
+		});
+	});
+
 	test('session deletion clears a latched worktree creation failure', async () => {
 		const gitService = createGitService();
 		gitService.addWorktree = async () => { throw new Error('creation failed'); };
@@ -1231,6 +1473,7 @@ suite('WorktreeIsolation', () => {
 			if (addWorktreeCalls.length === 1) {
 				throw new Error('transient git failure');
 			}
+			return { gitLfsPointerFiles: false };
 		};
 		const isolation = createIsolation(disposables, { gitService });
 		const request = { sessionUri, sessionId, workingDirectory: repoRoot, config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main' } };
@@ -1359,7 +1602,7 @@ suite('WorktreeIsolation', () => {
 			diffBaseBranch: await db.getMetadata(META_DIFF_BASE_BRANCH),
 		}, {
 			startPoint: 'feature',
-			diffBaseBranch: 'origin/main',
+			diffBaseBranch: 'refs/remotes/origin/main',
 		});
 	});
 
@@ -1785,6 +2028,7 @@ suite('WorktreeIsolation', () => {
 			addWorktreeRoot = repositoryRoot;
 			addWorktreeCalls.push(options);
 			mkdirSync(options.path.fsPath, { recursive: true });
+			return { gitLfsPointerFiles: false };
 		};
 		const isolation = createIsolation(disposables, { gitService });
 		const includeFiles = ['.env'];
@@ -1901,6 +2145,7 @@ suite('WorktreeIsolation', () => {
 			options.onProgress?.({ filesDone: 100, filesTotal: 800 });
 			await timeout(50);
 			options.onProgress?.({ filesDone: 800, filesTotal: 800 });
+			return { gitLfsPointerFiles: false };
 		};
 		gitService.copyWorktreeIncludeFiles = async (_root, _worktree, _globs, _sessionId, onProgress) => {
 			onProgress?.({ filesDone: 1, filesTotal: 4 });
@@ -1942,7 +2187,7 @@ suite('WorktreeIsolation', () => {
 		mkdirSync(existingWorktree.fsPath, { recursive: true });
 		branchExists = false;
 		const isolation = createIsolation(disposables, {
-			branchNameGenerator: new AgentBranchNameGenerator(createNullCopilotApiService(), new NullLogService()),
+			branchNameGenerator: new AgentBranchNameGenerator(createNullCopilotUtilityModelService(), new NullLogService()),
 		});
 
 		const resolved = await isolation.resolveWorkingDirectory({
@@ -1974,7 +2219,7 @@ suite('WorktreeIsolation', () => {
 			return false;
 		};
 		const isolation = createIsolation(disposables, {
-			branchNameGenerator: new AgentBranchNameGenerator(createNullCopilotApiService(), new NullLogService()),
+			branchNameGenerator: new AgentBranchNameGenerator(createNullCopilotUtilityModelService(), new NullLogService()),
 			gitService,
 		});
 
@@ -2017,9 +2262,10 @@ suite('WorktreeIsolation', () => {
 			}
 			mkdirSync(options.path.fsPath, { recursive: true });
 			activeAddWorktrees--;
+			return { gitLfsPointerFiles: false };
 		};
 		const isolation = createIsolation(disposables, {
-			branchNameGenerator: new AgentBranchNameGenerator(createNullCopilotApiService(), new NullLogService()),
+			branchNameGenerator: new AgentBranchNameGenerator(createNullCopilotUtilityModelService(), new NullLogService()),
 			gitService,
 		});
 		const config = { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main' };
@@ -2375,7 +2621,7 @@ suite('WorktreeIsolation', () => {
 		gitService.getRepositoryRoot = async () => worktreeCheckout;
 		gitService.getWorktreeRoots = async () => [repoRoot, worktreeCheckout];
 		gitService.getCurrentBranch = async () => 'agents/adopted';
-		gitService.getDefaultBranch = async () => ({ name: 'main', startPoint: 'main' });
+		gitService.getDefaultBranch2 = async () => localBranch('main', 'origin/main');
 		const isolation = createIsolation(disposables, { gitService });
 
 		const recorded = await isolation.adoptExistingWorktreeMetadata(sessionUri, worktreeCheckout);
@@ -2393,7 +2639,7 @@ suite('WorktreeIsolation', () => {
 			branchName: 'agents/adopted',
 			path: worktreeCheckout.toString(),
 			repositoryRoot: repoRoot.toString(),
-			diffBaseBranch: 'main',
+			diffBaseBranch: 'refs/remotes/origin/main',
 			project: { uri: repoRoot.toString(), displayName: basename(repoRoot) },
 		});
 	});
@@ -2505,6 +2751,38 @@ suite('WorktreeIsolation', () => {
 		});
 	});
 
+	test('applyRestoreAnnouncement warns about Git LFS pointer files after the announcement until a recreated worktree has their contents', async () => {
+		const gitService = createGitService();
+		const addWorktree = gitService.addWorktree;
+		gitService.addWorktree = async (root, options) => ({ ...await addWorktree(root, options), gitLfsPointerFiles: true });
+		const isolation = createIsolation(disposables, { gitService });
+		const turn: Turn = {
+			id: 't1',
+			message: { text: 'hi', origin: { kind: MessageKind.User } },
+			responseParts: [{ kind: ResponsePartKind.Markdown, id: 'agent', content: 'Done.' }],
+			usage: undefined,
+			state: TurnState.Complete,
+		};
+		const restoredParts = async () => (await isolation.applyRestoreAnnouncement(sessionUri, [turn]))[0].responseParts.map(part => part.kind !== ResponsePartKind.Markdown ? part
+			: part.id !== 'agent' ? 'announcement'
+				: part.content === 'Done.' ? 'agent reply' : 'announcement + agent reply');
+
+		await isolation.resolveWorkingDirectory({ sessionUri, sessionId, workingDirectory: repoRoot, config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main' } });
+		const created = await restoredParts();
+		await archiveThroughCleanup(isolation, 'synced');
+		await isolation.recreateWorktreeOnUnarchive(sessionUri, sessionId);
+		const recreated = await restoredParts();
+
+		assert.deepStrictEqual({ created, recreated }, {
+			created: ['announcement', {
+				kind: ResponsePartKind.SystemNotification,
+				content: 'Git LFS isn\'t installed or can\'t be found on the PATH, so files stored with Git LFS are pointer files in this worktree. Changes to those files can\'t be committed. Install Git LFS, then run `git lfs pull` in the worktree to get their contents.',
+				_meta: { kind: 'worktreeGitLfsUnavailable', severity: 'warning' },
+			}, 'agent reply'],
+			recreated: ['announcement + agent reply'],
+		});
+	});
+
 	test('automatic cleanup removes a clean worktree and unarchive recreates it', async () => {
 		const isolation = createIsolation(disposables);
 		const worktree = await isolation.resolveWorkingDirectory({ sessionUri, sessionId, workingDirectory: repoRoot, config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main' } });
@@ -2566,11 +2844,11 @@ suite('WorktreeIsolation', () => {
 		await archiveThroughCleanup(isolation, 'commit');
 
 		assert.deepStrictEqual({
-			commitCalls: commitCalls.map(call => ({ worktree: call.worktree.toString(), message: call.message })),
+			commitCalls: commitCalls.map(call => ({ worktree: call.worktree.toString(), message: call.message, options: call.options })),
 			removeCalls: removeCalls.map(call => ({ worktree: call.worktree.toString(), force: call.force })),
 			stillExists: worktree ? existsSync(worktree.fsPath) : false,
 		}, {
-			commitCalls: [{ worktree: worktree!.toString(), message: 'Saving uncommitted changes before archiving session' }],
+			commitCalls: [{ worktree: worktree!.toString(), message: 'Saving uncommitted changes before archiving session', options: { all: true, noVerify: true, signCommit: false } }],
 			removeCalls: [{ worktree: worktree!.toString(), force: true }],
 			stillExists: false,
 		});

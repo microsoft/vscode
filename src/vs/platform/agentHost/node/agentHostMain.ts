@@ -34,15 +34,17 @@ import { CodexAgent } from './codex/codexAgent.js';
 import { CodexSdkPackage } from './codex/codexSdk.js';
 import { createCodexProviderConfiguration } from './codex/codexProviderConfiguration.js';
 import { ByokLmBridgeRegistry } from './byokLmBridgeRegistry.js';
+import { AgentHostClientCommandsRegistry } from './agentHostClientCommandsRegistry.js';
+import { AGENT_HOST_CLIENT_COMMANDS_CHANNEL, createAgentHostClientCommandsConnection } from '../common/agentHostClientCommandsChannel.js';
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
 import { IAgentSdkDownloader, type IAgentSdkDownloadProgress } from './agentSdkDownloader.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { ProtocolServerHandler, type IProtocolServerGitHubEnvironment } from './protocolServerHandler.js';
-import { getMissionControlEnvironmentName, MissionControlHost } from './missionControl/missionControlHost.js';
+import { formatMissionControlEnvironmentName, getMissionControlEnvironmentName, MissionControlHost } from './missionControl/missionControlHost.js';
 import { MissionControlClientRegistration } from './missionControl/missionControlClientRegistration.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { MessagePortProtocolServer } from './messagePortProtocolServer.js';
-import { cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
+import { cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
 import { AgentHostManagementService } from './agentHostManagementService.js';
 import { NativeEnvironmentService } from '../../environment/node/environmentService.js';
 import { parseArgs, OPTIONS } from '../../environment/node/argv.js';
@@ -58,6 +60,9 @@ import { localize } from '../../../nls.js';
 import { IFileService } from '../../files/common/files.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { createAgentHostRuntime, type IAgentHostRuntime } from './agentHostBootstrap.js';
+import { AgentHostKeepAwake } from './agentHostKeepAwake.js';
+import { AgentHostPowerSaveBlocker } from './agentHostPowerSaveBlocker.js';
+import { toAgentHostPowerSaveBlockerMessage } from '../common/agentHostPowerSaveBlocker.js';
 import { BANG_COMMAND_PREFIX } from './agentHostBangCommand.js';
 import { AgentHostClientFileSystemProvider } from '../common/agentHostClientFileSystemProvider.js';
 import { AGENT_CLIENT_SCHEME } from '../common/agentClientUri.js';
@@ -70,7 +75,7 @@ import ErrorTelemetry from '../../telemetry/node/errorTelemetry.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentHostLaunchKind, AgentHostLaunchKindEnvVar, readAgentHostLaunchKind } from '../common/agentHostTelemetry.js';
 import { markNodeCompileCacheReady } from '../../../base/node/nodeCompileCache.js';
-import { AgentHostStartupPhase, formatAgentHostExit, formatAgentHostStartupFailure, formatAgentHostStartupPhase, identifyAgentHostExitCaller, toAgentHostHeartbeatMessage } from '../common/agentHostProcessExit.js';
+import { AgentHostRestartRequestedExitCode, AgentHostStartupPhase, formatAgentHostExit, formatAgentHostStartupFailure, formatAgentHostStartupPhase, identifyAgentHostExitCaller, toAgentHostHeartbeatMessage } from '../common/agentHostProcessExit.js';
 import { AgentHostExitHeartbeat } from './agentHostExitHeartbeat.js';
 
 // Entry point for the agent host utility process.
@@ -175,6 +180,7 @@ async function startAgentHost(): Promise<void> {
 	// after the block) can forward agent-SDK download progress to clients.
 	let sdkDownloadProgress: Event<IAgentSdkDownloadProgress> | undefined;
 	let byokLmBridgeRegistry: ByokLmBridgeRegistry;
+	const clientCommandsRegistry = new AgentHostClientCommandsRegistry(!!utilityProcessServer);
 	let proxyResolver!: IAgentHostProxyResolver;
 	const hostLaunchKind = readAgentHostLaunchKind(process.env[AgentHostLaunchKindEnvVar]);
 	try {
@@ -188,6 +194,7 @@ async function startAgentHost(): Promise<void> {
 			hostLaunchKind,
 			providerConfigurations: [createCodexProviderConfiguration(environmentService.userHome, process.env[AgentHostCodexAgentCodexHomeEnvVar])],
 			byok: { kind: 'renderer', bridgeRegistry: byokLmBridgeRegistry },
+			clientCommandsRegistry,
 			// On-device models run only in this local utility-process host, never in agentHostServerMain.
 			localModel: { kind: 'localUtilityProcess' },
 			onStartupPhase: markStartupPhase,
@@ -195,6 +202,13 @@ async function startAgentHost(): Promise<void> {
 		disposables.add(runtime);
 		agentService = runtime.agentService;
 		instantiationService = runtime.instantiationService;
+		const acquirePowerSaveBlocker = diagnosticsParentPort
+			? (allowOnBattery: boolean) => {
+				diagnosticsParentPort.postMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery }));
+				return toDisposable(() => diagnosticsParentPort.postMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'release' })));
+			}
+			: (allowOnBattery: boolean) => new AgentHostPowerSaveBlocker(allowOnBattery, logService);
+		disposables.add(instantiationService.createInstance(AgentHostKeepAwake, acquirePowerSaveBlocker));
 		const runtimeServices = instantiationService.invokeFunction(accessor => ({
 			configurationService: accessor.get(IAgentConfigurationService),
 			fileService: accessor.get(IFileService),
@@ -230,7 +244,7 @@ async function startAgentHost(): Promise<void> {
 			}, heartbeat => parentPort.postMessage(toAgentHostHeartbeatMessage(heartbeat)), { heapLimitBytes: getHeapStatistics().heap_size_limit }));
 		}
 		markStartupPhase('providers');
-		providerService.registerProvider(instantiationService.createInstance(CopilotAgent));
+		providerService.registerProvider(instantiationService.createInstance(CopilotAgent, hostLaunchKind === AgentHostLaunchKind.VSCodeMainProcess));
 		// Claude and Codex providers are gated on two things:
 		//  1. The user-facing enable toggle (`chat.agentHost.<x>Agent.enabled`,
 		//     forwarded as an env var by the starters). Claude defaults to on.
@@ -318,130 +332,20 @@ async function startAgentHost(): Promise<void> {
 	const clientFileSystemProvider = disposables.add(new AgentHostClientFileSystemProvider());
 	disposables.add(fileService.registerProvider(AGENT_CLIENT_SCHEME, clientFileSystemProvider));
 
-	if (server instanceof UtilityProcessServer) {
-		const localDataPlaneDisposables = protocolIngressDisposables.add(new DisposableStore());
-		const messagePortProtocolServer = localDataPlaneDisposables.add(new MessagePortProtocolServer<string>());
-		// Shared config for the local data-plane protocol handlers (renderer
-		// MessagePort + the external endpoint, which each get their own handler).
-		const localProtocolHandlerConfig = {
-			hostLaunchKind,
-			environment: { pathStyle: localProcessPathStyle },
-			defaultDirectory: URI.file(os.homedir()).toString(),
-			completionTriggerCharacters,
-			terminalCommandPrefix: BANG_COMMAND_PREFIX,
-			otlpLogEmitter,
-			allowExtensionMethods: false,
-		};
-		try {
-			// Handler for the renderer's MessagePort data plane.
-			const messagePortProtocolHandler = localDataPlaneDisposables.add(instantiationService.createInstance(
-				ProtocolServerHandler,
-				agentService,
-				stateManager,
-				messagePortProtocolServer,
-				localProtocolHandlerConfig,
-				clientFileSystemProvider,
-			));
-			protocolHandlers.push(messagePortProtocolHandler);
-			// Non-protocol reverse bridges remain on their existing IPC channels.
-			// The renderer's MessagePortClient ctx is its clientId.
-			const authorityRegistrations = new Map<unknown, IDisposable>();
-			const registerConnection = (connection: (typeof server.connections)[number]) => {
-				if (authorityRegistrations.has(connection)) {
-					return;
-				}
-				const clientId = connection.ctx;
-				// The main process serves no client channel: a lookup trying it first would wait for an IPC timeout.
-				if (typeof clientId !== 'string' || !clientId || clientId === AgentHostMainProcessConnectionContext) {
-					return;
-				}
-				const connectionStore = new DisposableStore();
-				const getChannel = (channelName: string) => server.getChannel(channelName, c => c.ctx === clientId);
-				const proxyConnection = createAgentHostClientProxyConnection(getChannel(AGENT_HOST_CLIENT_PROXY_CHANNEL));
-				connectionStore.add(proxyResolver.register(clientId, proxyConnection));
-				if (byokLmBridgeRegistry) {
-					const byokLmConnection = createAgentHostClientByokLmConnection(getChannel(AGENT_HOST_CLIENT_BYOK_LM_CHANNEL));
-					connectionStore.add(byokLmBridgeRegistry.register(clientId, byokLmConnection));
-				}
-				authorityRegistrations.set(connection, connectionStore);
-			};
-			localDataPlaneDisposables.add(server.onDidAddConnection(registerConnection));
-			localDataPlaneDisposables.add(server.onDidRemoveConnection(connection => {
-				if (typeof connection.ctx === 'string') {
-					messagePortProtocolServer.closeClient(connection.ctx);
-				}
-				const reg = authorityRegistrations.get(connection);
-				if (reg) {
-					reg.dispose();
-					authorityRegistrations.delete(connection);
-				}
-			}));
-			localDataPlaneDisposables.add(toDisposable(() => {
-				for (const registration of authorityRegistrations.values()) {
-					registration.dispose();
-				}
-				authorityRegistrations.clear();
-			}));
-			for (const connection of server.connections) {
-				registerConnection(connection);
-			}
-
-			// Register the renderer's protocol channel BEFORE starting the external
-			// endpoint: the renderer connects over this channel, and the IPC
-			// ChannelServer drops calls to a not-yet-registered channel after its
-			// unknown-channel timeout (~1s), so the endpoint's socket startup must
-			// not sit on this path.
-			server.registerChannel(AgentHostIpcChannels.Protocol, messagePortProtocolServer);
-
-			// The external local endpoint (out-of-process local clients such as the
-			// CLI) is not on the renderer's path; start it after registration and
-			// give it its own handler.
-			markStartupPhase('localEndpoint');
-			const localEndpoint = await startLocalAgentHostEndpoint(
-				environmentService.userDataPath,
-				logService,
-			);
-			if (localEndpoint) {
-				const endpointMetadata = localEndpoint.metadata;
-				// Wire the endpoint's handler (subscribing to its connections) BEFORE
-				// publishing the metadata that advertises it, so a client can't connect
-				// in the gap and be missed.
-				localDataPlaneDisposables.add(localEndpoint.server);
-				const localEndpointProtocolHandler = localDataPlaneDisposables.add(instantiationService.createInstance(
-					ProtocolServerHandler,
-					agentService,
-					stateManager,
-					localEndpoint.server,
-					localProtocolHandlerConfig,
-					clientFileSystemProvider,
-				));
-				protocolHandlers.push(localEndpointProtocolHandler);
-				try {
-					await publishLocalAgentHostEndpointMetadata(environmentService.userDataPath, endpointMetadata, logService);
-					localDataPlaneDisposables.add(toDisposable(() => {
-						cleanupLocalAgentHostEndpoint(environmentService.userDataPath, endpointMetadata, logService);
-					}));
-				} catch (error) {
-					logService.error('[AgentHost] Failed to publish local protocol endpoint; continuing with MessagePort only', error);
-					localEndpoint.server.dispose();
-					cleanupLocalAgentHostEndpoint(environmentService.userDataPath, endpointMetadata, logService);
-				}
-			}
-		} catch (error) {
-			localDataPlaneDisposables.dispose();
-			throw error;
-		}
-	}
-
 	// Expose dynamic bridge client count to the parent process via a non-protocol
 	// management IPC channel.
 	const connectionCountEmitter = disposables.add(new Emitter<number>());
 	const githubEnvironmentRegisteredEmitter = disposables.add(new Emitter<boolean>());
+	const githubEnvironmentPolicyWithdrawnEmitter = disposables.add(new Emitter<string>());
 	let dynamicSocketInfo: IAgentHostSocketInfo | undefined;
 	const configuredWebSocketServer = new DeferredPromise<void>();
+	const clientConnections = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostClientConnectionService));
 	const connectionTrackerService: IConnectionTrackerService = {
 		onDidChangeConnectionCount: connectionCountEmitter.event,
 		onDidChangeGitHubEnvironmentRegistered: githubEnvironmentRegisteredEmitter.event,
+		onDidWithdrawGitHubEnvironmentForPolicy: githubEnvironmentPolicyWithdrawnEmitter.event,
+		onDidChangeRemoteDeviceCount: clientConnections.onDidChangeRemoteDeviceCount,
+		getRemoteDeviceCount: async () => clientConnections.getRemoteDeviceCount(),
 		waitForConfiguredWebSocketServer: () => configuredWebSocketServer.p,
 		async startWebSocketServer(): Promise<IAgentHostSocketInfo> {
 			if (protocolIngressDisposables.isDisposed) {
@@ -561,9 +465,130 @@ async function startAgentHost(): Promise<void> {
 		},
 	);
 	management.setMissionControl(missionControl.environment);
+	protocolIngressDisposables.add(missionControl.environment.onDidWithdrawForPolicy(reason => githubEnvironmentPolicyWithdrawnEmitter.fire(reason)));
 	server.registerChannel(AgentHostIpcChannels.Management, ProxyChannel.fromService(management, disposables));
 	if (!(server instanceof UtilityProcessServer)) {
-		server.registerChannel(AgentHostIpcChannels.ConnectionTracker, ProxyChannel.fromService(connectionTrackerService, disposables));
+		// No client of this channel watches the device count, so emissions must not accumulate before one listens.
+		server.registerChannel(AgentHostIpcChannels.ConnectionTracker, ProxyChannel.fromService(connectionTrackerService, disposables, { unbufferedEvents: ['onDidChangeRemoteDeviceCount'] }));
+	}
+
+	if (server instanceof UtilityProcessServer) {
+		const localDataPlaneDisposables = protocolIngressDisposables.add(new DisposableStore());
+		const messagePortProtocolServer = localDataPlaneDisposables.add(new MessagePortProtocolServer<string>());
+		// Shared config for the local data-plane protocol handlers (renderer
+		// MessagePort + the external endpoint, which each get their own handler).
+		const localProtocolHandlerConfig = {
+			hostLaunchKind,
+			environment: { pathStyle: localProcessPathStyle },
+			defaultDirectory: URI.file(os.homedir()).toString(),
+			completionTriggerCharacters,
+			terminalCommandPrefix: BANG_COMMAND_PREFIX,
+			otlpLogEmitter,
+			allowExtensionMethods: false,
+			allowCustomizationManagement: true,
+		};
+		try {
+			// Handler for the renderer's MessagePort data plane.
+			const messagePortProtocolHandler = localDataPlaneDisposables.add(instantiationService.createInstance(
+				ProtocolServerHandler,
+				agentService,
+				stateManager,
+				messagePortProtocolServer,
+				localProtocolHandlerConfig,
+				clientFileSystemProvider,
+			));
+			protocolHandlers.push(messagePortProtocolHandler);
+			// Non-protocol reverse bridges remain on their existing IPC channels.
+			// The renderer's MessagePortClient ctx is its clientId.
+			const authorityRegistrations = new Map<unknown, IDisposable>();
+			const registerConnection = (connection: (typeof server.connections)[number]) => {
+				if (authorityRegistrations.has(connection)) {
+					return;
+				}
+				const clientId = connection.ctx;
+				// The main process serves no client channel: a lookup trying it first would wait for an IPC timeout.
+				if (typeof clientId !== 'string' || !clientId || clientId === AgentHostMainProcessConnectionContext) {
+					return;
+				}
+				const connectionStore = new DisposableStore();
+				const getChannel = (channelName: string) => server.getChannel(channelName, c => c.ctx === clientId);
+				const proxyConnection = createAgentHostClientProxyConnection(getChannel(AGENT_HOST_CLIENT_PROXY_CHANNEL));
+				connectionStore.add(proxyResolver.register(clientId, proxyConnection));
+				if (byokLmBridgeRegistry) {
+					const byokLmConnection = createAgentHostClientByokLmConnection(getChannel(AGENT_HOST_CLIENT_BYOK_LM_CHANNEL));
+					connectionStore.add(byokLmBridgeRegistry.register(clientId, byokLmConnection));
+				}
+				connectionStore.add(clientCommandsRegistry.register(clientId, createAgentHostClientCommandsConnection(getChannel(AGENT_HOST_CLIENT_COMMANDS_CHANNEL))));
+				authorityRegistrations.set(connection, connectionStore);
+			};
+			localDataPlaneDisposables.add(server.onDidAddConnection(registerConnection));
+			localDataPlaneDisposables.add(server.onDidRemoveConnection(connection => {
+				if (typeof connection.ctx === 'string') {
+					messagePortProtocolServer.closeClient(connection.ctx);
+				}
+				const reg = authorityRegistrations.get(connection);
+				if (reg) {
+					reg.dispose();
+					authorityRegistrations.delete(connection);
+				}
+			}));
+			localDataPlaneDisposables.add(toDisposable(() => {
+				for (const registration of authorityRegistrations.values()) {
+					registration.dispose();
+				}
+				authorityRegistrations.clear();
+			}));
+			for (const connection of server.connections) {
+				registerConnection(connection);
+			}
+
+			// Register Protocol, like Management above, BEFORE starting the external
+			// endpoint: the renderer connects over this channel, and the IPC
+			// ChannelServer drops calls to a not-yet-registered channel after its
+			// unknown-channel timeout (~1s), so the endpoint's socket startup must
+			// not sit on this path.
+			server.registerChannel(AgentHostIpcChannels.Protocol, messagePortProtocolServer);
+
+			// The external local endpoint (out-of-process local clients such as the
+			// CLI) is not on the renderer's path; start it after registration and
+			// give it its own handler.
+			markStartupPhase('localEndpoint');
+			const localEndpoint = await startLocalAgentHostEndpoint(
+				environmentService.userDataPath,
+				logService,
+			);
+			if (localEndpoint) {
+				const endpointMetadata = localEndpoint.metadata;
+				// Wire the endpoint's handler (subscribing to its connections) BEFORE
+				// publishing the metadata that advertises it, so a client can't connect
+				// in the gap and be missed.
+				localDataPlaneDisposables.add(localEndpoint.server);
+				const localEndpointProtocolHandler = localDataPlaneDisposables.add(instantiationService.createInstance(
+					ProtocolServerHandler,
+					agentService,
+					stateManager,
+					localEndpoint.server,
+					// Dev Tunnel and SSH clients that use this window's agent host connect here and can run Dev Containers
+					// as on a standalone host. The window itself runs its own through the shared process.
+					{ ...localProtocolHandlerConfig, allowDevContainers: true },
+					clientFileSystemProvider,
+				));
+				protocolHandlers.push(localEndpointProtocolHandler);
+				try {
+					await publishLocalAgentHostEndpointMetadata(environmentService.userDataPath, endpointMetadata, logService);
+					localDataPlaneDisposables.add(toDisposable(() => {
+						cleanupLocalAgentHostEndpoint(environmentService.userDataPath, endpointMetadata, logService);
+					}));
+				} catch (error) {
+					logService.error('[AgentHost] Failed to publish local protocol endpoint; continuing with MessagePort only', error);
+					localEndpoint.server.dispose();
+					cleanupLocalAgentHostEndpoint(environmentService.userDataPath, endpointMetadata, logService);
+				}
+			}
+		} catch (error) {
+			localDataPlaneDisposables.dispose();
+			throw error;
+		}
 	}
 
 	// Remote hosts let a directly connected client share them as a GitHub
@@ -574,6 +599,7 @@ async function startAgentHost(): Promise<void> {
 		const registration = protocolIngressDisposables.add(new MissionControlClientRegistration(missionControl.environment, {
 			homeDirectory: os.homedir(),
 			...(wslDistro ? { name: getMissionControlEnvironmentName(productService, `${wslDistro} on ${os.hostname()}`) } : {}),
+			formatClientName: name => formatMissionControlEnvironmentName(productService, name),
 		}));
 		protocolIngressDisposables.add(registration.onDidChangeRegistered(registered => githubEnvironmentRegisteredEmitter.fire(registered)));
 		githubEnvironment = registration;
@@ -593,6 +619,11 @@ async function startAgentHost(): Promise<void> {
 		count => connectionCountEmitter.fire(count),
 		handler => protocolHandlers.push(handler),
 		githubEnvironment,
+		() => {
+			logService.info('[AgentHost] Restarting at a client\'s request');
+			void management.shutdown({ restart: true }).catch(error => logService.error('[AgentHost] Shutdown before restart failed', error))
+				.finally(() => process.exit(AgentHostRestartRequestedExitCode));
+		},
 	);
 	configuredWebSocketServer.settleWith(configuredWebSocketServerStart);
 	// Startup is complete once the last ingress has settled — successfully or
@@ -628,7 +659,6 @@ async function startLocalAgentHostEndpoint(
 	try {
 		const endpointMetadata = createLocalAgentHostEndpointMetadata(userDataPath);
 		metadata = endpointMetadata;
-		await prepareLocalAgentHostEndpointMetadataDirectory(userDataPath);
 		if (!isWindows) {
 			await prepareLocalAgentHostEndpointSocketDirectory(userDataPath);
 		}
@@ -691,6 +721,7 @@ async function startWebSocketServer(
 	onConnectionCountChanged: (count: number) => void,
 	onProtocolHandlerCreated: (handler: ProtocolServerHandler) => void,
 	githubEnvironment: IProtocolServerGitHubEnvironment | undefined,
+	requestRestart: () => void,
 ): Promise<void> {
 	const port = process.env['VSCODE_AGENT_HOST_PORT'];
 	const socketPath = process.env['VSCODE_AGENT_HOST_SOCKET_PATH'];
@@ -737,6 +768,7 @@ async function startWebSocketServer(
 			completionTriggerCharacters,
 			terminalCommandPrefix: BANG_COMMAND_PREFIX,
 			otlpLogEmitter,
+			requestRestart,
 			...(githubEnvironment ? { githubEnvironment } : {}),
 		},
 		clientFileSystemProvider,

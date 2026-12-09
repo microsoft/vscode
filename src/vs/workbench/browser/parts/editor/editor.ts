@@ -6,7 +6,7 @@
 import { GroupIdentifier, IWorkbenchEditorConfiguration, IEditorIdentifier, IEditorCloseEvent, IEditorPartOptions, IEditorPartOptionsChangeEvent, SideBySideEditor, EditorCloseContext, IEditorPane, IEditorPartLimitOptions, IEditorPartDecorationOptions, IEditorWillOpenEvent, EditorInputWithOptions } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IMenuActionOptions, MenuId } from '../../../../platform/actions/common/actions.js';
-import { IEditorGroup, GroupDirection, IMergeGroupOptions, GroupsOrder, GroupsArrangement, IAuxiliaryEditorPart, IEditorPart, IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, GroupDirection, IMergeGroupOptions, GroupsOrder, GroupsArrangement, IAuxiliaryEditorPart, IEditorPart, IModalEditorPart, GroupActivationReason, ICloseEditorOptions } from '../../../services/editor/common/editorGroupsService.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { Dimension } from '../../../../base/browser/dom.js';
 import { Event } from '../../../../base/common/event.js';
@@ -243,6 +243,9 @@ export interface IEditorGroupsView {
 	readonly partOptions: IEditorPartOptions;
 	readonly onDidChangeEditorPartOptions: Event<IEditorPartOptionsChangeEvent>;
 
+	/** Whether the part was created asking for it (see `ICreateEditorPartOptions.singleTabTitleProvidedByEditor`). */
+	readonly singleTabTitleProvidedByEditor?: boolean;
+
 	readonly onDidVisibilityChange: Event<boolean>;
 
 	getGroup(identifier: GroupIdentifier): IEditorGroupView | undefined;
@@ -313,6 +316,13 @@ export interface IEditorGroupViewOptions {
 	readonly reserveHeaderSpace?: (editor: EditorInput | undefined) => boolean;
 
 	/**
+	 * Whether the enabled group header of the active editor is laid out across the full group
+	 * width, including the content left and right insets. By default the header follows the
+	 * inset editor content.
+	 */
+	readonly headerSpansContentInset?: (editor: EditorInput | undefined) => boolean;
+
+	/**
 	 * Whether the enabled group header shows for the active editor, such as not for a terminal in a group that shows its
 	 * header only for other editors. When unset, it shows for every editor.
 	 */
@@ -341,6 +351,11 @@ export interface IEditorGroupMenuIds {
 	readonly tabsBarContext?: MenuId;
 	/** Menu whose actions populate the add-tab (`+`) control in the tab bar. */
 	readonly tabsBarAddTab?: MenuId;
+	/**
+	 * Whether the add-tab menu lists the entry picked last first, as its default entry that a second press of the
+	 * add-tab control picks.
+	 */
+	readonly tabsBarAddTabRecentFirst?: boolean;
 }
 
 /**
@@ -367,6 +382,12 @@ export interface IEditorGroupView extends IDisposable, ISerializableView, IEdito
 
 	readonly onDidCloseEditor: Event<IEditorCloseEvent>;
 
+	/**
+	 * Fires when the group lays itself out again at its last size, such as
+	 * when the height of its title changes.
+	 */
+	readonly onDidRelayout: Event<void>;
+
 	readonly groupsView: IEditorGroupsView;
 
 	/**
@@ -390,6 +411,8 @@ export interface IEditorGroupView extends IDisposable, ISerializableView, IEdito
 	notifyLabelChanged(newLabel: string): void;
 
 	openEditor(editor: EditorInput, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined>;
+
+	closeEditor(editor?: EditorInput, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean>;
 
 	relayout(): void;
 }
@@ -531,6 +554,12 @@ export interface IInternalEditorCloseOptions extends IInternalEditorTitleControl
 	 * `EditorInputCapabilities.CannotClose`.
 	 */
 	readonly force?: boolean;
+
+	/**
+	 * Closes the editor without asking to save it, for an editor that does
+	 * not hold the changes it reports, such as one that failed to resolve.
+	 */
+	readonly skipConfirmation?: boolean;
 }
 
 export interface IInternalMoveCopyOptions extends IInternalEditorOpenOptions {

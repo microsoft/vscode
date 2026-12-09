@@ -68,8 +68,7 @@ class MockApiClient extends mock<GitHubApiClient>() {
 			listThreads: (id, _signal, options) => this.respond('reviews.listThreads', id, options),
 			listThreadSummaries: (id, _signal, options) => this.respond('reviews.listThreadSummaries', id, options),
 			listThreadComments: (id, _signal, options) => this.respond('reviews.listThreadComments', id, options),
-			create: (repository, number, request, _signal, options) => this.respond('reviews.create', repository, number, request, options),
-			createThread: (request, _signal, options) => this.respond('reviews.createThread', request, options),
+			createComment: (repository, number, request, _signal, options) => this.respond('reviews.createComment', repository, number, request, options),
 			resolveThread: (id, _signal, options) => this.respond('reviews.resolveThread', id, options),
 		}),
 		issues: upcastPartial<IGitHubAccountClient['issues']>({
@@ -115,12 +114,12 @@ class MockApiClient extends mock<GitHubApiClient>() {
 		return response as T;
 	}
 
-	override async withClient<T>(task: (client: IGitHubAccountClient, signal: AbortSignal) => Promise<T>, token = CancellationToken.None): Promise<T> {
+	override async withClient<T>(task: (client: IGitHubAccountClient, cancellationToken: CancellationToken) => Promise<T>, token = CancellationToken.None): Promise<T> {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		this.tokens.push(token);
-		return task(this.account, new AbortController().signal);
+		return task(this.account, CancellationToken.None);
 	}
 }
 
@@ -428,8 +427,8 @@ suite('GitHubPRFetcher', () => {
 				pullRequests: new PullRequestsClient(new CoreClient(provider, provider)),
 			});
 			const api = new class extends mock<GitHubApiClient>() {
-				override withClient<T>(task: (client: IGitHubAccountClient, signal: AbortSignal) => Promise<T>): Promise<T> {
-					return task(accountClient, new AbortController().signal);
+				override withClient<T>(task: (client: IGitHubAccountClient, cancellationToken: CancellationToken) => Promise<T>): Promise<T> {
+					return task(accountClient, CancellationToken.None);
 				}
 			}();
 			const result = await new GitHubPRFetcher(api).getPullRequest('owner', 'repo', 1);
@@ -590,58 +589,21 @@ suite('GitHubPRFetcher', () => {
 		assert.deepStrictEqual(mockApi.calls, [{ method: 'reviews.resolveThread', args: ['thread-a', { caller: 'githubPRFetcher' }] }]);
 	});
 
-	test('postPullRequestReviewComment sends a line comment against the head commit', async () => {
-		mockApi.setNextResponse({
-			id: 1,
-			node_id: 'PRR_review',
-			user: { login: 'reviewer', avatar_url: '' },
-			state: 'COMMENTED',
-			submitted_at: '2024-01-01T00:00:00Z',
-		});
+	test('postPullRequestReviewComment publishes a single line comment against the head commit', async () => {
+		mockApi.setNextResponse({ id: 1 });
 
 		await fetcher.postPullRequestReviewComment('owner', 'repo', 1, 'Please update this.', 'abc123', 'src/a.ts', 12, 10);
 
 		assert.deepStrictEqual(mockApi.calls, [{
-			method: 'reviews.create',
+			method: 'reviews.createComment',
 			args: [{ owner: 'owner', repo: 'repo' }, 1, {
-				commit_id: 'abc123',
-				comments: [{
-					body: 'Please update this.',
-					path: 'src/a.ts',
-					line: 12,
-					side: 'RIGHT',
-					start_line: 10,
-					start_side: 'RIGHT',
-				}],
-			}, { caller: 'githubPRFetcher' }],
-		}]);
-	});
-
-	test('postPullRequestReviewComment adds to an existing pending review without submitting it', async () => {
-		mockApi.setNextResponse({ id: 'thread-a' });
-
-		await fetcher.postPullRequestReviewComment(
-			'owner',
-			'repo',
-			1,
-			'Please update this.',
-			'abc123',
-			'src/a.ts',
-			12,
-			10,
-			{ id: 42, nodeId: 'PRR_pending' },
-		);
-
-		assert.deepStrictEqual(mockApi.calls, [{
-			method: 'reviews.createThread',
-			args: [{
-				pullRequestReviewId: 'PRR_pending',
 				body: 'Please update this.',
+				commit_id: 'abc123',
 				path: 'src/a.ts',
 				line: 12,
 				side: 'RIGHT',
-				startLine: 10,
-				startSide: 'RIGHT',
+				start_line: 10,
+				start_side: 'RIGHT',
 			}, { caller: 'githubPRFetcher' }],
 		}]);
 	});
@@ -654,8 +616,8 @@ suite('GitHubPRFetcher', () => {
 
 		const reviews = await fetcher.getReviews('owner', 'repo', 1);
 		assert.deepStrictEqual(reviews, [
-			{ id: 1, nodeId: 'PRR_1', author: { login: 'reviewer', avatarUrl: '' }, state: 'APPROVED', submittedAt: '2024-01-01T00:00:00Z' },
-			{ id: 2, nodeId: 'PRR_2', author: { login: 'other', avatarUrl: '' }, state: 'CHANGES_REQUESTED', submittedAt: '2024-01-02T00:00:00Z' },
+			{ id: 1, author: { login: 'reviewer', avatarUrl: '' }, state: 'APPROVED', submittedAt: '2024-01-01T00:00:00Z' },
+			{ id: 2, author: { login: 'other', avatarUrl: '' }, state: 'CHANGES_REQUESTED', submittedAt: '2024-01-02T00:00:00Z' },
 		]);
 		assert.deepStrictEqual(mockApi.calls, [{
 			method: 'reviews.list', args: [{ owner: 'owner', repo: 'repo' }, 1, { caller: 'githubPRFetcher', query: { page: 1, per_page: 100 }, maxPages: 100 }],
@@ -688,7 +650,6 @@ suite('GitHubPRFetcher', () => {
 			count: 101,
 			pending: {
 				id: 101,
-				nodeId: 'PRR_pending',
 				author: { login: 'reviewer', avatarUrl: '' },
 				state: 'PENDING',
 				submittedAt: undefined,
@@ -822,7 +783,7 @@ suite('GitHubPRFetcher', () => {
 	test('computeMergeability detects changes requested blocker', () => {
 		const pr = makePR({ state: GitHubPullRequestState.Open, isDraft: false, mergeable: true, mergeableState: 'clean' });
 		const reviews: IGitHubPullRequestReview[] = [
-			{ id: 1, nodeId: 'PRR_1', author: { login: 'reviewer', avatarUrl: '' }, state: 'CHANGES_REQUESTED', submittedAt: '2024-01-01T00:00:00Z' },
+			{ id: 1, author: { login: 'reviewer', avatarUrl: '' }, state: 'CHANGES_REQUESTED', submittedAt: '2024-01-01T00:00:00Z' },
 		];
 		const result = computeMergeability(pr, reviews);
 		assert.strictEqual(result.canMerge, false);
@@ -1027,7 +988,7 @@ suite('PullRequestChecksSource', () => {
 			}
 		}();
 
-		const checks = await new PullRequestChecksSource(gitHubService).subscribe('o', 'r', 1, 'after-push', new AbortController().signal);
+		const checks = await new PullRequestChecksSource(gitHubService).subscribe('o', 'r', 1, 'after-push', CancellationToken.None);
 		await checks.refresh(false);
 		await checks.refresh(true);
 		checks.dispose();
@@ -1058,6 +1019,7 @@ function makePR(overrides: {
 		headRef: 'feature',
 		headSha: 'abc123',
 		baseRef: 'main',
+		baseSha: 'base123',
 		isDraft: overrides.isDraft,
 		createdAt: '2024-01-01T00:00:00Z',
 		updatedAt: '2024-01-02T00:00:00Z',

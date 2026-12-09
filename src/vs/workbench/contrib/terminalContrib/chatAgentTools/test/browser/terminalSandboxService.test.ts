@@ -26,7 +26,7 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { isWindows, OperatingSystem, OS } from '../../../../../../base/common/platform.js';
 import { IRemoteAgentEnvironment } from '../../../../../../platform/remote/common/remoteAgentEnvironment.js';
-import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, IWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, IWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, WorkbenchState, WorkbenchMode, getWorkspaceScope } from '../../../../../../platform/workspace/common/workspace.js';
 import { testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
 import { ISandboxDependencyStatus, ISandboxHelperService } from '../../../../../../platform/sandbox/common/sandboxHelperService.js';
@@ -113,6 +113,8 @@ suite('TerminalSandboxService - network domains', () => {
 	class MockWorkspaceContextService implements IWorkspaceContextService {
 		_serviceBrand: undefined;
 		readonly onDidChangeWorkbenchState = Event.None;
+		readonly onDidChangeWorkbenchScope = Event.None;
+		readonly onDidChangeWorkbenchMode = Event.None;
 		readonly onDidChangeWorkspaceName = Event.None;
 		readonly onWillChangeWorkspaceFolders = Event.None;
 		private readonly _onDidChangeWorkspaceFolders = new Emitter<IWorkspaceFoldersChangeEvent>();
@@ -129,6 +131,13 @@ suite('TerminalSandboxService - network domains', () => {
 
 		getWorkbenchState(): WorkbenchState {
 			return this._workspace.folders.length > 0 ? WorkbenchState.FOLDER : WorkbenchState.EMPTY;
+		}
+
+		getWorkbenchScope(): URI | undefined {
+			return getWorkspaceScope(this._workspace);
+		}
+		getWorkbenchMode(): WorkbenchMode {
+			return WorkbenchMode.Editor;
 		}
 
 		getWorkspaceFolder(_resource: URI): IWorkspaceFolder | null {
@@ -372,6 +381,24 @@ suite('TerminalSandboxService - network domains', () => {
 
 		strictEqual(result.exitCode, undefined);
 		strictEqual(terminalCreated, false);
+	});
+
+	test('should finish a command when the terminal reports it through the agent host instead of its own command detection', async () => {
+		const sandboxService = store.add(instantiationService.createInstance(TerminalSandboxService));
+		const hostCommandFinished = store.add(new Emitter<number | undefined>());
+		const terminal: ISandboxDependencyInstallTerminal = {
+			sendText: async () => hostCommandFinished.fire(100),
+			focus: () => { },
+			capabilities: { get: () => undefined, onDidAddCapability: Event.None },
+			onDidInputData: Event.None,
+			onDisposed: Event.None,
+		};
+		const result = await sandboxService.runSandboxCommand(['sudo', 'sh', '-c', 'apt-get install -y bubblewrap'], undefined, CancellationToken.None, {
+			createTerminal: async () => terminal,
+			focusTerminal: async () => { },
+			onDidFinishCommand: () => hostCommandFinished.event,
+		});
+		strictEqual(result.exitCode, 100);
 	});
 
 	test('should run the approved bubblewrap remediation command', async () => {

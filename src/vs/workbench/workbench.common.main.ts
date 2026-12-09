@@ -242,8 +242,22 @@ import './contrib/mcp/browser/mcp.contribution.js';
 import './contrib/mcp/browser/mcp.view.contribution.js';
 import './contrib/chat/browser/chatSessions/chatSessions.contribution.js';
 import './contrib/sessions/browser/editorWindow/editorWindowSessions.contribution.js';
+import './contrib/sessionChanges/browser/sessionChanges.contribution.js';
+import './contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanup.contribution.js';
+import './contrib/sessions/browser/chatView/chatViewOpenInChatPart.contribution.js';
+import './contrib/sessions/providers/agentsView/browser/agentsViewProviders.contribution.js';
+// Worktree support of the editor window, not of the Agents window or its mobile package
+import './contrib/chat/browser/agentSessions/agentHost/agentHostWorktree.contribution.js';
+import './contrib/sessions/browser/agentsView/agentHostWorktreeComposerFolders.js';
+import './contrib/sessions/browser/agentsView/agentHostWorktreeChatResolver.contribution.js';
 import './contrib/chat/browser/contextContrib/chatContext.contribution.js';
 import './contrib/imageCarousel/browser/imageCarousel.contribution.js';
+import './contrib/sessions/browser/chatView/chatViewSessionsList.contribution.js';
+// Continue on > Web and Mobile for cloud and local sessions
+import './contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
+// Forwarded ports of the cloud sandbox a chat runs in
+import './contrib/sessions/browser/sessionPorts/editorWindowSessionPorts.contribution.js';
+import './contrib/sessions/providers/remoteAgentHost/browser/editorCloudSandboxPorts.contribution.js';
 
 // Screenshot Tool
 import './contrib/screenshotTool/browser/screenshotTool.contribution.js';
@@ -313,6 +327,9 @@ import './contrib/mergeEditor/browser/mergeEditor.contribution.js';
 
 // Multi Diff Editor
 import './contrib/multiDiffEditor/browser/multiDiffEditor.contribution.js';
+
+// Named Layouts
+import './contrib/namedLayouts/browser/namedLayouts.contribution.js';
 
 // Commands
 import './contrib/commands/common/commands.contribution.js';
@@ -492,6 +509,9 @@ import './contrib/dropOrPasteInto/browser/dropOrPasteInto.contribution.js';
 
 // Edit Telemetry
 import './contrib/editTelemetry/browser/editTelemetry.contribution.js';
+
+// AI Tool Usage
+import './contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
 
 // Opener
 import './contrib/opener/browser/opener.contribution.js';

@@ -469,6 +469,59 @@ describe('CopilotCLITerminalIntegration', () => {
 			const event = telemetryService.events.find(e => e.name === 'copilotcli.terminal.open');
 			expect(event!.properties.shim).toBe('path');
 		});
+
+		it('should ask only the native shim to wait on error, since its terminal closes when it exits', async () => {
+			type ProfileProvider = { provideTerminalProfile(): Promise<{ options: TerminalOptions }> };
+			const waitOnError = (options: TerminalOptions) => options.env?.VSCODE_COPILOT_SHIM_WAIT_ON_ERROR;
+
+			envService.shell = 'pwsh';
+			const pwshIntegration = await createIntegration();
+			await pwshIntegration.openTerminal('PowerShell Terminal');
+			const [, profileProvider] = mockRegisterTerminalProfileProvider.mock.calls.at(-1) as unknown as [string, ProfileProvider];
+			const profile = await profileProvider.provideTerminalProfile();
+
+			mockStat.mockRejectedValueOnce(new Error('ENOENT'));
+			mockPrepareShim.mockResolvedValueOnce(undefined);
+			const pathIntegration = await createIntegration();
+			await pathIntegration.openTerminal('Path Terminal');
+
+			const [shimTerminal, pathTerminal] = terminalService.createTerminalSpy.mock.calls.map(call => call[0] as TerminalOptions);
+			expect({
+				shimTerminal: waitOnError(shimTerminal),
+				shimProfile: waitOnError(profile.options),
+				pathTerminal: waitOnError(pathTerminal),
+			}).toEqual({
+				shimTerminal: '1',
+				shimProfile: '1',
+				pathTerminal: undefined,
+			});
+		});
+
+		it('should ask the native shim to wait on error when the setting changes while its terminal opens', async () => {
+			let releaseSession!: () => void;
+			const sessionReleased = new Promise<void>(resolve => { releaseSession = resolve; });
+			let sessionRequested = false;
+			authService = new class extends MockAuthenticationService {
+				override async getGitHubSession() {
+					sessionRequested = true;
+					await sessionReleased;
+					return undefined as any;
+				}
+			}();
+			const slowIntegration = await createIntegration();
+
+			const opening = slowIntegration.openTerminal('Slow Terminal');
+			await vi.waitFor(() => expect(sessionRequested).toBe(true));
+			configurationService.setCommandEnabled(false);
+			releaseSession();
+			await opening;
+
+			const options = terminalService.createTerminalSpy.mock.calls[0][0] as TerminalOptions;
+			expect({ shellArgs: options.shellArgs, env: options.env }).toEqual({
+				shellArgs: ['-ci', escapeForPosixShell(expectedShimPath)],
+				env: { VSCODE_COPILOT_SHIM_WAIT_ON_ERROR: '1' },
+			});
+		});
 	});
 
 	describe('initialize', () => {
@@ -609,7 +662,7 @@ describe('CopilotCLITerminalIntegration', () => {
 			await integration.openTerminal('No Auth Terminal');
 
 			const callArgs = terminalService.createTerminalSpy.mock.calls[0][0] as TerminalOptions;
-			expect(callArgs.env).toBeUndefined();
+			expect(callArgs.env).toEqual({ VSCODE_COPILOT_SHIM_WAIT_ON_ERROR: '1' });
 		});
 
 		it('should include auth env vars when session is available', async () => {
@@ -640,6 +693,7 @@ describe('CopilotCLITerminalIntegration', () => {
 			expect(callArgs.env).toEqual({
 				GH_TOKEN: 'test-token-123',
 				COPILOT_GITHUB_TOKEN: 'test-token-123',
+				VSCODE_COPILOT_SHIM_WAIT_ON_ERROR: '1',
 			});
 		});
 	});

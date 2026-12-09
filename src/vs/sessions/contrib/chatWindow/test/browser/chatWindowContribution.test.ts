@@ -22,12 +22,9 @@ import { IChat, ISession } from '../../../../../workbench/services/sessions/comm
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMenuItem, isIMenuItem, ISubmenuItem, isISubmenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpression, ContextKeyValue, IContext, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { EditorAreaFocusContext, EditorTabsVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, LayoutModeContext, SplitLayoutContext } from '../../../../../workbench/common/contextkeys.js';
 import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
-import product from '../../../../../platform/product/common/product.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatWindowLayoutMode } from '../../../../../workbench/contrib/chatWindow/common/chatWindowLayout.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
@@ -45,7 +42,6 @@ import '../../../accountMenu/browser/account.contribution.js';
 import { registerSessionsTitleBarMenus } from '../../../sessions/browser/sessionsTitleBarWidget.js';
 import { appendNewSessionTitleBarMenuItem } from '../../../chat/browser/newSessionTitleBarMenu.js';
 import { SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../common/chatWindows.js';
 import '../../browser/chatWindow.contribution.js';
 import '../../browser/chatWindowActions.js';
 import { NewChatInSessionsWindowAction } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionAction.js';
@@ -79,6 +75,9 @@ suite('Chat window contribution', () => {
 		const events: unknown[] = [];
 		const window = upcastPartial<IChatWindow>({ windowId: 2, mainPart, showEditor: () => events.push('show editor') });
 		instantiationService.stub(IChatWindowService, upcastPartial<IChatWindowService>({ activeWindow: window }));
+		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+			executeCommand: async () => assert.fail('No URL input should be focused when no editor pane opens'),
+		}));
 		const fresh = upcastPartial<EditorInput>({});
 		instantiationService.stub(IBrowserViewWorkbenchService, upcastPartial<IBrowserViewWorkbenchService>({ getOrCreateLazy: () => fresh as never }));
 		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
@@ -118,26 +117,20 @@ suite('Chat window contribution', () => {
 		assert.deepStrictEqual(commands.filter(id => !CommandsRegistry.getCommand(id)), []);
 	});
 
-	test('the setting is on by default outside stable, in preview and controlled by experiments, and opening a chat in a window is offered only with it on and AI features enabled', () => {
-		const setting = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties()[CHAT_WINDOWS_ENABLED_SETTING];
+	test('opening a chat in a window is offered only with AI features enabled', () => {
 		const item = MenuRegistry.getMenuItems(Menus.SessionChatItemOpenIn).filter(isIMenuItem).find(candidate => candidate.command.id === OPEN_CHAT_IN_WINDOW_COMMAND_ID);
 		const offered = (values: Record<string, ContextKeyValue>) => evaluate(item?.when, { [IsSessionsWindowContext.key]: true, ...values });
 		assert.deepStrictEqual({
-			default: setting?.default,
-			scope: setting?.scope,
-			tags: setting?.tags,
-			experiment: setting?.experiment,
-			off: offered({ [ChatContextKeys.enabled.key]: true, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: false }),
-			on: offered({ [ChatContextKeys.enabled.key]: true, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: true }),
-			aiDisabled: offered({ [ChatContextKeys.enabled.key]: false, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: true }),
-		}, { default: product.quality !== 'stable', scope: ConfigurationScope.APPLICATION, tags: ['preview', 'onExP'], experiment: { mode: 'startup' }, off: false, on: true, aiDisabled: false });
+			on: offered({ [ChatContextKeys.enabled.key]: true }),
+			aiDisabled: offered({ [ChatContextKeys.enabled.key]: false }),
+		}, { on: true, aiDisabled: false });
 	});
 
 	test('the session header offers Open in New Window in the main window and Move to Main Window in a chat window', () => {
 		const offered = (values: Record<string, ContextKeyValue>) => MenuRegistry.getMenuItems(Menus.SessionHeaderContext).filter(isIMenuItem)
 			.filter(item => (item.command.id === OPEN_SESSION_IN_WINDOW_COMMAND_ID || item.command.id === MOVE_CHAT_TO_MAIN_WINDOW_COMMAND_ID) && evaluate(item.when, values))
 			.map(item => item.command.id);
-		const enabled = { [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: true, sessionIsCreated: true };
+		const enabled = { sessionIsCreated: true };
 		assert.deepStrictEqual({
 			mainWindow: offered({ [IsSessionsWindowContext.key]: true, [ChatContextKeys.enabled.key]: true, ...enabled }),
 			chatWindow: offered({ ...chatWindowKeys, ...enabled }),
@@ -208,7 +201,7 @@ suite('Chat window contribution', () => {
 			.map(titleOf)
 			.filter((title): title is string => !!title && entries.includes(title)))].sort()]));
 		const newSessionShows = { [SessionsTitleBarNewSessionEnabledContext.key]: true };
-		const chatWindow = { ...chatWindowKeys, ...newSessionShows, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: true };
+		const chatWindow = { ...chatWindowKeys, ...newSessionShows };
 		/** The commands of the New Session entries of the left of the title bar. */
 		const newSessionCommands = (values: Record<string, ContextKeyValue>) => [...new Set(MenuRegistry.getMenuItems(menus.left)
 			.filter((item): item is IMenuItem => isIMenuItem(item) && titleOf(item) === 'New Session' && evaluate(item.when, values))
@@ -225,7 +218,6 @@ suite('Chat window contribution', () => {
 				chatWindowOutOfExperiment: newSessionCommands({ ...chatWindow, [SessionsTitleBarNewSessionEnabledContext.key]: false }),
 				chatWindowWelcome: newSessionCommands({ ...chatWindow, [SessionsWelcomeVisibleContext.key]: true }),
 				chatWindowAIDisabled: newSessionCommands({ ...chatWindow, [ChatContextKeys.enabled.key]: false }),
-				chatWindowsTurnedOff: newSessionCommands({ ...chatWindow, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: false }),
 			},
 		}, {
 			mainWindow: { left: ['New Session', 'Toggle Side Bar'], centerLeft: ['Go Back', 'Go Forward'], commandCenter: ['Agent Sessions'], centerRight: ['Run'], right: ['Agents Account and Status'] },
@@ -238,17 +230,16 @@ suite('Chat window contribution', () => {
 				chatWindowOutOfExperiment: [],
 				chatWindowWelcome: [],
 				chatWindowAIDisabled: [],
-				chatWindowsTurnedOff: [],
 			},
 		});
 	});
 
-	test('in a chat window, Cmd/Ctrl+N starts a new session in that window while its chat, a new session there or its title bar has focus; not in its other editors, nor in the search picker of an empty file editor, nor with AI features disabled or chat windows turned off; in the main window it stays New Session there', () => {
+	test('in a chat window, Cmd/Ctrl+N starts a new session in that window while its chat, a new session there or its title bar has focus; not in its other editors, nor in the search picker of an empty file editor, nor with AI features disabled; in the main window it stays New Session there', () => {
 		// The main window's New Session, unless the test run registered it already
 		if (!CommandsRegistry.getCommand(NEW_SESSION_ACTION_ID)) {
 			disposables.add(registerAction2(NewChatInSessionsWindowAction));
 		}
-		const chatWindow = { ...chatWindowKeys, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: true };
+		const chatWindow = chatWindowKeys;
 		const chat = { ...chatWindow, [EditorAreaFocusContext.key]: true, [SessionInChatEditorContext.key]: true, [ChatContextKeys.inChatSession.key]: true };
 		/** How the default keybindings of `os` resolve the key of New Session in a chat window in each context. */
 		const keyOn = (os: OperatingSystem) => {
@@ -273,8 +264,7 @@ suite('Chat window contribution', () => {
 				// Its rule does not claim the key there at all, whichever rule of the same weight registered last
 				ownRuleInEmptyFileEditorPicker: evaluate(ownRule.when ?? undefined, { ...chatWindow, [EditorAreaFocusContext.key]: false, [EmptyFileEditorSearchPickerFocusedContext.key]: true }),
 				aiDisabled: inWindow({ ...chat, [ChatContextKeys.enabled.key]: false }),
-				chatWindowsOff: inWindow({ ...chat, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: false }),
-				mainWindow: resolve({ [IsSessionsWindowContext.key]: true, [ChatContextKeys.enabled.key]: true, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: true, [EditorAreaFocusContext.key]: false }),
+				mainWindow: resolve({ [IsSessionsWindowContext.key]: true, [ChatContextKeys.enabled.key]: true, [EditorAreaFocusContext.key]: false }),
 			};
 		};
 		const expected = (key: string) => ({
@@ -286,7 +276,6 @@ suite('Chat window contribution', () => {
 			emptyFileEditorPicker: false,
 			ownRuleInEmptyFileEditorPicker: false,
 			aiDisabled: false,
-			chatWindowsOff: false,
 			mainWindow: NEW_SESSION_ACTION_ID,
 		});
 
@@ -302,7 +291,7 @@ suite('Chat window contribution', () => {
 		});
 	});
 
-	test('New Session in a chat window opens a new chat in the window it runs for, and is offered in the Command Palette only while chat windows are on and AI features are enabled', async () => {
+	test('New Session in a chat window opens a new chat in the window it runs for, and is offered in the Command Palette only while AI features are enabled', async () => {
 		const opened: string[] = [];
 		const window = upcastPartial<IChatWindow>({ windowId: 7 });
 		const instantiationService = disposables.add(new TestInstantiationService());
@@ -313,18 +302,16 @@ suite('Chat window contribution', () => {
 		await CommandsRegistry.getCommand(NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID)!.handler(instantiationService);
 		const commandPalette = MenuRegistry.getMenuItems(MenuId.CommandPalette).filter(isIMenuItem).find(candidate => candidate.command.id === NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID);
 		const offered = (values: Record<string, ContextKeyValue>) => !!commandPalette && evaluate(commandPalette.when, values) && evaluate(commandPalette.command.precondition, values);
-		const chatWindow = { ...chatWindowKeys, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: true };
+		const chatWindow = chatWindowKeys;
 
 		assert.deepStrictEqual({
 			opened,
 			chatWindow: offered(chatWindow),
-			chatWindowsOff: offered({ ...chatWindow, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: false }),
 			aiDisabled: offered({ ...chatWindow, [ChatContextKeys.enabled.key]: false }),
-			mainWindow: offered({ [IsSessionsWindowContext.key]: true, [ChatContextKeys.enabled.key]: true, [`config.${CHAT_WINDOWS_ENABLED_SETTING}`]: true }),
+			mainWindow: offered({ [IsSessionsWindowContext.key]: true, [ChatContextKeys.enabled.key]: true }),
 		}, {
 			opened: ['7'],
 			chatWindow: true,
-			chatWindowsOff: false,
 			aiDisabled: false,
 			mainWindow: false,
 		});

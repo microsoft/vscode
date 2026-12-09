@@ -22,7 +22,7 @@ import { Range } from '../../../../../editor/common/core/range.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
-import { CustomizationMarketplaceMediaType, CustomizationMarketplaceQueryProgressCallback, getCustomizationMarketplaceResourceKey, ICustomizationMarketplaceBrowseSection, ICustomizationMarketplaceBrowseSectionsProgress, ICustomizationMarketplacePage, ICustomizationMarketplaceQuery, ICustomizationMarketplaceResource, ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { CustomizationMarketplaceMediaType, CustomizationMarketplaceQueryProgressCallback, getCustomizationMarketplaceResourceKey, ICustomizationMarketplaceBrowseSection, ICustomizationMarketplaceBrowseSectionsProgress, ICustomizationMarketplacePage, ICustomizationMarketplaceQuery, ICustomizationMarketplaceResource, ICustomizationMarketplaceService, ICustomizationMarketplaceSourceEntry, ICustomizationMarketplaceSourceQuery } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { CustomizationMarketplaceConfiguration, CustomizationMarketplaceSources } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { IConfirmation, IConfirmationResult, IDialogService, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
@@ -31,7 +31,7 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { PluginFormat } from '../../../../../platform/agentPlugins/common/pluginParsers.js';
-import { IAgentExtensionInventory } from '../../../../../platform/agentHost/common/agent.js';
+import { IAgentCustomizationInstallationConfigurationRequest, IAgentExtensionInventory } from '../../../../../platform/agentHost/common/agent.js';
 import { CanvasesEnabledSettingId } from '../../../../../platform/agentHost/common/agentService.js';
 import { IListService, ListService, WorkbenchList } from '../../../../../platform/list/browser/listService.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
@@ -60,15 +60,15 @@ import { AbstractVariableResolverService } from '../../../../services/configurat
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IWorkingCopyService } from '../../../../services/workingCopy/common/workingCopyService.js';
 import { IWebviewService } from '../../../../contrib/webview/browser/webview.js';
-import { IAICustomizationWorkspaceService, AICustomizationManagementSection, AICustomizationScope, AICustomizationSource, AICustomizationSources } from '../../../../contrib/chat/common/aiCustomizationWorkspaceService.js';
-import { matchesCustomizationSearchQuery } from '../../../../contrib/chat/common/aiCustomizationSearch.js';
+import { IAICustomizationWorkspaceService, AICustomizationManagementSection, AICustomizationScope, AICustomizationScopes, AICustomizationSource, AICustomizationSources } from '../../../../contrib/chat/common/aiCustomizationWorkspaceService.js';
+import { customizationSearchMatchesAny, matchesCustomizationSearchQuery } from '../../../../contrib/chat/common/aiCustomizationSearch.js';
 import { createCustomizationMarketplaceInstallationSnapshot, CustomizationMarketplaceInstallationTarget, CustomizationMarketplaceInstallState, emptyCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService, RecordedCustomizationMarketplaceInstallState } from '../../../../contrib/chat/common/customizationMarketplaceInstallService.js';
 import { CustomizationMarketplaceInstallService } from '../../../../contrib/chat/browser/aiCustomization/customizationMarketplaceInstallService.js';
 import { ICopilotConnector, ICopilotConnectorsService } from '../../../../contrib/chat/browser/aiCustomization/copilotConnectorsService.js';
 import { ICopilotExtensionsService } from '../../../../contrib/chat/browser/aiCustomization/copilotExtensionsService.js';
 import { EmbeddedConnectorDetail } from '../../../../contrib/chat/browser/aiCustomization/embeddedConnectorDetail.js';
-import { ICustomizationHarnessService, ICustomizationItem, ICustomizationItemProvider, ICustomizationMarketplaceManagementProvider, ICustomizationMcpServerCompatibility, ICustomizationMcpServerMigrationProvider, ICustomizationOrganizationControl, ICustomizationSourceFolder, IHarnessDescriptor, createVSCodeHarnessDescriptor } from '../../../../contrib/chat/common/customizationHarnessService.js';
-import { IChatSessionsService } from '../../../../contrib/chat/common/chatSessionsService.js';
+import { ICustomizationHarnessService, ICustomizationItem, ICustomizationItemProvider, ICustomizationMarketplaceManagementProvider, ICustomizationMcpServerCompatibility, ICustomizationMcpServerMigrationProvider, ICustomizationOrganizationControl, ICustomizationSectionNotice, ICustomizationSourceFolder, IHarnessDescriptor, createVSCodeHarnessDescriptor } from '../../../../contrib/chat/common/customizationHarnessService.js';
+import { IChatSessionsService, SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { getChatSessionType, LocalChatSessionUri } from '../../../../contrib/chat/common/model/chatUri.js';
 import { CustomizationMigrationType, ICustomizationMigrationService, IMcpServerCustomizationMigrationCandidate } from '../../../../contrib/chat/common/promptSyntax/service/customizationMigrationService.js';
 import { ICustomizationMigrationTelemetryService } from '../../../../contrib/chat/common/promptSyntax/service/customizationMigrationTelemetryService.js';
@@ -87,11 +87,12 @@ import { ILanguageModelToolsService, IToolData, IToolSet, ToolDataSource } from 
 import { IChatAgentData, IChatAgentService } from '../../../../contrib/chat/common/participants/chatAgents.js';
 import { IAgentHostToolSetEnablementService, IToolEnablementState } from '../../../../contrib/chat/browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { IAgentHostActiveClientService } from '../../../../contrib/chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
+import { CustomizationInstallationConfigurationService, ICustomizationInstallationConfigurationService } from '../../../../contrib/chat/browser/agentSessions/agentHost/customizationInstallationConfigurationService.js';
 import { AgentHostMcpServerApplicability, AgentHostMcpServerDelivery, AgentHostMcpServerEnablementState, AgentHostMcpServerSourceKind, IAgentHostMcpServerSupportSnapshot } from '../../../../contrib/chat/browser/agentSessions/agentHost/agentHostMcpServerSupport.js';
 import { ExtensionState, IExtension, IExtensionsWorkbenchService } from '../../../../contrib/extensions/common/extensions.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IPluginMarketplaceService, IMarketplacePlugin, MarketplaceType, PluginSourceKind } from '../../../../contrib/chat/common/plugins/pluginMarketplaceService.js';
-import { IMarketplaceReference, MarketplaceReferenceKind, parseMarketplaceReference } from '../../../../contrib/chat/common/plugins/marketplaceReference.js';
+import { IMarketplaceReference, MarketplaceReferenceKind } from '../../../../contrib/chat/common/plugins/marketplaceReference.js';
 import { IPluginInstallService } from '../../../../contrib/chat/common/plugins/pluginInstallService.js';
 import { AICustomizationManagementEditor, CopilotConnectorDetailOpenResult } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagementEditor.js';
 import { aiCustomizationManagementSectionRegistry } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagementSectionRegistry.js';
@@ -99,8 +100,11 @@ import { IAICustomizationItemSource, IAICustomizationListItem } from '../../../.
 import { AICustomizationItemsModel, IAICustomizationItemsModel, ItemsModelSection } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationItemsModel.js';
 import { createWorkbenchMcpServerDetailInput, EmbeddedMcpServerDetail, IMcpServerDetailInput } from '../../../../contrib/chat/browser/aiCustomization/embeddedMcpServerDetail.js';
 import { EmbeddedAgentPluginDetail } from '../../../../contrib/chat/browser/aiCustomization/embeddedAgentPluginDetail.js';
-import { AgentPluginItemKind, IAgentPluginItem } from '../../../../contrib/chat/browser/agentPluginEditor/agentPluginItems.js';
-import { ContributionEnablementState } from '../../../../contrib/chat/common/enablement.js';
+import { IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, isHarnessPluginDetailInput, PluginDetailInput } from '../../../../contrib/chat/browser/aiCustomization/customizationHarnessPlugins.js';
+import { ContributionEnablementState, isContributionEnabled } from '../../../../contrib/chat/common/enablement.js';
+import { ICustomizationHarnessOperations } from '../../../../contrib/chat/common/customizationHarness/customizationHarness.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../../contrib/chat/common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../../../contrib/chat/common/customizationHarness/customizationPluginOperations.js';
 import { AICustomizationManagementEditorInput } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -217,6 +221,7 @@ function createMockAICustomizationItemsModel(): IAICustomizationItemsModel {
 		override async fetchProviderItems() { return []; }
 		override async fetchAICustomizationItems(_promptType: PromptsType) { return []; }
 		override async fetchSourceFolders(_promptType: PromptsType) { return []; }
+		override async fetchSectionNotices(_promptType: PromptsType) { return []; }
 	}();
 
 	return new class extends mock<IAICustomizationItemsModel>() {
@@ -224,6 +229,7 @@ function createMockAICustomizationItemsModel(): IAICustomizationItemsModel {
 		override getActiveItemSource() { return itemSource; }
 		override getCount(_section: ItemsModelSection): IObservable<number> { return constObservable(0); }
 		override getPluginCount(): IObservable<number> { return constObservable(0); }
+		override getSectionNotices(_section: ItemsModelSection): IObservable<readonly ICustomizationSectionNotice[]> { return constObservable([]); }
 		override async whenSectionLoaded(_section: ItemsModelSection): Promise<void> { }
 	}();
 }
@@ -276,7 +282,11 @@ interface IFixtureAgentHostPlugin {
 	readonly organization?: string;
 	readonly enabled?: boolean;
 	readonly organizationControl?: ICustomizationOrganizationControl;
-	/** Enablement actions, which pair the plugin with a runtime-installed plugin of the same name. */
+	/** Set when the user's GitHub Team assigns the plugin. */
+	readonly teamProvided?: boolean;
+	/** Marketplace the runtime installed the plugin from, which locates it where its runtime-installed plugin is. */
+	readonly marketplace?: string;
+	/** Enablement actions, which a plugin needs to pair with the runtime-installed plugin at the same location. */
 	readonly actions?: ICustomizationItem['actions'];
 }
 
@@ -285,7 +295,7 @@ function createFixtureAgentHostItemProvider(files: readonly IFixtureFile[], remo
 		onDidChange: Event.None,
 		async provideChatSessionCustomizations(): Promise<ICustomizationItem[]> {
 			const pluginItems = plugins.map((plugin): ICustomizationItem => ({
-				uri: URI.file(`/home/dev/.copilot/installed-plugins/${plugin.name}`),
+				uri: URI.file(`/home/dev/.copilot/installed-plugins/${plugin.marketplace ? `${plugin.marketplace}/` : ''}${plugin.name}`),
 				type: 'plugin',
 				name: plugin.name,
 				description: plugin.description,
@@ -297,6 +307,7 @@ function createFixtureAgentHostItemProvider(files: readonly IFixtureFile[], remo
 				statusMessage: plugin.statusMessage,
 				enabled: plugin.enabled,
 				organizationControl: plugin.organizationControl,
+				teamProvided: plugin.teamProvided,
 				actions: plugin.actions,
 				extensionId: undefined,
 				pluginUri: undefined,
@@ -551,13 +562,123 @@ function createMockPromptsService(files: IFixtureFile[], agentInstructions: IAge
 	}();
 }
 
-function createMockHarnessService(sessionResource: URI, descriptors: readonly IHarnessDescriptor[]): ICustomizationHarnessService {
+/** A plugin installed in a harness, reported the way the Local harness reports `plugin`. */
+function toFixtureHarnessPlugin(plugin: IAgentPlugin): ICustomizationPlugin {
+	const state = plugin.enablement.get();
+	const policy = plugin.policyEnablement?.get();
+	const blocked = plugin.policyBlocked?.get() === true;
+	const requiredEnabled = blocked ? false : policy;
+	const workspace = state === ContributionEnablementState.EnabledWorkspace || state === ContributionEnablementState.DisabledWorkspace;
+	const fromMarketplace = plugin.fromMarketplace;
+	const description = fromMarketplace?.description;
+	const version = plugin.version?.get();
+	const teamProvided = plugin.teamProvided?.get();
+	return {
+		id: plugin.uri.toString(),
+		label: plugin.label,
+		...(description ? { description } : {}),
+		...(version ? { version } : {}),
+		scope: AICustomizationScopes.user,
+		...(fromMarketplace ? { marketplaceId: fromMarketplace.marketplaceReference.canonicalId, marketplacePlugin: fromMarketplace.name } : {}),
+		contentUri: plugin.uri,
+		enablement: {
+			effective: !blocked && (policy ?? isContributionEnabled(state)),
+			global: isContributionEnabled(state),
+			workspace: workspace ? isContributionEnabled(state) : null,
+			...(requiredEnabled !== undefined ? { lockedReason: 'This plugin is managed by your organization.', organizationRequiredEnabled: requiredEnabled } : {}),
+		},
+		removable: !!plugin.remove && policy !== true,
+		...(teamProvided !== undefined ? { teamProvided } : {}),
+		contents: {
+			agents: plugin.agents.get(),
+			skills: plugin.skills.get(),
+			commands: plugin.commands.get(),
+			instructions: plugin.instructions.get(),
+			hooks: plugin.hooks.get().map(hook => ({ name: hook.originalId, uri: hook.uri, commandCount: hook.hooks.length })),
+			mcpServers: plugin.mcpServerDefinitions.get().map(server => ({ name: server.name, uri: server.uri })),
+			automations: plugin.automations.get().map(automation => ({ name: automation.blueprint.name, uri: automation.uri })),
+		},
+	};
+}
+
+/** The plugin operations of a harness that has installed `plugins`. */
+function createFixturePluginOperations(plugins: readonly ICustomizationPlugin[]): ICustomizationPluginOperations {
+	return new class extends mock<ICustomizationPluginOperations>() {
+		override readonly plugins = constObservable({ resolved: true, items: plugins });
+		override readonly enablementScopes = ['global', 'workspace'] as const;
+		override async install() { return undefined; }
+		override async update() { return []; }
+		override async setEnabled() { }
+		override async uninstall() { }
+	}();
+}
+
+/** The marketplace operations of a harness that has configured `marketplaces`, whose plugins `query` lists. */
+function createFixtureMarketplaceOperations(marketplaces: readonly ICustomizationMarketplace[], plugins: readonly ICustomizationMarketplaceSourceEntry[] = []): ICustomizationMarketplaceOperations {
+	return new class extends mock<ICustomizationMarketplaceOperations>() {
+		override readonly marketplaces = constObservable({ resolved: true, items: marketplaces });
+		override async add(source: string) { return { id: source, label: source, source, isDefault: false, managed: false, available: true }; }
+		override async remove() { return { removed: true }; }
+		override async refresh() { return []; }
+		override async query(_marketplaceId: string, query: ICustomizationMarketplaceSourceQuery) {
+			const items = plugins.filter(plugin => customizationSearchMatchesAny(query.query ?? '', [plugin.displayName, plugin.description]));
+			return { items, total: items.length };
+		}
+	}();
+}
+
+/** The marketplace that lists {@link marketplacePlugins} in fixtures. */
+const fixtureCopilotMarketplace: ICustomizationMarketplace = { id: 'copilot', label: 'copilot', source: 'example/copilot-plugins', isDefault: false, managed: false, available: true };
+
+/** The marketplace operations of a harness that has configured the Copilot fixture marketplace. */
+function createFixtureCopilotMarketplaceOperations(): ICustomizationMarketplaceOperations {
+	return createFixtureMarketplaceOperations([fixtureCopilotMarketplace], marketplacePlugins.map(plugin => ({
+		identifier: plugin.name,
+		displayName: plugin.name,
+		description: plugin.description,
+		mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+		tags: [],
+		capabilities: [],
+		representativeQueries: [],
+		version: plugin.version,
+		installation: { kind: 'configuredPlugin', name: plugin.name, marketplace: fixtureCopilotMarketplace.label, marketplaceId: fixtureCopilotMarketplace.id },
+	})));
+}
+
+/** The operations of a harness with plugin management that has installed `plugins`, reported the way the Local harness reports them. */
+function createFixtureHarnessOperations(sessionResource: URI, plugins: readonly ICustomizationPlugin[], marketplaces?: ICustomizationMarketplaceOperations): ICustomizationHarnessOperations {
+	return {
+		sessionResource,
+		plugins: constObservable(createFixturePluginOperations(plugins)),
+		marketplaces: constObservable(marketplaces),
+		mcpServers: constObservable(undefined),
+		catalog: constObservable(undefined),
+	};
+}
+
+/**
+ * A harness service whose Local harness reports `localPlugins` and the Copilot fixture marketplace, and whose other
+ * harnesses report only `agentHostMarketplaces`, when given.
+ */
+function createMockHarnessService(sessionResource: URI, descriptors: readonly IHarnessDescriptor[], localPlugins: readonly IAgentPlugin[] = [], agentHostMarketplaces?: ICustomizationMarketplaceOperations): ICustomizationHarnessService {
 	const activeSessionResource = observableValue<URI>('activeSessionResource', sessionResource);
 	const activeHarness = derived(reader => getChatSessionType(activeSessionResource.read(reader)));
+	const localMarketplaces = createFixtureCopilotMarketplaceOperations();
+	// Only the Local harness reports VS Code's plugins; Agent Host fixtures report their plugins through the item provider.
+	const activeOperations = derived(reader => activeHarness.read(reader) === SessionType.Local
+		? createFixtureHarnessOperations(activeSessionResource.read(reader), localPlugins.map(toFixtureHarnessPlugin), localMarketplaces)
+		: agentHostMarketplaces ? {
+			sessionResource: activeSessionResource.read(reader),
+			plugins: constObservable(undefined),
+			marketplaces: constObservable(agentHostMarketplaces),
+			mcpServers: constObservable(undefined),
+			catalog: constObservable(undefined),
+		} : undefined);
 	return new class extends mock<ICustomizationHarnessService>() {
 		override readonly onDidChangeCustomAgents = Event.None;
 		override readonly activeSessionResource = activeSessionResource;
 		override readonly activeHarness = activeHarness;
+		override readonly activeOperations = activeOperations;
 		override readonly availableHarnesses = constObservable(descriptors);
 		override findHarnessById(id: string) {
 			return descriptors.find(h => h.id === id);
@@ -567,9 +688,6 @@ function createMockHarnessService(sessionResource: URI, descriptors: readonly IH
 		}
 		override getActiveDescriptor() {
 			return descriptors.find(h => h.id === activeHarness.get()) ?? descriptors[0];
-		}
-		override setActiveSession(sessionResource: URI) {
-			activeSessionResource.set(sessionResource, undefined);
 		}
 		override registerExternalHarness() { return { dispose() { } }; }
 	}();
@@ -1080,7 +1198,7 @@ const fixtureCopilotConnectors: readonly ICopilotConnector[] = [
 		icon: URI.parse(connectorIconDataUri),
 		version: '1.0.0',
 		author: { name: 'Microsoft', url: URI.parse('https://www.microsoft.com') },
-		homepage: URI.parse('https://github.com/features/copilot'),
+		homepage: 'https://github.com/features/copilot',
 		releaseTag: 'Preview',
 		tags: ['mail', 'productivity'],
 		keywords: ['outlook', 'messages'],
@@ -1277,6 +1395,7 @@ interface IRenderEditorOptions {
 	readonly managementSections?: readonly AICustomizationManagementSection[];
 	readonly availableHarnesses?: readonly IHarnessDescriptor[];
 	readonly selectedSection?: AICustomizationManagementSection;
+	readonly showPluginMarketplaces?: boolean;
 	readonly agentFinderPublicFeedEnabled?: boolean;
 	readonly copilotConnectorsEnabled?: boolean;
 	readonly copilotConnectors?: readonly ICopilotConnector[];
@@ -1339,6 +1458,8 @@ interface IRenderEditorOptions {
 	readonly policyConfiguration?: Record<string, unknown>;
 	/** Adds local plugins that organization policy requires or blocks. */
 	readonly organizationManagedLocalPlugins?: boolean;
+	/** Starts an MCP server installation that asks for this configuration. */
+	readonly mcpInstallRequest?: IAgentCustomizationInstallationConfigurationRequest;
 	/** Names of plugins the agent host runtime installed, which pair with the agent-host plugins of the same name. */
 	readonly runtimeInstalledPlugins?: readonly string[];
 }
@@ -1396,6 +1517,13 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 		remove: async () => ({ removed: true }),
 		refresh: async () => [],
 	} : undefined;
+	const fixtureMarketplace = (id: string, source: string, overrides: Partial<ICustomizationMarketplace> = {}): ICustomizationMarketplace => ({ id, label: id, source, isDefault: false, managed: false, available: true, ...overrides });
+	const marketplaceOperations = options.showPluginMarketplaces ? createFixtureMarketplaceOperations([
+		fixtureMarketplace('claude-code-plugins', 'github.com/anthropics/claude-code', { isDefault: true }),
+		fixtureMarketplace('vscode-team-kit', 'github.com/microsoft/vscode-team-kit'),
+		fixtureMarketplace('contoso-enterprise-marketplace', 'github.com/contoso/plugins', { managed: true }),
+		fixtureMarketplace('contoso-archived-marketplace', 'github.com/contoso/archived-plugins', { managed: true, available: false }),
+	]) : undefined;
 	const availableHarnesses = options.availableHarnesses ?? [
 		createVSCodeHarnessDescriptor(),
 		{
@@ -1571,7 +1699,7 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 	const instantiationService = createEditorServices(ctx.disposableStore, {
 		colorTheme: ctx.theme,
 		additionalServices: (reg) => {
-			const harnessService = createMockHarnessService(options.sessionResource, availableHarnesses);
+			const harnessService = createMockHarnessService(options.sessionResource, availableHarnesses, fixturePlugins, marketplaceOperations);
 			const agentFeedbackService = createMockAgentFeedbackService();
 			const codeReviewService = createMockCodeReviewService();
 			const configurationService = marketplaceConfiguration = new PolicyTestConfigurationService(options.policyConfiguration ?? {}, {
@@ -1631,6 +1759,9 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 					{ id: 'additionalSource', displayName: 'Additional Feed', enablementSetting: 'test.marketplace.other.enabled', requiresMarketplaceVisibility: true },
 					CustomizationMarketplaceSources.CopilotConnectors,
 				];
+				override getPluginMarketplaceSourceId(_sessionResource: URI, marketplace: { readonly id: string }) {
+					return `${CustomizationMarketplaceSources.PluginMarketplaces.id}.${marketplace.id}`;
+				}
 				override getBrowseSections(query: Pick<ICustomizationMarketplaceQuery, 'sourceIds'>, _token: CancellationToken, onProgress?: (progress: ICustomizationMarketplaceBrowseSectionsProgress) => void) {
 					if (!options.curatedFeedsEnabled || query.sourceIds && !query.sourceIds.includes('testSource')) {
 						return Promise.resolve(undefined);
@@ -1897,6 +2028,7 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 			}();
 			const secretStorageService = ctx.disposableStore.add(new TestSecretStorageService());
 			reg.defineInstance(ISecretStorageService, secretStorageService);
+			reg.define(ICustomizationInstallationConfigurationService, CustomizationInstallationConfigurationService);
 			const mcpServerMigrationProvider = ctx.disposableStore.add(new AgentHostMcpServerMigrationProvider(
 				harnessService,
 				activeClientService,
@@ -1979,6 +2111,7 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 			}());
 			reg.defineInstance(IFileService, new class extends mock<IFileService>() {
 				override readonly onDidFilesChange = Event.None;
+				override readonly onDidRunOperation = Event.None;
 				override async exists(resource: URI) {
 					if (fileContents.has(resource) || createdFolders.has(resource)) {
 						return true;
@@ -2276,6 +2409,15 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 		editor.selectSectionById(options.selectedSection);
 	}
 	editor.setVisible(true);
+	if (options.showPluginMarketplaces) {
+		editor.showPluginMarketplaces();
+		assert(ctx.container.querySelector<HTMLElement>('.plugin-marketplaces-widget')?.checkVisibility() === true, 'The marketplace management subpage must be visible.');
+		await waitForFixtureCondition(() => ctx.container.querySelectorAll('.marketplace-list-item-name').length === 4, 'The marketplace rows must finish rendering.');
+	}
+	if (options.mcpInstallRequest) {
+		void instantiationService.get(ICustomizationInstallationConfigurationService).collect(options.mcpInstallRequest, CancellationToken.None);
+		assert(ctx.container.querySelector('.mcp-install-container .mcp-install-form') !== null, 'The install form must open as a page of the editor.');
+	}
 	if (options.curatedFeedsEnabled || options.clearDiscoveryQuery) {
 		await browseHomeReady.p;
 	}
@@ -2323,7 +2465,7 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 		assert(ctx.container.querySelector<HTMLElement>('.customization-discovery-search')?.offsetHeight === 24, 'Discover must use the standard compact search control height.');
 		assert(ctx.container.querySelector('.customization-discovery-search-actions .codicon-filter') !== null, 'Discover must expose Marketplace-style search filters.');
 		assert(ctx.container.querySelector('.customization-discovery-filters') === null, 'Discover must keep filters in the search toolbar instead of rendering quick-filter pills.');
-		assert(ctx.container.querySelector<HTMLElement>('.customization-discovery-source')?.textContent?.includes('All Sources') === true, 'Discover must default to all customization sources.');
+		assert(ctx.container.querySelector<HTMLElement>('.customization-discovery-source')?.textContent?.includes('All Marketplaces') === true, 'Discover must default to all marketplaces.');
 		const description = ctx.container.querySelector<HTMLElement>('.customization-discovery-description');
 		assert(
 			description?.textContent === 'Tailor your agent to your tools, your team, and your workflow. Learn more'
@@ -2360,21 +2502,23 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 		assert(!cardIcon || cardIcon.offsetWidth === 40 && cardIcon.offsetHeight === 40, 'Discover cards must retain the existing compact marketplace icon size.');
 		if (options.curatedFeedsEnabled) {
 			const renderedSections = [...ctx.container.querySelectorAll<HTMLElement>('.customization-discovery-section')];
-			const curatedRenderedSections = renderedSections.slice(0, curatedMarketplaceSections.length);
+			const connectorSectionCount = options.copilotConnectorsEnabled ? 1 : 0;
+			const curatedRenderedSections = renderedSections.slice(connectorSectionCount, connectorSectionCount + curatedMarketplaceSections.length);
 			const actualOrder = curatedRenderedSections.flatMap(section => [
 				section.querySelector('.customization-discovery-section-title')?.textContent ?? '',
 				...[...section.querySelectorAll<HTMLElement>('.customization-discovery-card-name')].map(element => element.textContent ?? ''),
 			]);
 			const expectedOrder = curatedMarketplaceSections.flatMap(section => [section.title, ...section.items.map(item => item.displayName)]);
 			assert(actualOrder.join('\n') === expectedOrder.join('\n'), 'Discover must preserve the saved feed section and item order.');
-			assert(renderedSections[0]?.classList.contains('featured') && renderedSections.slice(1).every(section => !section.classList.contains('featured')), 'Curated feeds must retain the existing Browse card styling.');
+			assert(renderedSections[0]?.classList.contains('featured') && renderedSections.slice(1).every(section => !section.classList.contains('featured')), 'Only the first Browse section must be featured.');
 			if (options.copilotConnectorsEnabled) {
-				const connectorSection = renderedSections[curatedMarketplaceSections.length];
+				const connectorSection = renderedSections[0];
 				assert(
 					connectorSection?.querySelector('.customization-discovery-section-title')?.textContent === 'Copilot Connectors'
 					&& connectorSection.querySelector('.customization-discovery-card-name')?.textContent === 'Work IQ Mail'
+					&& connectorSection.querySelectorAll('.customization-discovery-card').length <= 4
 					&& connectorSection.querySelector<HTMLButtonElement>('.customization-discovery-show-all')?.ariaLabel === 'View all customizations from Copilot Connectors',
-					'Curated Browse must append the Copilot Connectors source shelf with its View All action.',
+					'Curated Browse must lead with the Copilot Connectors source shelf with up to four items and its View All action.',
 				);
 			}
 		}
@@ -2626,15 +2770,6 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 			input.dispatchEvent(new InputEvent('input', { bubbles: true, data: options.mcpSearchQuery, inputType: 'insertText' }));
 			await new Promise(resolve => setTimeout(resolve, 600));
 			input.blur();
-			const marketplaceRow = ctx.container.querySelector<HTMLElement>('.mcp-content-container .plugin-marketplace-home-row');
-			const marketplacePrimaryAction = marketplaceRow?.querySelector<HTMLButtonElement>(':scope > .customization-card-primary-action');
-			if (marketplaceRow && marketplacePrimaryAction) {
-				marketplacePrimaryAction.focus();
-				const targetWindow = DOM.getWindow(marketplaceRow);
-				assert(targetWindow.getComputedStyle(marketplaceRow).outlineStyle === 'solid', 'Focused marketplace MCP rows must outline the entire item.');
-				assert(targetWindow.getComputedStyle(marketplacePrimaryAction).outlineStyle === 'none', 'Focused marketplace MCP rows must not retain an inner primary-action outline.');
-				marketplacePrimaryAction.blur();
-			}
 			await new Promise(resolve => setTimeout(resolve, 100));
 		}
 	} else if (options.selectedSection === AICustomizationManagementSection.McpServers) {
@@ -2752,27 +2887,19 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 			if (!plugin) {
 				throw new Error('CircleCI fixture plugin not found');
 			}
-			await editor.showPluginDetail({
-				kind: AgentPluginItemKind.Installed,
-				name: plugin.label,
-				description: '/workspace/.copilot/plugins',
-				plugin,
-			});
+			await editor.showPluginDetail(plugin.uri, plugin.label);
 		} else {
 			const visibleContent = [...ctx.container.querySelectorAll('.prompts-content-container, .mcp-content-container, .plugin-content-container')]
 				.find(node => node instanceof HTMLElement && node.style.display !== 'none') as HTMLElement | undefined;
 			const openItemLabel = options.openItemLabel;
 			const rowToOpen = openItemLabel
-				? [...(visibleContent?.querySelectorAll('.monaco-list-row, .plugin-home-row') ?? [])].find((row): row is HTMLElement => row instanceof HTMLElement && row.textContent?.includes(openItemLabel))
-				: visibleContent?.querySelector('.monaco-list-row.ai-customization-list-item, .monaco-list-row.mcp-server-item, .monaco-list-row.plugin-list-item, .plugin-home-row') as HTMLElement | undefined;
+				? [...(visibleContent?.querySelectorAll('.monaco-list-row') ?? [])].find((row): row is HTMLElement => row instanceof HTMLElement && row.textContent?.includes(openItemLabel))
+				: visibleContent?.querySelector('.monaco-list-row.ai-customization-list-item, .monaco-list-row.mcp-server-item, .monaco-list-row.plugin-list-item') as HTMLElement | undefined;
 			if (rowToOpen) {
-				const target = rowToOpen.classList.contains('plugin-home-row')
-					? rowToOpen.querySelector<HTMLElement>('button') ?? rowToOpen
-					: rowToOpen;
-				target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
-				target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
-				target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
-				target.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+				rowToOpen.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+				rowToOpen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+				rowToOpen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
+				rowToOpen.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
 
 				if (options.editorDisplayMode === 'raw') {
 					const modeButton = ctx.container.querySelector('.editor-mode-button') as HTMLButtonElement | undefined;
@@ -2812,18 +2939,15 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 		}
 	}
 
-	for (const selector of ['.welcome-page-host', '.mcp-content-container', '.plugin-content-container']) {
-		const panel = ctx.container.querySelector<HTMLElement>(selector);
-		const scrollHost = panel?.querySelector<HTMLElement>('.welcome-prompts-scrollable, .plugin-card-scrollable');
-		if (!panel || !scrollHost || scrollHost.getBoundingClientRect().height === 0) {
-			continue;
-		}
-		const panelBounds = panel.getBoundingClientRect();
-		const scrollBounds = scrollHost.getBoundingClientRect();
+	const welcomePanel = ctx.container.querySelector<HTMLElement>('.welcome-page-host');
+	const welcomeScrollHost = welcomePanel?.querySelector<HTMLElement>('.welcome-prompts-scrollable');
+	if (welcomePanel && welcomeScrollHost && welcomeScrollHost.getBoundingClientRect().height !== 0) {
+		const panelBounds = welcomePanel.getBoundingClientRect();
+		const scrollBounds = welcomeScrollHost.getBoundingClientRect();
 		assert(
-			Math.abs(scrollBounds.left - panelBounds.left - panel.clientLeft) < 1
-			&& Math.abs(scrollBounds.width - panel.clientWidth) < 1,
-			`${selector} must keep its page scroll host flush with both panel edges.`,
+			Math.abs(scrollBounds.left - panelBounds.left - welcomePanel.clientLeft) < 1
+			&& Math.abs(scrollBounds.width - welcomePanel.clientWidth) < 1,
+			'The welcome page must keep its page scroll host flush with both panel edges.',
 		);
 	}
 }
@@ -2877,7 +3001,6 @@ async function renderMcpErrorActions(ctx: ComponentFixtureContext): Promise<void
 	assert(!row.querySelector('.mcp-server-description')?.textContent, 'Error rows hide their ordinary description when a configuration path is available.');
 	assert(!row.querySelector('.mcp-server-issue')?.textContent, 'Error rows must not show an inline error snippet.');
 	assert(row.querySelector('.mcp-server-start')?.textContent === 'Start', 'Error rows must offer a Start action.');
-	assert(!row.querySelector('.mcp-server-show-output'), 'Error rows must not show an inline output action.');
 	assert(!row.querySelector('.mcp-server-error-toggle'), 'Error rows must not expose an inline expansion control.');
 }
 
@@ -3076,24 +3199,15 @@ async function renderPluginCatalog(ctx: ComponentFixtureContext, browse: boolean
 	ctx.container.style.width = `${width}px`;
 	ctx.container.style.height = `${height}px`;
 
-	// Some marketplace plugins match installed plugins by URI so the renderer
+	// Some marketplace plugins are installed from the marketplace, so the renderer
 	// shows them as "Installed" (exercises the installed-state check from #7379).
 	const browseInstalledPlugins = noInstalledPlugins ? [] : [
 		makeInstalledPlugin('Linear', URI.file('/home/dev/.vscode/agent-plugins/example/linear-plugin'), true),
 		makeInstalledPlugin('Sentry', URI.file('/home/dev/.vscode/agent-plugins/example/sentry-plugin'), true),
 		makeInstalledPlugin('Datadog', URI.file('/home/dev/.vscode/agent-plugins/example/datadog-plugin'), false, true),
 	];
-	const marketplaceInstalledPlugins = noInstalledPlugins ? [] : marketplacePlugins.slice(0, 3).map((plugin, index) => ({
-		pluginUri: browseInstalledPlugins[index].uri,
-		plugin,
-	}));
-
-	// Map plugin source descriptors to install URIs, matching installed URIs above
-	const pluginInstallUris = new Map<string, URI>([
-		['example/linear-plugin', URI.file('/home/dev/.vscode/agent-plugins/example/linear-plugin')],
-		['example/sentry-plugin', URI.file('/home/dev/.vscode/agent-plugins/example/sentry-plugin')],
-		['example/datadog-plugin', URI.file('/home/dev/.vscode/agent-plugins/example/datadog-plugin')],
-	]);
+	const harnessPlugins = browseInstalledPlugins.map(plugin => ({ ...toFixtureHarnessPlugin(plugin), marketplaceId: fixtureCopilotMarketplace.id, marketplacePlugin: plugin.label }));
+	const marketplaceOperations = createFixtureCopilotMarketplaceOperations();
 
 	const instantiationService = createEditorServices(ctx.disposableStore, {
 		colorTheme: ctx.theme,
@@ -3103,6 +3217,7 @@ async function renderPluginCatalog(ctx: ComponentFixtureContext, browse: boolean
 			reg.defineInstance(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
 				override readonly activeSessionResource = observableValue<URI>('activeSessionResource', LocalChatSessionUri.getNewSessionUri());
 				override readonly activeHarness = derived(reader => getChatSessionType(this.activeSessionResource.read(reader)));
+				override readonly activeOperations = constObservable(createFixtureHarnessOperations(this.activeSessionResource.get(), harnessPlugins, marketplaceOperations));
 				override readonly availableHarnesses = constObservable([createVSCodeHarnessDescriptor()]);
 				override getDescriptorForSession() { return createVSCodeHarnessDescriptor(); }
 				override getActiveDescriptor() { return createVSCodeHarnessDescriptor(); }
@@ -3113,22 +3228,9 @@ async function renderPluginCatalog(ctx: ComponentFixtureContext, browse: boolean
 				override readonly activeProjectRoot = constObservable(URI.file('/workspace'));
 				override getActiveProjectRoot() { return URI.file('/workspace'); }
 			}());
-			reg.defineInstance(IAgentPluginRepositoryService, createMockAgentPluginRepositoryService());
 			reg.defineInstance(IAgentPluginService, new class extends mock<IAgentPluginService>() {
 				override readonly plugins = constObservable(browseInstalledPlugins as readonly IAgentPlugin[]);
 				override readonly enablementModel = undefined!;
-			}());
-			reg.defineInstance(IPluginMarketplaceService, new class extends mock<IPluginMarketplaceService>() {
-				override readonly installedPlugins = constObservable(marketplaceInstalledPlugins);
-				override readonly recommendedPlugins = constObservable(new Set(['Figma@copilot', 'Stripe@copilot']));
-				override readonly onDidChangeMarketplaces = Event.None;
-				override async fetchMarketplacePlugins() { return marketplacePlugins; }
-			}());
-			reg.defineInstance(IPluginInstallService, new class extends mock<IPluginInstallService>() {
-				override getPluginInstallUri(plugin: IMarketplacePlugin) {
-					const repo = plugin.sourceDescriptor.kind === PluginSourceKind.GitHub ? plugin.sourceDescriptor.repo : undefined;
-					return repo ? (pluginInstallUris.get(repo) ?? URI.file('/dev/null')) : URI.file('/dev/null');
-				}
 			}());
 			reg.defineInstance(ICustomizationMarketplaceInstallService, createEmptyCustomizationMarketplaceInstallService());
 			reg.defineInstance(ICustomizationMarketplaceService, createEmptyCustomizationMarketplaceService());
@@ -3283,6 +3385,7 @@ function renderPluginDisabled(ctx: ComponentFixtureContext, byPolicy: boolean): 
 			reg.defineInstance(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
 				override readonly activeSessionResource = observableValue<URI>('activeSessionResource', LocalChatSessionUri.getNewSessionUri());
 				override readonly activeHarness = derived(reader => getChatSessionType(this.activeSessionResource.read(reader)));
+				override readonly activeOperations = constObservable(createFixtureHarnessOperations(this.activeSessionResource.get(), []));
 				override readonly availableHarnesses = constObservable([createVSCodeHarnessDescriptor()]);
 				override getDescriptorForSession() { return createVSCodeHarnessDescriptor(); }
 				override getActiveDescriptor() { return createVSCodeHarnessDescriptor(); }
@@ -3297,13 +3400,6 @@ function renderPluginDisabled(ctx: ComponentFixtureContext, byPolicy: boolean): 
 				override readonly plugins = constObservable([]);
 				override readonly enablementModel = undefined!;
 			}());
-			reg.defineInstance(IPluginMarketplaceService, new class extends mock<IPluginMarketplaceService>() {
-				override readonly installedPlugins = constObservable([]);
-				override readonly recommendedPlugins = constObservable(new Set<string>());
-				override readonly onDidChangeMarketplaces = Event.None;
-				override async fetchMarketplacePlugins() { return []; }
-			}());
-			reg.defineInstance(IPluginInstallService, new class extends mock<IPluginInstallService>() { }());
 			reg.defineInstance(ICustomizationMarketplaceInstallService, createEmptyCustomizationMarketplaceInstallService());
 			reg.defineInstance(ICustomizationMarketplaceService, createEmptyCustomizationMarketplaceService());
 			reg.defineInstance(IAICustomizationItemsModel, createMockAICustomizationItemsModel());
@@ -3411,37 +3507,32 @@ function renderEmbeddedMcpDetail(
 
 function renderEmbeddedPluginDetail(
 	ctx: ComponentFixtureContext,
-	item: IAgentPluginItem | undefined,
+	item: PluginDetailInput | undefined,
 	options?: {
-		readonly marketplaceResource?: ICustomizationMarketplaceResource;
-		readonly deferMarketplaceResource?: boolean;
 		readonly width?: number;
 		readonly height?: number;
-		readonly focusRepository?: boolean;
-		readonly focusEnablementAction?: boolean;
 	},
 ): void {
 	const width = options?.width ?? 480;
 	const height = options?.height ?? 320;
 	ctx.container.style.width = `${width}px`;
 	ctx.container.style.height = `${height}px`;
-	const installedMarketplaceResource = item?.kind === AgentPluginItemKind.Installed && options?.marketplaceResource
-		? createCustomizationMarketplaceInstallationSnapshot([{
-			resource: options.marketplaceResource,
-			state: { kind: 'installed', target: { kind: 'plugin', uri: item.plugin.uri, name: item.name } },
-		}])
-		: emptyCustomizationMarketplaceInstallationSnapshot;
-	const marketplaceInstallations = observableValue(
-		'embeddedPluginDetail.marketplaceInstallations',
-		options?.deferMarketplaceResource ? emptyCustomizationMarketplaceInstallationSnapshot : installedMarketplaceResource,
-	);
 
+	const harnessOperations: ICustomizationHarnessOperations | undefined = item && isHarnessPluginDetailInput(item) ? {
+		sessionResource: LocalChatSessionUri.getNewSessionUri(),
+		plugins: constObservable(item.operations),
+		marketplaces: constObservable(createFixtureMarketplaceOperations([fixtureCopilotMarketplace])),
+		mcpServers: constObservable(undefined),
+		catalog: constObservable(undefined),
+	} : item?.harnessOperations;
 	const instantiationService = createEditorServices(ctx.disposableStore, {
 		colorTheme: ctx.theme,
 		additionalServices: (reg) => {
 			registerWorkbenchServices(reg);
 			reg.defineInstance(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
 				override readonly activeHarness = constObservable('local');
+				// The plugin belongs to the active session's harness.
+				override readonly activeOperations = constObservable(harnessOperations);
 				override getDescriptorForSession() { return createVSCodeHarnessDescriptor(); }
 				override getActiveDescriptor() { return createVSCodeHarnessDescriptor(); }
 			}());
@@ -3449,22 +3540,6 @@ function renderEmbeddedPluginDetail(
 				override readonly isSessionsWindow = false;
 				override readonly activeProjectRoot = constObservable(URI.file('/workspace'));
 				override getActiveProjectRoot() { return URI.file('/workspace'); }
-			}());
-			reg.defineInstance(IAgentPluginRepositoryService, createMockAgentPluginRepositoryService());
-			reg.defineInstance(IPathService, new class extends mock<IPathService>() {
-				override readonly defaultUriScheme = 'file';
-				override userHome(): URI;
-				override userHome(): Promise<URI>;
-				override userHome(): URI | Promise<URI> { return URI.file('/user'); }
-			}());
-			reg.defineInstance(IAgentPluginService, new class extends mock<IAgentPluginService>() {
-				override readonly plugins = constObservable(item?.kind === AgentPluginItemKind.Installed ? [item.plugin] : []);
-				override readonly enablementModel = undefined!;
-			}());
-			reg.defineInstance(IPluginInstallService, new class extends mock<IPluginInstallService>() { }());
-			reg.defineInstance(ICustomizationMarketplaceInstallService, new class extends mock<ICustomizationMarketplaceInstallService>() {
-				override readonly onDidChange = Event.None;
-				override readonly installations = marketplaceInstallations;
 			}());
 			reg.defineInstance(IFileService, new class extends mock<IFileService>() {
 				override async readFile(): Promise<IFileContent> { throw new Error('Fixture README not found'); }
@@ -3484,81 +3559,45 @@ function renderEmbeddedPluginDetail(
 	const detail = ctx.disposableStore.add(instantiationService.createInstance(EmbeddedAgentPluginDetail, host));
 	if (item) {
 		detail.setInput(item);
-		const focusedEnablementAction = options?.focusEnablementAction
-			? host.querySelector<HTMLElement>('.monaco-button-dropdown > .monaco-button:not(.monaco-dropdown-button)')
-			: undefined;
-		if (options?.focusRepository) {
-			host.querySelector<HTMLAnchorElement>('.embedded-detail-fact-link[href*="github.com"]')?.focus();
-		}
-		focusedEnablementAction?.focus();
-		if (options?.deferMarketplaceResource) {
-			marketplaceInstallations.set(installedMarketplaceResource, undefined);
-		}
-		if (options?.focusEnablementAction) {
-			assert(!!focusedEnablementAction && focusedEnablementAction.isConnected && focusedEnablementAction.ownerDocument.activeElement === focusedEnablementAction, 'Repository metadata refresh must preserve the focused enablement action.');
-		}
 	}
 }
 
-function makeInstalledPluginItem(name: string, description: string, enablement = ContributionEnablementState.EnabledProfile, policyBlocked = false, fromMarketplace?: IMarketplacePlugin, policyRequired = false): IAgentPluginItem {
-	return {
-		kind: AgentPluginItemKind.Installed,
-		name,
-		description,
-		marketplace: fromMarketplace?.marketplace,
-		plugin: makeInstalledPlugin(name, URI.file(`/workspace/.copilot/plugins/${name.toLowerCase()}`), enablement, policyBlocked, fromMarketplace, policyRequired),
-	};
+function makeInstalledPluginItem(name: string, description: string, enablement = ContributionEnablementState.EnabledProfile, policyBlocked = false, policyRequired = false, provenance?: Pick<ICustomizationPlugin, 'marketplaceId' | 'marketplacePlugin' | 'repositoryUri'>): IHarnessPluginDetailInput {
+	const plugin = { ...toFixtureHarnessPlugin(makeInstalledPlugin(name, URI.file(`/workspace/.copilot/plugins/${name.toLowerCase()}`), enablement, policyBlocked, undefined, policyRequired)), description, ...provenance };
+	return { plugin, operations: createFixturePluginOperations([plugin]) };
 }
 
-function makeConfiguredMarketplacePlugin(name: string, marketplaceRepository: string): IMarketplacePlugin {
-	const marketplaceReference = parseMarketplaceReference(marketplaceRepository)!;
-	return {
-		name,
-		description: `${name} from a configured plugin marketplace`,
-		version: '1.0.0',
-		source: `plugins/${name.toLowerCase()}`,
-		sourceDescriptor: { kind: PluginSourceKind.RelativePath, path: `plugins/${name.toLowerCase()}` },
-		marketplace: marketplaceReference.displayLabel,
-		marketplaceReference,
-		marketplaceType: MarketplaceType.Copilot,
-	};
-}
-
-function makePluginMarketplaceResource(name: string, repository: string): ICustomizationMarketplaceResource {
-	return {
-		sourceId: 'github-feed',
-		identifier: `fixture/${name.toLowerCase()}`,
+function makeMarketplacePluginItem(name: string, description: string): IHarnessMarketplacePluginItem {
+	const repository = `acme/${name.toLowerCase()}`;
+	const marketplace: ICustomizationMarketplace = { id: `github:${repository}`, label: 'GitHub', source: repository, isDefault: false, managed: false, available: true };
+	const entry: ICustomizationMarketplaceSourceEntry = {
+		identifier: name,
 		displayName: name,
-		description: `${name} from GitHub Feed`,
+		description,
 		mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
-		publisher: repository.split('/')[0],
-		version: '1.0.0',
 		tags: [],
 		capabilities: [],
 		representativeQueries: [],
-		repository: URI.parse(`https://github.com/${repository}`),
-	};
-}
-
-function makeMarketplacePluginItem(name: string, description: string): IAgentPluginItem {
-	return {
-		kind: AgentPluginItemKind.Marketplace,
-		name,
-		description,
 		version: '2.0.0',
-		source: 'GitHub',
-		sourceDescriptor: { kind: PluginSourceKind.GitHub, repo: `acme/${name.toLowerCase()}` },
-		marketplace: 'GitHub',
-		marketplaceType: MarketplaceType.Copilot,
-		marketplaceReference: {
-			rawValue: `acme/${name.toLowerCase()}`,
-			displayLabel: `acme/${name.toLowerCase()}`,
-			cloneUrl: `https://github.com/acme/${name.toLowerCase()}`,
-			canonicalId: `github:acme/${name.toLowerCase()}`,
-			cacheSegments: ['github', 'acme', name.toLowerCase()],
-			kind: MarketplaceReferenceKind.GitHubShorthand,
-			githubRepo: `acme/${name.toLowerCase()}`,
-		},
+		repository: URI.parse(`https://github.com/${repository}`),
+		installation: { kind: 'configuredPlugin', name, marketplace: marketplace.label, marketplaceId: marketplace.id },
+	};
+	return {
+		marketplace,
+		entry,
+		pluginName: name,
+		// Like the Local harness, reads what the plugin contains before it is installed.
+		harnessOperations: createFixtureHarnessOperations(LocalChatSessionUri.getNewSessionUri(), [], Object.assign(createFixtureMarketplaceOperations([marketplace], [entry]), {
+			resolvePluginContents: async (): Promise<ICustomizationPluginContents> => ({
+				agents: [{ name: 'Triage', description: 'Triages new issues by their stack traces' }],
+				skills: [{ name: 'Investigate Error', description: 'Finds the cause of an error' }],
+				commands: [],
+				instructions: [],
+				hooks: [],
+				mcpServers: [{ name: 'sentry' }],
+				automations: [],
+			}),
+		})),
 	};
 }
 
@@ -3932,6 +3971,58 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 		render: ctx => renderEditor(ctx, {
 			sessionResource: localSessionResource,
 			selectedSection: AICustomizationManagementSection.McpServers,
+		}),
+	}),
+
+	// The form that configures an MCP server installation, as a page of the editor
+	McpServerInstallPage: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The content area shows the Install Contoso Files form in place of the MCP Servers list: a summary of the server and its command, fields grouped under Arguments, Environment Variables and Secrets, and Cancel and Install buttons at the bottom. The sidebar stays visible.'],
+		render: ctx => renderEditor(ctx, {
+			sessionResource: localSessionResource,
+			selectedSection: AICustomizationManagementSection.McpServers,
+			mcpInstallRequest: {
+				kind: 'configuration',
+				operationId: 'operation',
+				hostGeneration: 'generation',
+				ownershipToken: 'ownership',
+				displayName: 'Contoso Files',
+				serverName: 'io.github.contoso/files',
+				target: 'io.github.contoso/files',
+				choices: [{
+					choiceId: 'package:0',
+					transport: 'stdio',
+					command: 'npx @contoso/files-mcp@1.2.3 ${input:directory} --port ${input:port}',
+					env: { LOG_LEVEL: '${input:LOG_LEVEL}' },
+					configurationFields: ['args', 'command', 'env', 'type'],
+					values: [
+						{ key: 'directory', category: 'package-argument', valueType: 'path', required: true, isRepeated: false, title: 'Root directory', description: 'The only directory the server can read and write.' },
+						{ key: '--port', category: 'package-argument', valueType: 'number', required: false, isRepeated: false, defaultValue: '3000' },
+						{ key: 'LOG_LEVEL', category: 'environment-variable', valueType: 'enum', required: false, isRepeated: false, defaultValue: 'info', enumValues: ['error', 'info', 'debug'] },
+					],
+					secrets: [{ key: 'CONTOSO_TOKEN', placeholder: '${secret:1}' }],
+				}],
+			},
+		}),
+	}),
+
+	// A server that needs no configuration is reviewed on the same page
+	McpServerInstallReviewPage: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The content area shows the Install Contoso Notes page in place of the MCP Servers list: a summary with the server and its endpoint, and a footer with the trust notice and Cancel and Install buttons. There are no fields. The sidebar stays visible.'],
+		render: ctx => renderEditor(ctx, {
+			sessionResource: localSessionResource,
+			selectedSection: AICustomizationManagementSection.McpServers,
+			mcpInstallRequest: {
+				kind: 'configuration',
+				operationId: 'operation',
+				hostGeneration: 'generation',
+				ownershipToken: 'ownership',
+				displayName: 'Contoso Notes',
+				serverName: 'com.contoso/notes',
+				target: 'com.contoso/notes',
+				choices: [{ choiceId: 'operation', transport: 'http', endpointSummary: 'https://mcp.contoso.com/notes', configurationFields: ['tools', 'type', 'url'], values: [], secrets: [] }],
+			},
 		}),
 	}),
 
@@ -4556,6 +4647,23 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 		}),
 	}),
 
+	// Plugins a GitHub Team assigns. This is provenance only, so the organization tag wins when both apply.
+	TeamProvidedAgentHostPlugins: defineComponentFixture({
+		labels: { kind: 'screenshot', blocksCi: false },
+		expectedVisualDescriptions: ['The contoso-onboarding row shows a Managed by your GitHub Team tag with a shield icon next to its name. The contoso-compliance row, which the Team assigns and the organization requires, shows only the Managed by your organization tag. The azure row has no tag.'],
+		render: ctx => renderEditor(ctx, {
+			sessionResource: agentHostCopilotSessionResource,
+			selectedSection: AICustomizationManagementSection.Plugins,
+			marketplaceVisibilityEnabled: true,
+			agentHostPlugins: [
+				{ name: 'azure', description: 'Deploy and diagnose Azure resources', scope: 'user', status: 'loaded' },
+				{ name: 'contoso-onboarding', description: 'Onboarding workflows for the Contoso platform team', scope: 'user', status: 'loaded', teamProvided: true },
+				{ name: 'contoso-compliance', description: 'Compliance checks for Contoso repositories', scope: 'user', status: 'loaded', teamProvided: true, organizationControl: { requiredEnabled: true } },
+			],
+			height: 1180,
+		}),
+	}),
+
 	// Organization managed settings: plugins the agent host runtime installed are listed as local rows
 	// paired with their agent-host plugin, which reports what the organization requires for the session.
 	OrgManagedRuntimeInstalledPlugins: defineComponentFixture({
@@ -4568,11 +4676,11 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 			runtimeInstalledPlugins: ['contoso-compliance', 'azure'],
 			agentHostPlugins: [
 				{
-					name: 'contoso-compliance', description: 'Compliance checks for Contoso repositories', scope: 'user', status: 'loaded', organizationControl: { requiredEnabled: true },
+					name: 'contoso-compliance', description: 'Compliance checks for Contoso repositories', scope: 'user', status: 'loaded', organizationControl: { requiredEnabled: true }, marketplace: 'contoso',
 					actions: [{ id: 'agentPlugin.runtime.disable.global', label: 'Disable Globally', checked: true, enabled: false, tooltip: 'This plugin is managed by your organization.', scope: 'global', run: () => { } }],
 				},
 				{
-					name: 'azure', description: 'Deploy and diagnose Azure resources', scope: 'user', status: 'loaded',
+					name: 'azure', description: 'Deploy and diagnose Azure resources', scope: 'user', status: 'loaded', marketplace: 'contoso',
 					actions: [{ id: 'agentPlugin.runtime.disable.global', label: 'Disable Globally', checked: true, scope: 'global', run: () => { } }],
 				},
 				{ name: 'contoso-security', description: 'Security scanning required by your organization', scope: 'user', status: 'error', statusMessage: 'Your organization requires this plugin, but it isn\'t installed.', organizationControl: { requiredEnabled: true } },
@@ -4683,6 +4791,17 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 		}),
 	}),
 
+	PluginMarketplaces: defineComponentFixture({
+		labels: { kind: 'screenshot', blocksCi: true },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['The Marketplaces subpage of Plugins shows a back button, title, Browse All and Add Marketplace buttons, a "Search marketplaces..." box, and a User group with default, user-added, organization-managed, and organization-managed unavailable marketplaces.'],
+		render: ctx => renderEditor(ctx, {
+			sessionResource: agentHostCopilotSessionResource,
+			selectedSection: AICustomizationManagementSection.Plugins,
+			showPluginMarketplaces: true,
+		}),
+	}),
+
 	SessionsPluginsTab: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: false },
 		render: ctx => renderEditor(ctx, {
@@ -4766,7 +4885,7 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 	BrowseCuratedFeeds: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: false },
 		expectedVisualDescriptions: [
-			'Browse leads with the three GitHub editorial sections in feed order, followed by a Copilot Connectors shelf with four or fewer items and a View All action. Editor\'s picks retains the existing featured-section treatment, and the remaining sections use the existing two-column card grid.',
+			'Browse leads with a featured Copilot Connectors shelf containing up to four items and a View All action, followed by the three GitHub editorial sections in feed order using the existing two-column card grid.',
 		],
 		render: ctx => renderEditor(ctx, {
 			sessionResource: agentHostCopilotSessionResource,
@@ -4829,7 +4948,7 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 
 	DiscoverClearedSearch: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: false },
-		expectedVisualDescriptions: ['Clearing the search restores the Browse source sections immediately and the source picker defaults to All Sources.'],
+		expectedVisualDescriptions: ['Clearing the search restores the Browse source sections immediately and the source picker defaults to All Marketplaces.'],
 		render: ctx => renderEditor(ctx, {
 			sessionResource: localSessionResource,
 			marketplaceVisibilityEnabled: true,
@@ -5287,6 +5406,21 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 		}),
 	}),
 
+	ConnectorDetailNarrow: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The connector name and connection action remain within the detail header at a narrow width, with the homepage link in the Details table.'],
+		render: ctx => renderEditor(ctx, {
+			sessionResource: localSessionResource,
+			selectedSection: AICustomizationManagementSection.McpServers,
+			copilotConnectorsEnabled: true,
+			mcpSearchQuery: 'workiq',
+			openFirstItem: true,
+			openItemLabel: 'workiq-mail-mcp',
+			width: 550,
+			height: 500,
+		}),
+	}),
+
 	// Plugin detail view — same alignment check for the detail back button.
 	PluginDetail: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: false },
@@ -5600,65 +5734,16 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 	EmbeddedPluginDetailInstalled: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: false },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
-		expectedVisualDescriptions: ['The installed plugin detail shows its version and linked GitHub repository alongside Disable and Uninstall actions. Uninstall uses the standard secondary button style, and the Disable split-button divider is visible without leaking through the outer border at its top or bottom edge.'],
-		render: ctx => renderEmbeddedPluginDetail(
-			ctx,
-			makeInstalledPluginItem('Linear', 'Issue tracking and project management integration'),
-			{ marketplaceResource: makePluginMarketplaceResource('Linear', 'acme/linear-plugin') },
-		),
-	}),
-
-	EmbeddedPluginDetailInstalledRepositoryFocused: defineComponentFixture({
-		labels: { kind: 'screenshot', blocksCi: false },
-		expectedVisualDescriptions: ['The installed plugin repository link has visible keyboard focus in the Details table.'],
-		render: ctx => renderEmbeddedPluginDetail(
-			ctx,
-			makeInstalledPluginItem('Linear', 'Issue tracking and project management integration'),
-			{ marketplaceResource: makePluginMarketplaceResource('Linear', 'acme/linear-plugin'), focusRepository: true },
-		),
-	}),
-
-	EmbeddedPluginDetailAsyncRepositoryPreservesFocus: defineComponentFixture({
-		labels: { kind: 'screenshot', blocksCi: false },
-		expectedVisualDescriptions: ['The installed plugin repository appears after installation metadata arrives while keyboard focus remains on the Disable action.'],
-		render: ctx => renderEmbeddedPluginDetail(
-			ctx,
-			makeInstalledPluginItem('Linear', 'Issue tracking and project management integration'),
-			{
-				marketplaceResource: makePluginMarketplaceResource('Linear', 'acme/linear-plugin'),
-				deferMarketplaceResource: true,
-				focusEnablementAction: true,
-			},
-		),
-	}),
-
-	EmbeddedPluginDetailConfiguredMarketplace: defineComponentFixture({
-		labels: { kind: 'screenshot', blocksCi: false },
-		expectedVisualDescriptions: ['An installed plugin from a configured marketplace falls back to the marketplace GitHub repository when the plugin has no direct repository metadata.'],
-		render: ctx => renderEmbeddedPluginDetail(
-			ctx,
-			makeInstalledPluginItem('Accessibility Kanban', 'Kanban board for accessibility remediation', ContributionEnablementState.EnabledProfile, false, makeConfiguredMarketplacePlugin('Accessibility Kanban', 'github/awesome-copilot')),
-		),
+		expectedVisualDescriptions: ['The installed plugin detail shows its version, its marketplace and linked repository, and its location alongside Disable Globally and Uninstall actions. Uninstall uses the standard secondary button style, and the Disable Globally split-button divider is visible without leaking through the outer border at its top or bottom edge.'],
+		render: ctx => renderEmbeddedPluginDetail(ctx, makeInstalledPluginItem('Linear', 'Issue tracking and project management integration', undefined, undefined, undefined, {
+			marketplaceId: 'copilot', marketplacePlugin: 'Linear', repositoryUri: URI.parse('https://github.com/example/linear-plugin'),
+		})),
 	}),
 
 	EmbeddedPluginDetailInstalledNoRepository: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: false },
 		expectedVisualDescriptions: ['An installed plugin without trustworthy repository metadata omits the Repository row while retaining Version and Location.'],
 		render: ctx => renderEmbeddedPluginDetail(ctx, makeInstalledPluginItem('Local Tools', 'Local-only plugin without marketplace provenance')),
-	}),
-
-	EmbeddedPluginDetailInstalledRepositoryNarrow: defineComponentFixture({
-		labels: { kind: 'screenshot', blocksCi: false },
-		expectedVisualDescriptions: ['A narrow installed plugin detail keeps a long GitHub repository link contained in the Details table without overlapping the location actions.'],
-		render: ctx => renderEmbeddedPluginDetail(
-			ctx,
-			makeInstalledPluginItem('Dependency Maintenance', 'Cross-repository dependency maintenance'),
-			{
-				marketplaceResource: makePluginMarketplaceResource('Dependency Maintenance', 'example-enterprise-organization/dependency-maintenance-and-compatibility-plugin'),
-				width: 360,
-				height: 360,
-			},
-		),
 	}),
 
 	EmbeddedPluginDetailExcludedWorkspace: defineComponentFixture({
@@ -5674,12 +5759,13 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 	EmbeddedPluginDetailRequiredByOrganization: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: false },
 		expectedVisualDescriptions: ['The organization-required plugin detail shows only a disabled Uninstall action, with no Managed by Organization button.'],
-		render: ctx => renderEmbeddedPluginDetail(ctx, makeInstalledPluginItem('Handy Commands', 'Commands required by your organization', ContributionEnablementState.EnabledProfile, false, undefined, true)),
+		render: ctx => renderEmbeddedPluginDetail(ctx, makeInstalledPluginItem('Handy Commands', 'Commands required by your organization', ContributionEnablementState.EnabledProfile, false, true)),
 	}),
 
 	// Standalone embedded plugin detail widget — marketplace plugin.
 	EmbeddedPluginDetailMarketplace: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: false },
+		expectedVisualDescriptions: ['The uninstalled plugin shows a linked Repository in Details alongside Version and Marketplace.'],
 		render: ctx => renderEmbeddedPluginDetail(ctx, makeMarketplacePluginItem('Sentry', 'Error monitoring and performance tracing')),
 	}),
 

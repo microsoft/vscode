@@ -5,6 +5,7 @@
 
 import { Sequencer } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, IObservable, observableValue } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
@@ -18,7 +19,7 @@ import { INotificationService, NotificationMessage } from '../../../../platform/
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { CONFIGURATION_KEY_HOST_NAME, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { promptToRenameRemoteTunnel } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
+import { promptToRenameRemoteTunnel, validateRemoteTunnelName } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 
 export const TUNNEL_ACCESS_DOCS_URL = 'https://aka.ms/vscode-agent-tunnel-access';
 
@@ -39,11 +40,27 @@ export function getRemoteTunnelAccessState(mode: TunnelMode, status: TunnelStatu
 /** How this computer is shared for remote connections. */
 export type RemoteConnectionsMethod = 'off' | 'devTunnel' | 'githubEnvironment';
 
+function validateSharingName(method: Exclude<RemoteConnectionsMethod, 'off'>, name: string): string | undefined {
+	if (!name.trim()) {
+		return localize('remoteConnections.nameRequired', "Enter a sharing name.");
+	}
+	if (/[\r\n\x00-\x1f\x7f]/.test(name)) {
+		return localize('remoteConnections.invalidName', "Enter a sharing name without control characters.");
+	}
+	return method === 'devTunnel' ? validateRemoteTunnelName(name) : undefined;
+}
+
+/** Shows the Remote Connections menu's methods as single lines, with their explanations on hover. */
+export const RemoteConnectionsCompactMenuSettingId = 'chat.remoteConnections.compactMenu';
+
+/** Shows how many other devices are connected on the Remote Connections button while this computer is shared. */
+export const RemoteConnectionsShowConnectedDevicesSettingId = 'chat.remoteConnections.showConnectedDevices';
+
 /** Whether GitHub Environments can be chosen, is shown disabled by organization policy, or is not offered. */
 export type GitHubEnvironmentsAvailability = 'enabled' | 'policyDisabled' | 'unavailable';
 
-/** Where the connection method is chosen: the Agents window title bar, the chat input, or the Remote Environments editor. */
-export type RemoteConnectionsSource = 'titleBar' | 'chatInput' | 'remotesEditor';
+/** Where the connection method is chosen: the Agents window title bar, the chat input, the Remote Environments editor, or to continue a session on the web or in GitHub Mobile. */
+export type RemoteConnectionsSource = 'titleBar' | 'chatInput' | 'remotesEditor' | 'continueOn';
 
 /**
  * Why a choice did not change sharing as requested: `canceled` when sign-in was canceled, the failed step
@@ -73,7 +90,7 @@ export function getRemoteConnectionsToggleFailure(error: unknown, fallbackReason
 
 const remoteConnectionsFailureReasons: Record<RemoteConnectionsFailureReason, true> = {
 	unavailable: true, nonGitHubAccount: true, accountUnavailable: true, signInRequired: true, multipleAccounts: true, accountMismatch: true, signInFailed: true,
-	fileSystemRoot: true, projectFolder: true, ownerMismatch: true, connection: true, canceled: true, settingsUpdate: true, stopDevTunnel: true, devTunnel: true, unknown: true,
+	fileSystemRoot: true, projectFolder: true, ownerMismatch: true, policyDisabled: true, connection: true, canceled: true, settingsUpdate: true, stopDevTunnel: true, devTunnel: true, unknown: true,
 };
 const fileSystemProviderErrorCodes = new Set<unknown>(Object.values(FileSystemProviderErrorCode));
 
@@ -106,6 +123,31 @@ type RemoteConnectionsSelectionResult = 'applied' | 'unchanged' | 'unavailable' 
 interface IRemoteConnectionsSelectionOutcome {
 	readonly result: RemoteConnectionsSelectionResult;
 	readonly failure?: IRemoteConnectionsToggleFailure;
+	/** Local feedback only; telemetry uses the allowlisted failure metadata. */
+	readonly errorMessage?: string;
+	/** The connection method whose step produced the outcome, so its log explains a failure. */
+	readonly backend?: Exclude<RemoteConnectionsMethod, 'off'>;
+}
+
+export interface IRemoteConnectionsSelectionFeedback {
+	readonly error?: string;
+	readonly canceled?: boolean;
+}
+
+/**
+ * A choice that didn't change sharing as requested. A window keeps it, also while its Remote Environments editor
+ * is closed, until the next choice is applied or this choice takes effect later.
+ */
+export interface IRemoteConnectionsFailure {
+	/** The method that was chosen. */
+	readonly method: RemoteConnectionsMethod;
+	/** The connection method whose step failed, so its log explains the failure. */
+	readonly backend: Exclude<RemoteConnectionsMethod, 'off'>;
+	readonly message: string;
+	/** The method that was active when the failure was reported. */
+	readonly activeMethod: RemoteConnectionsMethod;
+	/** Whether the sharing service reported the failure in a notification. */
+	readonly notified: boolean;
 }
 
 type RemoteConnectionsSelectMethodEvent = IConnectionTelemetryError & {
@@ -120,11 +162,11 @@ type RemoteConnectionsSelectMethodEvent = IConnectionTelemetryError & {
 };
 
 type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClassification & {
-	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the method was chosen: titleBar (Agents window), chatInput, or remotesEditor (This Computer section).' };
+	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the method was chosen: titleBar (Agents window), chatInput, remotesEditor (This Computer section), or continueOn (to continue a local session on the web or in GitHub Mobile).' };
 	method: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The chosen connection method: off, devTunnel, or githubEnvironment.' };
 	previousMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer before the choice, or off.' };
 	activeMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer after the choice was applied, or off, e.g. when sign-in was canceled or failed.' };
-	result: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the choice was applied, already in effect, unavailable, disabled by settings or policy, or failed with an error.' };
+	result: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the choice was applied, already in effect, unavailable, disabled by settings or policy, or failed, including a start that completed without sharing.' };
 	gitHubEnvironments: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether GitHub Environments could be chosen when the method was chosen: enabled, policyDisabled, or unavailable.' };
 	failureReason?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted reason when the choice failed, e.g. signInRequired, fileSystemRoot, connection, settingsUpdate, or unknown; canceled when sign-in was canceled. Never error text.' };
 	fileErrorCode?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted file system error code, e.g. NoPermissions or Unknown, when a file system root or project folder to share could not be read.' };
@@ -133,17 +175,17 @@ type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClass
 };
 
 export function getOffDetail(): string {
-	return localize('remoteConnections.off.detail', "Don't allow connections from other devices through this app.");
+	return localize('remoteConnections.off.detail', "Sharing through this app is off. Agent tasks keep running on this computer.");
 }
 
 export function getDevTunnelsDetail(): string {
-	return localize('remoteConnections.devTunnel.detail', "Use agents and folders on this computer from VS Code or vscode.dev/agents. For full-editor access, use Remote Tunnels.");
+	return localize('remoteConnections.devTunnel.detail', "Connect from VS Code or the browser-based Agents window.");
 }
 
 export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvailability): string {
 	return availability === 'policyDisabled'
 		? localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.")
-		: localize('remoteConnections.githubEnvironment.detail', "Continue agent sessions across supported Copilot apps, VS Code, and vscode.dev/agents. Agents use folders and tools on this computer; features vary by app.");
+		: localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
 }
 
 export interface IRemoteConnectionsStateSource {
@@ -235,21 +277,48 @@ class RemoteConnectionsSelections {
 	private readonly _pendingMethod = observableValue<RemoteConnectionsMethod | undefined>(this, undefined);
 	/** The method chosen last while choices are being applied, otherwise `undefined`. */
 	readonly pendingMethod: IObservable<RemoteConnectionsMethod | undefined> = this._pendingMethod;
+	private readonly _failure = observableValue<IRemoteConnectionsFailure | undefined>(this, undefined);
+	/** How the last applied choice failed, otherwise `undefined`. */
+	readonly failure: IObservable<IRemoteConnectionsFailure | undefined> = this._failure;
+	/**
+	 * Whether withdrawing a GitHub Environment failed, which can leave it shared while it reads as off. Kept until a
+	 * withdrawal succeeds, also when a later choice reports its own outcome.
+	 */
+	failedWithdrawal = false;
 
-	async select(method: RemoteConnectionsMethod, apply: () => Promise<void>): Promise<void> {
+	/** @param apply Applies the choice and resolves to its failure, or to `canceled` when sign-in was canceled. */
+	async select(method: RemoteConnectionsMethod, apply: () => Promise<IRemoteConnectionsFailure | 'canceled' | undefined>): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
 		const selection = ++this._latest;
 		this._unresolved++;
 		this._pendingMethod.set(method, undefined);
 		try {
-			await this._sequencer.queue(async () => {
-				if (selection === this._latest) {
-					await apply();
+			return await this._sequencer.queue(async () => {
+				if (selection !== this._latest) {
+					return undefined;
 				}
+				this._failure.set(undefined, undefined);
+				const result = await apply();
+				// A later choice reports its own outcome.
+				if (selection === this._latest) {
+					this._failure.set(typeof result === 'object' ? result : undefined, undefined);
+				}
+				return result === 'canceled' ? { canceled: true } : result ? { error: result.message } : undefined;
 			});
 		} finally {
 			if (--this._unresolved === 0) {
 				this._pendingMethod.set(undefined, undefined);
 			}
+		}
+	}
+
+	/**
+	 * Forgets the failure once its choice takes effect later, for example after choosing it in another window.
+	 * A failed stop can already read as off when it is reported, so only a later change clears it.
+	 */
+	resolveFailure(activeMethod: RemoteConnectionsMethod): void {
+		const failure = this._failure.get();
+		if (failure && activeMethod === failure.method && activeMethod !== failure.activeMethod) {
+			this._failure.set(undefined, undefined);
 		}
 	}
 }
@@ -277,8 +346,8 @@ export class RemoteConnectionsSharing extends Disposable {
 	readonly onDidChange = this._onDidChange.event;
 	private _environmentName: string | undefined;
 	private _tunnelName: string | undefined;
-	private _namesLoaded = false;
-	private _nameRequest = 0;
+	private readonly _namesLoaded = { githubEnvironment: false, devTunnel: false };
+	private readonly _nameRequests = { githubEnvironment: 0, devTunnel: 0 };
 	private readonly _selections: RemoteConnectionsSelections;
 
 	/**
@@ -302,12 +371,16 @@ export class RemoteConnectionsSharing extends Disposable {
 		this._selections = getSelections(this._remoteTunnelService);
 		this._register(autorun(reader => {
 			this._selections.pendingMethod.read(reader);
+			this._selections.failure.read(reader);
 			this._onDidChange.fire();
 		}));
-		this._register(this._state.onDidChangeState(() => this._onDidChange.fire()));
+		this._register(this._state.onDidChangeState(() => {
+			this._selections.resolveFailure(this.activeMethod);
+			this._onDidChange.fire();
+		}));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(CONFIGURATION_KEY_HOST_NAME)) {
-				void this._loadNames();
+				void this._loadName('devTunnel');
 			} else if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId) || e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId)) {
 				this._onDidChange.fire();
 			}
@@ -318,8 +391,9 @@ export class RemoteConnectionsSharing extends Disposable {
 		}));
 		this._register(autorun(reader => {
 			this._missionControlSharingService.environmentName.read(reader);
-			void this._loadNames();
+			void this._loadName('githubEnvironment');
 		}));
+		void this._loadName('devTunnel');
 	}
 
 	get usesGitHubEnvironment(): boolean {
@@ -341,13 +415,18 @@ export class RemoteConnectionsSharing extends Disposable {
 		return this._selections.pendingMethod.get();
 	}
 
+	/** How the last choice applied in this window failed, otherwise `undefined`. */
+	get failure(): IRemoteConnectionsFailure | undefined {
+		return this._selections.failure.get();
+	}
+
 	/** The name other clients see for this computer with the configured connection method. */
 	get name(): string | undefined {
 		return this.usesGitHubEnvironment ? this._environmentName : this.getState().tunnelName ?? this._tunnelName;
 	}
 
 	get namesLoaded(): boolean {
-		return this._namesLoaded;
+		return this._namesLoaded[this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel'];
 	}
 
 	get gitHubEnvironmentsAvailability(): GitHubEnvironmentsAvailability {
@@ -361,24 +440,38 @@ export class RemoteConnectionsSharing extends Disposable {
 	}
 
 	/**
-	 * Applies the chosen method once the choices made before it in this window have been applied, unless a later choice
-	 * supersedes it while it waits. A superseded choice is not applied and not logged.
+	 * Applies choices in order, skipping superseded choices that haven't started. Choosing Off again retries a
+	 * failed stop, even when sharing already reads as off.
 	 */
-	selectMethod(method: RemoteConnectionsMethod): Promise<void> {
+	selectMethod(method: RemoteConnectionsMethod): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
 		return this._selections.select(method, () => this._applySelection(method));
 	}
 
-	private async _applySelection(method: RemoteConnectionsMethod): Promise<void> {
+	private async _applySelection(method: RemoteConnectionsMethod): Promise<IRemoteConnectionsFailure | 'canceled' | undefined> {
 		const previousMethod = await this._readActiveMethod();
+		// Read once the choice is applied, because an earlier choice can change the connection method while this one waits.
+		const backend = method !== 'off' ? method : this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
 		const gitHubEnvironments = this.gitHubEnvironmentsAvailability;
 		let outcome: IRemoteConnectionsSelectionOutcome;
+		let errorMessage: string | undefined;
 		try {
 			outcome = await this._applyMethod(method, previousMethod !== 'off');
 		} catch (error) {
 			outcome = { result: 'failed', failure: getRemoteConnectionsToggleFailure(error, 'unknown') };
 			this._notificationService.error(error);
+			errorMessage = toErrorMessage(error);
 		}
 		const activeMethod = await this._readActiveMethod();
+		// Starting can complete without sharing, e.g. when Dev Tunnel startup fails after reporting its own error.
+		const notStarted = outcome.result === 'applied' && !outcome.failure && method !== 'off' && activeMethod !== method;
+		if (notStarted) {
+			outcome = {
+				result: 'failed',
+				failure: { failureReason: method === 'devTunnel' ? 'devTunnel' : 'unknown' },
+				errorMessage: localize('remoteConnections.notStarted', "See the sharing log for details."),
+				backend: outcome.backend,
+			};
+		}
 		// Logged in every arm of the This Computer experiment, so sharing changes can be compared across them.
 		this._telemetryService.publicLog2<RemoteConnectionsSelectMethodEvent, RemoteConnectionsSelectMethodClassification>('remoteConnections.selectMethod', {
 			source: this._source,
@@ -389,12 +482,15 @@ export class RemoteConnectionsSharing extends Disposable {
 			gitHubEnvironments,
 			...outcome.failure,
 		});
+		if (outcome.failure?.failureReason === 'canceled') {
+			return 'canceled';
+		}
+		const error = errorMessage ?? outcome.errorMessage ?? (outcome.result === 'failed' || outcome.result === 'disabled' || outcome.result === 'unavailable'
+			? localize('remoteConnections.setupFailed', "Couldn't change sharing. Check your settings and try again.") : undefined);
+		return error ? { method, backend: outcome.backend ?? backend, message: error, activeMethod, notified: !notStarted } : undefined;
 	}
 
-	/**
-	 * Reads the {@link activeMethod} from the sharing services: the state source can lag behind a choice applied just
-	 * before, and a toolbar can replace its view item, and with it the state source, while a choice waits or is applied.
-	 */
+	/** Reads sharing services directly because the state source can lag or be replaced while a choice waits. */
 	private async _readActiveMethod(): Promise<RemoteConnectionsMethod> {
 		if (this.usesGitHubEnvironment) {
 			return this._missionControlSharingService.state.get() === 'disabled' ? 'off' : 'githubEnvironment';
@@ -417,63 +513,94 @@ export class RemoteConnectionsSharing extends Disposable {
 			return { result: 'unavailable' };
 		}
 		if (method === 'githubEnvironment' && this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) !== true) {
-			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.disabled', "GitHub Environments are disabled by your settings or your organization.")));
+			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.disabled', "Sharing through GitHub Environments is disabled by your settings or your organization.")));
 			return { result: 'disabled' };
 		}
 		if (method === 'off') {
-			return enabled ? this._toggleSharing() : { result: 'unchanged' };
+			// A GitHub Environment reads as off before it is withdrawn, so choosing Off retries a failed withdrawal until one succeeds.
+			const withdraw = this._selections.failedWithdrawal;
+			if (enabled) {
+				const usesGitHubEnvironment = this.usesGitHubEnvironment;
+				const stop = await this._toggleSharing();
+				if (usesGitHubEnvironment) {
+					// Toggling a GitHub Environment off withdraws it.
+					this._selections.failedWithdrawal = stop.result === 'failed';
+					return stop;
+				}
+				if (stop.result === 'failed' || !withdraw) {
+					return stop;
+				}
+			} else if (!withdraw) {
+				return { result: 'unchanged' };
+			}
+			return this._withdrawGitHubEnvironment();
 		}
-		if (this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method)) {
+		const switching = this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method);
+		if (switching) {
 			try {
 				await this._configurationService.updateValue(AgentHostRemoteConnectionsSettingId, method, ConfigurationTarget.USER);
 			} catch (error) {
 				return this._fail(error, 'settingsUpdate');
 			}
+		} else if (enabled) {
+			return { result: 'unchanged' };
+		}
+		// Sharing a GitHub Environment also stops a Dev Tunnel that failed to stop before, e.g. when the choice is tried again.
+		if (switching || isGitHubEnvironmentBackend(method)) {
 			try {
 				await this._remoteTunnelService.stopTunnel();
 			} catch (error) {
-				return this._fail(error, 'stopDevTunnel');
+				return this._fail(error, 'stopDevTunnel', 'devTunnel');
 			}
-		} else if (enabled) {
-			return { result: 'unchanged' };
 		}
 		return this._toggleSharing();
 	}
 
 	private async _toggleSharing(): Promise<IRemoteConnectionsSelectionOutcome> {
-		const usesGitHubEnvironment = this.usesGitHubEnvironment;
+		const backend = this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
 		let toggleResult: unknown;
 		try {
 			toggleResult = await this._toggle();
 		} catch (error) {
-			return this._fail(error, usesGitHubEnvironment ? 'unknown' : 'devTunnel');
+			return this._fail(error, backend === 'githubEnvironment' ? 'unknown' : 'devTunnel', backend);
 		}
 		if (toggleResult === 'canceled') {
-			return { result: 'applied', failure: { failureReason: 'canceled' } };
+			return { result: 'applied', failure: { failureReason: 'canceled' }, backend };
 		}
 		const failure = toRemoteConnectionsToggleFailure(toggleResult);
-		return failure ? { result: 'failed', failure } : { result: 'applied' };
+		// Sharing a GitHub Environment first stops a Dev Tunnel, whose log explains why that failed.
+		return failure ? { result: 'failed', failure, backend: failure.failureReason === 'stopDevTunnel' ? 'devTunnel' : backend } : { result: 'applied', backend };
 	}
 
-	private _fail(error: NotificationMessage, reason: RemoteConnectionsFailureReason): IRemoteConnectionsSelectionOutcome {
+	private async _withdrawGitHubEnvironment(): Promise<IRemoteConnectionsSelectionOutcome> {
+		try {
+			await this._missionControlSharingService.setEnabled(false);
+		} catch (error) {
+			this._selections.failedWithdrawal = true;
+			return this._fail(error, 'unknown', 'githubEnvironment');
+		}
+		this._selections.failedWithdrawal = false;
+		return { result: 'applied', backend: 'githubEnvironment' };
+	}
+
+	private _fail(error: NotificationMessage, reason: RemoteConnectionsFailureReason, backend?: Exclude<RemoteConnectionsMethod, 'off'>): IRemoteConnectionsSelectionOutcome {
 		this._notificationService.error(error);
-		return { result: 'failed', failure: getRemoteConnectionsToggleFailure(error, reason) };
+		return { result: 'failed', failure: getRemoteConnectionsToggleFailure(error, reason), errorMessage: toErrorMessage(error), backend };
 	}
 
 	async rename(): Promise<void> {
+		const method = this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
 		const currentName = this.name;
 		if (!currentName || this.getState().isConnecting) {
 			return;
 		}
 		try {
-			if (this.usesGitHubEnvironment) {
+			if (method === 'githubEnvironment') {
 				const name = await this._quickInputService.input({
-					title: localize('remoteConnections.rename', "Rename Remote Environment"),
-					prompt: localize('remoteConnections.renamePrompt', "Enter the name shown for this environment on other clients."),
+					title: localize('remoteConnections.rename', "Change Sharing Name"),
+					prompt: localize('remoteConnections.renamePrompt', "Enter the sharing name other devices will see."),
 					value: currentName,
-					validateInput: async value => !value.trim() || /[\r\n\x00-\x1f\x7f]/.test(value)
-						? localize('remoteConnections.invalidName', "Enter an environment name without control characters.")
-						: undefined,
+					validateInput: async value => validateSharingName('githubEnvironment', value),
 				});
 				if (name !== undefined && name.trim() !== currentName && !this._store.isDisposed && this.usesGitHubEnvironment) {
 					await this._missionControlSharingService.setEnvironmentName(name);
@@ -481,28 +608,30 @@ export class RemoteConnectionsSharing extends Disposable {
 			} else {
 				await promptToRenameRemoteTunnel(this._quickInputService, this._configurationService, currentName);
 			}
-			await this._loadNames();
+			await this._loadName(method);
 		} catch (error) {
 			this._notificationService.error(error);
 		}
 	}
 
-	private async _loadNames(): Promise<void> {
-		const request = ++this._nameRequest;
+	private async _loadName(method: Exclude<RemoteConnectionsMethod, 'off'>): Promise<void> {
+		const request = ++this._nameRequests[method];
 		try {
-			const [environmentName, tunnelName] = await Promise.all([
-				this._agentHostService.getMissionControlEnvironmentName?.(),
-				this._remoteTunnelService.getTunnelName(),
-			]);
-			if (!this._store.isDisposed && request === this._nameRequest) {
-				this._environmentName = this._missionControlSharingService.environmentName.get() ?? environmentName;
-				this._tunnelName = tunnelName;
-				this._namesLoaded = true;
+			const name = await (method === 'githubEnvironment'
+				? this._agentHostService.getMissionControlEnvironmentName?.()
+				: this._remoteTunnelService.getTunnelName());
+			if (!this._store.isDisposed && request === this._nameRequests[method]) {
+				if (method === 'githubEnvironment') {
+					this._environmentName = this._missionControlSharingService.environmentName.get() ?? name;
+				} else {
+					this._tunnelName = name;
+				}
+				this._namesLoaded[method] = true;
 				this._onDidChange.fire();
 			}
 		} catch (error) {
-			if (!this._store.isDisposed && request === this._nameRequest) {
-				this._namesLoaded = true;
+			if (!this._store.isDisposed && request === this._nameRequests[method]) {
+				this._namesLoaded[method] = true;
 				this._onDidChange.fire();
 				this._notificationService.error(error);
 			}

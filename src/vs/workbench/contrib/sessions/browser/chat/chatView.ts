@@ -33,7 +33,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { IMicCaptureService } from '../../../chat/browser/voiceClient/micCaptureService.js';
 import { ITtsPlaybackService } from '../../../chat/browser/voiceClient/ttsPlaybackService.js';
-import { IVoiceSessionController } from '../../../chat/browser/voiceClient/voiceSessionController.js';
+import { IVoiceSessionController, isVoiceSessionActiveForInput } from '../../../chat/browser/voiceClient/voiceSessionController.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { EDITOR_DRAG_AND_DROP_BACKGROUND } from '../../../../common/theme.js';
 import { ChatContentMarkdownRenderer } from '../../../chat/browser/widget/chatContentMarkdownRenderer.js';
@@ -59,7 +59,7 @@ import { IChatSessionsService, localChatSessionType } from '../../../chat/common
 import { IChatSessionHistoryStatus } from '../../../../../platform/chat/common/chatSessionHistory.js';
 import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.js';
 import { ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../services/sessions/common/workspaceSelection.js';
-import { AbstractChatView, ChatViewKind, IChatViewBackgroundReplica, IChatViewOptions, IChatViewRequestOutcome, IChatViewRequestSubmission } from '../parts/chatView.js';
+import { AbstractChatView, ChatViewKind, IChatViewBackgroundReplica, IChatViewOptions, IChatViewRequestOutcome, IChatViewRequestSubmission, INewSessionViewOptions } from '../parts/chatView.js';
 import { IsPhoneLayoutContext, SessionUsesExperimentalComposerLayoutContext } from '../../common/contextkeys.js';
 import { ChatInteractivity, getChatHarness, getSessionStatusMessage, IChat, isActiveSessionStatus, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { SessionStatusIcon } from '../sessionStatusIcon.js';
@@ -68,6 +68,7 @@ import { NewChatWidget } from './newChatWidget.js';
 import { NewChatInSessionWidget } from './newChatInSessionWidget.js';
 import { SessionInputBanners } from '../sessionInputBanners/sessionInputBanners.js';
 import { SESSION_CHAT_INPUT_TOOLBAR_HEIGHT, SessionChatInputToolbar } from './sessionChatInputToolbar.js';
+import { AgentHostSessionWorkingSet } from '../../../chat/browser/agentSessions/agentHost/agentHostSessionInputPills.js';
 import { ResponseSelectionSideChatController } from '../../../chat/browser/responseSelectionSideChatController.js';
 import { logResponseSelectionWidgetAction } from '../../common/sessionsTelemetry.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
@@ -90,6 +91,24 @@ import { AGENT_SESSIONS_RESPONSE_SELECTION_MENU_SETTING } from '../../common/cha
 const SESSION_CHAT_RESPONSE_INTERNAL_HORIZONTAL_PADDING = 12;
 // 14px icon + 6px padding + 4px gap + breathing room. The percentage label expands over the editor on hover.
 export const EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE = 28;
+
+/** Set on a session chat whose session view background is translucent; `chatView.css` then keeps its transcript rows transparent. */
+export const TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS = 'translucent-session-view-background';
+
+/**
+ * Whether the session view background of the view's state, active or inactive, is translucent. The session view already
+ * paints it behind the transcript, so painting it again on the transcript rows would change the color, and a translucent
+ * color cannot give the rows the opaque background that subpixel antialiased text needs anyway.
+ */
+export function observeTranslucentSessionViewBackground(themeService: IThemeService, active: IObservable<boolean>): IObservable<boolean> {
+	// A signal rather than the theme: a color customization change updates the current theme in place and fires it again.
+	const themeChange = observableSignalFromEvent(themeService, themeService.onDidColorThemeChange);
+	return derived(reader => {
+		themeChange.read(reader);
+		const background = themeService.getColorTheme().getColor(active.read(reader) ? activeSessionViewBackground : inactiveSessionViewBackground);
+		return !!background && !background.isOpaque();
+	});
+}
 
 /**
  * Returns the total horizontal space the renderer must reserve for Sessions chat items.
@@ -147,7 +166,7 @@ export async function getChatRequestOutcome(result: ChatSendResult): Promise<ICh
  * shown before a session has been created. This is the default view that
  * the `SessionsPart` grid is seeded with.
  */
-export interface INewChatViewOptions extends IChatViewOptions {
+export interface INewChatViewOptions extends INewSessionViewOptions {
 	readonly initialAttachments?: readonly IChatRequestVariableEntry[];
 }
 
@@ -284,12 +303,20 @@ export class NewChatView extends AbstractChatView {
 		return this._widget instanceof NewChatWidget ? this._widget.selectWorkspace(folderUri, options) : 'notReady';
 	}
 
+	override getWorkspaceSelectionId(): number | undefined {
+		return this._widget instanceof NewChatWidget ? this._widget.getWorkspaceSelectionId() : undefined;
+	}
+
 	override applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult> {
 		return this._widget instanceof NewChatWidget ? this._widget.applyDraft(draft, folderUri, options, token) : Promise.resolve('notReady');
 	}
 
 	override selectNoWorkspace(options?: ISelectNoWorkspaceOptions): WorkspaceSelectionResult {
 		return this._widget instanceof NewChatWidget ? this._widget.applyNoWorkspace(options) : 'notReady';
+	}
+
+	override selectEnvironment(providerId: string): WorkspaceSelectionResult {
+		return this._widget instanceof NewChatWidget ? this._widget.selectEnvironment(providerId) : 'notReady';
 	}
 
 	override get chatWidget(): IChatWidget | undefined {
@@ -437,6 +464,15 @@ export class ChatView extends AbstractChatView {
 	private _isVisible: boolean | undefined;
 	private readonly _isVisibleObs = observableValue(this, false);
 	private _lastLayout: { width: number; height: number } | undefined;
+	private readonly _ownsVoiceSession = derived(this, reader => {
+		const current = this._currentChatResourceObs.read(reader);
+		return isVoiceSessionActiveForInput(
+			this._isActiveObs.read(reader) && !!current && isEqual(current, this.newChatVoiceTargetService.currentVoiceInputResource.read(reader)),
+			this.voiceSessionController.targetSession.read(reader),
+			this.voiceSessionController.hasDraftTarget.read(reader),
+			current,
+		);
+	});
 	private _chatItemHorizontalPadding: number;
 	private readonly _composerOnly: boolean;
 
@@ -535,6 +571,7 @@ export class ChatView extends AbstractChatView {
 				inputPlaceholder: options.input?.placeholder,
 				inputEditorOptions: options.inputEditorOptions,
 				isSessionsWindow: true,
+				sessionWorkingSet: options.input?.workingSet,
 				validateInput: query => {
 					if (this.scheduledChatsService.enabled.get() && query !== this._widget.getInput()) {
 						throw new Error(localize('chat.inputChangedBeforeSend', "The input changed while preparing this request. Review it before sending again."));
@@ -554,6 +591,10 @@ export class ChatView extends AbstractChatView {
 		}));
 		this._widget.setMaximumWidth(AGENTS_CENTERED_CONTENT_MAX_WIDTH);
 		this._widget.render(this._widgetContainer, undefined, this._isActiveObs);
+		const translucentBackground = observeTranslucentSessionViewBackground(this.themeService, this._isActiveObs);
+		this._register(autorun(reader => {
+			this.element.classList.toggle(TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS, translucentBackground.read(reader));
+		}));
 		const updateExperimentalComposerLayout = () => {
 			const enabled = !isPhoneLayout(this.layoutService);
 			usesExperimentalComposerLayout.set(enabled);
@@ -701,7 +742,10 @@ export class ChatView extends AbstractChatView {
 		}));
 
 		// Floating status pills above the input.
-		this._chatPills = this._register(instantiationService.createInstance(SessionChatInputToolbar, false, () => this._widget.focusInput(), options.session));
+		// Beside an input that shows the session's changes as its working set, the Changes pill hides while it shows them
+		const workingSet = options.input?.workingSet ? this._register(scopedInstantiationService.createInstance(AgentHostSessionWorkingSet, this._widget, { workingSetOnly: true })) : undefined;
+		this._chatPills = this._register(instantiationService.createInstance(SessionChatInputToolbar, false, () => this._widget.focusInput(), options.session,
+			workingSet && { hidden: workingSet.changesPillHidden, contextMenuActions: workingSet.getChangesPillContextMenuActions }));
 		this._register(this._widget.registerBackgroundActivityPillSections(this._chatPills.backgroundActivityPillSections));
 		this._register(this._widget.inputEditor.onKeyDown(event => {
 			if (isFocusChatPillsKeyDown(event) && this._chatPills.focusFirst()) {
@@ -737,16 +781,11 @@ export class ChatView extends AbstractChatView {
 		// Voice transcript overlay + input glow.
 		this._setupVoiceOverlay();
 
-		// Anchor post-connect voice controls to this active voice view.
+		// An explicit target can own voice in an unfocused, visible split group.
 		this._register(autorun(reader => {
-			const active = this._isActiveObs.read(reader);
 			const voiceActive = this.voiceSessionController.isConnected.read(reader)
 				|| this.voiceSessionController.isConnecting.read(reader);
-			const target = this.voiceSessionController.targetSession.read(reader);
-			const hasDraftTarget = this.voiceSessionController.hasDraftTarget.read(reader);
-			const current = this._currentChatResourceObs.read(reader);
-			const ownsVoice = !hasDraftTarget && (!target || (!!current && isEqual(target, current)));
-			this._voiceInitiatedHereKey.set(active && voiceActive && ownsVoice);
+			this._voiceInitiatedHereKey.set(this._isVisibleObs.read(reader) && voiceActive && this._ownsVoiceSession.read(reader));
 		}));
 	}
 
@@ -1508,9 +1547,8 @@ export class ChatView extends AbstractChatView {
 			accessibilityService: this.accessibilityService,
 		}, {
 			inputContainer: inputContainerEl,
-			isActive: this._isActiveObs,
-			getCurrentResource: reader => this._currentChatResourceObs.read(reader),
-			currentVoiceInputResource: this.newChatVoiceTargetService.currentVoiceInputResource,
+			isActive: this._isVisibleObs,
+			isOwner: this._ownsVoiceSession,
 		}));
 	}
 
@@ -1709,10 +1747,10 @@ export function findInitialTranscriptContextEntry(requests: readonly { readonly 
 }
 
 /** Shared chat-view construction; each entry selects its presentation options. */
-export class ChatViewFactory implements IChatViewFactory {
+export abstract class ChatViewFactory implements IChatViewFactory {
 
 	declare readonly _serviceBrand: undefined;
-	protected readonly viewOptions: IChatViewOptions = {};
+	protected abstract readonly viewOptions: INewSessionViewOptions;
 
 	get inputEditorOptions(): IChatViewOptions['inputEditorOptions'] {
 		return this.viewOptions.inputEditorOptions;
@@ -1720,6 +1758,10 @@ export class ChatViewFactory implements IChatViewFactory {
 
 	get newSessionInput(): IChatViewOptions['newSessionInput'] {
 		return this.viewOptions.newSessionInput;
+	}
+
+	get newSessionPresentation(): INewSessionViewOptions['newSessionPresentation'] {
+		return this.viewOptions.newSessionPresentation;
 	}
 
 	createNewChatView(isNewChatInSession: boolean, options: IChatViewOptions, instantiationService: IInstantiationService): AbstractChatView {

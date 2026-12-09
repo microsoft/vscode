@@ -5,7 +5,7 @@
 
 import { createHash } from 'crypto';
 import assert from 'assert';
-import type { Tool, ToolInvocation, ToolResultObject } from '@github/copilot-sdk';
+import type { Tool, ToolInvocation, ToolResultObject } from '@microsoft/copilot-sdk';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as platform from '../../../../base/common/platform.js';
@@ -264,9 +264,9 @@ suite('CopilotShellTools', () => {
 		(await shellManager.getOrCreateShell('bash', TEST_CHAT_URI, 'turn-1', 'tool-1')).dispose();
 		(await shellManager.getOrCreateShell('bash', TEST_CHAT_URI, 'turn-2', 'tool-2', explicitCwd)).dispose();
 
-		assert.deepStrictEqual(terminalManager.created.map(c => c.params.cwd), [
-			worktreePath,
-			explicitCwd,
+		assert.deepStrictEqual(terminalManager.created.map(c => ({ cwd: c.params.cwd, scheme: URI.parse(c.params.channel).scheme, authority: URI.parse(c.params.channel).authority })), [
+			{ cwd: worktreePath, scheme: 'ahp-terminal', authority: 'shell' },
+			{ cwd: explicitCwd, scheme: 'ahp-terminal', authority: 'shell' },
 		]);
 	});
 

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../../base/common/event.js';
 import { fuzzyScore, FuzzyScoreOptions } from '../../../../../../../../base/common/filters.js';
@@ -18,13 +19,14 @@ import { Position } from '../../../../../../../../editor/common/core/position.js
 import { Range } from '../../../../../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../../../../../editor/common/core/ranges/offsetRange.js';
 import { Selection } from '../../../../../../../../editor/common/core/selection.js';
-import { IDecorationOptions } from '../../../../../../../../editor/common/editorCommon.js';
+import { Handler, IDecorationOptions } from '../../../../../../../../editor/common/editorCommon.js';
 import { CompletionItem, CompletionItemKind, CompletionList, CompletionTriggerKind, SymbolKind } from '../../../../../../../../editor/common/languages.js';
 import { ITextModel, TrackedRangeStickiness } from '../../../../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../../../../editor/common/services/languageFeatures.js';
 import { LanguageFeaturesService } from '../../../../../../../../editor/common/services/languageFeaturesService.js';
 import { CompletionModel } from '../../../../../../../../editor/contrib/suggest/browser/completionModel.js';
 import { CompletionItem as SuggestCompletionItem } from '../../../../../../../../editor/contrib/suggest/browser/suggest.js';
+import { SuggestModel } from '../../../../../../../../editor/contrib/suggest/browser/suggestModel.js';
 import { WordDistance } from '../../../../../../../../editor/contrib/suggest/browser/wordDistance.js';
 import { IOutlineModelService, OutlineModel } from '../../../../../../../../editor/contrib/documentSymbols/browser/outlineModel.js';
 import { TestCodeEditorService } from '../../../../../../../../editor/test/browser/editorTestServices.js';
@@ -52,7 +54,7 @@ import { InputEditorCommandArgumentHint } from '../../../../../browser/widget/in
 import { AgentHostCompletionReferenceKind, createChatReferenceVariableEntry, toAgentHostCompletionVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
 import { IChatVariablesService, IDynamicVariable } from '../../../../../common/attachments/chatVariables.js';
 import { attachedContextCompletionAdditionalTriggerCharacters, attachedContextCompletionSortText, computeCompletionRanges, escapeForCharClass, getAttachedContextCompletionMatch, getAttachedContextCompletionSortText, getCompletionRangeWord, getPromptSlashCommandFilterText, isAtTriggerCharacterToken } from '../../../../../browser/widget/input/editor/chatInputCompletionUtils.js';
-import { IChatInputCompletionItem, IChatInputCompletionsParams, IChatInputCompletionsResult, IChatSession, IChatSessionsService } from '../../../../../common/chatSessionsService.js';
+import { IChatInputCompletionItem, IChatInputCompletionsParams, IChatInputCompletionsResult, IChatSession, IChatSessionContentProvider, IChatSessionsService, SessionType } from '../../../../../common/chatSessionsService.js';
 import { IChatService } from '../../../../../common/chatService/chatService.js';
 import { ICustomizationHarnessService } from '../../../../../common/customizationHarnessService.js';
 import { IChatSlashCommandService, IChatSlashData } from '../../../../../common/participants/chatSlashCommands.js';
@@ -403,6 +405,95 @@ suite('AgentHostInputCompletionsBase', () => {
 	});
 });
 
+suite('AgentHostInputCompletions typing a file reference', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	/**
+	 * Types the text into the chat input of an agent host chat, one character at a time, and records
+	 * what suggestions show after each character and what the host was asked for. The host stands in
+	 * for its file completion provider: it suggests the files whose name contains the text after `@`.
+	 */
+	async function typeInAgentHostChat(text: string): Promise<string[]> {
+		let hostQuery: string | undefined;
+		const chatSessionsService = new MockChatSessionsService();
+		store.add(chatSessionsService.registerChatSessionContentProvider(SessionType.AgentHostCopilot, upcastPartial<IChatSessionContentProvider>({
+			provideChatInputCompletionTriggerCharacters: async () => ['@', '#', '/', ' '],
+			provideChatInputCompletions: async (_sessionResource, params) => {
+				const start = params.text.lastIndexOf('@', params.offset - 1);
+				const query = hostQuery = params.text.slice(start + 1, params.offset);
+				return {
+					items: ['my-file.ts', 'my.file.ts', 'myfile.ts'].filter(file => file.includes(query)).map((file): IChatInputCompletionItem => ({
+						insertText: `@${file}`,
+						start: { lineNumber: 1, column: start + 1 },
+						end: { lineNumber: 1, column: params.offset + 1 },
+						attachment: { kind: 'resource', uri: URI.file(`/workspace/${file}`), displayName: file },
+					})),
+				};
+			},
+		})));
+		const sessionResource = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/session' });
+		const widgetService = new MockChatWidgetService();
+		widgetService.getWidgetByInputUri = () => upcastPartial<IChatWidget>({
+			viewModel: upcastPartial<IChatViewModel>({ model: upcastPartial<IChatModel>({ sessionResource }) }),
+		});
+		const languageFeaturesService = new LanguageFeaturesService();
+		store.add(new AgentHostInputCompletions(languageFeaturesService, widgetService, chatSessionsService, new TestConfigurationService(),
+			upcastPartial<IAgentHostConnectionsService>({ resolveSessionResource: () => undefined }),
+			upcastPartial<IAgentHostUntitledProvisionalSessionService>({ get: () => undefined })));
+		await timeout(0); // the provider registers once the host announced its trigger characters
+
+		const transcript: string[] = [];
+		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input' })));
+		await withAsyncTestCodeEditor(model, { quickSuggestions: false, serviceCollection: new ServiceCollection([ILanguageFeaturesService, languageFeaturesService]) }, async (editor, _viewModel, instantiationService) => {
+			const suggestModel = store.add(instantiationService.createInstance(SuggestModel, editor));
+			let shown = 'closed';
+			store.add(suggestModel.onDidSuggest(e => shown = e.completionModel.items.map(item => item.textLabel).join(', ')));
+			store.add(suggestModel.onDidCancel(e => {
+				if (!e.retrigger) {
+					shown = 'closed';
+				}
+			}));
+			for (const character of text) {
+				hostQuery = undefined;
+				editor.trigger('keyboard', Handler.Type, { text: character });
+				await timeout(0);
+				transcript.push(`${editor.getValue()}: ${shown}${hostQuery === undefined ? '' : ` (asked the host for "${hostQuery}")`}`);
+			}
+		});
+		return transcript;
+	}
+
+	test('asks the host again when punctuation is typed in a file reference', async () => {
+		assert.deepStrictEqual({
+			dash: await typeInAgentHostChat('@my-f'),
+			dot: await typeInAgentHostChat('@my.f'),
+			outsideAReference: await typeInAgentHostChat('a-b.'),
+		}, {
+			dash: [
+				'@: my-file.ts, my.file.ts, myfile.ts (asked the host for "")',
+				'@m: my-file.ts, my.file.ts, myfile.ts (asked the host for "m")',
+				'@my: my-file.ts, my.file.ts, myfile.ts (asked the host for "my")',
+				'@my-: my-file.ts (asked the host for "my-")',
+				'@my-f: my-file.ts (asked the host for "my-f")',
+			],
+			dot: [
+				'@: my-file.ts, my.file.ts, myfile.ts (asked the host for "")',
+				'@m: my-file.ts, my.file.ts, myfile.ts (asked the host for "m")',
+				'@my: my-file.ts, my.file.ts, myfile.ts (asked the host for "my")',
+				'@my.: my.file.ts (asked the host for "my.")',
+				'@my.f: my.file.ts (asked the host for "my.f")',
+			],
+			outsideAReference: [
+				'a: closed',
+				'a-: closed',
+				'a-b: closed',
+				'a-b.: closed',
+			],
+		});
+	});
+});
+
 /**
  * Test double exposing the protected {@link AgentHostInputCompletions._buildItem}
  * so the accepted-range invariant can be asserted directly.
@@ -603,8 +694,7 @@ suite('SlashCommandCompletions fork variants', () => {
 		locations: [ChatAgentLocation.Chat],
 		completionVariants: [
 			{ label: '/fork', insertText: '/fork ', executeImmediately: true },
-			{ label: '/fork <title>', insertText: '/fork ', argumentHint: 'title' },
-			{ label: '/fork prompt <prompt>', insertText: '/fork prompt ', argumentHint: 'prompt' },
+			{ label: '/fork <prompt>', insertText: '/fork ', argumentHint: 'prompt' },
 		],
 	};
 
@@ -658,8 +748,7 @@ suite('SlashCommandCompletions fork variants', () => {
 			filterText: suggestion.filterText,
 		})), [
 			{ label: { label: '/fork', description: 'Fork this chat' }, insertText: '/fork ', submitsImmediately: true, range: { insert: new Range(1, 1, 1, 4), replace: new Range(1, 1, 1, 4) }, filterText: '/fork' },
-			{ label: { label: '/fork <title>', description: 'Fork this chat' }, insertText: '/fork ', submitsImmediately: false, range: { insert: new Range(1, 1, 1, 4), replace: new Range(1, 1, 1, 4) }, filterText: '/fork' },
-			{ label: { label: '/fork prompt <prompt>', description: 'Fork this chat' }, insertText: '/fork prompt ', submitsImmediately: false, range: { insert: new Range(1, 1, 1, 4), replace: new Range(1, 1, 1, 4) }, filterText: '/fork' },
+			{ label: { label: '/fork <prompt>', description: 'Fork this chat' }, insertText: '/fork ', submitsImmediately: false, range: { insert: new Range(1, 1, 1, 4), replace: new Range(1, 1, 1, 4) }, filterText: '/fork' },
 		]);
 		for (const suggestion of suggestions) {
 			model.setValue('/fo');
@@ -670,10 +759,9 @@ suite('SlashCommandCompletions fork variants', () => {
 		}
 	});
 
-	test('accepts fork title and prompt completion commands through the input editor', async () => {
+	test('accepts the fork prompt completion command through the input editor', async () => {
 		const cases = [
-			{ label: '/fork <title>', insertText: '/fork ', argumentHint: 'title', cursorColumn: 7 },
-			{ label: '/fork prompt <prompt>', insertText: '/fork prompt ', argumentHint: 'prompt', cursorColumn: 14 },
+			{ label: '/fork <prompt>', insertText: '/fork ', argumentHint: 'prompt', cursorColumn: 7 },
 		];
 
 		for (const testCase of cases) {
@@ -801,7 +889,7 @@ suite('AgentHostInputCompletions skills', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 
-	test('ranks matches on later words without changing the inserted skill', () => {
+	test('builds later-word filter text without changing the inserted skill', () => {
 		const completions = store.add(new TestableAgentHostInputCompletions(
 			new LanguageFeaturesService(),
 			new MockChatWidgetService(),
@@ -826,7 +914,7 @@ suite('AgentHostInputCompletions skills', () => {
 		}, {
 			label: { label: '/daily-hiring-summary', description: undefined },
 			insertText: '/daily-hiring-summary ',
-			filterText: '/hiring-summary /summary /daily-hiring-summary',
+			filterText: '/daily-hiring-summary /hiring-summary /summary',
 		});
 	});
 });
@@ -1053,6 +1141,90 @@ suite('escapeForCharClass', () => {
 suite('prompt slash command matching', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('ranks name prefixes ahead of later words for prompt and host skill completions', async () => {
+		const names = ['library-documentation', 'daily-hiring-summary', 'document-revise'];
+		const model = store.add(createTextModel('/', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/prompt-ranking' })));
+		const languageFeaturesService = new LanguageFeaturesService();
+		const widget = upcastDeepPartial<IChatWidget>({
+			viewModel: upcastPartial<ChatViewModel>({ model: upcastPartial<IChatModel>({ sessionResource: URI.parse('test:/session') }) }),
+			parsedInput: { parts: [] },
+			location: ChatAgentLocation.Chat,
+		});
+		store.add(new SlashCommandCompletions(
+			languageFeaturesService,
+			upcastPartial<IChatWidgetService>({ getWidgetByInputUri: () => widget }),
+			upcastPartial<IChatSlashCommandService>({}),
+			upcastPartial<ICustomizationHarnessService>({
+				getSlashCommands: async () => names.map(name => ({
+					name, uri: URI.file(`/prompts/${name}.prompt.md`), type: PromptsType.prompt, storage: PromptsStorage.local, userInvocable: true,
+				})),
+			}),
+			upcastPartial<IChatService>({}),
+			new MockChatSessionsService(),
+			upcastPartial<IMcpService>({}),
+			new NullLogService(),
+		));
+		const provider = languageFeaturesService.completionProvider.ordered(model).find(provider => provider._debugDisplayName === 'promptSlashCommands')!;
+		const hostCompletions = store.add(new TestableAgentHostInputCompletions(
+			new LanguageFeaturesService(),
+			new MockChatWidgetService(),
+			new TestChatSessionsService(),
+			new TestConfigurationService(),
+			upcastPartial<IAgentHostConnectionsService>({ resolveSessionResource: () => undefined }),
+			upcastPartial<IAgentHostUntitledProvisionalSessionService>({ get: () => undefined }),
+		));
+		const getLists = async (position: Position): Promise<CompletionList[]> => {
+			const promptList = await provider.provideCompletionItems(model, position, { triggerKind: CompletionTriggerKind.Invoke }, CancellationToken.None);
+			assert.ok(promptList);
+			const hostList: CompletionList = {
+				suggestions: names.map(name => hostCompletions.buildItem(position, {
+					insertText: `/${name} `,
+					start: new Position(1, 1),
+					end: position,
+					attachment: { kind: 'skill', uri: URI.parse(`example:/${name}`), displayName: name },
+				}, widget)!),
+			};
+			return [promptList, hostList];
+		};
+		const results = [];
+		for (const text of ['/doc', '/DoC', '/document-', '/hiring']) {
+			model.setValue(text);
+			const position = new Position(1, text.length + 1);
+			results.push((await getLists(position)).map(list => {
+				const completions = list.suggestions.map(item => new SuggestCompletionItem(position, item, list, provider));
+				const completionModel = new CompletionModel(completions, position.column, { leadingLineContent: text, characterCountDelta: 0 },
+					WordDistance.None, EditorOptions.suggest.defaultValue, EditorOptions.snippetSuggestions.defaultValue);
+				return completionModel.items.map(item => item.textLabel);
+			}));
+		}
+		model.setValue('/');
+		const position = new Position(1, 2);
+		const cachedModels = (await getLists(position)).map(list => new CompletionModel(
+			list.suggestions.map(item => new SuggestCompletionItem(position, item, list, provider)),
+			position.column, { leadingLineContent: '/', characterCountDelta: 0 },
+			WordDistance.None, EditorOptions.suggest.defaultValue, EditorOptions.snippetSuggestions.defaultValue,
+		));
+		const incremental = ['/d', '/doc', '/document-', '/doc'].map(text => cachedModels.map(completionModel => {
+			completionModel.lineContext = { leadingLineContent: text, characterCountDelta: text.length - 1 };
+			return completionModel.items.map(item => item.textLabel);
+		}));
+
+		assert.deepStrictEqual({ results, incremental }, {
+			results: [
+				[['/document-revise', '/library-documentation'], ['/document-revise', '/library-documentation']],
+				[['/document-revise', '/library-documentation'], ['/document-revise', '/library-documentation']],
+				[['/document-revise'], ['/document-revise']],
+				[['/daily-hiring-summary'], ['/daily-hiring-summary']],
+			],
+			incremental: [
+				[['/daily-hiring-summary', '/document-revise', '/library-documentation'], ['/daily-hiring-summary', '/document-revise', '/library-documentation']],
+				[['/document-revise', '/library-documentation'], ['/document-revise', '/library-documentation']],
+				[['/document-revise'], ['/document-revise']],
+				[['/document-revise', '/library-documentation'], ['/document-revise', '/library-documentation']],
+			],
+		});
+	});
+
 	test('completes the full Unicode prompt name without leaving a suffix behind', async () => {
 		// allow-any-unicode-next-line
 		const reportedName = '龩胤𬭳獫㰜〒６0D狛龫龨截茎疄盷㓝㏄ΩFe佨勵)エ㈱㑺惊龬㈨γ8傐𬨎';
@@ -1109,14 +1281,37 @@ suite('prompt slash command matching', () => {
 		const matches = ['/daily', '/hiring', '/hiring-sum', '/summary', '/missing'].map(pattern =>
 			!!fuzzyScore(pattern, pattern.toLowerCase(), 0, filterText!, filterText!.toLowerCase(), 0, FuzzyScoreOptions.default));
 		assert.deepStrictEqual(matches, [true, true, true, true, false]);
-		const score = (word: string) => fuzzyScore('/hiring', '/hiring', 0, word, word.toLowerCase(), 0, FuzzyScoreOptions.default)?.[0];
-		assert.ok(score(filterText!)! > score('/daily-hiring-summary')!);
 	});
 
 	test('preserves colon and space forms for plugin commands', () => {
 		assert.strictEqual(getPromptSlashCommandFilterText('my-plugin:daily-hiring-summary'),
-			'/hiring-summary /summary /my-plugin:daily-hiring-summary /my-plugin daily-hiring-summary');
+			'/my-plugin:daily-hiring-summary /my-plugin daily-hiring-summary /hiring-summary /summary');
 		assert.strictEqual(getPromptSlashCommandFilterText('my-plugin:review'), '/my-plugin:review /my-plugin review');
+	});
+
+	test('keeps long hyphenated plugin commands matchable by their plugin prefix', () => {
+		const matches = (name: string, patterns: string[]) => {
+			// Without a filter text, the suggest widget matches against the label.
+			const filterText = getPromptSlashCommandFilterText(name) ?? `/${name}`;
+			return patterns.map(pattern => !!fuzzyScore(pattern, pattern.toLowerCase(), 0, filterText, filterText.toLowerCase(), 0, FuzzyScoreOptions.default));
+		};
+		assert.deepStrictEqual([
+			matches('example-dev-tools:migration-example-platform-version-four-to-version-five-guide', ['/example-dev-tools', '/example-dev-tools:migration', '/platform-version', '/qqq']),
+			matches('dev-tools:migrate-platform-from-version-four-to-five', ['/dev-tools', '/dev-tools migrate', '/version-four', '/qqq']),
+			matches(`${'a'.repeat(128)}-summary`, [`/${'a'.repeat(32)}`, '/summary', '/qqq']),
+			matches(`${'a'.repeat(64)}:${'b'.repeat(56)}-summary`, [`/${'a'.repeat(64)}`, '/summary', '/qqq']),
+			matches(`${'p'.repeat(64)}:ab-review-${'z'.repeat(54)}`, [`/${'p'.repeat(64)}`, '/review', `/${'z'.repeat(20)}`, '/qqq']),
+			matches(`${'p'.repeat(64)}:${'b'.repeat(56)}-implementation`, [`/${'p'.repeat(64)}`, '/implementation', '/qqq']),
+			matches(`plugin:${'a-'.repeat(126)}a`, ['/plugin', '/a-a-a', '/qqq']),
+		], [
+			[true, true, true, false],
+			[true, true, true, false],
+			[true, true, false],
+			[true, true, false],
+			[true, true, true, false],
+			[true, true, false],
+			[true, true, false],
+		]);
 	});
 
 	test('uses the label for commands without word separators', () => {

@@ -15,7 +15,9 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/comm
 import { IChannel, IChannelClient } from '../../../base/parts/ipc/common/ipc.js';
 import { IAgentHostConnection, IAgentHostStarter } from '../../../platform/agentHost/common/agent.js';
 import { AgentHostIpcChannels } from '../../../platform/agentHost/common/agentService.js';
+import { AgentHostRestartRequestedExitCode } from '../../../platform/agentHost/common/agentHostProcessExit.js';
 import { getConnectionDiagnosticError } from '../../../platform/agentHost/common/connectionDiagnostics.js';
+import { MissionControlPolicyDisabledError } from '../../../platform/agentHost/common/missionControlEnvironment.js';
 import { NullLogService, NullLoggerService } from '../../../platform/log/common/log.js';
 import { NullTelemetryServiceShape } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { readGithubEnvironmentOptions, ServerAgentHostManager, type IServerAgentHostManagerOptions } from '../../node/serverAgentHostManager.js';
@@ -27,6 +29,7 @@ class MockChannel implements IChannel {
 	private readonly _listeners = new Map<string, Emitter<unknown>>();
 	private readonly _callResults = new Map<string, unknown>();
 	readonly calls: { command: string; arg: unknown }[] = [];
+	onCall: ((command: string) => void) | undefined;
 
 	getEmitter(event: string): Emitter<unknown> {
 		let emitter = this._listeners.get(event);
@@ -43,6 +46,7 @@ class MockChannel implements IChannel {
 
 	call<T>(command: string, _arg?: unknown): Promise<T> {
 		this.calls.push({ command, arg: _arg });
+		this.onCall?.(command);
 		return Promise.resolve((this._callResults.get(command) ?? undefined) as T);
 	}
 
@@ -233,7 +237,7 @@ suite('ServerAgentHostManager', () => {
 		roots: ['/project'], name: 'build-machine', live: true,
 	};
 
-	test('consumes GitHub environment credentials without delegating them to relay clients', () => {
+	test('consumes only trusted GitHub environment bootstrap fields', () => {
 		const env = { VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS: JSON.stringify({ ...githubEnvironment, useLocalCredentials: true }) };
 		assert.deepStrictEqual({ options: readGithubEnvironmentOptions(env), env }, {
 			options: githubEnvironment, env: {},
@@ -314,10 +318,50 @@ suite('ServerAgentHostManager', () => {
 		}, {
 			ready: ['environment-123', 'environment-123'],
 			configurations: [
-				{ command: 'configureMissionControl', arg: [githubEnvironment] },
-				{ command: 'configureMissionControl', arg: [githubEnvironment] },
+				{ command: 'configureMissionControl', arg: [{ ...githubEnvironment, useLocalCredentials: true }] },
+				{ command: 'configureMissionControl', arg: [{ ...githubEnvironment, useLocalCredentials: true }] },
 			],
 		});
+	});
+
+	test('installs the host OAuth credential before registration and reinstalls it after a crash', async () => {
+		const authentication = new DeferredPromise<void>();
+		const authenticationRequested = new DeferredPromise<void>();
+		starter.managementChannel.onCall = command => {
+			if (command === 'setHostExecutionCredentials') {
+				void authenticationRequested.complete();
+			}
+		};
+		starter.managementChannel.setCallResult('setHostExecutionCredentials', authentication.p);
+		starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
+		const manager = createManager({ githubEnvironment });
+		await authenticationRequested.p;
+		assert.deepStrictEqual(starter.managementChannel.calls.map(call => call.command), ['setHostExecutionCredentials']);
+		await authentication.complete();
+		await manager.ensureStarted();
+		starter.fireProcessExit(1);
+		await manager.ensureStarted();
+		const expected = [[
+			{ resource: 'https://api.github.com', scopes: ['read:user', 'user:email'], token: 'test-credential' },
+			{ resource: 'https://api.github.com/repos', scopes: ['repo'], token: 'test-credential' },
+		]];
+		assert.deepStrictEqual(starter.managementChannel.calls.filter(call => call.command === 'setHostExecutionCredentials').map(call => call.arg), [expected, expected]);
+	});
+
+	test('does not register or report ready when the host credential is rejected', async () => {
+		starter.managementChannel.onCall = command => {
+			if (command === 'setHostExecutionCredentials') {
+				throw new Error('Rejected host execution credential');
+			}
+		};
+		const ready: string[] = [];
+		const manager = createManager({ githubEnvironment, onGithubEnvironmentReady: id => ready.push(id) });
+		await assert.rejects(manager.ensureStarted(), /Rejected host execution credential/);
+		assert.deepStrictEqual({
+			ready,
+			configured: starter.managementChannel.calls.some(call => call.command === 'configureMissionControl'),
+			disposed: starter.connectionStores.every(store => store.isDisposed),
+		}, { ready: [], configured: false, disposed: true });
 	});
 
 	test('does not report ready when GitHub environment registration fails', async () => {
@@ -335,7 +379,7 @@ suite('ServerAgentHostManager', () => {
 		const drive = join(directory, 'drive');
 		try {
 			await mkdir(drive);
-			const configuration = { ...githubEnvironment, roots: [directory, drive], projects: [directory], defaultDirectory: directory };
+			const configuration = { ...githubEnvironment, roots: [directory, drive], projects: [directory], defaultDirectory: directory, useLocalCredentials: true };
 			starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
 			const manager = createManager({ githubEnvironment: { ...configuration, optionalRoots: [drive] } });
 			await manager.ensureStarted();
@@ -373,8 +417,8 @@ suite('ServerAgentHostManager', () => {
 			await manager.ensureStarted();
 		}
 		assert.deepStrictEqual(starter.managementChannel.calls.filter(call => call.command === 'configureMissionControl').map(call => call.arg), [
-			[{ ...githubEnvironment, roots: [project, drive], projects: [project], defaultDirectory: project }],
-			[{ ...githubEnvironment, roots: [drive], projects: [drive], defaultDirectory: drive }],
+			[{ ...githubEnvironment, roots: [project, drive], projects: [project], defaultDirectory: project, useLocalCredentials: true }],
+			[{ ...githubEnvironment, roots: [drive], projects: [drive], defaultDirectory: drive, useLocalCredentials: true }],
 		]);
 	});
 
@@ -398,6 +442,18 @@ suite('ServerAgentHostManager', () => {
 			lookedUpId: starter.managementChannel.calls.some(call => call.command === 'getMissionControlEnvironmentId'),
 			disposed: starter.connectionStores.every(store => store.isDisposed),
 		}, { error: diagnostic, ready: [], lookedUpId: false, disposed: true });
+	});
+
+	test('stops the GitHub environment without retrying when enterprise policy prohibits it', async () => {
+		starter.managementChannel.setCallResult('configureMissionControl', { error: getConnectionDiagnosticError(new MissionControlPolicyDisabledError('Disabled by policy')) });
+		const disabled: string[] = [];
+		const manager = createManager({ githubEnvironment, onGithubEnvironmentPolicyDisabled: reason => disabled.push(reason) });
+		await assert.rejects(manager.ensureStarted(), /Disabled by policy/);
+		starter.managementChannel.setCallResult('configureMissionControl', undefined);
+		starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
+		await manager.ensureStarted();
+		starter.connectionTrackerChannel.getEmitter('onDidWithdrawGitHubEnvironmentForPolicy').fire('Withdrawn by policy');
+		assert.deepStrictEqual({ disabled, starts: starter.startCount }, { disabled: ['Disabled by policy', 'Withdrawn by policy'], starts: 2 });
 	});
 
 	test('allows the CLI to gracefully shut down a registered GitHub environment', async () => {
@@ -533,6 +589,18 @@ suite('ServerAgentHostManager', () => {
 				isError: true,
 			},
 		}]);
+	});
+
+	test('restarts a host that exits at a client\'s request without reporting a crash or using the restart budget', async () => {
+		const manager = createManager();
+		await waitForStart(manager);
+
+		for (let i = 0; i < 7; i++) {
+			starter.fireProcessExit(AgentHostRestartRequestedExitCode);
+			await waitForStart(manager);
+		}
+
+		assert.deepStrictEqual({ startCount: starter.startCount, errors: telemetryService.errorEvents }, { startCount: 8, errors: [] });
 	});
 
 	test('reports process start failure', async () => {

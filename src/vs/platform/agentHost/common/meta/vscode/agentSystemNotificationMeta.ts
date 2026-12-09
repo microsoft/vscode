@@ -7,6 +7,8 @@ export const enum AgentSystemNotificationKind {
 	/** A content-free milestone in a HydraFusion workflow. */
 	FusionProgress = 'fusionProgress',
 	WorktreeCreationFailure = 'worktreeCreationFailure',
+	/** The session's worktree was checked out with Git LFS pointer files, because `git-lfs` could not be run. */
+	WorktreeGitLfsUnavailable = 'worktreeGitLfsUnavailable',
 	/** The session successfully changed to a requested workspace. */
 	WorkspaceTransition = 'workspaceTransition',
 	/** An automatic approval review did not finish before its deadline. */
@@ -33,6 +35,62 @@ export const enum AgentSystemNotificationKind {
 	ManagedPluginPreparationFailure = 'managedPluginPreparationFailure',
 	/** A note from the model router about what it did for this turn. */
 	ModelRouterSuggestion = 'modelRouterSuggestion',
+	/** Part of what a model router sent its decision model: a summary line, and details that open under it. */
+	ModelRouterDecisionDetail = 'modelRouterDecisionDetail',
+	/** Something a user-configured hook did, or that happened to it; see {@link IAgentSystemNotificationHookMeta}. */
+	Hook = 'hook',
+}
+
+/** What happened to a hook a {@link AgentSystemNotificationKind.Hook} notification reports. */
+export const enum AgentHookOutcome {
+	/** The hook could not start or exited with an error. */
+	Failed = 'failed',
+	/** A hook blocked the prompt of the turn the notification is in; its message is the hook's reason. */
+	Blocked = 'blocked',
+	/** The provider reported a warning about a hook, such as its message when it exits with code 2 where that does not block, or a part of its answer that was not used. */
+	Warned = 'warned',
+}
+
+const knownHookOutcomes: ReadonlySet<string> = new Set<string>([
+	AgentHookOutcome.Failed,
+	AgentHookOutcome.Blocked,
+	AgentHookOutcome.Warned,
+]);
+
+/** Identifies the hook a {@link AgentSystemNotificationKind.Hook} notification reports. */
+export interface IAgentSystemNotificationHookMeta {
+	/** The hook event as named by the provider, for example `sessionStart` or `preToolUse`, when the provider reports it. */
+	readonly type?: string;
+	readonly outcome: AgentHookOutcome;
+	/** Where the hook was loaded from, such as its hook file, when the provider reports it. */
+	readonly source?: string;
+	/** The hook's message or error, shown as the notification's details. */
+	readonly message?: string;
+}
+
+/** What a model router did with a turn. */
+export type ModelRouterDecisionAction = 'picked' | 'usedFirst' | 'stayed' | 'moved';
+const modelRouterDecisionActions: ReadonlySet<string> = new Set<ModelRouterDecisionAction>(['picked', 'usedFirst', 'stayed', 'moved']);
+
+/**
+ * Why a model router did what it did with a turn. `carriedOn` and `wentBack` go by the earlier turn the
+ * message carries on with, and `noAnswer` by nothing, so the routes' wording decided none of the three.
+ */
+export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable';
+const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable']);
+
+/** Marks a {@link AgentSystemNotificationKind.ModelRouterDecisionDetail} notification as a decision, so a client can act on it. */
+export interface IAgentModelRouterDecisionMeta {
+	/** The model id the turn selected, `model-router:<key>`, which a client finds the router by. */
+	readonly router: string;
+	readonly action: ModelRouterDecisionAction;
+	readonly reason: ModelRouterDecisionReason;
+	/** The route the turn ran on, as the decision names it: its name, or its model's id when it has none. */
+	readonly route: string;
+	/** The route's name, when it has one. */
+	readonly routeName?: string;
+	/** The entry of the route's `model` that matched, when it is not the model's id. */
+	readonly routeReference?: string;
 }
 
 export const enum AgentSystemNotificationWorkspaceKind {
@@ -42,15 +100,20 @@ export const enum AgentSystemNotificationWorkspaceKind {
 
 export const enum AgentSystemNotificationSeverity {
 	Warning = 'warning',
+	/** Something stopped the user's request, such as a hook blocking the prompt. */
+	Error = 'error',
 }
 
 export type AgentFusionProgressStatus = 'selected' | 'completed' | 'failed' | 'cancelled' | 'degraded';
 const fusionStatuses: ReadonlySet<string> = new Set(['selected', 'completed', 'failed', 'cancelled', 'degraded']);
 const VSCODE_FUSION_MODEL_META_KEY = 'vscode.chat.fusionModel';
+const VSCODE_FUSION_FALLBACK_MODEL_META_KEY = 'vscode.chat.fusionFallbackModel';
+const VSCODE_MODEL_ROUTER_DECISION_META_KEY = 'vscode.chat.modelRouterDecision';
 
 const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.FusionProgress,
 	AgentSystemNotificationKind.WorktreeCreationFailure,
+	AgentSystemNotificationKind.WorktreeGitLfsUnavailable,
 	AgentSystemNotificationKind.WorkspaceTransition,
 	AgentSystemNotificationKind.AutomaticApprovalReviewTimedOut,
 	AgentSystemNotificationKind.AutomaticApprovalReviewAborted,
@@ -64,6 +127,8 @@ const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.ByokToolLimitExceeded,
 	AgentSystemNotificationKind.ManagedPluginPreparationFailure,
 	AgentSystemNotificationKind.ModelRouterSuggestion,
+	AgentSystemNotificationKind.ModelRouterDecisionDetail,
+	AgentSystemNotificationKind.Hook,
 ]);
 
 interface IHasSystemNotificationMeta {
@@ -78,6 +143,12 @@ export interface IAgentSystemNotificationMeta {
 	readonly fusionStatus?: AgentFusionProgressStatus;
 	/** The HydraFusion model that ran the workflow, e.g. HydraFusion Max, for turns that don't name it themselves. */
 	readonly fusionModel?: string;
+	/** The model that a Copilot Fusion routing fell back to when it failed. The notice names it by this id. */
+	readonly fusionFallbackModel?: string;
+	/** The hook a {@link AgentSystemNotificationKind.Hook} notification reports. */
+	readonly hook?: IAgentSystemNotificationHookMeta;
+	/** The decision a {@link AgentSystemNotificationKind.ModelRouterDecisionDetail} notification is the details of. */
+	readonly modelRouterDecision?: IAgentModelRouterDecisionMeta;
 }
 
 export interface IAgentWorkspaceTransitionRecord {
@@ -96,22 +167,64 @@ export function readAgentSystemNotificationMeta(source: IHasSystemNotificationMe
 	const workspaceKind = meta.workspaceKind;
 	const fusionStatus = meta.fusionStatus;
 	const fusionModel = meta[VSCODE_FUSION_MODEL_META_KEY];
+	const fusionFallbackModel = meta[VSCODE_FUSION_FALLBACK_MODEL_META_KEY];
+	const hook = readHookMeta(meta.hook);
+	const modelRouterDecision = readModelRouterDecisionMeta(meta[VSCODE_MODEL_ROUTER_DECISION_META_KEY]);
 	return {
 		kind: typeof kind === 'string' && knownKinds.has(kind) ? kind as AgentSystemNotificationKind : undefined,
-		severity: meta.severity === AgentSystemNotificationSeverity.Warning ? meta.severity : undefined,
+		severity: meta.severity === AgentSystemNotificationSeverity.Warning || meta.severity === AgentSystemNotificationSeverity.Error ? meta.severity : undefined,
 		workspaceKind: workspaceKind === AgentSystemNotificationWorkspaceKind.Folder || workspaceKind === AgentSystemNotificationWorkspaceKind.Worktree ? workspaceKind : undefined,
 		workspaceName: typeof meta.workspaceName === 'string' ? meta.workspaceName : undefined,
 		fusionStatus: typeof fusionStatus === 'string' && fusionStatuses.has(fusionStatus) ? fusionStatus as AgentFusionProgressStatus : undefined,
 		...(typeof fusionModel === 'string' && fusionModel ? { fusionModel } : {}),
+		...(typeof fusionFallbackModel === 'string' && fusionFallbackModel ? { fusionFallbackModel } : {}),
+		...(hook ? { hook } : {}),
+		...(modelRouterDecision ? { modelRouterDecision } : {}),
+	};
+}
+
+function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionMeta | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return undefined;
+	}
+	const { router, action, reason, route, routeName, routeReference } = value as Record<string, unknown>;
+	if (typeof router !== 'string' || !router || typeof route !== 'string' || !route || typeof action !== 'string' || !modelRouterDecisionActions.has(action) || typeof reason !== 'string' || !modelRouterDecisionReasons.has(reason)) {
+		return undefined;
+	}
+	return {
+		router,
+		action: action as ModelRouterDecisionAction,
+		reason: reason as ModelRouterDecisionReason,
+		route,
+		...(typeof routeName === 'string' && routeName ? { routeName } : {}),
+		...(typeof routeReference === 'string' && routeReference ? { routeReference } : {}),
+	};
+}
+
+function readHookMeta(value: unknown): IAgentSystemNotificationHookMeta | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return undefined;
+	}
+	const { type, outcome, source, message } = value as Record<string, unknown>;
+	if (typeof outcome !== 'string' || !knownHookOutcomes.has(outcome)) {
+		return undefined;
+	}
+	return {
+		...(typeof type === 'string' && type ? { type } : {}),
+		outcome: outcome as AgentHookOutcome,
+		...(typeof source === 'string' && source ? { source } : {}),
+		...(typeof message === 'string' && message ? { message } : {}),
 	};
 }
 
 /** Serializes Agent Host system-notification metadata for the open protocol bag. */
 export function toAgentSystemNotificationMeta(meta: IAgentSystemNotificationMeta): Record<string, unknown> {
-	const { fusionModel, ...rest } = meta;
+	const { fusionModel, fusionFallbackModel, modelRouterDecision, ...rest } = meta;
 	return {
 		...rest,
 		...(fusionModel !== undefined ? { [VSCODE_FUSION_MODEL_META_KEY]: fusionModel } : {}),
+		...(fusionFallbackModel !== undefined ? { [VSCODE_FUSION_FALLBACK_MODEL_META_KEY]: fusionFallbackModel } : {}),
+		...(modelRouterDecision !== undefined ? { [VSCODE_MODEL_ROUTER_DECISION_META_KEY]: modelRouterDecision } : {}),
 	};
 }
 

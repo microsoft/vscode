@@ -7,7 +7,7 @@ import './media/review.css';
 import * as dom from '../../../../base/browser/dom.js';
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable, dispose, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as languages from '../../../../editor/common/languages.js';
@@ -46,9 +46,16 @@ export interface ICommentThreadWidgetOptions {
 	/**
 	 * Lets only the comments scroll, within the height set by {@link CommentThreadWidget.layoutCommentsHeight}, so that
 	 * the reply and the additional actions below them stay in view. When the thread is too short even for those, such
-	 * as in a short editor, the whole body scrolls.
+	 * as in a short editor, the whole body scrolls. Each comment shows its body in full rather than scrolling it within
+	 * its own height, and a long comment can be collapsed instead.
 	 */
 	readonly scrollableComments?: boolean;
+	/** The title to show for a non-empty thread that has no label. */
+	readonly defaultTitle?: string;
+	/** Shows a comment icon beside the thread title. */
+	readonly showTitleIcon?: boolean;
+	/** Shows each comment's reaction picker, when it has no reactions, beside the comment's actions. */
+	readonly reactionPickerInTitle?: boolean;
 }
 
 export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends Disposable implements ICommentThreadWidget {
@@ -64,9 +71,13 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 	private _onDidResize = this._register(new Emitter<dom.Dimension>());
 	onDidResize = this._onDidResize.event;
 	private readonly _onDidChangeContentSize = this._register(new Emitter<void>());
-	/** Fires when the size that the thread's content needs changes. Only fires when the comments are scrollable. */
+	/**
+	 * Fires when the size that the thread's content needs changes. Only fires when the comments are scrollable. A change
+	 * that a resize observer reports fires at the next animation frame.
+	 */
 	readonly onDidChangeContentSize = this._onDidChangeContentSize.event;
 	private _contentResizeObserver: dom.DisposableResizeObserver | undefined;
+	private readonly _scheduledContentSizeChange = this._register(new MutableDisposable());
 	/** Scrolls the whole body when the comments are scrollable. */
 	private _bodyScrollable: DomScrollableElement | undefined;
 
@@ -121,6 +132,16 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 	}
 
 	/**
+	 * Limits how much taller the reply's editor grows than it is now, as its content grows, such as to the room that the
+	 * thread has below its comments. The editor then scrolls, which keeps its cursor in view.
+	 * @returns Whether the reply's height changed.
+	 */
+	limitReplyGrowth(maxGrowth: number): boolean {
+		// A collapsed reply shows its reply button rather than its editor, so it's measured once it's expanded.
+		return !!this._commentReply?.isReplyExpanded && this._commentReply.limitEditorHeight(this._commentReply.editorHeight + maxGrowth);
+	}
+
+	/**
 	 * Scrolls scrollable comments to the given comment.
 	 */
 	revealComment(commentUniqueId: number): void {
@@ -164,7 +185,9 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 				collapseAction: this._options?.collapseAction
 			},
 			this._commentMenus,
-			this._commentThread
+			this._commentThread,
+			this._options?.defaultTitle,
+			this._options?.showTitleIcon
 		));
 
 		this._header.updateCommentThread(this._commentThread);
@@ -217,7 +240,8 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 			this._pendingEdits,
 			this._scopedInstantiationService,
 			this,
-			!!this._options?.scrollableComments
+			!!this._options?.scrollableComments,
+			!!this._options?.reactionPickerInTitle
 		) as unknown as CommentThreadBody<T>;
 		this._register(this._body);
 		this._setAriaLabel();
@@ -320,16 +344,11 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 
 		const bodyScrollable = this._bodyScrollable;
 		if (bodyScrollable) {
-			const onDidChangeContentSize = () => {
-				this._onDidChangeContentSize.fire();
-				// The body scrolls when the space it gets is too short for its content.
-				bodyScrollable.scanDomNode();
-			};
-			this._register(this._body.onDidChangeCommentsSize(onDidChangeContentSize));
+			this._register(this._body.onDidChangeCommentsSize(() => this._scheduleContentSizeChange()));
 			// The reply and the additional actions take up the space below the comments.
 			this._contentResizeObserver = this._register(new dom.DisposableResizeObserver('commentThreadWidget', entries => {
 				if (entries.some(entry => entry.target !== bodyScrollable.getDomNode())) {
-					onDidChangeContentSize();
+					this._scheduleContentSizeChange();
 				} else {
 					bodyScrollable.scanDomNode();
 				}
@@ -359,6 +378,38 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 	private _refresh(dimension: dom.Dimension) {
 		this._body.layout();
 		this._onDidResize.fire(dimension);
+	}
+
+	private _onContentSizeChanged(): void {
+		this._scheduledContentSizeChange.clear();
+		this._onDidChangeContentSize.fire();
+		// The body scrolls when the space it gets is too short for its content.
+		this._bodyScrollable?.scanDomNode();
+	}
+
+	/**
+	 * Reports a change of the content's size that a resize observer reported at the next animation frame. Resizing the
+	 * thread around its content from the observer would resize elements that are observed, which the browser reports as
+	 * a resize loop.
+	 */
+	private _scheduleContentSizeChange(): void {
+		this._scheduledContentSizeChange.value ??= dom.scheduleAtNextAnimationFrame(dom.getWindow(this.container), () => this._onContentSizeChanged());
+	}
+
+	/**
+	 * Resolves once the reply has its final content, which can be after {@link display} resolves. Until then, the
+	 * thread can be shorter than it will be.
+	 */
+	async whenReplyInitialized(): Promise<void> {
+		await this._commentReply?.whenInitialized;
+	}
+
+	/**
+	 * Focuses the reply if it was to take focus before the thread was in the document, such as when the thread is shown
+	 * only once its reply is initialized.
+	 */
+	focusReplyIfPending(): void {
+		this._commentReply?.focusIfPending();
 	}
 
 	override dispose() {
@@ -410,6 +461,9 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 		this._register(this._commentReply);
 		if (this._contentResizeObserver) {
 			this._register(this._contentResizeObserver.observe(this._commentReply.domNode));
+			// The thread resizes as soon as the reply changes its height, rather than a frame later, once the resize
+			// observer reports it, so that the reply isn't cut off while it's being written.
+			this._register(this._commentReply.onDidChangeHeight(() => this._onContentSizeChanged()));
 		}
 	}
 
