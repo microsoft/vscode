@@ -3346,8 +3346,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private async _dispatchClientActionNow(client: IConnectedClient, params: DispatchActionParams, checkAuthorization: () => void, telemetryContext: IAgentHostClientTelemetryContext): Promise<void> {
 		checkAuthorization();
 		const customChannel = client.customChannels?.get(params.channel);
-		if (customChannel) {
-			if (client.transport.relayAuthentication?.authenticated === false || client.transport.relayPassive) {
+		if (customChannel || this._customChannelProvider(params.channel)) {
+			if (!customChannel) {
+				this._logService.warn(`[ProtocolServer] Dropping ${params.action.type} on ${params.channel}, which is not open`);
+			} else if (client.transport.relayAuthentication?.authenticated === false || client.transport.relayPassive) {
 				this._logService.warn(`[ProtocolServer] Ignoring ${params.action.type} on ${params.channel} from a read-only or unauthenticated relay client`);
 			} else {
 				customChannel.channel.dispatch(params.action as IAgentHostCustomChannelAction);
