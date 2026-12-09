@@ -1496,6 +1496,22 @@ suite('AgentHostAutomationService', () => {
 		assert.deepStrictEqual(states, [false, true, false, true, false, true, true, false]);
 	}));
 
+	test('scheduled work keeps the last persisted state when saving fails', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		const resource = createAction().resource;
+		const scheduled = { ...createAction(), definition: { ...definition(), triggers: [{ id: 'yearly', kind: AutomationTriggerKind.Schedule as const, schedule: { expression: '0 0 1 1 *', timeZone: 'UTC' } }] } };
+		const service = createService({ isSessionTemplateAvailable: () => false });
+		const states: boolean[] = [];
+		writeFailures = 1;
+		await assert.rejects(service.handleCreate(scheduled), /storage unavailable/);
+		states.push(service.hasScheduledWork.get());
+		await service.handleCreate(scheduled);
+		states.push(service.hasScheduledWork.get());
+		writeFailures = 1;
+		await assert.rejects(service.handleRemove({ type: ActionType.AutomationRemoved, resource }), /storage unavailable/);
+		states.push(service.hasScheduledWork.get());
+		assert.deepStrictEqual(states, [false, true, true]);
+	}));
+
 	test('scheduled work passes from the last due occurrence to its run and ends when the run finishes', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		const session = URI.parse('mock:/last-occurrence');
 		const started = new DeferredPromise<void>();
