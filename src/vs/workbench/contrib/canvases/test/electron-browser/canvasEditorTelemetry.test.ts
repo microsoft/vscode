@@ -17,10 +17,12 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IAccessibleViewService } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { IBrowserViewLoadError } from '../../../../../platform/browserView/common/browserView.js';
 import { ITelemetryData, ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IChatWidgetService } from '../../../chat/browser/chat.js';
+import { IChatService } from '../../../chat/common/chatService/chatService.js';
 import { IBrowserViewModel } from '../../../browserView/common/browserView.js';
 import { WebContentsViewHost } from '../../../browserView/electron-browser/webContentsViewHost.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { CanvasInput, ICanvasService } from '../../common/canvas.js';
+import { CanvasInput, ICanvasContextService, ICanvasService } from '../../common/canvas.js';
 import { CanvasEditor } from '../../electron-browser/canvasEditor.js';
 import { ICanvas } from '../../../../common/canvasReference.js';
 
@@ -58,6 +60,9 @@ suite('CanvasEditor telemetry', () => {
 			return upcastPartial<IBrowserViewModel>({
 				error: options.pageError,
 				onDidChangeFocus: Event.None,
+				elementSelectionState: { active: false, options: {} },
+				onDidSelectElement: Event.None,
+				onDidChangeElementSelectionState: Event.None,
 				onDidChangeLoadingState: Event.None,
 				onDidNavigate: Event.None,
 				onDidRequestOpenExternal: Event.None,
@@ -108,6 +113,9 @@ suite('CanvasEditor telemetry', () => {
 			},
 		});
 		instantiationService.stub(IAccessibleViewService, {});
+		instantiationService.stub(IChatService, upcastPartial<IChatService>({ onDidSubmitRequest: Event.None }));
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({}));
+		instantiationService.stub(ICanvasContextService, upcastPartial<ICanvasContextService>({}));
 		instantiationService.stubInstance(WebContentsViewHost, {
 			screenshotElement: $('div'),
 			pauseElement: $('div'),

@@ -136,6 +136,11 @@ export class EditorCanvasContextService extends Disposable implements ICanvasCon
 		return undefined;
 	}
 
+	getFrontendChatResource(owner: ICanvasOwner): URI | undefined {
+		// A chat of this window is its own session.
+		return this.getFrontendSessionResource(owner);
+	}
+
 	getEditorGroup(owner: ICanvasOwner, input: CanvasInput): IEditorGroup | undefined {
 		const owners = this.visibleOwners.get();
 		const originating = owners.find(candidate => isCanvasOwner(candidate.context.owner, owner));

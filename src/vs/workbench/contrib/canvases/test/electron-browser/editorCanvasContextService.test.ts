@@ -144,9 +144,10 @@ suite('EditorCanvasContextService', () => {
 			assert.deepStrictEqual({
 				visible: harness.service.isOwnerVisible(owner.owner),
 				sessionResource: harness.service.getFrontendSessionResource(owner.owner)?.toString(),
+				chatResource: harness.service.getFrontendChatResource(owner.owner)?.toString(),
 				target: harness.service.getEditorGroup(owner.owner, owner.input)?.id,
 				additions: harness.additions,
-			}, { visible: true, sessionResource: 'agent-host-copilotcli:/materialized', target: 2, additions: [1] });
+			}, { visible: true, sessionResource: 'agent-host-copilotcli:/materialized', chatResource: 'agent-host-copilotcli:/materialized', target: 2, additions: [1] });
 		});
 	}
 

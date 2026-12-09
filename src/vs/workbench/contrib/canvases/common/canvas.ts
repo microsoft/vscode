@@ -158,6 +158,8 @@ export interface ICanvasContextService {
 	isPresentedElsewhere?(reference: ICanvasReference, reader?: IReader): boolean;
 	/** Resolves the frontend chat-session resource that owns this opaque Canvas context. */
 	getFrontendSessionResource(owner: ICanvasOwner, reader?: IReader): URI | undefined;
+	/** Resolves the resource that chat widgets show the owner's chat under, which is the key to find its widget by. */
+	getFrontendChatResource(owner: ICanvasOwner, reader?: IReader): URI | undefined;
 	/**
 	 * Selects the group that presents `input`, or `undefined` to let the editor
 	 * service choose. `restore` reopens a canvas that its working set could not
