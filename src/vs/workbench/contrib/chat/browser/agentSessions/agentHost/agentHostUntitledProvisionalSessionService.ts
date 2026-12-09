@@ -1557,7 +1557,8 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		const config: Record<string, unknown> = { [SessionConfigKey.Isolation]: sessionResource && this._newSessionFolderService.isNewWorktree(sessionResource) ? 'worktree' : 'folder' };
 		const provider = sessionResource && getLocalAgentHostSessionProvider(sessionResource);
 		if (provider) {
-			Object.assign(config, getInitialSandboxConfig(this._configurationService, provider, this._agentHostService.clientConnectionKind));
+			const root = this._agentHostService.rootState.value;
+			Object.assign(config, getInitialSandboxConfig(this._configurationService, provider, this._agentHostService.clientConnectionKind, root instanceof Error ? undefined : root?.config));
 		}
 
 		const configuredDefaults = getChatDefaultConfiguration(this._configurationService);

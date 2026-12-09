@@ -3,11 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { OperatingSystem } from '../../../base/common/platform.js';
+import type { ILogService } from '../../log/common/log.js';
 import { AgentSandboxEnabledValue, normalizeSandboxFileSystemPath } from '../../sandbox/common/settings.js';
 import { SandboxSettingsResolutionHelper } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
+import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../common/agent.js';
 import { platformSessionSchema } from '../common/agentHostSchema.js';
-import { AgentHostSandboxConfigKey, AgentHostSandboxKey, defaultAgentHostSandbox, getSandboxProfileAssignment, mergeSandboxConfig, readSandboxPreferences, resolveRootSandboxConfig, sandboxConfigSchema, type ISandboxConfigValue } from '../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey, automationSandboxFromLegacy, defaultAgentHostSandbox, getSandboxProfileAssignment, mergeSandboxConfig, readAutomationSandbox, readSandboxPreferences, resolveRootSandboxConfig, sandboxConfigSchema, setAutomationSandbox, type ISandboxConfigValue, type SandboxPreferences } from '../common/sandboxConfigSchema.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { resolveSessionSandboxPaths, type ISessionSandboxPaths } from '../common/sandboxPathGrant.js';
 import type { IAgentChatConfigurationTarget, IAgentConfigurationService } from './agentConfigurationService.js';
@@ -49,6 +52,33 @@ export function getChatSandboxPreferences(configuration: IAgentConfigurationServ
 	}
 	// VS Code policy outranks everything a user or profile set, including an assigned host sandbox profile.
 	return policy ? mergeSandboxConfig(rules, policy) : rules;
+}
+
+/**
+ * The config a run of `automation` is created with. A Copilot run takes the Automation's sandbox entry, which clients
+ * keep current. An Automation saved before entries existed is given one from the values windows last wrote for the
+ * whole host, which its runs used until then. Without either, the run uses the host baseline.
+ */
+export function getAutomationRunConfig(configuration: IAgentConfigurationService, logService: ILogService, provider: string | undefined, config: Record<string, unknown> | undefined, automation: string): Record<string, unknown> | undefined {
+	if (provider !== COPILOT_CLI_AGENT_PROVIDER_ID || config?.[SessionConfigKey.SandboxPreferences] !== undefined) {
+		return config;
+	}
+	const entries = configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxForAutomations);
+	const rootValues = { [AgentHostSandboxConfigKey.SandboxForAutomations]: entries };
+	let entry: SandboxPreferences | undefined;
+	try {
+		entry = readAutomationSandbox(rootValues, automation);
+	} catch (error) {
+		logService.warn(`[AgentService] Ignoring the invalid sandbox settings of Automation ${automation}: ${toErrorMessage(error)}`);
+	}
+	if (!entry) {
+		const legacy = configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.Sandbox);
+		entry = legacy && automationSandboxFromLegacy(legacy);
+		if (entry) {
+			configuration.updateRootConfig(setAutomationSandbox(rootValues, automation, entry));
+		}
+	}
+	return entry ? { ...config, [SessionConfigKey.SandboxPreferences]: entry } : config;
 }
 
 /**

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { autorun, derived, disposableObservableValue, observableSignalFromEvent, observableValue, transaction, type IObservable } from '../../../../../../base/common/observable.js';
 import { localize } from '../../../../../../nls.js';
@@ -14,6 +14,7 @@ import type { AutomationTarget, IAutomationDescriptor, IAutomationRun } from '..
 import { AutomationUnavailableError, type AutomationCatalogueState, type AutomationMutationGuard, type AutomationUnavailableReasonCode, type IAutomationCustomizationChoice, type IAutomationRunRequestResult, type ICreateAutomationOptions, type IDeleteAutomationOptions, type IGuardedAutomationUpdateResult, type IUpdateAutomationOptions } from '../../../../chat/common/automations/automationService.js';
 import type { ISessionsProviderAutomations } from '../../../common/sessionsProvider.js';
 import { AgentHostAutomationStore, type IAgentHostAutomationBoundaryMapper, type IAgentHostAutomationConnection } from './agentHostAutomationStore.js';
+import { AgentHostAutomationSandboxSync } from './agentHostAutomationSandboxSync.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../chat/common/automations/automationsEnabled.js';
 
 type AutomationConnectionState = AutomationUnavailableReasonCode | 'connected';
@@ -25,6 +26,7 @@ type AutomationConnectionState = AutomationUnavailableReasonCode | 'connected';
 export class ReconnectableAgentHostAutomationStore extends Disposable implements ISessionsProviderAutomations {
 
 	private readonly currentStore = this._register(disposableObservableValue<AgentHostAutomationStore | undefined>(this, undefined));
+	private readonly currentSandboxSync = this._register(new MutableDisposable<AgentHostAutomationSandboxSync>());
 	private readonly connectionBinding = this._register(new DisposableStore());
 	private boundConnection: IAgentHostAutomationConnection | undefined;
 	private readonly runsForCache = new Map<string, IObservable<readonly IAutomationRun[]>>();
@@ -101,8 +103,11 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 				this.connectionState.set(state, tx);
 				if (state !== 'connected') {
 					this.currentStore.set(undefined, tx);
+					this.currentSandboxSync.clear();
 				} else if (!current) {
-					this.currentStore.set(this.instantiationService.createInstance(AgentHostAutomationStore, this.providerId, connection, this.boundaryMapper), tx);
+					const store = this.instantiationService.createInstance(AgentHostAutomationStore, this.providerId, connection, this.boundaryMapper);
+					this.currentStore.set(store, tx);
+					this.currentSandboxSync.value = this.instantiationService.createInstance(AgentHostAutomationSandboxSync, store, connection);
 				}
 			});
 		}));
@@ -112,6 +117,7 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	clearConnection(reason: 'disconnected' | 'incompatible' = 'disconnected'): void {
 		this.boundConnection = undefined;
 		this.connectionBinding.clear();
+		this.currentSandboxSync.clear();
 		transaction(tx => {
 			this.currentStore.set(undefined, tx);
 			this.connectionState.set(reason, tx);

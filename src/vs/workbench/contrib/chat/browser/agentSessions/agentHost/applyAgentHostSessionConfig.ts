@@ -109,7 +109,7 @@ async function applySandboxSettings(connection: IAgentConnection, state: Session
 	if (!supportsChatSandboxPreferences(config?.schema)) {
 		return;
 	}
-	const update = await getSandboxSettingsUpdate(configuration, source, connection.clientConnectionKind, config?.values ?? {}, settingId);
+	const update = await getSandboxSettingsUpdate(configuration, source, connection.clientConnectionKind, config?.values ?? {}, root && !(root instanceof Error) ? root.config : undefined, settingId);
 	if (!update) {
 		return;
 	}

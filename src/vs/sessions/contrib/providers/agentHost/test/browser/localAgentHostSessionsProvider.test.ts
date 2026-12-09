@@ -8700,7 +8700,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 	});
 
 	test('eager sandbox creation preserves the provenance of the draft settings', async () => {
-		const configurationService = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: false });
+		const configurationService = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true });
 		const storageService = disposables.add(new InMemoryStorageService());
 		agentHost.onResolveSessionConfig = async request => ({
 			schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: request.config ?? {},
@@ -8712,8 +8712,27 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await created.p;
 		const source = new AgentHostSandboxSettingsSource(storageService, new TestUserDataProfileService());
 		assert.deepStrictEqual(agentHost.createSessionConfigs.map(call => call.config?.sandboxPreferences), [
-			{ userSettings: [{ source: await source.resolve(source.resource, agentHost.clientConnectionKind), rules: { allowLocalNetwork: false } }] },
+			{ userSettings: [{ source: await source.resolve(source.resource, agentHost.clientConnectionKind), rules: { allowLocalNetwork: true } }] },
 		]);
+	});
+
+	test('a restored draft and a session another chat creates take the creator\'s sandbox settings; an Automation template does not', async () => {
+		const configurationService = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true });
+		const storageService = disposables.add(new InMemoryStorageService());
+		agentHost.onResolveSessionConfig = async request => ({
+			schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: request.config ?? {},
+		});
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService, storageService });
+		const captured = async (options: Parameters<typeof provider.createNewSession>[2]) => {
+			const session = provider.createNewSession(URI.file('/project'), provider.sessionTypes[0].id, options);
+			const preferences = provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.sandboxPreferences as { userSettings?: readonly { rules: unknown }[] } | undefined;
+			return preferences?.userSettings?.map(layer => layer.rules);
+		};
+		assert.deepStrictEqual([
+			await captured({ draftConfiguration: {} }),
+			await captured({ draftConfiguration: { mode: 'plan' } }),
+			await captured({ automationConfiguration: { mode: 'plan' } }),
+		], [[{ allowLocalNetwork: true }], [{ allowLocalNetwork: true }], undefined]);
 	});
 
 	test('an older host starts a new session with its own sandbox rules and the chosen sandbox enablement', async () => {
@@ -16502,7 +16521,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				unconfirmedPeer: provider.getSessionSandboxEnabled(session.sessionId, peer.resource),
 				requests: agentHost.createdChats.map(call => call.options?.config),
 				rootWrites: agentHost.dispatchedActions.filter(({ action }) => action.type === ActionType.RootConfigChanged),
-			}, { onOpen: false, afterCreate: false, unconfirmedPeer: undefined, requests: [{ sandboxEnabled: 'on', sandboxPreferences: { userSettings: [{ source: sourceId, rules: { allowLocalNetwork: false } }] } }], rootWrites: [] });
+			}, { onOpen: false, afterCreate: false, unconfirmedPeer: undefined, requests: [{ sandboxPreferences: { userSettings: [{ source: sourceId, rules: { enabled: 'on' } }] } }], rootWrites: [] });
 		});
 
 		test('an older sandbox host gives an additional chat its own settings instead of refusing it', async () => {

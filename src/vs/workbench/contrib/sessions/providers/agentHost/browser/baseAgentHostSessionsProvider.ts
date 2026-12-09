@@ -6279,6 +6279,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			options?.permissionId,
 			options?.modeId,
 			options?.pullRequestUrl,
+			isAutomationTemplate(options),
 		);
 	}
 
@@ -6352,6 +6353,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			options?.modelConfiguration,
 			options?.permissionId,
 			options?.modeId,
+			undefined,
+			isAutomationTemplate(options),
 		);
 	}
 
@@ -6371,6 +6374,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		initialPermissionId?: string,
 		initialModeId?: string,
 		initialPullRequestUrl?: string,
+		automationTemplate = false,
 	): ISession {
 		// Tear-down of superseded drafts is handled by the management layer
 		// (it calls `deleteNewSession` on the previous pending session). Each
@@ -6397,7 +6401,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (initialPermissionId && !permissionConfig && getAgentHostSessionPermissionOptions(sessionType.id, false, true).length > 0) {
 			throw new Error(`Agent '${sessionType.id}' does not support permission '${initialPermissionId}'.`);
 		}
-		const sandboxConfig = initialAutomationConfiguration ? {} : getInitialSandboxConfig(this._baseConfigurationService, sessionType.id, connection?.clientConnectionKind);
+		// An Automation template owns its sandbox selection; drafts, restored drafts and sessions other chats create take the creator's settings.
+		const sandboxConfig = automationTemplate ? {} : getInitialSandboxConfig(this._baseConfigurationService, sessionType.id, connection?.clientConnectionKind, this.getRootConfig());
 		const initialConfigValues = {
 			...sandboxConfig,
 			...baseInitialConfigValues,
@@ -9649,7 +9654,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const provider = chatProvider ?? cached.agentProvider;
 		// An older host gives the new chat its own sandbox settings, as before chats had their own.
 		const sandboxConfig = this.getRootConfig()?.schema.properties[AgentHostSandboxConfigKey.SandboxDefaults]
-			? await resolveInitialSandboxConfig(this._baseConfigurationService, provider, connection.clientConnectionKind, this._sandboxSettingsSource)
+			? await resolveInitialSandboxConfig(this._baseConfigurationService, provider, connection.clientConnectionKind, this.getRootConfig(), this._sandboxSettingsSource)
 			: {};
 
 		const sessionUri = cached.backendUri;
@@ -11997,4 +12002,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 * override to translate remote diff URIs into agent-host URIs.
 	 */
 	protected _diffUriMapper(): AgentHostUriMapper | undefined { return undefined; }
+}
+
+/** Whether a draft is created to edit an Automation, whose template owns its sandbox selection, rather than to restore a draft. */
+function isAutomationTemplate(options: ISessionsProviderCreateSessionOptions | undefined): boolean {
+	return options?.draftConfiguration === undefined && options?.automationConfiguration !== undefined;
 }

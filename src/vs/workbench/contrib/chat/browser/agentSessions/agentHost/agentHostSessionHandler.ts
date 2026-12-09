@@ -136,7 +136,7 @@ import { ChatMode } from '../../../common/chatModes.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatConfiguration, ChatModeKind, getAgentHostSessionResource } from '../../../common/constants.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { normalizeAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
-import { affectsSandboxSettings, AgentHostSandboxSettingsSource, getSandboxRuleKey, readSandboxPolicy, resolveInitialSandboxConfig, withSupportedSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
+import { affectsSandboxSettings, AgentHostSandboxSettingsSource, getSandboxRuleKey, readSandboxPolicy, resolveInitialSandboxConfig, SANDBOX_POLICY_REFRESH, withSupportedSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
 import { isIndependentCopilotChat, refreshAgentHostSandboxSettings } from './applyAgentHostSessionConfig.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
@@ -1666,8 +1666,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			sandboxPolicy = policy;
 			for (const [resource, active] of this._activeSessions) {
 				if (this._locallyUsedSandboxChats.has(active)) {
-					// The enablement setting id refreshes only the policy part, leaving the chat's profile layer as last submitted.
-					this._refreshSandboxSettings(resource, active.lifetimeToken, AgentSandboxSettingId.AgentSandboxEnabled).catch(error => {
+					// Refresh only the policy part, leaving the chat's profile layer as last submitted.
+					this._refreshSandboxSettings(resource, active.lifetimeToken, SANDBOX_POLICY_REFRESH).catch(error => {
 						if (!isCancellationError(error)) {
 							this._notificationService.error(getErrorMessage(error));
 						}
@@ -7583,7 +7583,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			throw new CancellationError();
 		}
 		if (!this._environmentService.isSessionsWindow) {
-			const sandboxConfig = await resolveInitialSandboxConfig(this._configurationService, this._config.provider, this._config.connection.clientConnectionKind, this._sandboxSettingsSource);
+			const root = this._config.connection.rootState.value;
+			const sandboxConfig = await resolveInitialSandboxConfig(this._configurationService, this._config.provider, this._config.connection.clientConnectionKind, root instanceof Error ? undefined : root?.config, this._sandboxSettingsSource);
 			if (Object.keys(sandboxConfig).length > 0) {
 				config = { ...sandboxConfig, ...config };
 			}

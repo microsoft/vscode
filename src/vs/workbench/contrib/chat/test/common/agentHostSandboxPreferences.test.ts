@@ -8,13 +8,13 @@ import { URI } from '../../../../../base/common/uri.js';
 import { isUUID } from '../../../../../base/common/uuid.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AgentHostClientConnectionKind } from '../../../../../platform/agentHost/common/agentHostTelemetry.js';
-import { applySandboxSettingsUpdate, sandboxPreferencesProperty } from '../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { applySandboxSettingsUpdate, sandboxConfigSchema, sandboxPreferencesProperty } from '../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { AgentNetworkDomainSettingId } from '../../../../../platform/networkFilter/common/settings.js';
 import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { TestUserDataProfileService } from '../../../../test/common/workbenchTestServices.js';
-import { AgentHostSandboxSettingsSource, captureSandboxPreferences, getInitialSandboxConfig, getSandboxSettingsUpdate, withSupportedSandboxConfig } from '../../common/agentHostSandboxPreferences.js';
+import { AgentHostSandboxSettingsSource, captureSandboxPreferences, getAutomationSandboxUpdate, getInitialSandboxConfig, getSandboxSettingsUpdate, SANDBOX_POLICY_REFRESH, withSupportedSandboxConfig } from '../../common/agentHostSandboxPreferences.js';
 
 suite('Initial chat sandbox preferences', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -32,50 +32,54 @@ suite('Initial chat sandbox preferences', () => {
 		assert.deepStrictEqual([first === second, first === other, isUUID(first), isUUID(other)], [true, false, true, true]);
 	});
 
-	test('snapshots only personal choices, preserves empty lists, and never forwards local paths to another machine', async () => {
+	test('captures effective values that differ from the host baseline, preserves empty lists, and never forwards local paths to another machine', async () => {
 		const paths = { deniedPaths: ['/private'] };
 		const settings = new class extends TestConfigurationService {
 			override inspect<T>(key: string) {
 				const value = super.inspect<T>(key);
-				return key === AgentSandboxSettingId.AgentSandboxAllowNetwork ? {
-					...value, policyValue: value.value, workspaceValue: value.value, defaultValue: value.value,
-					userValue: undefined, userLocalValue: undefined,
-				} : value;
+				// An experiment turned the default on; network access is set only by policy.
+				return key === AgentSandboxSettingId.AgentSandboxEnabled ? { ...value, defaultValue: 'on' as T }
+					: key === AgentSandboxSettingId.AgentSandboxAllowNetwork ? { ...value, policyValue: true as T, workspaceValue: false as T, userValue: undefined, userLocalValue: undefined }
+						: value;
 			}
 		}({
-			[AgentSandboxSettingId.AgentSandboxEnabled]: false,
 			[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: false,
-			[AgentSandboxSettingId.AgentSandboxAllowNetwork]: true,
 			[AgentSandboxSettingId.AgentSandboxUserConfiguredPaths]: paths,
 			[AgentNetworkDomainSettingId.AllowedNetworkDomains]: [],
 		});
-		const portable = { allowLocalNetwork: false, allowedNetworkDomains: [] };
 		const source = new AgentHostSandboxSettingsSource(store.add(new InMemoryStorageService()), new TestUserDataProfileService());
-		const configs = await Promise.all([AgentHostClientConnectionKind.Local, AgentHostClientConnectionKind.SSH].map(async kind => {
-			const config = getInitialSandboxConfig(settings, 'copilotcli', kind);
+		const capture = async (kind: AgentHostClientConnectionKind, rootValues?: Record<string, unknown>) => {
+			const config = getInitialSandboxConfig(settings, 'copilotcli', kind, rootValues && { values: rootValues });
 			const preferences = await captureSandboxPreferences(config, source, kind)!();
-			return [config.sandboxEnabled, preferences.userSettings?.map(layer => layer.rules)];
-		}));
-		assert.deepStrictEqual(configs, [
-			['off', [{ ...portable, 'fileSystem.userConfiguredPaths': paths }]],
-			['off', [portable]],
+			return [config.sandboxEnabled, preferences.userSettings?.map(layer => layer.rules), preferences.policy];
+		};
+		assert.deepStrictEqual([
+			await capture(AgentHostClientConnectionKind.Local),
+			await capture(AgentHostClientConnectionKind.SSH),
+			await capture(AgentHostClientConnectionKind.SSH, { sandboxDefaults: { enabled: 'on' } }),
+		], [
+			[undefined, [{ enabled: 'on', allowedNetworkDomains: [], 'fileSystem.userConfiguredPaths': paths }], { allowNetwork: true }],
+			[undefined, [{ enabled: 'on', allowedNetworkDomains: [] }], { allowNetwork: true }],
+			[undefined, [{ allowedNetworkDomains: [], allowLocalNetwork: false }], { allowNetwork: true }],
 		]);
 	});
 
-	test('an older host receives only the sandbox values it supports', () => {
+	test('an older host receives only the sandbox values it supports, with the creator\'s enablement as the chat\'s own', () => {
 		const config = { sandboxEnabled: 'on', sandboxPreferences: { allowLocalNetwork: false } };
+		const captured = { sandboxPreferences: { userSettings: [{ source: 'a', rules: { enabled: 'off', allowNetwork: false } }] } };
 		const enabled = { type: 'string' as const, title: 'Sandbox', sessionMutable: true };
 		assert.deepStrictEqual([
 			withSupportedSandboxConfig({ type: 'object', properties: { sandboxEnabled: enabled, sandboxPreferences: sandboxPreferencesProperty.protocol } }, config),
 			withSupportedSandboxConfig({ type: 'object', properties: { sandboxEnabled: enabled } }, config),
+			withSupportedSandboxConfig({ type: 'object', properties: { sandboxEnabled: enabled } }, captured),
 			withSupportedSandboxConfig({ type: 'object', properties: {} }, config),
-		], [config, { sandboxEnabled: 'on' }, {}]);
+		], [config, { sandboxEnabled: 'on' }, { sandboxEnabled: 'off' }, {}]);
 	});
 
 	test('a chat without its own sandbox rules never takes a profile\'s', async () => {
 		const source = new AgentHostSandboxSettingsSource(store.add(new InMemoryStorageService()), new TestUserDataProfileService());
 		const settings = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true });
-		const update = (current: Record<string, unknown>) => getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, current);
+		const update = (current: Record<string, unknown>) => getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, current, undefined);
 		assert.deepStrictEqual([
 			await update({ sandboxEnabled: 'default' }),
 			(await update({ sandboxEnabled: 'default', sandboxPreferences: {} }))?.sandboxPreferences !== undefined,
@@ -86,17 +90,17 @@ suite('Initial chat sandbox preferences', () => {
 		const source = new AgentHostSandboxSettingsSource(store.add(new InMemoryStorageService()), new TestUserDataProfileService());
 		const sourceId = await source.resolve(source.resource, AgentHostClientConnectionKind.Local);
 		const localNetwork = AgentSandboxSettingId.AgentSandboxAllowLocalNetwork;
-		const settings = new TestConfigurationService({ [localNetwork]: false, [AgentSandboxSettingId.AgentSandboxEnabled]: 'off', [AgentNetworkDomainSettingId.AllowedNetworkDomains]: [] });
+		const settings = new TestConfigurationService({ [localNetwork]: true, [AgentSandboxSettingId.AgentSandboxEnabled]: 'off', [AgentNetworkDomainSettingId.AllowedNetworkDomains]: [] });
 		const saved = { sandboxEnabled: 'on', sandboxPreferences: { allowLocalNetwork: true, userSettings: [{ source: 'b:local', rules: { allowDevToolAccess: false } }] } };
 		const apply = async (current: Record<string, unknown>, id?: string) => {
-			const update = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, current, id);
+			const update = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, current, undefined, id);
 			return update && { ...current, sandboxPreferences: applySandboxSettingsUpdate(update, current) };
 		};
 		const edited = (await apply(saved, localNetwork))!;
 		await settings.setUserConfiguration(localNetwork, undefined);
 		const resumed = (await apply(edited))!;
 		assert.deepStrictEqual([edited, resumed, await apply(resumed), await apply(saved, AgentSandboxSettingId.AgentSandboxEnabled)], [
-			{ ...saved, sandboxPreferences: { ...saved.sandboxPreferences, userSettings: [...saved.sandboxPreferences.userSettings, { source: sourceId, rules: { allowLocalNetwork: false } }] } },
+			{ ...saved, sandboxPreferences: { ...saved.sandboxPreferences, userSettings: [...saved.sandboxPreferences.userSettings, { source: sourceId, rules: { allowLocalNetwork: true } }] } },
 			{ ...saved, sandboxPreferences: { ...saved.sandboxPreferences, userSettings: [...saved.sandboxPreferences.userSettings, { source: sourceId, rules: { allowedNetworkDomains: [] } }] } },
 			undefined, undefined,
 		]);
@@ -113,21 +117,21 @@ suite('Initial chat sandbox preferences', () => {
 				return { ...super.inspect<T>(key), policyValue: policy[key] as T | undefined };
 			}
 		}({ [enabled]: 'off', [localNetwork]: false });
-		const initial = getInitialSandboxConfig(settings, 'copilotcli', AgentHostClientConnectionKind.Local);
+		const initial = getInitialSandboxConfig(settings, 'copilotcli', AgentHostClientConnectionKind.Local, undefined);
 		const created = { sandboxEnabled: 'default', sandboxPreferences: await captureSandboxPreferences(initial, source, AgentHostClientConnectionKind.Local)!() };
 		const apply = async (current: Record<string, unknown>, id?: string) => {
-			const update = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, current, id);
+			const update = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, current, undefined, id);
 			return update && { ...current, sandboxPreferences: applySandboxSettingsUpdate(update, current) };
 		};
 		await settings.setUserConfiguration(localNetwork, true);
 		const edited = (await apply(created, localNetwork))!;
 		policy = {};
-		const unchangedPolicy = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, { ...edited, sandboxPreferences: { ...edited.sandboxPreferences, policy: {} } }, enabled);
-		const policyRemoved = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, edited, enabled);
+		const unchangedPolicy = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, { ...edited, sandboxPreferences: { ...edited.sandboxPreferences, policy: {} } }, undefined, SANDBOX_POLICY_REFRESH);
+		const policyRemoved = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, edited, undefined, SANDBOX_POLICY_REFRESH);
 		const layer = { source: sourceId, rules: { allowLocalNetwork: true } };
 		assert.deepStrictEqual([initial, created, edited, unchangedPolicy, policyRemoved, { ...edited, sandboxPreferences: applySandboxSettingsUpdate(policyRemoved!, edited) }], [
-			{ sandboxPreferences: { allowLocalNetwork: false, policy: { enabled: 'on', allowNetwork: false } } },
-			{ sandboxEnabled: 'default', sandboxPreferences: { userSettings: [{ source: sourceId, rules: { allowLocalNetwork: false } }], policy: { enabled: 'on', allowNetwork: false } } },
+			{ sandboxPreferences: { policy: { enabled: 'on', allowNetwork: false } } },
+			{ sandboxEnabled: 'default', sandboxPreferences: { policy: { enabled: 'on', allowNetwork: false } } },
 			{ sandboxEnabled: 'default', sandboxPreferences: { userSettings: [layer], policy: { enabled: 'on', allowNetwork: false } } },
 			undefined,
 			{ sandboxPreferences: { update: { policy: {} } } },
@@ -147,6 +151,22 @@ suite('Initial chat sandbox preferences', () => {
 		assert.deepStrictEqual([apply({ policy: { allowNetwork: true } }), apply({}), apply({ rules: {}, policy: {} }), apply({ key: 'allowNetwork', policy: {} })], [
 			{ userSettings: [{ source: 'a', rules: { allowNetwork: false } }], policy: { allowNetwork: true } },
 			'invalid', 'invalid', 'invalid',
+		]);
+	});
+	test('each Copilot Automation gets this client\'s current settings as its whole entry, and current entries are left alone', async () => {
+		const source = new AgentHostSandboxSettingsSource(store.add(new InMemoryStorageService()), new TestUserDataProfileService());
+		const sourceId = await source.resolve(source.resource, AgentHostClientConnectionKind.Local);
+		const settings = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true });
+		const schema = sandboxConfigSchema.toProtocol();
+		const values = { sandboxForAutomations: { a: { userSettings: [{ source: 'legacy', rules: { allowNetwork: false } }] } } };
+		const automations = [{ resource: 'a', provider: 'copilotcli' }, { resource: 'b', provider: 'copilotcli' }, { resource: 'c', provider: 'claude' }];
+		const update = (rootValues: Record<string, unknown>, rootSchema = schema) => getAutomationSandboxUpdate(settings, source, AgentHostClientConnectionKind.Local, { schema: rootSchema, values: rootValues }, automations);
+		const updated = await update(values);
+		const entry = { userSettings: [{ source: sourceId, rules: { allowLocalNetwork: true } }] };
+		assert.deepStrictEqual([updated, await update(updated!), await update(values, { type: 'object', properties: {} })], [
+			{ sandboxForAutomations: { a: entry, b: entry } },
+			undefined,
+			undefined,
 		]);
 	});
 });

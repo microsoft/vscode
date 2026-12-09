@@ -16,6 +16,7 @@ export const enum AgentHostSandboxConfigKey {
 	Sandbox = 'sandbox',
 	SandboxDefaults = 'sandboxDefaults',
 	SandboxProfile = 'sandboxProfile',
+	SandboxForAutomations = 'sandboxForAutomations',
 }
 
 /**
@@ -193,6 +194,83 @@ const sandboxValueSchema: SessionConfigPropertySchema = {
 	},
 };
 
+
+const policyProperties = { ...sandboxValueSchema.properties };
+const pathLists = Object.fromEntries(['allowRead', 'allowWrite', 'denyRead', 'denyWrite'].map(key => [key, { type: 'array' as const, title: key, items: { type: 'string' as const, title: key } }]));
+for (const key of [AgentHostSandboxKey.LinuxFileSystem, AgentHostSandboxKey.MacFileSystem, AgentHostSandboxKey.WindowsFileSystem]) {
+	policyProperties[key] = { ...policyProperties[key], properties: pathLists };
+}
+const preferenceProperties = { ...policyProperties };
+delete preferenceProperties[AgentHostSandboxKey.Enabled];
+
+export type SandboxRules = Omit<ISandboxConfigValue, AgentHostSandboxKey.Enabled>;
+
+/** Values set by VS Code policy. Unlike other rules, they may include enablement, which becomes the chat's default. */
+export type SandboxPolicyRules = ISandboxConfigValue;
+
+/** A client's effective values that differ from the host baseline. Enablement here is a default, below a host profile, policy and the chat's own selection. */
+export type SandboxLayerRules = ISandboxConfigValue;
+
+export interface ISandboxSettingsLayer {
+	readonly source: string;
+	readonly rules: SandboxLayerRules;
+}
+
+export type SandboxPreferences = SandboxRules & {
+	readonly userSettings?: readonly ISandboxSettingsLayer[];
+	/** Applied above the chat's rules, its User Settings layers and an assigned host sandbox profile. */
+	readonly policy?: SandboxPolicyRules;
+};
+
+const ruleSchema = schemaProperty<SandboxRules>({ type: 'object', title: localize('agentHost.config.sandboxRules', "Sandbox Rules"), properties: preferenceProperties });
+const layerRuleSchema = schemaProperty<SandboxLayerRules>({ type: 'object', title: localize('agentHost.config.sandboxRules', "Sandbox Rules"), properties: policyProperties });
+const policySchema = schemaProperty<SandboxPolicyRules>({ type: 'object', title: localize('agentHost.config.sandboxPolicy', "VS Code Policy"), properties: policyProperties });
+const userSettingsLayer: SessionConfigPropertySchema = {
+	type: 'object',
+	title: localize('agentHost.config.sandboxUserSettings', "User Sandbox Settings"),
+	properties: {
+		source: { type: 'string', title: localize('agentHost.config.sandboxSettingsSource', "Settings Source") },
+		rules: layerRuleSchema.protocol,
+	},
+	required: ['source', 'rules'],
+};
+
+/**
+ * Either replaces the submitting profile's layer (`source` with `rules`), or, without them, changes only the policy part.
+ * `policy`, when present, replaces the chat's policy part; `{}` removes it.
+ */
+const userSettingsUpdate = schemaProperty<Partial<ISandboxSettingsLayer> & { readonly key?: keyof SandboxLayerRules; readonly policy?: SandboxPolicyRules }>({
+	...userSettingsLayer,
+	properties: {
+		...userSettingsLayer.properties,
+		key: { type: 'string', title: localize('agentHost.config.editedSandboxSetting', "Edited Setting") },
+		policy: policySchema.protocol,
+	},
+	required: [],
+});
+
+export const sandboxPreferencesProperty = schemaProperty<SandboxPreferences>({
+	type: 'object',
+	title: localize('agentHost.config.sandboxPreferences', "Chat Sandbox Preferences"),
+	properties: {
+		...preferenceProperties,
+		userSettings: { type: 'array', title: userSettingsLayer.title, items: userSettingsLayer },
+		policy: policySchema.protocol,
+		update: userSettingsUpdate.protocol,
+	},
+	chatMutable: true,
+	sessionMutable: true,
+});
+
+/** One Automation's sandbox settings for its runs: a client's User Settings layer and VS Code policy part, without a chat's own rules. */
+const automationSandboxEntry: SessionConfigPropertySchema = {
+	type: 'object',
+	title: localize('agentHost.config.automationSandbox', "Automation Sandbox Settings"),
+	properties: {
+		userSettings: { type: 'array', title: userSettingsLayer.title, items: userSettingsLayer },
+		policy: policySchema.protocol,
+	},
+};
 /**
  * Schema for the host's sandbox baseline and its optional assigned profile.
  *
@@ -217,70 +295,14 @@ export const sandboxConfigSchema = createSchema({
 			updatedAt: { type: 'number', title: localize('agentHost.config.sandboxProfile.updatedAt.title', "Updated At") },
 		},
 	}),
+	// Keyed by Automation resource. Any client may write an entry, which replaces it; the host seeds a missing one from sandbox.
+	[AgentHostSandboxConfigKey.SandboxForAutomations]: schemaProperty<Readonly<Record<string, SandboxPreferences>>>({
+		type: 'object',
+		title: localize('agentHost.config.sandboxForAutomations', "Automation Sandbox Settings"),
+		additionalProperties: automationSandboxEntry,
+	}),
 });
 
-const policyProperties = { ...sandboxValueSchema.properties };
-const pathLists = Object.fromEntries(['allowRead', 'allowWrite', 'denyRead', 'denyWrite'].map(key => [key, { type: 'array' as const, title: key, items: { type: 'string' as const, title: key } }]));
-for (const key of [AgentHostSandboxKey.LinuxFileSystem, AgentHostSandboxKey.MacFileSystem, AgentHostSandboxKey.WindowsFileSystem]) {
-	policyProperties[key] = { ...policyProperties[key], properties: pathLists };
-}
-const preferenceProperties = { ...policyProperties };
-delete preferenceProperties[AgentHostSandboxKey.Enabled];
-
-export type SandboxRules = Omit<ISandboxConfigValue, AgentHostSandboxKey.Enabled>;
-
-/** Values set by VS Code policy. Unlike other rules, they may include enablement, which becomes the chat's default. */
-export type SandboxPolicyRules = ISandboxConfigValue;
-
-export interface ISandboxSettingsLayer {
-	readonly source: string;
-	readonly rules: SandboxRules;
-}
-
-export type SandboxPreferences = SandboxRules & {
-	readonly userSettings?: readonly ISandboxSettingsLayer[];
-	/** Applied above the chat's rules, its User Settings layers and an assigned host sandbox profile. */
-	readonly policy?: SandboxPolicyRules;
-};
-
-const ruleSchema = schemaProperty<SandboxRules>({ type: 'object', title: localize('agentHost.config.sandboxRules', "Sandbox Rules"), properties: preferenceProperties });
-const policySchema = schemaProperty<SandboxPolicyRules>({ type: 'object', title: localize('agentHost.config.sandboxPolicy', "VS Code Policy"), properties: policyProperties });
-const userSettingsLayer: SessionConfigPropertySchema = {
-	type: 'object',
-	title: localize('agentHost.config.sandboxUserSettings', "Explicit User Sandbox Settings"),
-	properties: {
-		source: { type: 'string', title: localize('agentHost.config.sandboxSettingsSource', "Settings Source") },
-		rules: ruleSchema.protocol,
-	},
-	required: ['source', 'rules'],
-};
-
-/**
- * Either replaces the submitting profile's layer (`source` with `rules`), or, without them, changes only the policy part.
- * `policy`, when present, replaces the chat's policy part; `{}` removes it.
- */
-const userSettingsUpdate = schemaProperty<Partial<ISandboxSettingsLayer> & { readonly key?: keyof SandboxRules; readonly policy?: SandboxPolicyRules }>({
-	...userSettingsLayer,
-	properties: {
-		...userSettingsLayer.properties,
-		key: { type: 'string', title: localize('agentHost.config.editedSandboxSetting', "Edited Setting") },
-		policy: policySchema.protocol,
-	},
-	required: [],
-});
-
-export const sandboxPreferencesProperty = schemaProperty<SandboxPreferences>({
-	type: 'object',
-	title: localize('agentHost.config.sandboxPreferences', "Chat Sandbox Preferences"),
-	properties: {
-		...preferenceProperties,
-		userSettings: { type: 'array', title: userSettingsLayer.title, items: userSettingsLayer },
-		policy: policySchema.protocol,
-		update: userSettingsUpdate.protocol,
-	},
-	chatMutable: true,
-	sessionMutable: true,
-});
 
 function validValues(value: ISandboxConfigValue, properties: Readonly<Record<string, unknown>>): boolean {
 	return Object.keys(value).every(key => Object.hasOwn(properties, key))
@@ -290,6 +312,10 @@ function validValues(value: ISandboxConfigValue, properties: Readonly<Record<str
 
 function validRules(value: SandboxRules): boolean {
 	return ruleSchema.validate(value) && validValues(value, preferenceProperties);
+}
+
+function validLayerRules(value: SandboxLayerRules): boolean {
+	return layerRuleSchema.validate(value) && validValues(value, policyProperties);
 }
 
 function validPolicy(value: SandboxPolicyRules): boolean {
@@ -304,7 +330,7 @@ export function readSandboxPreferences(values: Readonly<Record<string, unknown>>
 	}
 	if (sandboxPreferencesProperty.validate(value)) {
 		const { userSettings, policy, ...rules } = value;
-		if (validRules(rules) && (!policy || validPolicy(policy)) && (!userSettings || userSettings.every(layer => layer.source.length > 0 && validRules(layer.rules)))) {
+		if (validRules(rules) && (!policy || validPolicy(policy)) && (!userSettings || userSettings.every(layer => layer.source.length > 0 && validLayerRules(layer.rules)))) {
 			return value;
 		}
 	}
@@ -321,7 +347,7 @@ export function withSandboxPolicy(preferences: SandboxPreferences, policy: Sandb
 }
 
 /** Replaces this profile's contribution without overwriting a deliberate chat choice or another profile's fallback. */
-export function updateSandboxSettingsLayer(current: SandboxPreferences | undefined, layer: ISandboxSettingsLayer, key?: keyof SandboxRules): SandboxPreferences {
+export function updateSandboxSettingsLayer(current: SandboxPreferences | undefined, layer: ISandboxSettingsLayer, key?: keyof SandboxLayerRules): SandboxPreferences {
 	const { userSettings = [], ...rules } = current ?? {};
 	const layers = userSettings.flatMap(existing => {
 		if (existing.source !== layer.source) {
@@ -351,9 +377,9 @@ export function applySandboxSettingsUpdate(config: Readonly<Record<string, unkno
 	}
 	const update: unknown = Reflect.get(value, 'update');
 	if (Object.keys(value).length !== 1 || !userSettingsUpdate.validate(update)
-		|| (update.source === undefined ? update.rules !== undefined || update.key !== undefined || update.policy === undefined : !update.source || !update.rules || !validRules(update.rules))
+		|| (update.source === undefined ? update.rules !== undefined || update.key !== undefined || update.policy === undefined : !update.source || !update.rules || !validLayerRules(update.rules))
 		|| (update.policy !== undefined && !validPolicy(update.policy))
-		|| (update.key !== undefined && (!Object.hasOwn(preferenceProperties, update.key) || Object.keys(update.rules ?? {}).some(key => key !== update.key)))) {
+		|| (update.key !== undefined && (!Object.hasOwn(policyProperties, update.key) || Object.keys(update.rules ?? {}).some(key => key !== update.key)))) {
 		throw new Error(localize('agentHost.config.invalidSandboxPreferences', "Invalid chat sandbox preferences."));
 	}
 	const stored = readSandboxPreferences(current);
@@ -361,6 +387,41 @@ export function applySandboxSettingsUpdate(config: Readonly<Record<string, unkno
 		return withSandboxPolicy(stored ?? {}, update.policy);
 	}
 	return withSandboxPolicy(updateSandboxSettingsLayer(stored, { source: update.source, rules: update.rules }, update.key), update.policy);
+}
+
+/** The source of an Automation entry the host seeded from the values windows wrote for the whole host. */
+export const legacyAutomationSandboxSource = 'legacy';
+
+/** An Automation's sandbox entry, or `undefined` when it has none. Throws when the entry is invalid. */
+export function readAutomationSandbox(rootValues: Readonly<Record<string, unknown>> | undefined, automation: string): SandboxPreferences | undefined {
+	const entries = rootValues?.[AgentHostSandboxConfigKey.SandboxForAutomations];
+	const entry = entries && typeof entries === 'object' && Object.hasOwn(entries, automation) ? Reflect.get(entries, automation) : undefined;
+	return entry === undefined ? undefined : readSandboxPreferences({ [SessionConfigKey.SandboxPreferences]: entry });
+}
+
+/** The root config change that replaces an Automation's sandbox entry, or removes it when `entry` is `undefined`. */
+export function setAutomationSandbox(rootValues: Readonly<Record<string, unknown>> | undefined, automation: string, entry: SandboxPreferences | undefined): Record<string, unknown> {
+	const current = rootValues?.[AgentHostSandboxConfigKey.SandboxForAutomations];
+	const entries: Record<string, unknown> = current && typeof current === 'object' ? { ...current } : {};
+	if (entry) {
+		entries[automation] = entry;
+	} else {
+		delete entries[automation];
+	}
+	return { [AgentHostSandboxConfigKey.SandboxForAutomations]: entries };
+}
+
+/** An entry for an Automation saved before entries existed: the values windows last wrote for the whole host, as its runs had then. */
+export function automationSandboxFromLegacy(legacy: ISandboxConfigValue): SandboxPreferences | undefined {
+	const rules = Object.fromEntries(Object.entries(legacy).filter(([key]) => Object.hasOwn(policyProperties, key)));
+	if (!Object.keys(rules).length) {
+		return undefined;
+	}
+	try {
+		return readSandboxPreferences({ [SessionConfigKey.SandboxPreferences]: { userSettings: [{ source: legacyAutomationSandboxSource, rules }] } });
+	} catch {
+		return undefined;
+	}
 }
 
 /** Matches the product defaults on a host that has never been configured by a client. */
@@ -375,6 +436,15 @@ export const defaultAgentHostSandbox: ISandboxConfigValue = {
 	authenticateGh: true,
 	allowDevToolAccess: true,
 };
+
+/**
+ * The baseline a host applies to a chat with its own sandbox preferences: its `sandboxDefaults`, otherwise the product
+ * defaults. Clients send only the values that differ from it.
+ */
+export function getAdvertisedSandboxBaseline(rootValues: Readonly<Record<string, unknown>> | undefined): ISandboxConfigValue {
+	const value = rootValues?.[AgentHostSandboxConfigKey.SandboxDefaults];
+	return value !== undefined && sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxDefaults, value) ? value : defaultAgentHostSandbox;
+}
 
 /** Returns the assignment when it is complete; `{}` and partial values mean no profile. */
 export function getSandboxProfileAssignment(value: Partial<ISandboxProfileAssignment> | undefined): ISandboxProfileAssignment | undefined {

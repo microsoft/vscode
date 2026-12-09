@@ -6,7 +6,7 @@
 import { disposableTimeout, raceCancellationError } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
 import { equals, stableStringify } from '../../../../../../base/common/objects.js';
 import { derived, type IObservable, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
@@ -56,7 +56,7 @@ export type IAgentHostAutomationConnection = Pick<IAgentConnection,
 	| 'runAutomation'
 	| 'deleteAutomation'
 	| 'acknowledgeAutomationDeletion'
-> & {
+> & Partial<Pick<IAgentConnection, 'rootState' | 'clientConnectionKind'>> & {
 	getSubscription(
 		kind: StateComponents.AutomationCatalog,
 		resource: URI,
@@ -66,6 +66,12 @@ export type IAgentHostAutomationConnection = Pick<IAgentConnection,
 
 interface ISerializedArchivedRun extends Omit<IAutomationRun, 'sessionResource'> {
 	readonly sessionResource?: string;
+}
+
+/** An Automation whose runs need sandbox settings on the host, and the agent provider they use. */
+export interface IAgentHostAutomationSandboxTarget {
+	readonly resource: string;
+	readonly provider: string | undefined;
 }
 
 /** Translation between host-local resources and editor-facing provider identities. */
@@ -105,6 +111,9 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	private readonly _deletingResources = new Set<string>();
 	private readonly _historyDeletionChanged = observableSignal(this);
 	private readonly _historyDeletionPromises = new Map<string, Promise<void>>();
+	private readonly _onDidSaveAutomation = this._register(new Emitter<IAgentHostAutomationSandboxTarget>());
+	/** Fires after this client created or updated an Automation and the host confirmed it. */
+	readonly onDidSaveAutomation = this._onDidSaveAutomation.event;
 
 	readonly automations: IObservable<readonly IAutomationDescriptor[]>;
 	/** Authoritative host runs, including those of retained history owners, merged with historical archive rows. */
@@ -720,6 +729,18 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	}
 
 	private async _createDescriptor(resource: string, descriptor: IAutomationDescriptor, mutationGuard?: AutomationMutationGuard, customizationIds?: readonly string[]): Promise<AutomationEntry> {
+		const state = await this._createDescriptorState(resource, descriptor, mutationGuard, customizationIds);
+		this._onDidSaveAutomation.fire({ resource, provider: state.definition.session.provider });
+		return state;
+	}
+
+	/** The host's Automations, with the agent provider their runs use. */
+	getSandboxTargets(): readonly IAgentHostAutomationSandboxTarget[] {
+		const catalog = this._catalog.value;
+		return catalog && !(catalog instanceof Error) ? catalog.entries.map(entry => ({ resource: entry.resource, provider: entry.definition.session.provider })) : [];
+	}
+
+	private async _createDescriptorState(resource: string, descriptor: IAutomationDescriptor, mutationGuard?: AutomationMutationGuard, customizationIds?: readonly string[]): Promise<AutomationEntry> {
 		const definition = this._definitionFromDescriptor(descriptor);
 		const scope = descriptor.conversation ? undefined : this._acquireCustomizationScope(descriptor.target, definition.session.provider);
 		try {
@@ -797,6 +818,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			if (!state) {
 				throw new Error(`Automation update completed without authoritative state: ${resource}`);
 			}
+			this._onDidSaveAutomation.fire({ resource, provider: state.definition.session.provider });
 			return state;
 		} finally {
 			scope?.dispose();

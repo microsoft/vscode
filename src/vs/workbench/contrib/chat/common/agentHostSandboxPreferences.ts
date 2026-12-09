@@ -10,7 +10,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../platform/agentHost/common/agent.js';
 import { AgentHostClientConnectionKind } from '../../../../platform/agentHost/common/agentHostTelemetry.js';
-import { AgentHostSandboxKey, readSandboxPreferences, sandboxSettingIdToAgentHostKey, updateSandboxSettingsLayer, withSandboxPolicy, type SandboxPolicyRules, type SandboxPreferences, type SandboxRules } from '../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey, getAdvertisedSandboxBaseline, readAutomationSandbox, readSandboxPreferences, sandboxSettingIdToAgentHostKey, setAutomationSandbox, updateSandboxSettingsLayer, withSandboxPolicy, type ISandboxConfigValue, type SandboxLayerRules, type SandboxPolicyRules, type SandboxPreferences } from '../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { SessionConfigKey } from '../../../../platform/agentHost/common/sessionConfigKeys.js';
 import type { SessionConfigSchema } from '../../../../platform/agentHost/common/state/protocol/commands.js';
 import type { IConfigurationChangeEvent, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -40,31 +40,41 @@ export class AgentHostSandboxSettingsSource {
 	}
 }
 
-export function getSandboxRuleKey(setting: string): keyof SandboxRules | undefined {
-	const key = setting === AgentSandboxSettingId.AgentSandboxCredentialEnvVars ? AgentHostSandboxKey.MaskedCredentials : sandboxSettingIdToAgentHostKey[setting];
-	return key === AgentHostSandboxKey.Enabled ? undefined : key;
+/** The host key a sandbox setting maps to, including enablement, which a layer carries as the client's default. */
+export function getSandboxRuleKey(setting: string): keyof SandboxLayerRules | undefined {
+	return setting === AgentSandboxSettingId.AgentSandboxCredentialEnvVars ? AgentHostSandboxKey.MaskedCredentials : sandboxSettingIdToAgentHostKey[setting];
 }
 
-/** Snapshot the creating profile, never workspace values or registered defaults. VS Code policy goes in its own part. */
-export function getInitialSandboxConfig(configuration: IConfigurationService, provider: string, connectionKind: AgentHostClientConnectionKind | undefined): Record<string, unknown> {
+/** Passed as the edited setting to refresh only a chat's VS Code policy part, keeping its User Settings layers as last submitted. */
+export const SANDBOX_POLICY_REFRESH = 'agentHost.sandboxPolicyRefresh';
+
+/** The host root config a client is connected to, which advertises the baseline its values are compared with. */
+export type AgentHostRootConfig = { readonly values: Readonly<Record<string, unknown>> } | undefined;
+
+const sandboxSettingIds = [...Object.keys(sandboxSettingIdToAgentHostKey), AgentSandboxSettingId.AgentSandboxCredentialEnvVars];
+
+// A layer's source until the draft is created and its opaque ID allocated.
+const pendingSource = 'pending';
+
+/**
+ * Snapshot the creating profile's effective values, including registered and experiment defaults, that differ from
+ * the host's baseline. Never workspace values; VS Code policy goes in its own part.
+ */
+export function getInitialSandboxConfig(configuration: IConfigurationService, provider: string, connectionKind: AgentHostClientConnectionKind | undefined, rootConfig: AgentHostRootConfig): Record<string, unknown> {
 	if (provider !== COPILOT_CLI_AGENT_PROVIDER_ID) {
 		return {};
 	}
-	const config: Record<string, unknown> = {};
 	const policy = readSandboxPolicy(configuration);
-	// A policy's enablement is the chat's default, so a stale personal Off must not become the chat's own choice.
-	const enabled = policy[AgentHostSandboxKey.Enabled] === undefined ? readPersonalValue(configuration, AgentSandboxSettingId.AgentSandboxEnabled, connectionKind) : undefined;
-	if (enabled !== undefined) {
-		if (typeof enabled !== 'boolean' && enabled !== AgentSandboxEnabledValue.On && enabled !== AgentSandboxEnabledValue.Off) {
-			throw new Error(localize('agentHost.invalidSandboxEnabled', "The configured sandbox enablement must be On or Off."));
-		}
-		config[SessionConfigKey.SandboxEnabled] = normalizeAgentSandboxEnabledValue(enabled);
+	const rules = readLayerRules(configuration, connectionKind, getAdvertisedSandboxBaseline(rootConfig?.values));
+	if (!Object.keys(rules).length && !Object.keys(policy).length) {
+		return {};
 	}
-	const rules = readPersonalRules(configuration, connectionKind);
-	if (Object.keys(rules).length || Object.keys(policy).length) {
-		config[SessionConfigKey.SandboxPreferences] = { ...rules, ...(Object.keys(policy).length ? { policy } : {}) };
-	}
-	return config;
+	return {
+		[SessionConfigKey.SandboxPreferences]: {
+			...(Object.keys(rules).length ? { userSettings: [{ source: pendingSource, rules }] } : {}),
+			...(Object.keys(policy).length ? { policy } : {}),
+		},
+	};
 }
 
 /** Capture the Settings resource with the draft; allocate its ID only when the rules will be sent. */
@@ -73,16 +83,17 @@ export function captureSandboxPreferences(config: Readonly<Record<string, unknow
 	if (!preferences) {
 		return undefined;
 	}
-	const { policy, userSettings: _userSettings, ...rules } = preferences;
+	const rules = preferences.userSettings?.find(layer => layer.source === pendingSource)?.rules;
+	const policy = preferences.policy;
 	const resource = source.resource;
 	return async () => ({
-		...(Object.keys(rules).length ? { userSettings: [{ source: await source.resolve(resource, connectionKind), rules }] } : {}),
+		...(rules ? { userSettings: [{ source: await source.resolve(resource, connectionKind), rules }] } : {}),
 		...(policy ? { policy } : {}),
 	});
 }
 
-export async function resolveInitialSandboxConfig(configuration: IConfigurationService, provider: string, connectionKind: AgentHostClientConnectionKind | undefined, source: AgentHostSandboxSettingsSource): Promise<Record<string, unknown>> {
-	const config = getInitialSandboxConfig(configuration, provider, connectionKind);
+export async function resolveInitialSandboxConfig(configuration: IConfigurationService, provider: string, connectionKind: AgentHostClientConnectionKind | undefined, rootConfig: AgentHostRootConfig, source: AgentHostSandboxSettingsSource): Promise<Record<string, unknown>> {
+	const config = getInitialSandboxConfig(configuration, provider, connectionKind, rootConfig);
 	const resolve = captureSandboxPreferences(config, source, connectionKind);
 	if (resolve) {
 		config[SessionConfigKey.SandboxPreferences] = await resolve();
@@ -90,44 +101,71 @@ export async function resolveInitialSandboxConfig(configuration: IConfigurationS
 	return config;
 }
 
-function readPersonalValue(configuration: IConfigurationService, id: string, connectionKind: AgentHostClientConnectionKind | undefined): unknown {
-	const setting = configuration.inspect<unknown>(id);
-	if (connectionKind === AgentHostClientConnectionKind.RemoteExtensionHost && setting.userRemoteValue !== undefined) {
-		return setting.userRemoteValue;
+function normalizeLayerValue(key: keyof SandboxLayerRules, value: unknown): unknown {
+	if (key === AgentHostSandboxKey.MaskedCredentials) {
+		return { envVars: value ?? {} };
 	}
+	if (key === AgentHostSandboxKey.Enabled) {
+		if (typeof value !== 'boolean' && value !== AgentSandboxEnabledValue.On && value !== AgentSandboxEnabledValue.Off) {
+			throw new Error(localize('agentHost.invalidSandboxEnabled', "The configured sandbox enablement must be On or Off."));
+		}
+		return normalizeAgentSandboxEnabledValue(value);
+	}
+	return value;
+}
+
+/**
+ * The value this client contributes for one setting, or `undefined` when the host's baseline already has it. A
+ * baseline without the key keeps registered defaults on the host, so only an explicit value is sent.
+ */
+function readLayerValue(configuration: IConfigurationService, id: string, connectionKind: AgentHostClientConnectionKind | undefined, baseline: ISandboxConfigValue): unknown {
 	const key = getSandboxRuleKey(id);
-	if ((key?.startsWith('fileSystem.') || key === AgentHostSandboxKey.AdvancedRuntime) && connectionKind !== AgentHostClientConnectionKind.Local) {
+	if (!key) {
 		return undefined;
 	}
-	return setting.userLocalValue !== undefined ? setting.userLocalValue : setting.applicationValue;
+	const setting = configuration.inspect<unknown>(id);
+	let value: unknown;
+	let explicit = true;
+	if (connectionKind === AgentHostClientConnectionKind.RemoteExtensionHost && setting.userRemoteValue !== undefined) {
+		value = setting.userRemoteValue;
+	} else if ((key.startsWith('fileSystem.') || key === AgentHostSandboxKey.AdvancedRuntime) && connectionKind !== AgentHostClientConnectionKind.Local) {
+		return undefined;
+	} else if (setting.userLocalValue !== undefined) {
+		value = setting.userLocalValue;
+	} else if (setting.applicationValue !== undefined) {
+		value = setting.applicationValue;
+	} else {
+		value = setting.defaultValue;
+		explicit = false;
+	}
+	if (value === undefined) {
+		return undefined;
+	}
+	const normalized = normalizeLayerValue(key, value);
+	const base = baseline[key];
+	return (base === undefined ? explicit : !equals(normalized, base)) ? normalized : undefined;
 }
 
-function readPersonalRules(configuration: IConfigurationService, connectionKind: AgentHostClientConnectionKind | undefined, settingId?: string): SandboxRules {
-	const preferences: Record<string, unknown> = {};
-	for (const id of settingId ? [settingId] : [...Object.keys(sandboxSettingIdToAgentHostKey), AgentSandboxSettingId.AgentSandboxCredentialEnvVars]) {
-		const key = getSandboxRuleKey(id);
-		if (!key) {
-			continue;
-		}
-		const value = readPersonalValue(configuration, id, connectionKind);
+function readLayerRules(configuration: IConfigurationService, connectionKind: AgentHostClientConnectionKind | undefined, baseline: ISandboxConfigValue, settingId?: string): SandboxLayerRules {
+	const rules: Record<string, unknown> = {};
+	for (const id of settingId ? [settingId] : sandboxSettingIds) {
+		const value = readLayerValue(configuration, id, connectionKind, baseline);
 		if (value !== undefined) {
-			preferences[key] = key === AgentHostSandboxKey.MaskedCredentials ? { envVars: value ?? {} } : value;
+			rules[getSandboxRuleKey(id)!] = value;
 		}
 	}
-	return readSandboxPreferences({ [SessionConfigKey.SandboxPreferences]: preferences })!;
+	return readSandboxPreferences({ [SessionConfigKey.SandboxPreferences]: { userSettings: [{ source: pendingSource, rules }] } })!.userSettings![0].rules;
 }
-
-const sandboxPolicySettingIds = [...Object.keys(sandboxSettingIdToAgentHostKey), AgentSandboxSettingId.AgentSandboxCredentialEnvVars];
 
 /** The sandbox values VS Code policy sets. Unlike personal values, they apply to every host kind. */
 export function readSandboxPolicy(configuration: IConfigurationService): SandboxPolicyRules {
 	const policy: Record<string, unknown> = {};
-	for (const id of sandboxPolicySettingIds) {
+	for (const id of sandboxSettingIds) {
 		const value = configuration.inspect<unknown>(id).policyValue;
 		if (value === undefined) {
 			continue;
 		}
-		const key = id === AgentSandboxSettingId.AgentSandboxCredentialEnvVars ? AgentHostSandboxKey.MaskedCredentials : sandboxSettingIdToAgentHostKey[id];
+		const key = getSandboxRuleKey(id)!;
 		policy[key] = key === AgentHostSandboxKey.MaskedCredentials ? { envVars: value ?? {} }
 			: key === AgentHostSandboxKey.Enabled && (typeof value === 'boolean' || value === AgentSandboxEnabledValue.On || value === AgentSandboxEnabledValue.Off) ? normalizeAgentSandboxEnabledValue(value as AgentSandboxEnabledSettingValue)
 				: value;
@@ -137,17 +175,17 @@ export function readSandboxPolicy(configuration: IConfigurationService): Sandbox
 
 /** Whether a configuration change may change {@link readSandboxPolicy}. */
 export function affectsSandboxSettings(event: IConfigurationChangeEvent): boolean {
-	return sandboxPolicySettingIds.some(id => event.affectsConfiguration(id));
+	return sandboxSettingIds.some(id => event.affectsConfiguration(id));
 }
 
 /**
  * Reconcile only the submitting profile, or only one explicitly edited setting, and replace the chat's VS Code policy
- * part. Enablement belongs to the chat; a policy's enablement is only its default.
+ * part. With {@link SANDBOX_POLICY_REFRESH}, only the policy part changes.
  */
-export async function getSandboxSettingsUpdate(configuration: IConfigurationService, source: AgentHostSandboxSettingsSource, connectionKind: AgentHostClientConnectionKind | undefined, current: Readonly<Record<string, unknown>>, settingId?: string): Promise<Record<string, unknown> | undefined> {
-	const enablementOnly = settingId === AgentSandboxSettingId.AgentSandboxEnabled;
-	const key = settingId === undefined || enablementOnly ? undefined : getSandboxRuleKey(settingId);
-	if (settingId !== undefined && !enablementOnly && !key) {
+export async function getSandboxSettingsUpdate(configuration: IConfigurationService, source: AgentHostSandboxSettingsSource, connectionKind: AgentHostClientConnectionKind | undefined, current: Readonly<Record<string, unknown>>, rootConfig: AgentHostRootConfig, settingId?: string): Promise<Record<string, unknown> | undefined> {
+	const policyOnly = settingId === SANDBOX_POLICY_REFRESH;
+	const key = settingId === undefined || policyOnly ? undefined : getSandboxRuleKey(settingId);
+	if (settingId !== undefined && !policyOnly && !key) {
 		return undefined;
 	}
 	const stored = readSandboxPreferences(current);
@@ -156,17 +194,46 @@ export async function getSandboxSettingsUpdate(configuration: IConfigurationServ
 		return undefined;
 	}
 	const policy = readSandboxPolicy(configuration);
-	// The enablement setting is never a rule; changing it can only change the policy part.
-	if (enablementOnly) {
+	if (policyOnly) {
 		return equals(stored.policy ?? {}, policy) ? undefined : { [SessionConfigKey.SandboxPreferences]: { update: { policy } } };
 	}
-	const rules = readPersonalRules(configuration, connectionKind, settingId);
+	const rules = readLayerRules(configuration, connectionKind, getAdvertisedSandboxBaseline(rootConfig?.values), settingId);
 	if (!stored.userSettings?.length && !Object.keys(rules).length && equals(stored.policy ?? {}, policy)) {
 		return undefined;
 	}
 	const layer = { source: await source.resolve(source.resource, connectionKind), rules };
 	return equals(stored, withSandboxPolicy(updateSandboxSettingsLayer(stored, layer, key), policy)) ? undefined
 		: { [SessionConfigKey.SandboxPreferences]: { update: { ...layer, ...(key ? { key } : {}), policy } } };
+}
+/**
+ * The root config change that replaces the sandbox entries of `automations` with this client's current settings, so
+ * their runs, which the host starts without a client, use them. `undefined` when the host has no entries or every entry
+ * is current. An entry without differences is still written, so the host never seeds it from older values.
+ */
+export async function getAutomationSandboxUpdate(configuration: IConfigurationService, source: AgentHostSandboxSettingsSource, connectionKind: AgentHostClientConnectionKind | undefined, rootConfig: AgentHostRootConfig & { readonly schema: SessionConfigSchema } | undefined, automations: readonly { readonly resource: string; readonly provider: string | undefined }[]): Promise<Record<string, unknown> | undefined> {
+	if (!rootConfig?.schema.properties[AgentHostSandboxConfigKey.SandboxForAutomations]) {
+		return undefined;
+	}
+	let values: Readonly<Record<string, unknown>> = rootConfig.values;
+	let changed = false;
+	for (const { resource, provider } of automations) {
+		if (provider !== COPILOT_CLI_AGENT_PROVIDER_ID) {
+			continue;
+		}
+		const capture = captureSandboxPreferences(getInitialSandboxConfig(configuration, provider, connectionKind, rootConfig), source, connectionKind);
+		const entry = capture ? await capture() : {};
+		let current: SandboxPreferences | undefined;
+		try {
+			current = readAutomationSandbox(values, resource);
+		} catch {
+			current = undefined;
+		}
+		if (!equals(current, entry)) {
+			values = { ...values, ...setAutomationSandbox(values, resource, entry) };
+			changed = true;
+		}
+	}
+	return changed ? { [AgentHostSandboxConfigKey.SandboxForAutomations]: values[AgentHostSandboxConfigKey.SandboxForAutomations] } : undefined;
 }
 
 /** Whether the host keeps sandbox rules for each chat. An older host applies its own sandbox settings instead. */
@@ -175,10 +242,17 @@ export function supportsChatSandboxPreferences(schema: SessionConfigSchema | und
 	return !!property?.chatMutable && !property.readOnly && !!property.properties?.userSettings && !!property.properties.update;
 }
 
-/** Omits the sandbox values an older host can't apply, so it starts the chat with its own sandbox settings. */
+/**
+ * Omits the sandbox values an older host can't apply, so it starts the chat with its own sandbox settings. The
+ * creator's enablement, which a newer host takes from its User Settings layer, becomes the chat's own selection.
+ */
 export function withSupportedSandboxConfig(schema: SessionConfigSchema, config: Readonly<Record<string, unknown>>): Record<string, unknown> {
 	const result = { ...config };
 	if (!supportsChatSandboxPreferences(schema)) {
+		const enabled = readSandboxPreferences(config)?.userSettings?.at(-1)?.rules[AgentHostSandboxKey.Enabled];
+		if (enabled !== undefined && result[SessionConfigKey.SandboxEnabled] === undefined) {
+			result[SessionConfigKey.SandboxEnabled] = enabled;
+		}
 		delete result[SessionConfigKey.SandboxPreferences];
 	}
 	const enabled = schema.properties[SessionConfigKey.SandboxEnabled];

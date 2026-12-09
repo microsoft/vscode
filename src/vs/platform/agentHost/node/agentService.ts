@@ -41,7 +41,8 @@ import { EDIT_ATTRIBUTION_RESOURCE_SCHEME, IAgentEditAttributionService } from '
 import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpResourceUri.js';
 import { SESSION_DB_SCHEME } from '../common/sessionDbUri.js';
 import { getPersistedSessionConfigValues, getSessionPullRequestUrl, omitTransientSessionConfigValues, SessionConfigKey } from '../common/sessionConfigKeys.js';
-import { AgentHostSandboxConfigKey, applySandboxSettingsUpdate, getSandboxProfileAssignment, readSandboxPreferences, sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, applySandboxSettingsUpdate, getSandboxProfileAssignment, readSandboxPreferences, sandboxConfigSchema, setAutomationSandbox } from '../common/sandboxConfigSchema.js';
+import { getAutomationRunConfig } from './sessionSandbox.js';
 import { filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
@@ -1423,7 +1424,7 @@ export class AgentService extends Disposable implements IAgentService {
 				agent: template.agent,
 				activeClient,
 				workingDirectories: template.workingDirectories?.map(resource => URI.parse(resource)),
-				config: template.config,
+				config: getAutomationRunConfig(this._configurationService, this._logService, template.provider, template.config, run.automation),
 				_meta: {
 					automation: run.automation,
 					automationRun: run.resource,
@@ -11992,7 +11993,17 @@ export class AgentService extends Disposable implements IAgentService {
 	}
 
 	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string): Promise<readonly string[]> {
-		return this._automationService.deleteAutomation(resource, deleteHistory, legacySessions, requestId);
+		const deleted = await this._automationService.deleteAutomation(resource, deleteHistory, legacySessions, requestId);
+		this._removeAutomationSandbox(resource);
+		return deleted;
+	}
+
+	private _removeAutomationSandbox(automation: string): void {
+		const root = this._stateManager.rootState.config?.values;
+		const entries = root?.[AgentHostSandboxConfigKey.SandboxForAutomations];
+		if (entries && typeof entries === 'object' && Object.hasOwn(entries, automation)) {
+			this._configurationService.updateRootConfig(setAutomationSandbox(root, automation, undefined));
+		}
 	}
 
 	async acknowledgeAutomationDeletion(requestId: string): Promise<void> {
@@ -13626,7 +13637,9 @@ export class AgentService extends Disposable implements IAgentService {
 			case ActionType.AutomationUpdateRequested:
 				return this._automationService.handleUpdate(action, clientId);
 			case ActionType.AutomationRemoved:
-				return this._automationService.handleRemove(action);
+				await this._automationService.handleRemove(action);
+				this._removeAutomationSandbox(action.resource);
+				return;
 		}
 	}
 

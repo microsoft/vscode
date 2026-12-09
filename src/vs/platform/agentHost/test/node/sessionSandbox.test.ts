@@ -22,7 +22,7 @@ import { AgentConfigurationService } from '../../node/agentConfigurationService.
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { getCopilotBrowserSandboxNetworkRestrictions, projectCopilotSandboxPolicy } from '../../node/copilot/copilotSandboxPolicy.js';
 import { buildSandboxConfigForSdk } from '../../node/copilot/sandboxConfigForSdk.js';
-import { getSessionSandboxConfig, getSessionSandboxOverrides } from '../../node/sessionSandbox.js';
+import { getAutomationRunConfig, getSessionSandboxConfig, getSessionSandboxOverrides } from '../../node/sessionSandbox.js';
 import { getEffectiveChatConfig } from '../../common/sessionConfigProperties.js';
 import { SessionPermissionManager } from '../../node/sessionPermissions.js';
 import { getSandboxPathGrantConfirmation } from '../../node/copilot/copilotToolDisplay.js';
@@ -210,6 +210,38 @@ suite('Session sandbox configuration', () => {
 			base: { readonlyPaths: ['/upgrade', '/keep'], readwritePaths: ['/inherited'], deniedPaths: ['/secret'] },
 		});
 
+	});
+
+	test('a User Settings layer\'s enablement is a default below a host profile, VS Code policy and the picker', () => {
+		const { configuration, create } = setupSession();
+		configuration.updateRootConfig({ sandboxDefaults: { enabled: 'off' } });
+		const layers = [{ source: 'a', rules: { enabled: 'on' } }];
+		const sessions = [
+			create('layer', { sandboxEnabled: 'default', sandboxPreferences: { userSettings: layers } }),
+			create('picker-off', { sandboxEnabled: 'off', sandboxPreferences: { userSettings: layers } }),
+			create('policy-off', { sandboxEnabled: 'default', sandboxPreferences: { userSettings: layers, policy: { enabled: 'off' } } }),
+		];
+		const resolve = () => sessions.map(session => getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux').enabled);
+		const withoutProfile = resolve();
+		configuration.updateRootConfig({ sandboxProfile: { id: 'p', name: 'P', sandbox: { enabled: 'off' } } });
+		assert.deepStrictEqual([withoutProfile, resolve()], [['on', 'off', 'off'], ['off', 'off', 'off']]);
+	});
+
+	test('an Automation run takes its sandbox entry, an older Automation is given one once from the legacy host value, and other agents are unaffected', () => {
+		const { configuration } = setupSession();
+		const run = (automation: string, provider = 'copilotcli') => getAutomationRunConfig(configuration, new NullLogService(), provider, { [SessionConfigKey.Mode]: 'plan' }, automation);
+		const entry = { userSettings: [{ source: 'client', rules: { enabled: 'on', allowNetwork: false } }] };
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.SandboxForAutomations]: { saved: entry } });
+		const beforeLegacy = run('older');
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.Sandbox]: { enabled: 'on', allowLocalNetwork: true } });
+		const legacy = { userSettings: [{ source: 'legacy', rules: { enabled: 'on', allowLocalNetwork: true } }] };
+		assert.deepStrictEqual([run('saved'), beforeLegacy, run('older'), configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxForAutomations), run('other', 'claude')], [
+			{ mode: 'plan', sandboxPreferences: entry },
+			{ mode: 'plan' },
+			{ mode: 'plan', sandboxPreferences: legacy },
+			{ saved: entry, older: legacy },
+			{ mode: 'plan' },
+		]);
 	});
 
 	test('a chat\'s VS Code policy part overrides personal layers and the host profile, while the picker choice still wins', () => {
