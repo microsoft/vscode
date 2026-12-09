@@ -87,7 +87,7 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: { empt
 			throw new Error('Expected Blobby chapter is missing');
 		}
 		blobby.click();
-		const action = container.querySelector<HTMLButtonElement>('.unwrapped-chapter-action button');
+		const action = container.querySelector<HTMLElement>('.unwrapped-chapter-action .monaco-button');
 		const heading = container.querySelector<HTMLElement>('.unwrapped-story-title');
 		if (!action || !heading) {
 			throw new Error('Expected Blobby action and chapter heading are missing');
