@@ -273,14 +273,14 @@ class ExtensionUrlHandler implements IExtensionUrlHandler, IURLHandler {
 	}
 
 	private async handleUnhandledURL(uri: URI, extensionId: string, options?: IOpenURLOptions): Promise<void> {
-		if (!CommandsRegistry.getCommand(INSTALL_EXTENSION_COMMAND_ID)) {
-			// Windows without the Extensions view, such as the Agents window, can't install from here:
-			// show the extension where this window manages extensions, so the user can install it.
-			await this.commandService.executeCommand(MANAGE_EXTENSION_COMMAND_ID, extensionId);
-			return;
-		}
-
 		try {
+			if (!CommandsRegistry.getCommand(INSTALL_EXTENSION_COMMAND_ID)) {
+				// Windows without the Extensions view, such as the Agents window, can't install from here:
+				// show the extension where this window manages extensions, so the user can install it.
+				await this.commandService.executeCommand(MANAGE_EXTENSION_COMMAND_ID, extensionId);
+				return;
+			}
+
 			await this.commandService.executeCommand(INSTALL_EXTENSION_COMMAND_ID, extensionId, {
 				justification: {
 					reason: `${localize('installDetail', "This extension wants to open a URI:")}\n${uri.toString()}`,

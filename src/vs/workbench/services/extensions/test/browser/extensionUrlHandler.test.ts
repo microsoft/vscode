@@ -89,20 +89,14 @@ suite('ExtensionUrlHandler', () => {
 		});
 	});
 
-	async function openUrlOfMissingExtension(installCommandRegistered: boolean): Promise<{ executedCommands: string[]; errors: number }> {
-		const realGetCommand = CommandsRegistry.getCommand.bind(CommandsRegistry);
-		sinon.stub(CommandsRegistry, 'getCommand').callsFake((id: string): ICommand | undefined => {
-			if (id === 'workbench.extensions.installExtension') {
-				return installCommandRegistered ? { id, handler: () => { } } : undefined;
-			}
-			return realGetCommand(id);
-		});
+	async function openUrlOfMissingExtension(registeredCommands: readonly string[]): Promise<{ handled: boolean; executedCommands: string[]; errors: string[] }> {
+		sinon.stub(CommandsRegistry, 'getCommand').callsFake((id: string): ICommand | undefined => registeredCommands.includes(id) ? { id, handler: () => { } } : undefined);
 		const handler = createHandler(sinon.stub().resolves({ confirmed: true, checkboxChecked: false }), false);
 		const executedCommands: string[] = [];
 		Reflect.set(handler, 'commandService', {
 			executeCommand: async (id: string, ...args: unknown[]) => {
 				executedCommands.push(`${id}(${args[0]})`);
-				if (id === 'workbench.extensions.installExtension' && !installCommandRegistered) {
+				if (!registeredCommands.includes(id)) {
 					throw new Error(`command '${id}' not found`);
 				}
 			}
@@ -111,21 +105,31 @@ suite('ExtensionUrlHandler', () => {
 		Reflect.set(handler, 'notificationService', { error });
 		Reflect.set(handler, 'dialogService', { confirm: sinon.stub().resolves({ confirmed: false, checkboxChecked: false }) });
 
-		await handler.handleURL(URI.parse('vscode://github.vscode-pull-request-github/open-pull-request-webview?uri=https://github.com/microsoft/vscode/pull/335103'), { trusted: true });
-		return { executedCommands, errors: error.callCount };
+		const handled = await handler.handleURL(URI.parse('vscode://github.vscode-pull-request-github/open-pull-request-webview?uri=https://github.com/microsoft/vscode/pull/335103'), { trusted: true });
+		return { handled, executedCommands, errors: error.args.map(([e]) => e instanceof Error ? e.message : String(e)) };
 	}
 
 	test('URL of a missing extension installs it where the install command exists', async () => {
-		assert.deepStrictEqual(await openUrlOfMissingExtension(true), {
+		assert.deepStrictEqual(await openUrlOfMissingExtension(['workbench.extensions.installExtension', MANAGE_EXTENSION_COMMAND_ID]), {
+			handled: true,
 			executedCommands: ['workbench.extensions.installExtension(github.vscode-pull-request-github)'],
-			errors: 0,
+			errors: [],
 		});
 	});
 
 	test('URL of a missing extension shows the extension where the install command is missing (Agents window)', async () => {
-		assert.deepStrictEqual(await openUrlOfMissingExtension(false), {
+		assert.deepStrictEqual(await openUrlOfMissingExtension([MANAGE_EXTENSION_COMMAND_ID]), {
+			handled: true,
 			executedCommands: [`${MANAGE_EXTENSION_COMMAND_ID}(github.vscode-pull-request-github)`],
-			errors: 0,
+			errors: [],
+		});
+	});
+
+	test('URL of a missing extension reports an error where the extension can be neither installed nor shown', async () => {
+		assert.deepStrictEqual(await openUrlOfMissingExtension([]), {
+			handled: true,
+			executedCommands: [`${MANAGE_EXTENSION_COMMAND_ID}(github.vscode-pull-request-github)`],
+			errors: [`command '${MANAGE_EXTENSION_COMMAND_ID}' not found`],
 		});
 	});
 
