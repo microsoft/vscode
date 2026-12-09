@@ -2587,7 +2587,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	async stopDevTunnel(): Promise<void> {
-		if (!this._devTunnel.get()?.tunnel) {
+		const status = this._devTunnel.get();
+		// A shared tunnel that reconnects reports no details, but still stops.
+		if (!status?.shared && !status?.tunnel) {
 			return;
 		}
 		await this._sendExtensionRequest(StopDevTunnelExtensionMethod, {});
