@@ -16,7 +16,7 @@ import { Schemas } from '../../base/common/network.js';
 import { MenuSettings } from '../../platform/window/common/window.js';
 import { EditorInput } from './editor/editorInput.js';
 import { IEditorResolverService } from '../services/editor/common/editorResolverService.js';
-import { DEFAULT_EDITOR_ASSOCIATION, EditorResourceAccessor, isDiffEditorInput } from './editor.js';
+import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, EditorResourceAccessor, isDiffEditorInput } from './editor.js';
 
 //#region < --- Workbench --- >
 
@@ -395,12 +395,18 @@ export function applyAvailableEditorIds(contextKey: IContextKey<string>, editor:
 
 /**
  * Whether the active editor of an untitled file can be switched to another editor type. The
- * contents of an untitled file can only be handed over to another editor while its text model
- * still owns them (e.g. in the text editor or a text based custom editor). Other custom editors
- * take over the contents, which cannot be easily serialized between extensions.
+ * contents of an untitled file can only be handed over to another editor while the active editor
+ * is backed by the resource's text model (e.g. the text editor or a text-based custom editor).
+ * Other custom editors take over the contents, which cannot be easily serialized between extensions.
  */
 export function canSwitchUntitledEditor(editor: EditorInput, modelService: IModelService): boolean {
-	return editor.resource?.scheme !== Schemas.untitled || editor.editorId === DEFAULT_EDITOR_ASSOCIATION.id || !!modelService.getModel(editor.resource);
+	if (editor.resource?.scheme !== Schemas.untitled) {
+		return true;
+	}
+	if (editor.editorId === DEFAULT_EDITOR_ASSOCIATION.id) {
+		return true;
+	}
+	return editor.hasCapability(EditorInputCapabilities.UsesTextModel) && !!modelService.getModel(editor.resource);
 }
 
 function getAvailableEditorIds(editor: EditorInput, editorResolverService: IEditorResolverService, modelService: IModelService): string[] {
