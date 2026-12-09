@@ -2081,7 +2081,6 @@ export interface IRemotePendingRequest {
 }
 
 export interface IChatSendRequestOptions {
-	suggestedDraftId?: string;
 	/**
 	 * Invoked after a silent slash command has completed successfully. This is
 	 * intentionally not called when command execution throws.
@@ -2186,7 +2185,6 @@ export interface IChatRequestSubmittedEvent {
 
 /** A new submission accepted for sending or queuing, not a retry or a queue drain. */
 export interface IChatRequestAcceptedEvent {
-	readonly suggestedDraftId?: string;
 	readonly chatSessionResource: URI;
 	readonly isNewSession: boolean;
 	/** The mode (agent) the submission was sent with, if the sender chose one. */

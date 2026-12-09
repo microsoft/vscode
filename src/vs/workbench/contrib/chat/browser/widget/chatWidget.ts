@@ -533,6 +533,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	get visible() { return this._visible.get(); }
 
 	private draftRequests?: IChatDraftRequestService;
+	private _sendingDrafts: Set<string> | undefined;
 
 	private bindDraftRequests(viewModel: ChatViewModel, session: URI): void {
 		const drafts = optionalService(this.instantiationService, IChatDraftRequestService);
@@ -2785,7 +2786,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	takeDraftIntoInput(id: string): void {
 		const drafts = this.draftRequests;
 		const draft = drafts?.getDraft(id);
-		if (!drafts || !draft || !isEqual(draft.session, this.viewModel?.sessionResource) || this.isInputSubmissionBlocked()
+		if (!drafts || !draft || !isEqual(draft.session, this.viewModel?.sessionResource) || this.isInputSubmissionBlocked() || this._sendingDrafts?.has(id)
 			|| this.viewModel?.editing || this._scheduledRequestEdit || this.getInput() || this.input.attachmentModel.attachments.length) {
 			return;
 		}
@@ -4683,9 +4684,13 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const modeInfo = resolveEditedRequestSelection(editedModeInfo, this.input.currentModeInfo);
 		const selectedModelRequestOptions = resolveEditedRequestSelection(editedModelRequestOptions, this.getSelectedModelRequestOptions());
 
-		const draftDispatch = draft && this.draftRequests?.beginDispatch(draft);
-		if (draft && !draftDispatch) {
+		// A suggested draft goes out once, also when the user sends it again while it is on its way, and only while it is
+		// still on offer or in the input: a discard, a withdrawal or another send of it in the meantime stops this one.
+		if (draft && (this._sendingDrafts?.has(draft.id) || (this.draftRequests?.getDraft(draft.id) !== draft && this.draftRequests?.editingDraft(draft.session) !== draft))) {
 			return;
+		}
+		if (draft) {
+			(this._sendingDrafts ??= new Set()).add(draft.id);
 		}
 		const transcriptContext = this.transcriptContextValue;
 		if (transcriptContext) {
@@ -4698,7 +4703,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				this.viewOptions.validateInput?.(inputValue);
 			}
 			result = await this.chatService.sendRequest(this.viewModel.sessionResource, requestInputs.input, {
-				...(draft ? { suggestedDraftId: draft.id, metadata: draft.requestMetadata } : {}),
+				...(draft ? { metadata: draft.requestMetadata } : {}),
 				onDidCreateResponse,
 				onDidExecuteSlashCommand: forkPromptSourceInput?.clear,
 				...selectedModelRequestOptions,
@@ -4724,7 +4729,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 			throw error;
 		} finally {
-			draftDispatch?.dispose();
+			if (draft) {
+				this._sendingDrafts?.delete(draft.id);
+			}
 		}
 
 		if (ChatSendResult.isRejected(result)) {
@@ -4738,6 +4745,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				}
 			}
 			return;
+		}
+		if (draft) {
+			this.draftRequests?.resolveDraft(draft.id, options.queue === ChatRequestQueueKind.Steering ? 'steered' : options.queue === ChatRequestQueueKind.Queued ? 'queued' : 'sent');
 		}
 
 		if (modelToKeep && !this._store.isDisposed && this.viewModel === editingViewModel && !this.viewModel.editing

@@ -80,7 +80,6 @@ export interface IChatRequestSubmission {
 	readonly text: string;
 	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';
 	readonly fromSuggestion?: { readonly id: string };
-	readonly fromDraft?: { readonly id: string };
 }
 
 export interface IChatInputAnswerSurface extends IDisposable {
@@ -153,9 +152,6 @@ export interface IChatDraftRequestService {
 	resolveDraft(id: string, outcome: ChatDraftOutcome, details?: { reason?: string }): void;
 	getDrafts(session: URI): readonly IChatDraftRequest[];
 	getDraft(id: string): IChatDraftRequest | undefined;
-	/** Claims this exact draft for one dispatch attempt without removing it before acceptance. */
-	beginDispatch(draft: IChatDraftRequest): IDisposable | undefined;
-	dispatchingDraft(id: string): IChatDraftRequest | undefined;
 	readonly onDidChangeDrafts: Event<URI>;
 	readonly onDidChangeDraftState: Event<{ readonly draft: IChatDraftRequest; readonly state: 'shown' | 'editing' }>;
 	readonly onDidResolveDraft: Event<IChatDraftResolution>;

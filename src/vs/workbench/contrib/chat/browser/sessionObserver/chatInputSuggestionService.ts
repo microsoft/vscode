@@ -19,7 +19,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
-import { ChatInputSuggestionState, IChatDraftRequestService, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, suggestedAnswerForQuestion } from '../../common/sessionObserver/chatSessionObserver.js';
+import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, suggestedAnswerForQuestion } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { chatInputInlineCompletionsSetting } from '../widget/input/editor/chatInputInlineSuggestions.js';
@@ -103,7 +103,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		@ILanguageFeaturesService languageFeaturesService: ILanguageFeaturesService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@IChatService chatService: IChatService,
-		@IChatDraftRequestService private readonly drafts: IChatDraftRequestService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
@@ -163,19 +162,16 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				return;
 			}
 			const session = e.chatSessionResource;
-			// A draft sent from its row does not use (or consume) an unrelated composer suggestion.
-			const entry = e.suggestedDraftId === undefined ? this.composerEntry(session) : undefined;
-			const draft = e.suggestedDraftId === undefined ? undefined : this.drafts.dispatchingDraft(e.suggestedDraftId);
-			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
-			const taken = e.suggestedDraftId === undefined ? this.taken.get(session) : undefined;
-			const fromSuggestion = taken && this.taken.delete(session) ? { id: taken.id } : undefined;
-			this._onDidSubmitRequest.fire({
-				session, text: e.text, kind,
-				...(fromSuggestion ? { fromSuggestion } : {}), ...(draft ? { fromDraft: { id: draft.id } } : {}),
-			});
-			if (draft) {
-				this.drafts.resolveDraft(draft.id, kind === 'steer' ? 'steered' : kind === 'queue' ? 'queued' : 'sent');
+			// Only what the user sends from a composer uses (and consumes) its suggestion: not a suggested draft sent from its row.
+			const text = e.text;
+			if (!this.widgetsOf(session).some(w => w.getInput() === text)) {
+				return;
 			}
+			const entry = this.composerEntry(session);
+			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
+			const taken = this.taken.get(session);
+			const fromSuggestion = taken && this.taken.delete(session) ? { id: taken.id } : undefined;
+			this._onDidSubmitRequest.fire({ session, text, kind, ...(fromSuggestion ? { fromSuggestion } : {}) });
 			if (entry && this.entries.get(session) === entry) {
 				this.entries.delete(session);
 				this.clearShown(session);

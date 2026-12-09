@@ -243,9 +243,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				}
 				return;
 			}
-			if (s.fromDraft) {
-				return; // Drafts carry their attribution on the request itself, not the next matching message.
-			}
 			const id = !reply?.answers ? fromSuggestion : undefined;
 			if (id) {
 				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id }, at: Date.now() });

@@ -90,15 +90,14 @@ suite('chatSessionObserver', () => {
 		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-1' })));
 		const options: unknown[] = [];
 		const widget = {
-			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None,
+			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None, getInput: () => model.getValue(),
 			inputEditor: { getModel: () => model, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: Event.None, updateOptions: (o: unknown) => options.push(o), getOption: () => '', getContribution: () => undefined },
 		} as unknown as IChatWidget;
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
 		const features = new LanguageFeaturesService();
-		const drafts = store.add(new ChatDraftRequestService());
-		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, drafts, new TestConfigurationService()));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, new TestConfigurationService()));
 		const states: IChatInputSuggestionEvent[] = [];
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidChangeSuggestionState(e => states.push(e)));
@@ -127,63 +126,34 @@ suite('chatSessionObserver', () => {
 		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
 		assert.deepStrictEqual(states.map(s => s.state), ['shown', 'accepted']);
 
-		drafts.setDraft({ id: 'd1', session, text: 'Check the CHANGELOG', label: 'Suggested', createdAt: 1 });
-		const dispatch = store.add(drafts.beginDispatch(drafts.getDraft('d1')!)!);
-		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Check the CHANGELOG', queue: ChatRequestQueueKind.Queued, suggestedDraftId: 'd1' });
-		dispatch.dispose();
-		assert.deepStrictEqual([drafts.getDraft('d1')?.id, service.getSuggestion(session)?.id], [undefined, 'r1']);
+		// A suggested draft sent from its row, while the composer holds something else, neither uses nor consumes it.
+		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Check the CHANGELOG', queue: ChatRequestQueueKind.Queued });
+		assert.deepStrictEqual([submissions, service.getSuggestion(session)?.id], [[], 'r1']);
+		model.setValue('Run the full suite, then commit.');
 		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the full suite, then commit.', queue: ChatRequestQueueKind.Steering });
-		assert.deepStrictEqual(submissions.map(s => [s.kind, s.fromSuggestion?.id, s.fromDraft?.id]), [['queue', undefined, 'd1'], ['steer', 'r1', undefined]]);
+		assert.deepStrictEqual(submissions.map(s => [s.kind, s.fromSuggestion?.id]), [['steer', 'r1']]);
 		assert.strictEqual(service.getSuggestion(session), undefined);
 	});
 
 	function suggestionHarness(session: URI) {
 		const input = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-2' })));
 		const widget = {
-			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None,
+			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None, getInput: () => input.getValue(),
 			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: Event.None, updateOptions: () => { }, getContribution: () => undefined },
 		} as unknown as IChatWidget;
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
 		const features = new LanguageFeaturesService();
-		const drafts = store.add(new ChatDraftRequestService());
-		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, drafts, new TestConfigurationService()));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, new TestConfigurationService()));
 		const states: IChatInputSuggestionEvent[] = [];
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidChangeSuggestionState(e => states.push(e)));
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provide = async (model = input) => (await features.inlineCompletionsProvider.all(model)[0].provideInlineCompletions(model, model.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))?.items[0];
-		return { service, drafts, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, accepted };
+		return { service, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, accepted };
 	}
-
-	test('a failed attempt or an unrelated accepted send cannot consume an edited draft', () => {
-		const session = URI.parse('agent-host-copilot:/s');
-		const { drafts, submissions, accepted } = suggestionHarness(session);
-		const draft = { id: 'd1', session, text: 'Run tests', label: 'Suggested', createdAt: 1 };
-		const resolutions: IChatDraftResolution[] = [];
-		store.add(drafts.onDidResolveDraft(e => resolutions.push(e)));
-		drafts.setDraft(draft);
-		drafts.takeForEditing(draft.id, URI.parse('vscode-chat-input:composer'));
-		const attempt = drafts.beginDispatch(draft)!;
-		try {
-			accepted.fire({ chatSessionResource: session, isNewSession: false, text: draft.text });
-			assert.deepStrictEqual([drafts.beginDispatch(draft), drafts.editingDraft(session)?.id, resolutions.length], [undefined, draft.id, 0]);
-		} finally {
-			attempt.dispose();
-		}
-		const retry = store.add(drafts.beginDispatch(draft)!);
-		drafts.releaseInput(URI.parse('vscode-chat-input:composer'));
-		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run tests first', queue: ChatRequestQueueKind.Steering, suggestedDraftId: draft.id });
-		retry.dispose();
-		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run tests first' });
-		assert.deepStrictEqual({
-			attributions: submissions.map(s => s.fromDraft?.id),
-			resolutions: resolutions.map(r => r.outcome),
-			editing: drafts.editingDraft(session),
-		}, { attributions: [undefined, 'd1', undefined], resolutions: ['steered'], editing: undefined });
-	});
 
 	test('answer surfaces: a shown carousel takes the answer from the input; the answer goes with the suggestion it showed', async () => {
 		const session = URI.parse('agent-host-claude:/s2');
@@ -280,7 +250,7 @@ suite('chatSessionObserver', () => {
 
 	test('a targeted answer belongs only to its request, even when reused suggestion ids and stale editor callbacks overlap', async () => {
 		const session = URI.parse('agent-host-copilot:/s1');
-		const { service, states, submissions, provide, provider, accepted } = suggestionHarness(session);
+		const { service, states, submissions, provide, provider, accepted, input } = suggestionHarness(session);
 		const stale = store.add(service.claimAnswerSurface(session, 'answer', 'old'));
 		const wrongKind = store.add(service.claimAnswerSurface(session, 'planDecision', 'next'));
 		const current = store.add(service.claimAnswerSurface(session, 'answer', 'next'));
@@ -299,6 +269,7 @@ suite('chatSessionObserver', () => {
 		const currentItem = (await provide(box('q0of1@next')))!;
 		assert.strictEqual(currentItem.insertText, 'new answer');
 		provider.handleEndOfLifetime?.({ items: [currentItem] }, currentItem, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		input.setValue('unrelated message');
 		accepted.fire({ chatSessionResource: session, text: 'unrelated message', isNewSession: false });
 		current.submit([], 'new answer');
 		assert.deepStrictEqual({
@@ -355,13 +326,13 @@ suite('chatSessionObserver', () => {
 		const session = URI.parse('copilotcli:/s8');
 		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-8' })));
 		const widget = {
-			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None, input: { boundSessionResource: session },
+			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None, input: { boundSessionResource: session }, getInput: () => model.getValue(),
 			inputEditor: { getModel: () => model, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: (listener: () => void) => model.onDidChangeContent(listener), updateOptions: () => { }, getOption: () => '', getContribution: () => undefined },
 		} as unknown as IChatWidget;
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const features = new LanguageFeaturesService();
 		const service = store.add(new ChatInputSuggestionService(features, { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService,
-			{ onDidAcceptRequest: accepted.event } as unknown as IChatService, store.add(new ChatDraftRequestService()), new TestConfigurationService()));
+			{ onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService()));
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
@@ -405,12 +376,12 @@ suite('chatSessionObserver', () => {
 		const switched = store.add(new Emitter<void>());
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const widget = {
-			viewModel: { sessionResource: a, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: switched.event,
+			viewModel: { sessionResource: a, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: switched.event, getInput: () => input.getValue(),
 			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: Event.None, updateOptions: () => { }, getOption: () => '', getContribution: () => controller },
 		} as unknown as IChatWidget & { viewModel: { sessionResource: URI } };
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const features = new LanguageFeaturesService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, { onDidAcceptRequest: accepted.event } as unknown as IChatService, store.add(new ChatDraftRequestService()), new TestConfigurationService()));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, { onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService()));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provide = async () => (await features.inlineCompletionsProvider.all(input)[0].provideInlineCompletions(input, input.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))?.items[0];
 
@@ -433,6 +404,7 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(calls[0], 'stop');
 		assert.strictEqual(await provide(), undefined);
 		service.setSuggestion(a, { id: 'ra2', text: 'Ship it.' });
+		input.setValue('Something else');
 		calls.length = 0;
 		accepted.fire({ chatSessionResource: a, isNewSession: false, text: 'Something else' });
 		assert.deepStrictEqual(calls, ['stop']);
