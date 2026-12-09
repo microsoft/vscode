@@ -70,6 +70,7 @@ export class MainThreadWindow implements MainThreadWindowShape {
 			allowTunneling: options.allowTunneling,
 			allowContributedOpeners: options.allowContributedOpeners,
 			openToSide: options.openToSide,
+			openInModal: options.openInModal,
 		});
 	}
 
