@@ -994,6 +994,24 @@ function findNonPtyTerminalContent(chat: ChatState, toolCallId: string, resource
 	return undefined;
 }
 
+/** The subagent chats that tool calls of `chat` spawned, with the spawning tool call of each. */
+function findSpawnedSubagentChats(chat: ChatState): { readonly chat: string; readonly toolCallId: string }[] {
+	const spawned: { readonly chat: string; readonly toolCallId: string }[] = [];
+	for (const turn of chat.activeTurn ? [...chat.turns, chat.activeTurn] : chat.turns) {
+		for (const part of turn.responseParts) {
+			if (part.kind !== ResponsePartKind.ToolCall || (part.toolCall.status !== ToolCallStatus.Completed && part.toolCall.status !== ToolCallStatus.Running)) {
+				continue;
+			}
+			for (const content of part.toolCall.content ?? []) {
+				if (content.type === ToolResultContentType.Subagent && isAhpChatChannel(content.resource)) {
+					spawned.push({ chat: content.resource, toolCallId: part.toolCall.toolCallId });
+				}
+			}
+		}
+	}
+	return spawned;
+}
+
 /** What a chat move committed: the chats in placement order, the target's resulting order and the moved chat's carried config. */
 interface IMovedChats {
 	readonly moved: readonly string[];
@@ -12394,7 +12412,8 @@ export class AgentService extends Disposable implements IAgentService {
 		const currentOwner = this._chatOwnership.getChatOwner(chatKey) ?? chatOwner.owner;
 		const storage = URI.parse(this._chatOwnership.resolveChatStorageResource(currentOwner, chatKey));
 
-		const terminal = findNonPtyTerminalContent(chat, parsed.toolCallId, resource);
+		const terminal = findNonPtyTerminalContent(chat, parsed.toolCallId, resource)
+			?? await this._findSubagentNonPtyTerminalContent(chat, owner, parsed.toolCallId, resource, credentials);
 		if (!terminal?.result) {
 			return undefined;
 		}
@@ -12426,6 +12445,38 @@ export class AgentService extends Disposable implements IAgentService {
 			},
 			isPty: false,
 		};
+	}
+
+	/**
+	 * Finds a retained terminal whose tool call ran in a subagent that `chat` spawned, at any depth. A Copilot session
+	 * links the shell output of its subagents' tool calls to its own chat, while each tool call is recorded in its subagent's chat.
+	 */
+	private async _findSubagentNonPtyTerminalContent(chat: ChatState, owner: URI, toolCallId: string, resource: URI, credentials: IAgentHostCredentialSource | undefined): Promise<ToolResultTerminalContent | undefined> {
+		const visited = new Set<string>();
+		const pending = [chat];
+		for (let parent = pending.shift(); parent; parent = pending.shift()) {
+			for (const spawned of findSpawnedSubagentChats(parent)) {
+				if (visited.has(spawned.chat)) {
+					continue;
+				}
+				visited.add(spawned.chat);
+				// A restored session registers its subagents as summaries that load on demand; a subagent that is not registered is restored from the session's history.
+				let subagent = await this._stateManager.resolveChatState(spawned.chat, credentials).catch(() => undefined);
+				if (!subagent) {
+					await this._restoreSubagentChat(spawned.chat, owner, spawned.toolCallId, credentials);
+					subagent = this._stateManager.getChatState(spawned.chat);
+				}
+				if (!subagent) {
+					continue;
+				}
+				const terminal = findNonPtyTerminalContent(subagent, toolCallId, resource);
+				if (terminal) {
+					return terminal;
+				}
+				pending.push(subagent);
+			}
+		}
+		return undefined;
 	}
 
 	// ---- Protocol methods ---------------------------------------------------

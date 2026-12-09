@@ -6017,6 +6017,59 @@ suite('AgentService (node dispatcher)', () => {
 			});
 		});
 
+		test('resolves a retained terminal that a subagent at any depth linked to the chat that spawned it', async () => {
+			const sessionData = createPerSessionDataService();
+			const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, sessionData.service, { _serviceBrand: undefined } as IProductService, createNoopGitService()));
+			const owner = AgentSession.uri('copilotcli', 'nested-subagent-terminals');
+			const rootChat = buildDefaultChatUri(owner.toString());
+			const mainChat = buildSubagentChatUri(owner.toString(), 'spawn-main');
+			const reviewerChat = buildSubagentChatUri(owner.toString(), 'spawn-reviewer');
+			// The session runs its subagents' shell calls, so their links name its chat while each tool call is recorded in its subagent's chat.
+			const mainTerminal = buildNonPtyShellTerminalUri(owner, owner, URI.parse(rootChat), 'main-shell');
+			const reviewerTerminal = buildNonPtyShellTerminalUri(owner, owner, URI.parse(rootChat), 'reviewer-shell');
+			const turn = (id: string, toolCalls: { readonly toolCallId: string; readonly content: ToolCallCompletedState['content'] }[]): Turn => ({
+				id,
+				state: TurnState.Complete,
+				usage: undefined,
+				message: { text: 'run', origin: { kind: MessageKind.User } },
+				responseParts: toolCalls.map(({ toolCallId, content }) => ({
+					kind: ResponsePartKind.ToolCall,
+					toolCall: {
+						toolCallId, toolName: 'bash', displayName: 'Bash', status: ToolCallStatus.Completed,
+						confirmed: ToolCallConfirmationReason.NotNeeded, invocationMessage: 'Running', success: true, pastTenseMessage: 'Ran', content,
+					},
+				})),
+			});
+			const spawn = (resource: string) => [{ type: ToolResultContentType.Subagent, resource, title: 'Subagent' }] as const;
+			const shell = (resource: string) => [{ type: ToolResultContentType.Terminal, resource, title: 'Bash', isPty: false, result: { exitCode: 0, preview: 'preview', truncated: true } }] as const;
+			const now = new Date().toISOString();
+			getStateManager(localService).restoreSession({
+				resource: owner.toString(), defaultChat: rootChat, provider: 'copilotcli', title: '',
+				status: SessionStatus.Idle, createdAt: now, modifiedAt: now, workingDirectories: [],
+			}, [turn('root-turn', [{ toolCallId: 'spawn-main', content: [...spawn(mainChat)] }])], creationTimeChatStorageResource);
+			getStateManager(localService).addChat(owner.toString(), mainChat, creationTimeChatStorageResource(owner.toString(), mainChat, rootChat), {
+				title: 'Main', turns: [turn('main-turn', [{ toolCallId: 'main-shell', content: [...shell(mainTerminal)] }, { toolCallId: 'spawn-reviewer', content: [...spawn(reviewerChat)] }])],
+				origin: { kind: ChatOriginKind.Tool, chat: rootChat, toolCallId: 'spawn-main' },
+			});
+			// A restored session registers its subagents as summaries whose turns load on demand.
+			getStateManager(localService).registerRestoredChatSummary(owner.toString(), reviewerChat, {
+				storageResource: creationTimeChatStorageResource(owner.toString(), reviewerChat, rootChat), title: 'Reviewer',
+				origin: { kind: ChatOriginKind.Tool, chat: rootChat, toolCallId: 'spawn-reviewer' },
+				resolver: async () => ({ turns: [turn('reviewer-turn', [{ toolCallId: 'reviewer-shell', content: [...shell(reviewerTerminal)] }])] }),
+			});
+			const database = sessionData.database(owner);
+			await database.createTurn('root-turn');
+			await database.storeTerminalOutput('root-turn', 'main-shell', VSBuffer.fromString('main output').buffer);
+			await database.storeTerminalOutput('root-turn', 'reviewer-shell', VSBuffer.fromString('reviewer output').buffer);
+
+			const states = await Promise.all([mainTerminal, reviewerTerminal].map(async (terminal, index) => (await localService.subscribe(URI.parse(terminal), `reader-${index}`)).state as TerminalState));
+
+			assert.deepStrictEqual(states.map(state => ({ claim: state.claim, content: state.content })), [
+				{ claim: { kind: 'session', session: owner.toString(), chat: rootChat, toolCallId: 'main-shell' }, content: [{ type: 'unclassified', value: 'main output' }] },
+				{ claim: { kind: 'session', session: owner.toString(), chat: rootChat, toolCallId: 'reviewer-shell' }, content: [{ type: 'unclassified', value: 'reviewer output' }] },
+			]);
+		});
+
 		test('reconstructs short output from the persisted preview and rejects a missing truncated BLOB', async () => {
 			const sessionData = createPerSessionDataService();
 			const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, sessionData.service, { _serviceBrand: undefined } as IProductService, createNoopGitService()));
