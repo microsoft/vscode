@@ -8,7 +8,7 @@ import { SESSION_ROW_OWNER_CHAT_METADATA_KEY } from '../common/sessionDataServic
 import { URI } from '../../../base/common/uri.js';
 import { isEqual } from '../../../base/common/resources.js';
 import { AgentSession } from '../common/agent.js';
-import { AHP_CHAT_SCHEME, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, parseChatUri, parseSubagentSessionUri, ResponsePartKind, ToolCallStatus, ToolResultContentType, type ToolCallState, type Turn } from '../common/state/sessionState.js';
+import { AHP_CHAT_SCHEME, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, parseChatUri, parseSubagentSessionUri, ResponsePartKind, ToolCallStatus, ToolResultContentType, type ToolCallState, type MaterializedTurn } from '../common/state/sessionState.js';
 import { getCanonicalOpaqueChatUuid, isShapedChatUri, uuidFromSha1 } from '../common/agentHostChatIdentity.js';
 import { readToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { stableStringify } from '../../../base/common/objects.js';
@@ -305,7 +305,7 @@ export class SessionStorageIdentity {
 			return payload;
 		}
 		const map = this._mapper(direction);
-		const converted: Turn = {
+		const converted: MaterializedTurn = {
 			...value,
 			message: this.message(value.message, direction)!,
 			responseParts: value.responseParts.map(part => part.kind === ResponsePartKind.ToolCall ? { ...part, toolCall: translateToolCall(part.toolCall, map) } : part),
@@ -319,7 +319,7 @@ export class SessionStorageIdentity {
 	}
 }
 
-function isTurnLike(value: unknown): value is Turn {
+function isTurnLike(value: unknown): value is MaterializedTurn {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 		&& 'message' in value && typeof value.message === 'object' && value.message !== null
 		&& 'responseParts' in value && Array.isArray(value.responseParts);

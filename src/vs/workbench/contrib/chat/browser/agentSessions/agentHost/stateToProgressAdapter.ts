@@ -19,7 +19,7 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { posix, win32 } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
-import { getTurnError, MessageKind, ToolCallCancellationReason, ToolCallContributorKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ResponsePartKind, TurnState, getInlineToolInput, getToolFileEdits, getToolOutputText, getToolSubagentContent, hasReportedUsage, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, type ActiveTurn, type ChatInputAnswer, type ChatInputQuestion, type ChatInputRequest, type ICompletedToolCall, type InputRequestResponsePart, type Message, type TerminalCommandResult, type ToolCallPendingConfirmationState, type ToolCallState, type ToolResultSubagentContent, type Turn, FileEditKind, ToolResultContentType, type ToolResultContent, type UsageInfo, AHP_CHAT_SCHEME, type IModelRoutedInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { getTurnError, MessageKind, ToolCallCancellationReason, ToolCallContributorKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ResponsePartKind, TurnState, getInlineToolInput, getToolFileEdits, getToolOutputText, getToolSubagentContent, hasReportedUsage, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, type ActiveTurn, type ChatInputAnswer, type ChatInputQuestion, type ChatInputRequest, type ICompletedToolCall, type InputRequestResponsePart, type Message, type TerminalCommandResult, type ToolCallPendingConfirmationState, type ToolCallState, type ToolResultSubagentContent, type Turn, FileEditKind, ToolResultContentType, type ToolResultContent, type UsageInfo, AHP_CHAT_SCHEME, type IModelRoutedInfo, getTurnResponseParts } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { readAgentPlanReview, type IAgentPlanReview } from '../../../../../../platform/agentHost/common/meta/agentPlanReview.js';
 import { ChatInputRequestPurpose, readChatInputRequestPurpose } from '../../../../../../platform/agentHost/common/meta/agentChatInputRequestMeta.js';
 import { getShellAuthenticationTitle, readShellAuthentication, type IShellAuthenticationPrompt } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
@@ -1082,7 +1082,7 @@ export function turnToResponseDetails(turn: Turn | ActiveTurn | undefined, looku
 	let isFusion = isFusionModel(selectedModelId);
 	// Turns selected as Auto, or restored without a model, learn which fusion model ran from its progress.
 	let reportedModelId: string | undefined;
-	for (const part of turn?.responseParts ?? []) {
+	for (const part of getTurnResponseParts(turn) ?? []) {
 		if (part.kind === ResponsePartKind.ToolCall && getToolKind(part.toolCall) === 'fusionPhase') {
 			isFusion = true;
 		} else if (part.kind === ResponsePartKind.SystemNotification) {
@@ -1573,7 +1573,7 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 		// Response parts — iterate the unified responseParts array
 		const parts: IChatProgress[] = [];
 		// History is settled, so an unresolved row would never flip to a routed one.
-		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted, readModelRouterDecision(turn.responseParts));
+		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted, readModelRouterDecision(getTurnResponseParts(turn)));
 		if (autoModeResolution?.resolved) {
 			parts.push(autoModeResolution);
 		}
@@ -1588,7 +1588,7 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 			parts.push(usage);
 		}
 
-		for (const rp of turn.responseParts) {
+		for (const rp of getTurnResponseParts(turn)) {
 			switch (rp.kind) {
 				case ResponsePartKind.Markdown:
 					if (rp.content) {

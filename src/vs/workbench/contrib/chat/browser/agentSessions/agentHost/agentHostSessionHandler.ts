@@ -96,7 +96,7 @@ import { BackgroundWorkKind, ConfirmationOptionKind, CustomizationType, JsonPrim
 import { compareProtocolVersions } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, ChatTurnStartedAction, isChatAction, type ChatInputCompletedAction, type ClientChatAction, type ClientSessionAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { AuthenticateTargetKind, AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
-import { ChangesetStatus, ChatOriginKind, getSessionChatResource, getErrorResponsePart, getInlineToolInput, getTurnError, isChatReadOnly, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, SessionStatus, StateComponents, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, TurnState, mergeSessionWithDefaultChat, readSessionMultiRootMetadata, readSessionScratchFolders, readSessionWorkspaceless, type ChatState, type ISessionFileDiff, type ISessionWithDefaultChat, type ICompletedToolCall, type InputRequestResponsePart, type MarkdownResponsePart, type Message, type MessageAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type ModelSelection, type PendingMessage, type ReasoningResponsePart, type RootState, type ChatInputAnswer, type ChatInputQuestion, type ChatSummary, type SessionState, type StringOrMarkdown, type ToolCallPendingConfirmationState, type ToolCallResponsePart, type ToolCallRunningState, type ToolCallState, type ToolInput, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ChangesetStatus, ChatOriginKind, getSessionChatResource, getErrorResponsePart, getInlineToolInput, getTurnError, isChatReadOnly, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, SessionStatus, StateComponents, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, TurnState, mergeSessionWithDefaultChat, readSessionMultiRootMetadata, readSessionScratchFolders, readSessionWorkspaceless, type ChatState, type ISessionFileDiff, type ISessionWithDefaultChat, type ICompletedToolCall, type InputRequestResponsePart, type MarkdownResponsePart, type Message, type MessageAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type ModelSelection, type PendingMessage, type ReasoningResponsePart, type RootState, type ChatInputAnswer, type ChatInputQuestion, type ChatSummary, type SessionState, type StringOrMarkdown, type ToolCallPendingConfirmationState, type ToolCallResponsePart, type ToolCallRunningState, type ToolCallState, type ToolInput, type Turn, type UsageInfo, getTurnResponseParts } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -2912,7 +2912,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const owner = this._findChatOwner(target);
 			const state = owner ? this._getSessionState(owner, target) : undefined;
 			const turn = state?.activeTurn?.id === turnId ? state.activeTurn : state?.turns.find(turn => turn.id === turnId);
-			const part = turn?.responseParts.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === toolCallId);
+			const part = getTurnResponseParts(turn)?.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === toolCallId);
 			const toolCall = part?.kind === ResponsePartKind.ToolCall ? part.toolCall : undefined;
 			// Confirmation metadata replaces the whole bag in the protocol reducer.
 			action = {
@@ -4422,7 +4422,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				? state.activeTurn
 				: state.turns.find(t => t.id === opts.turnId);
 		});
-		const responseParts$ = derived(reader => turn$.read(reader)?.responseParts ?? []);
+		const responseParts$ = derived(reader => getTurnResponseParts(turn$.read(reader)) ?? []);
 		const usage$ = derived(reader => turn$.read(reader)?.usage);
 		const modelRouterDecision$ = derivedOpts({ equalsFn: equals }, reader => readModelRouterDecision(responseParts$.read(reader)));
 		const routerPickSettled$ = derived(reader => isModelRouterPickSettled(mergedState$.read(reader)?.turns ?? [], opts.turnId, modelRouterNameFromModelId(turn$.read(reader)?.message.model?.id)));
@@ -6407,7 +6407,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const parentChatUri = this._getChatURI(sessionResource);
 		const parentToolCalls = new Map<string, ToolCallState>();
 		for (const turn of sessionState.turns) {
-			for (const responsePart of turn.responseParts) {
+			for (const responsePart of getTurnResponseParts(turn)) {
 				if (responsePart.kind === ResponsePartKind.ToolCall) {
 					parentToolCalls.set(responsePart.toolCall.toolCallId, responsePart.toolCall);
 				}
@@ -6680,7 +6680,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			? [...childState.turns, childState.activeTurn]
 			: childState.turns;
 		for (const turn of turns) {
-			for (const responsePart of turn.responseParts) {
+			for (const responsePart of getTurnResponseParts(turn)) {
 				if (responsePart.kind === ResponsePartKind.ToolCall) {
 					toolCalls.set(responsePart.toolCall.toolCallId, responsePart.toolCall);
 				}
@@ -6710,7 +6710,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			? [...childState.turns, childState.activeTurn]
 			: childState.turns;
 		for (const turn of turns) {
-			for (const rp of turn.responseParts) {
+			for (const rp of getTurnResponseParts(turn)) {
 				if (rp.kind === ResponsePartKind.ToolCall) {
 					const tc = rp.toolCall;
 					if (tc.status === ToolCallStatus.Completed || tc.status === ToolCallStatus.Cancelled) {
@@ -7074,7 +7074,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			if (!toHydrate.has(turn.id)) {
 				continue;
 			}
-			for (const part of turn.responseParts) {
+			for (const part of getTurnResponseParts(turn)) {
 				if (part.kind === ResponsePartKind.ToolCall) {
 					controller.addToolCallEdits(turn.id, part.toolCall);
 				}

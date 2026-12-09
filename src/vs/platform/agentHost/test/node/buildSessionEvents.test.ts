@@ -12,7 +12,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid, isUUID } from '../../../../base/common/uuid.js';
 import { AgentSession } from '../../common/agent.js';
-import { getTurnError, MessageAttachmentKind, MessageKind, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, type MessageAttachment, type ResponsePart, type ToolCallCancelledState, type ToolCallCompletedState, type Turn } from '../../common/state/sessionState.js';
+import { getTurnError, MessageAttachmentKind, MessageKind, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, type MessageAttachment, type ResponsePart, type ToolCallCancelledState, type ToolCallCompletedState, type MaterializedTurn, getTurnResponseParts } from '../../common/state/sessionState.js';
 import { buildSessionEventLogFromTurns, buildSessionEventsFromTurns, IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, parseImportedTurnDurations, serializeImportedToolCalls, serializeImportedTurnDurations, serializeSessionEventsToJsonl } from '../../node/copilot/buildSessionEvents.js';
 import { TestSessionDatabase } from '../common/sessionTestHelpers.js';
 import { createCopilotSdkPathMapper, toCopilotWorkspace } from '../../node/copilot/copilotWorkspace.js';
@@ -60,7 +60,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 		};
 	}
 
-	function userTurn(id: string, text: string, responseParts: ResponsePart[]): Turn {
+	function userTurn(id: string, text: string, responseParts: ResponsePart[]): MaterializedTurn {
 		return {
 			id,
 			message: { text, origin: { kind: MessageKind.User } },
@@ -96,13 +96,13 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	 * are comparable. The turn id is preserved (a UUID id round-trips through the
 	 * event log), so it is included.
 	 */
-	function project(turns: readonly Turn[]) {
+	function project(turns: readonly MaterializedTurn[]) {
 		return turns.map(turn => ({
 			id: turn.id,
 			text: turn.message.text,
 			originKind: turn.message.origin.kind,
 			state: turn.state,
-			parts: turn.responseParts.map(part =>
+			parts: getTurnResponseParts(turn).map(part =>
 				part.kind === ResponsePartKind.Markdown || part.kind === ResponsePartKind.Reasoning
 					? { kind: part.kind, content: part.content }
 					: { kind: part.kind }),
@@ -112,7 +112,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	test('round-trips text turns (prompt, markdown, reasoning) preserving UUID turn id, order and state', async () => {
 		const idA = generateUuid();
 		const idB = generateUuid();
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			userTurn(idA, 'What is 2+2?', [markdown('It is 4.')]),
 			userTurn(idB, 'Explain why.', [reasoning('2 plus 2...'), markdown('Because arithmetic.')]),
 		];
@@ -125,7 +125,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 
 	test('preserves interleaved markdown/reasoning order by splitting assistant messages', async () => {
 		const id = generateUuid();
-		const turns: Turn[] = [userTurn(id, 'q', [markdown('A'), reasoning('R'), markdown('B')])];
+		const turns: MaterializedTurn[] = [userTurn(id, 'q', [markdown('A'), reasoning('R'), markdown('B')])];
 
 		const events = buildSessionEventsFromTurns(turns, { sessionId });
 
@@ -196,7 +196,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 
 	test('emits an abort for a cancelled turn so it reconstructs as cancelled with its text', async () => {
 		const id = generateUuid();
-		const turns: Turn[] = [{
+		const turns: MaterializedTurn[] = [{
 			id,
 			message: { text: 'stop', origin: { kind: MessageKind.User } },
 			responseParts: [markdown('partial answer')],
@@ -222,7 +222,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	test('round-trips a completed tool call interleaved with assistant text preserving order and identity', async () => {
 		const id = generateUuid();
 		const toolCallId = generateUuid();
-		const turns: Turn[] = [{
+		const turns: MaterializedTurn[] = [{
 			id,
 			message: { text: 'run it', origin: { kind: MessageKind.User } },
 			responseParts: [
@@ -287,7 +287,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	test('round-trips a failed tool call preserving the error message', async () => {
 		const id = generateUuid();
 		const toolCallId = generateUuid();
-		const turns: Turn[] = [{
+		const turns: MaterializedTurn[] = [{
 			id,
 			message: { text: 'run it', origin: { kind: MessageKind.User } },
 			responseParts: [toolCallPart(toolCallId, 'bash', '{}', '', { success: false, errorMessage: 'boom' })],
@@ -477,7 +477,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	test('emits subagent.started for a sub-agent tool call so the name/description survive the round-trip', async () => {
 		const id = generateUuid();
 		const toolCallId = generateUuid();
-		const turns: Turn[] = [userTurn(id, 'delegate', [subagentToolCallPart(toolCallId, 'bash', 'explore', 'Explores the codebase', 'found it')])];
+		const turns: MaterializedTurn[] = [userTurn(id, 'delegate', [subagentToolCallPart(toolCallId, 'bash', 'explore', 'Explores the codebase', 'found it')])];
 
 		const events = buildSessionEventsFromTurns(turns, { sessionId });
 
@@ -514,7 +514,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 
 	test('reuses a UUID turn id as the user.message envelope id, minting UUIDs for non-UUID ids', () => {
 		const idA = generateUuid();
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			userTurn(idA, 'first', [markdown('r1')]),
 			userTurn('not-a-uuid', 'second', [markdown('r2')]),
 		];
@@ -553,7 +553,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	});
 
 	test('completes a turn with no response content with an empty assistant message', async () => {
-		const turns: Turn[] = [userTurn('turn-empty', 'just a note', [])];
+		const turns: MaterializedTurn[] = [userTurn('turn-empty', 'just a note', [])];
 
 		const events = buildSessionEventsFromTurns(turns, { sessionId });
 
@@ -563,7 +563,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	});
 
 	test('serializes to newline-terminated JSONL whose lines parse back to the same events', () => {
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			userTurn('turn-a', 'What is 2+2?', [markdown('It is 4.')]),
 			userTurn('turn-b', 'Explain.', [reasoning('math'), markdown('Because arithmetic.')]),
 		];
@@ -582,7 +582,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	});
 
 	test('the on-disk JSONL bytes reconstruct the original turns end to end', async () => {
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			userTurn(generateUuid(), 'What is 2+2?', [markdown('It is 4.')]),
 			userTurn(generateUuid(), 'Explain why.', [reasoning('2 plus 2...'), markdown('Because arithmetic.')]),
 		];
@@ -597,7 +597,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	});
 
 	test('a cold restore keeps every finished imported turn complete', async () => {
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			userTurn(generateUuid(), 'text', [markdown('Answer')]),
 			userTurn(generateUuid(), 'ends on a tool call', [markdown('Looking'), toolCallPart('call-1', 'read', '{}', 'contents')]),
 			userTurn(generateUuid(), 'no response', []),
@@ -620,11 +620,11 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	});
 
 	test('restores an imported error turn as errored with its message, not as interrupted', async () => {
-		const failed = (text: string): Turn => ({
+		const failed = (text: string): MaterializedTurn => ({
 			...userTurn(generateUuid(), text, [markdown('Partial'), { kind: ResponsePartKind.Error, error: { errorType: 'rate_limit', message: `${text} failed` } }]),
 			state: TurnState.Error,
 		});
-		const turns: Turn[] = [failed('first'), userTurn(generateUuid(), 'middle', [markdown('OK')]), failed('last')];
+		const turns: MaterializedTurn[] = [failed('first'), userTurn(generateUuid(), 'middle', [markdown('OK')]), failed('last')];
 
 		const events = buildSessionEventsFromTurns(turns, { sessionId });
 		const { turns: restored } = await mapSessionEventsWithRouting(session, undefined, events, URI.parse(buildChatUri(session, 'default')), session, createCopilotSdkPathMapper(toCopilotWorkspace(URI.file(process.cwd()))), {
@@ -643,13 +643,13 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 
 	test('keeps each turn\'s original start and duration, and the log in order', async () => {
 		const at = (iso: string) => new Date(iso).toISOString();
-		const timed = (text: string, startedAt: string | undefined, duration: number | undefined, state = TurnState.Complete): Turn => ({
+		const timed = (text: string, startedAt: string | undefined, duration: number | undefined, state = TurnState.Complete): MaterializedTurn => ({
 			...userTurn(generateUuid(), text, [markdown(text)]),
 			...(startedAt ? { startedAt } : {}),
 			...(duration !== undefined ? { duration } : {}),
 			state,
 		});
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			timed('first', at('2026-01-05T10:00:00Z'), 30_000),
 			timed('no duration', at('2026-01-05T11:00:00Z'), undefined),
 			timed('cancelled', at('2026-01-06T09:00:00Z'), 5_000, TurnState.Cancelled),
@@ -692,7 +692,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 		const known = generateUuid();
 		const unknown = generateUuid();
 		const later = generateUuid();
-		const turns: Turn[] = [{ ...userTurn(known, 'known', [markdown('A')]), duration: 2_000 }, userTurn(unknown, 'unknown', [markdown('B')])];
+		const turns: MaterializedTurn[] = [{ ...userTurn(known, 'known', [markdown('A')]), duration: 2_000 }, userTurn(unknown, 'unknown', [markdown('B')])];
 		const events = buildSessionEventsFromTurns([...turns, userTurn(later, 'added later', [markdown('C')])], { sessionId });
 		const database = new TestSessionDatabase();
 		await database.setMetadata(IMPORTED_TURN_DURATIONS_DB_KEY, JSON.stringify({ ...JSON.parse(serializeImportedTurnDurations(turns)!), bogus: 'x', negative: -1 }));
@@ -724,7 +724,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 			{ type: MessageAttachmentKind.EmbeddedResource, label: 'shot.png', data: 'AAEC', contentType: 'image/png', displayKind: 'image' },
 			{ type: MessageAttachmentKind.Resource, uri: 'untitled:Untitled-1', label: 'Untitled-1', displayKind: 'document' },
 		];
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			{ ...userTurn(generateUuid(), 'first', [markdown('A')]), message: { text: 'first', origin: { kind: MessageKind.User }, attachments, model: { id: 'gpt-5' } } },
 			userTurn(generateUuid(), 'unresolved model', [markdown('B')]),
 			{ ...userTurn(generateUuid(), 'third', [markdown('C')]), message: { text: 'third', origin: { kind: MessageKind.User }, model: { id: 'claude-sonnet-5' } } },
@@ -764,7 +764,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 	});
 
 	test('records no per-turn models when the session has no model', async () => {
-		const turns: Turn[] = [
+		const turns: MaterializedTurn[] = [
 			{ ...userTurn(generateUuid(), 'first', [markdown('A')]), message: { text: 'first', origin: { kind: MessageKind.User }, model: { id: 'gpt-5' } } },
 			userTurn(generateUuid(), 'unresolved model', [markdown('B')]),
 		];
@@ -787,7 +787,7 @@ suite('buildSessionEventsFromTurns — reverse of mapSessionEvents', () => {
 			selection('unsaved', range(1, 2, 2, 3)),
 			selection('ends at line start', range(1, 0, 3, 0)),
 		];
-		const turns: Turn[] = [{ ...userTurn(generateUuid(), 'q', []), message: { text: 'q', origin: { kind: MessageKind.User }, attachments } }];
+		const turns: MaterializedTurn[] = [{ ...userTurn(generateUuid(), 'q', []), message: { text: 'q', origin: { kind: MessageKind.User }, attachments } }];
 
 		const userMessage = buildSessionEventsFromTurns(turns, { sessionId }).find(e => e.type === 'user.message');
 

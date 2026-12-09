@@ -6,7 +6,7 @@
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { AgentProvider, AgentSession, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID } from '../common/agent.js';
-import { isAhpChatChannel, ResponsePartKind, ToolCallStatus, ToolResultContentType, type URI as ProtocolURI, type Turn } from '../common/state/sessionState.js';
+import { isAhpChatChannel, ResponsePartKind, ToolCallStatus, ToolResultContentType, type URI as ProtocolURI, type Turn, getTurnResponseParts } from '../common/state/sessionState.js';
 import { chatUriFormatOf, subagentChatUri } from '../common/agentHostChatMinting.js';
 import { deriveLegacyDefaultChat } from '../common/agentHostLegacyDefaultChat.js';
 import { IAgentHostDatabase } from './agentHostDatabase.js';
@@ -318,7 +318,7 @@ export class AgentHostChatOwnershipService implements IAgentHostChatOwnershipSer
 					continue;
 				}
 				for (const turn of [...chatState.turns, ...(chatState.activeTurn ? [chatState.activeTurn as Turn] : [])]) {
-					for (const part of turn.responseParts) {
+					for (const part of getTurnResponseParts(turn)) {
 						if (part.kind !== ResponsePartKind.ToolCall || (part.toolCall.status !== ToolCallStatus.Completed && part.toolCall.status !== ToolCallStatus.Running)) {
 							continue;
 						}

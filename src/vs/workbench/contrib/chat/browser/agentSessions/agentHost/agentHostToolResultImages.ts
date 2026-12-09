@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AGENT_HOST_SCHEME } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { getInlineToolInput, ResponsePartKind, ToolCallStatus, ToolResultContentType, type ChatState, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { getInlineToolInput, ResponsePartKind, ToolCallStatus, ToolResultContentType, type ChatState, type ResponsePart, getTurnResponseParts } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { getAttachableImageExtension } from '../../../common/model/chatModel.js';
 
 const imagePathArguments = ['path', 'filePath', 'file_path', 'filename', 'fileName', 'screenshotPath', 'screenshot_path'];
@@ -60,7 +60,7 @@ export function resolveAgentHostToolResultImage(chat: Pick<ChatState, 'turns' | 
 		return active;
 	}
 	for (let index = chat.turns.length - 1; index >= 0; index--) {
-		const image = fromParts(chat.turns[index].responseParts);
+		const image = fromParts(getTurnResponseParts(chat.turns[index]));
 		if (image) {
 			return image;
 		}

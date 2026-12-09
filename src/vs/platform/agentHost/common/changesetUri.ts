@@ -11,7 +11,7 @@ import { readAgentMergeFolderState } from './agentMerge.js';
 import { getWorkingDirectoryKey } from './agentHostWorkingDirectories.js';
 import { isAgentMergeMessage } from './meta/agentMergeMessageMeta.js';
 import { AgentSystemNotificationKind, readAgentSystemNotificationMeta } from './meta/agentSystemNotificationMeta.js';
-import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, SessionLifecycle, type Changeset, type ISessionWithDefaultChat, type URI } from './state/sessionState.js';
+import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, SessionLifecycle, type Changeset, type ISessionWithDefaultChat, type URI, getTurnResponseParts } from './state/sessionState.js';
 
 /**
  * Helpers for building / parsing the URI clients subscribe to in order to
@@ -558,7 +558,7 @@ function shouldAdvertiseAgentMergeChangeset(ownerUri: URI, state: ISessionWithDe
 
 	return state.turns.some(turn =>
 		(turn.message.origin.kind === MessageKind.SystemNotification && isAgentMergeMessage(turn.message))
-		|| turn.responseParts.some(part =>
+		|| getTurnResponseParts(turn).some(part =>
 			part.kind === ResponsePartKind.SystemNotification
 			&& readAgentSystemNotificationMeta(part).kind === AgentSystemNotificationKind.AgentMergeEnabled));
 }

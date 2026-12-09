@@ -10,9 +10,11 @@ import type { URI, Snapshot, ChannelReceiveLimits, ChannelFlowControl, ResumedCh
 import type { ActionEnvelope, StateAction } from './actions.js';
 import type { AutomationRunCancelRequestedAction } from '../channels-automation-run/actions.js';
 import type { AutomationCreateRequestedAction } from '../channels-automation/actions.js';
+import type { ValidateAutomationParams } from '../channels-automation/commands.js';
 import type { AutomationDefinition, AutomationSchedule, AutomationScheduleTrigger, AutomationSessionTemplate, AutomationEntry, AutomationState, AutomationChatTarget, AutomationNewSessionTarget, AutomationPreviousSessionTarget } from '../channels-automation/state.js';
 import type { TelemetryCapabilities } from '../channels-otlp/state.js';
 import type { TcpConnectionsCapability } from '../channels-tcp/state.js';
+import type { SearchCapability } from '../channels-search/state.js';
 
 // ─── BaseParams ──────────────────────────────────────────────────────────────
 
@@ -216,7 +218,49 @@ export interface ClientCapabilities {
 	 * App-bearing tool calls as ordinary MCP tool calls.
 	 */
 	mcpApps?: Record<string, never>;
+	/**
+	 * Client understands {@link DeferredTurn} entries in
+	 * {@link ChatState.turns | `ChatState.turns`} and can request their responses with
+	 * {@link FetchDeferredTurnsParams | `fetchDeferredTurns`}.
+	 *
+	 * Hosts MAY then defer any completed turn they send this client. Hosts
+	 * MUST NOT send deferred turns to clients that omit this capability.
+	 *
+	 * @stability 1.0
+	 */
+	deferredTurns?: DeferredTurnsCapability;
+	/**
+	 * Client understands repository-scoped changesets. It reads
+	 * {@link SessionState.repositories} and {@link ChatState.repositories}, and
+	 * expands the `{repositoryId}` variable of a {@link Changeset.uriTemplate}.
+	 *
+	 * Hosts MUST NOT advertise templates with this variable to clients that
+	 * omit this capability. Those clients keep receiving static `branch` and
+	 * `uncommitted` changesets. A client that declares it, connected to a host
+	 * that doesn't list `repositories`, uses the static changesets too.
+	 *
+	 * @stability 1.0
+	 * @see {@link /guide/changesets#repository-scoped-changesets | Changesets guide}
+	 */
+	repositoryChangesets?: RepositoryChangesetsCapability;
 }
+
+/**
+ * Presence-only client capability for {@link ClientCapabilities.deferredTurns}.
+ *
+ * @category Commands
+ * @stability 1.0
+ */
+export interface DeferredTurnsCapability { }
+
+/**
+ * Presence-only client capability for
+ * {@link ClientCapabilities.repositoryChangesets}.
+ *
+ * @category Commands
+ * @stability 1.0
+ */
+export interface RepositoryChangesetsCapability { }
 
 /**
  * Native filesystem path grammar used by a host environment.
@@ -341,6 +385,13 @@ export interface InitializeResult {
 	 */
 	tcpConnections?: TcpConnectionsCapability;
 	/**
+	 * Present when the host supports `createSearch`, which searches files,
+	 * sessions, and chats and streams the results on an `ahp-search:` channel.
+	 * @stability 1.0
+	 * @see {@link /specification/search-channel | Search Channel}
+	 */
+	search?: SearchCapability;
+	/**
 	 * Present when chats in one session may be backed by different agent
 	 * providers (see {@link CreateChatParams.provider} and
 	 * {@link ChatState.provider}).
@@ -400,6 +451,11 @@ export interface AutomationCapabilities {
 	 * Absence means each run creates a session.
 	 */
 	targets?: AutomationTargetsCapabilities;
+	/**
+	 * Present when the host supports {@link ValidateAutomationParams | `validateAutomation`}
+	 * for side-effect-free validation and normalization of prospective automation definitions.
+	 */
+	validate?: AutomationValidateCapability;
 }
 
 /**
@@ -471,6 +527,16 @@ export interface AutomationOneTimeCapability { }
  * @category Commands
  */
 export interface AutomationCreateCapability { }
+
+/**
+ * Presence capability for {@link ValidateAutomationParams | `validateAutomation`}.
+ *
+ * The empty object means "supported"; fields are reserved for future
+ * validation options.
+ *
+ * @category Commands
+ */
+export interface AutomationValidateCapability { }
 
 /**
  * Host restrictions on portable {@link AutomationSchedule} triggers.
@@ -733,6 +799,13 @@ export interface SubscribeView {
 	 * returned {@link ChatState} carries `turnsNextCursor`; clients pass that
 	 * cursor to `fetchTurns` to ask the host to page more turns into the chat
 	 * state.
+	 *
+	 * Clients that declare
+	 * {@link ClientCapabilities.deferredTurns | `deferredTurns`} SHOULD omit this
+	 * field and read history through deferred turns instead.
+	 *
+	 * @deprecated Declare `deferredTurns` and use `fetchDeferredTurns`.
+	 * @stability 3
 	 */
 	turns?: number;
 }
@@ -1108,8 +1181,20 @@ export interface ResourceListParams extends BaseParams {
 export interface DirectoryEntry {
 	/** Base name of the entry */
 	name: string;
-	/** Whether the entry is a file or directory */
+	/**
+	 * Whether the entry is a file or directory.
+	 *
+	 * For a symbolic link (`isSymlink: true`), this reports the resolved target
+	 * kind when known and permitted by the receiver's access policy, or `'file'`
+	 * as a non-expandable fallback when the target was not inspected or could
+	 * not be resolved or accessed.
+	 */
 	type: 'file' | 'directory';
+	/**
+	 * Whether the entry is a symbolic link. Callers that need target resolution
+	 * or canonical URIs SHOULD use `resourceResolve`.
+	 */
+	isSymlink?: boolean;
 }
 
 /**

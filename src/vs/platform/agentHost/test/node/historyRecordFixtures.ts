@@ -9,7 +9,7 @@ import { isString } from '../../../../base/common/types.js';
 import { stripRedundantCdPrefix } from '../../common/commandLineHelpers.js';
 import type { ToolKind } from '../../common/meta/agentToolCallMeta.js';
 import { IFileEditRecord, ISessionDatabase } from '../../common/sessionDataService.js';
-import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, type Message, type ResponsePart, type StringOrMarkdown, type ToolCallCompletedState, type ToolResultContent, type Turn } from '../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, type Message, type ResponsePart, type StringOrMarkdown, type ToolCallCompletedState, type ToolResultContent, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { getInvocationMessage, getPastTenseMessage, getShellLanguage, getSubagentMetadata, getToolDisplayName, getToolInputString, getToolKind, isEditTool, isHiddenTool, synthesizeSkillToolCall } from '../../node/copilot/copilotToolDisplay.js';
 import { buildSessionDbUri } from '../../common/sessionDbUri.js';
 import type { ISessionEvent, ISessionEventMessage, ISessionEventSkillInvoked, ISessionEventSubagentStarted, ISessionEventToolComplete, ISessionEventToolStart } from './copilotTestEvents.js';
@@ -112,8 +112,8 @@ function extractSubagentMeta(start: IHistoryToolStartRecord | undefined): { suba
  * carrying `parentToolCallId`) are skipped — see
  * {@link buildSubagentTurnsFromHistory}.
  */
-export function buildTurnsFromHistory(messages: readonly IHistoryRecord[]): Turn[] {
-	const turns: Turn[] = [];
+export function buildTurnsFromHistory(messages: readonly IHistoryRecord[]): MaterializedTurn[] {
+	const turns: MaterializedTurn[] = [];
 	const subagentsByToolCallId = new Map<string, IHistorySubagentStartedRecord>();
 	let currentTurn: {
 		id: string;
@@ -241,7 +241,7 @@ export function buildSubagentTurnsFromHistory(
 	parentMessages: readonly IHistoryRecord[],
 	parentToolCallId: string,
 	childSessionUri: string,
-): Turn[] {
+): MaterializedTurn[] {
 	const innerToolCallIds = new Set<string>();
 	for (const msg of parentMessages) {
 		if ((msg.type === 'tool_start' || msg.type === 'tool_complete') && msg.parentToolCallId === parentToolCallId) {

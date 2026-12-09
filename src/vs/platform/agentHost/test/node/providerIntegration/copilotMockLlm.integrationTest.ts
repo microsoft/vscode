@@ -19,7 +19,7 @@ import { AgentHostCanvasesEnabledConfigKey, AgentHostWorkspaceTrustConfigKey } f
 import { hasKey } from '../../../../../base/common/types.js';
 import { ActionType, type ChatResponsePartAction, type ChatToolCallCompleteAction, type ChatToolCallReadyAction, type ChatToolCallStartAction, type ChatTurnCompleteAction, type ChatTurnStartedAction } from '../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
-import { customizationId, CustomizationLoadStatus, CustomizationType, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, SessionStatus, ToolCallContributorKind, ToolResultContentType, type ClientPluginCustomization, type ISessionWithDefaultChat, type PluginCustomization, type RootState, type ToolDefinition, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
+import { customizationId, CustomizationLoadStatus, CustomizationType, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, SessionStatus, ToolCallContributorKind, ToolResultContentType, type ClientPluginCustomization, type ISessionWithDefaultChat, type PluginCustomization, type RootState, type ToolDefinition, type URI as ProtocolURI, getTurnResponseParts } from '../../../common/state/sessionState.js';
 import { ToolCallConfirmationReason } from '../../../common/state/protocol/channels-chat/state.js';
 import type { CanvasState } from '../../../common/state/protocol/channels-canvas/state.js';
 import type { SubscribeResult } from '../../../common/state/protocol/common/commands.js';
@@ -343,7 +343,7 @@ suite('Agent Host Provider Integration — Copilot with Mock LLM', function () {
 		const state = await fetchSessionWithChat(client, sessionUri);
 
 		const turn = state.turns.find(t => t.id === 'turn-mock-hello');
-		const markdownText = turn?.responseParts.map(p => p.kind === ResponsePartKind.Markdown ? p.content : '').join('\n') ?? ``;
+		const markdownText = getTurnResponseParts(turn)?.map(p => p.kind === ResponsePartKind.Markdown ? p.content : '').join('\n') ?? ``;
 		assert.ok(markdownText.trim().length > 0, `expected non-empty assistant markdown; got: ${JSON.stringify(markdownText)}`);
 		assert.match(markdownText, new RegExp(`\\b${probeToken}\\b`, 'i'), `expected probe token in assistant markdown; got: ${JSON.stringify(markdownText)}`);
 	});
@@ -441,8 +441,8 @@ suite('Agent Host Provider Integration — Copilot with Mock LLM', function () {
 
 			const completeAction = getActionEnvelope(completeNotification).action as ChatToolCallCompleteAction;
 			const session = await fetchSessionWithChat(client, sessionUri);
-			const response = session.turns.find(turn => turn.id === turnId)?.responseParts
-				.filter(part => part.kind === ResponsePartKind.Markdown)
+			const response = getTurnResponseParts(session.turns.find(turn => turn.id === turnId))
+				?.filter(part => part.kind === ResponsePartKind.Markdown)
 				.map(part => part.content)
 				.join('');
 			return { taskSucceeded: completeAction.result.success, parentResponse: response };
@@ -980,8 +980,8 @@ await joinSession({
 
 			const state = await fetchSessionWithChat(client, sessionUri);
 			const completedSteeringTurn = state.turns.find(turn => turn.id === routeStart.turnId);
-			const response = completedSteeringTurn?.responseParts
-				.filter(part => part.kind === ResponsePartKind.Markdown)
+			const response = getTurnResponseParts(completedSteeringTurn)
+				?.filter(part => part.kind === ResponsePartKind.Markdown)
 				.map(part => part.content)
 				.join('') ?? '';
 			assert.deepStrictEqual({
@@ -1144,7 +1144,7 @@ suite('Agent Host Provider Integration — Copilot Idle Release', function () {
 		this.timeout(180_000);
 
 		const assistantMarkdown = (turns: ISessionWithDefaultChat['turns'], turnId: string): string =>
-			turns.find(t => t.id === turnId)?.responseParts.map(p => p.kind === ResponsePartKind.Markdown ? p.content : '').join('\n') ?? '';
+			getTurnResponseParts(turns.find(t => t.id === turnId))?.map(p => p.kind === ResponsePartKind.Markdown ? p.content : '').join('\n') ?? '';
 		// Project each turn onto its durable transcript content: the user message
 		// and the assistant's rendered markdown. Live-only or reconstructed fields
 		// (regenerated response-part ids, the internal turn id which is rebuilt

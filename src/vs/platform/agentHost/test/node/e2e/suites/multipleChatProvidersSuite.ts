@@ -12,7 +12,7 @@ import { ChatProvidersConfigKey } from '../../../../common/agentHostChatProvider
 import { ActionType, type StateAction } from '../../../../common/state/sessionActions.js';
 import { ChatSourceKind, type InitializeResult, type ListSessionsResult, type SubscribeResult } from '../../../../common/state/protocol/commands.js';
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
-import { MessageKind, ROOT_STATE_URI, type ChatState, type RootState, type SessionState } from '../../../../common/state/sessionState.js';
+import { MessageKind, ROOT_STATE_URI, type ChatState, type RootState, type SessionState, getTurnResponseParts } from '../../../../common/state/sessionState.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../../../common/state/sessionProtocol.js';
 import { newTestChatUri } from '../../hostDefaultChats.js';
 import { defaultChatChannel, getActionEnvelope, isActionNotification, type TestProtocolClient } from '../../serverIntegrationTestHelpers.js';
@@ -129,7 +129,7 @@ export function defineMultipleChatProvidersTests(context: IAgentHostE2ETestConte
 		assert.ok(isActionNotification(done, 'chat/turnComplete'), `turn ${turnId} failed: ${JSON.stringify(getActionEnvelope(done).action)}`);
 		const state = await chatState(chatUri);
 		const turn = state.turns.find(candidate => candidate.id === turnId);
-		return JSON.stringify(turn?.responseParts ?? []);
+		return JSON.stringify(getTurnResponseParts(turn) ?? []);
 	}
 
 	function parityTest(title: string, run: Mocha.AsyncFunc): void {

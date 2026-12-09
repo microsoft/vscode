@@ -9,7 +9,7 @@ import { SubscribeResult } from '../../../common/state/protocol/commands.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
 import type { IResponsePartAction } from '../../../common/state/sessionActions.js';
 import type { FetchTurnsResult, ListSessionsResult } from '../../../common/state/sessionProtocol.js';
-import { ResponsePartKind, ChatOriginKind, ROOT_STATE_URI, isSubagentSession, type MarkdownResponsePart, type ISessionWithDefaultChat, type SessionState } from '../../../common/state/sessionState.js';
+import { ResponsePartKind, ChatOriginKind, ROOT_STATE_URI, isSubagentSession, type MarkdownResponsePart, type ISessionWithDefaultChat, type SessionState, getTurnResponseParts } from '../../../common/state/sessionState.js';
 import {
 	createAndSubscribeSession,
 	defaultChatChannel,
@@ -239,14 +239,14 @@ suite('Protocol WebSocket — Turn Execution', function () {
 
 		// Parent turn should contain the `task` tool call but NOT the inner one.
 		const parentTurn = parentState.turns[parentState.turns.length - 1];
-		const parentToolCalls = parentTurn.responseParts.filter(p => p.kind === ResponsePartKind.ToolCall);
+		const parentToolCalls = getTurnResponseParts(parentTurn).filter(p => p.kind === ResponsePartKind.ToolCall);
 		const parentToolNames = parentToolCalls.map(p => p.toolCall.toolName);
 		assert.deepStrictEqual(parentToolNames, ['task'], 'parent turn should only contain the `task` tool call (inner tool must route to subagent)');
 
 		// Child session should have one turn with the inner `echo_tool` call.
 		assert.ok(childState.turns.length >= 1, 'child subagent session should have at least one turn');
 		const childTurn = childState.turns[childState.turns.length - 1];
-		const childToolCalls = childTurn.responseParts.filter(p => p.kind === ResponsePartKind.ToolCall);
+		const childToolCalls = getTurnResponseParts(childTurn).filter(p => p.kind === ResponsePartKind.ToolCall);
 		const childToolNames = childToolCalls.map(p => p.toolCall.toolName);
 		assert.deepStrictEqual(childToolNames, ['echo_tool'], 'child subagent session should contain the inner `echo_tool` call');
 	});

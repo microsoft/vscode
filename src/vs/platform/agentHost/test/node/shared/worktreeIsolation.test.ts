@@ -16,7 +16,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { NullLogService } from '../../../../log/common/log.js';
 import { GitRefType, IAgentHostGitService, META_DIFF_BASE_BRANCH, WorktreeAddError, type IAddWorktreeOptions, type IBranch, type ICommitOptions } from '../../../common/agentHostGitService.js';
 import { SessionConfigKey } from '../../../common/sessionConfigKeys.js';
-import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, MessageKind, ResponsePartKind, TurnState, type ISessionGitState, type Turn } from '../../../common/state/sessionState.js';
+import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, MessageKind, ResponsePartKind, TurnState, type ISessionGitState, type MaterializedTurn } from '../../../common/state/sessionState.js';
 import { AgentBranchNameGenerator, IAgentBranchNameGenerator } from '../../../node/shared/agentBranchNameGenerator.js';
 import { ICopilotUtilityModelService } from '../../../node/shared/copilotUtilityModelService.js';
 import type { IAgentHostPullRequestResolver, IResolvedPullRequest } from '../../../node/shared/pullRequestResolver.js';
@@ -53,7 +53,7 @@ suite('WorktreeIsolation', () => {
 		const isolation = new NullAgentHostWorktreeIsolation();
 		const session = URI.parse('copilot:/session');
 		const workingDirectory = URI.file('/workspace');
-		const turns: Turn[] = [];
+		const turns: MaterializedTurn[] = [];
 
 		assert.deepStrictEqual({
 			supported: isolation.supported,
@@ -2680,7 +2680,7 @@ suite('WorktreeIsolation', () => {
 
 	test('applyRestoreAnnouncement prepends a markdown part when worktree metadata exists', async () => {
 		const isolation = createIsolation(disposables);
-		const turn: Turn = {
+		const turn: MaterializedTurn = {
 			id: 't1',
 			message: { text: 'hi', origin: { kind: MessageKind.User } },
 			responseParts: [],
@@ -2723,7 +2723,7 @@ suite('WorktreeIsolation', () => {
 
 	test('applyRestoreAnnouncement restores a worktree failure only for its originating session', async () => {
 		const isolation = createIsolation(disposables);
-		const turn: Turn = {
+		const turn: MaterializedTurn = {
 			id: 't1',
 			message: { text: 'hi', origin: { kind: MessageKind.User } },
 			responseParts: [],
@@ -2756,7 +2756,7 @@ suite('WorktreeIsolation', () => {
 		const addWorktree = gitService.addWorktree;
 		gitService.addWorktree = async (root, options) => ({ ...await addWorktree(root, options), gitLfsPointerFiles: true });
 		const isolation = createIsolation(disposables, { gitService });
-		const turn: Turn = {
+		const turn: MaterializedTurn = {
 			id: 't1',
 			message: { text: 'hi', origin: { kind: MessageKind.User } },
 			responseParts: [{ kind: ResponsePartKind.Markdown, id: 'agent', content: 'Done.' }],

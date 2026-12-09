@@ -42,7 +42,7 @@ import { ChatStateSubscription } from '../../common/state/agentSubscription.js';
 import { ChangesSummary, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, ConfirmationOptionKind, type CustomizationEnablement, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind } from '../../common/state/protocol/state.js';
 import { ActionType, ActionEnvelope, AuthRequiredReason, type ChatAction, type ChatInputCompletedAction, type ChatToolCallReadyAction, type INotification, type ProgressParams, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
-import { buildSubagentChatUri, buildChatUri, buildDefaultChatUri, ChatInteractivity, createErrorResponsePart, CustomizationLoadStatus, MessageAttachmentKind, MessageKind, withSessionGitState, type MessageAttachment, PendingMessageKind, readUsageInfoMeta, ResponsePartKind, ROOT_STATE_URI, SessionLifecycle, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, customizationId, type ChatInputRequest, type ClientPluginCustomization, type Customization, type ISessionGitHubState, type McpServerCustomization, type PluginCustomization, type ToolCallResult, type Turn } from '../../common/state/sessionState.js';
+import { buildSubagentChatUri, buildChatUri, buildDefaultChatUri, ChatInteractivity, createErrorResponsePart, CustomizationLoadStatus, MessageAttachmentKind, MessageKind, withSessionGitState, type MessageAttachment, PendingMessageKind, readUsageInfoMeta, ResponsePartKind, ROOT_STATE_URI, SessionLifecycle, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, customizationId, type ChatInputRequest, type ClientPluginCustomization, type Customization, type ISessionGitHubState, type McpServerCustomization, type PluginCustomization, type ToolCallResult, type Turn, getTurnResponseParts } from '../../common/state/sessionState.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
@@ -3234,7 +3234,7 @@ suite('AgentSideEffects', () => {
 			const state = stateManager.getSessionState(sessionUri.toString());
 			assert.strictEqual(state?.title, 'Renamed Session');
 			assert.strictEqual(stateManager.getActiveTurnId(sessionUri.toString()), undefined);
-			const part = state?.turns.at(-1)?.responseParts[0];
+			const part = getTurnResponseParts(state?.turns.at(-1))?.[0];
 			assert.strictEqual(part?.kind, ResponsePartKind.Markdown);
 			assert.strictEqual(part?.kind === ResponsePartKind.Markdown ? part.content : undefined, 'Renamed: Renamed Session');
 		});
@@ -3352,7 +3352,7 @@ suite('AgentSideEffects', () => {
 
 			assert.deepStrictEqual(agent.sendMessageCalls, []);
 			const state = stateManager.getSessionState(sessionUri.toString());
-			const part = state?.turns.at(-1)?.responseParts[0];
+			const part = getTurnResponseParts(state?.turns.at(-1))?.[0];
 			assert.strictEqual(part?.kind, ResponsePartKind.ToolCall);
 			const toolCall = part?.kind === ResponsePartKind.ToolCall ? part.toolCall : undefined;
 			assert.strictEqual(toolCall?.status, ToolCallStatus.Completed);
@@ -3472,7 +3472,7 @@ suite('AgentSideEffects', () => {
 			const turn = stateManager.getSessionState(sessionUri.toString())?.turns.at(-1);
 			assert.deepStrictEqual({
 				state: turn?.state,
-				parts: turn?.responseParts.map(part => part.kind === ResponsePartKind.Error ? part.error.errorType : part.kind),
+				parts: getTurnResponseParts(turn)?.map(part => part.kind === ResponsePartKind.Error ? part.error.errorType : part.kind),
 				terminals: terminalManager.created.length,
 				agentCalls: agent.sendMessageCalls.length,
 			}, { state: TurnState.Error, parts: ['terminalUnavailable'], terminals: 0, agentCalls: 0 });
@@ -4083,7 +4083,7 @@ suite('AgentSideEffects', () => {
 
 				const state = stateManager.getChatState(defaultChatUri)!;
 				const turn = state.turns[0];
-				const part = turn.responseParts[0];
+				const part = getTurnResponseParts(turn)[0];
 				assert.ok(part.kind === ResponsePartKind.ToolCall);
 				const phase = readToolCallMeta(part.toolCall).fusionPhase;
 				assert.ok(phase?.duration !== undefined && Number.isFinite(phase.duration)
@@ -4148,7 +4148,7 @@ suite('AgentSideEffects', () => {
 			}, { clientId: 'test', clientSeq: 3 });
 			assert.deepStrictEqual({
 				actions,
-				parts: stateManager.getChatState(defaultChatUri)?.turns[0].responseParts.map(part => part.kind === ResponsePartKind.ToolCall ? {
+				parts: getTurnResponseParts(stateManager.getChatState(defaultChatUri)?.turns[0])?.map(part => part.kind === ResponsePartKind.ToolCall ? {
 					id: part.toolCall.toolCallId, status: part.toolCall.status, metadata: part.toolCall._meta,
 				} : undefined),
 			}, {
@@ -4313,7 +4313,7 @@ suite('AgentSideEffects', () => {
 
 				const chatState = stateManager.getChatState(defaultChatUri);
 				const named = [...chatState?.turns ?? [], ...(chatState?.activeTurn ? [chatState.activeTurn] : [])]
-					.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall)] : []));
+					.flatMap(turn => getTurnResponseParts(turn).flatMap(part => part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall)] : []));
 				const chats = stateManager.getSessionState(sessionUri.toString())?.chats.filter(chat => chat.origin?.kind === ChatOriginKind.Tool) ?? [];
 				assert.deepStrictEqual({
 					chats: chats.map(chat => ({ title: chat.title, parent: chat.origin?.kind === ChatOriginKind.Tool ? chat.origin.chat : undefined, interactivity: chat.interactivity, status: chat.status, turns: stateManager.getChatState(chat.resource)?.turns.map(turn => turn.id) })),
@@ -4799,7 +4799,7 @@ suite('AgentSideEffects', () => {
 				state: turn.state,
 				duration: turn.duration,
 				message: turn.message.text,
-				markdown: turn.responseParts
+				markdown: getTurnResponseParts(turn)
 					.filter(part => part.kind === ResponsePartKind.Markdown)
 					.map(part => part.content)
 					.join(''),
@@ -4896,7 +4896,7 @@ suite('AgentSideEffects', () => {
 				}
 
 				const completed = telemetryService.events.find(event => event.eventName === 'agentHost.turnCompleted')?.data as IAgentHostTurnCompletedEvent | undefined;
-				const phase = stateManager.getChatState(defaultChatUri)?.turns[0].responseParts[0];
+				const phase = getTurnResponseParts(stateManager.getChatState(defaultChatUri)?.turns[0])?.[0];
 				assert.deepStrictEqual({
 					visibleProgress: typeof completed?.timeToFirstProgress === 'number',
 					substantiveProgress: completed?.timeToFirstSubstantiveProgress,
@@ -8630,7 +8630,7 @@ suite('AgentSideEffects', () => {
 			assert.deepStrictEqual({
 				activeTurn: subState?.activeTurn,
 				turnStates: subState?.turns.map(turn => turn.state),
-				error: subState?.turns[0]?.responseParts.find(part => part.kind === ResponsePartKind.Error),
+				error: getTurnResponseParts(subState?.turns[0])?.find(part => part.kind === ResponsePartKind.Error),
 			}, {
 				activeTurn: undefined,
 				turnStates: [TurnState.Error],

@@ -48,7 +48,7 @@ export function formatChatTranscript(turns: readonly Turn[]): string {
 		if (userText) {
 			blocks.push(`User: ${userText}`);
 		}
-		const assistantText = turn.responseParts
+		const assistantText = (turn.isDeferred ? [] : turn.responseParts)
 			.map(part => (part.kind === ResponsePartKind.Markdown ? part.content : ''))
 			.join('')
 			.trim();

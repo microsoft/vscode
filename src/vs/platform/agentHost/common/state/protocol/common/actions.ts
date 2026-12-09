@@ -10,9 +10,9 @@ import type { URI } from './state.js';
 
 import type { RootAgentsChangedAction, RootActiveSessionsChangedAction, RootTerminalsChangedAction, RootConfigChangedAction, RootModelSourceRegisterRequestedAction, RootModelSourceSetAction, RootModelSourceRemovedAction } from '../channels-root/actions.js';
 
-import type { SessionReadyAction, SessionCreationFailedAction, SessionChatAddedAction, SessionChatRemovedAction, SessionChatUpdatedAction, SessionChatsReorderedAction, SessionDefaultChatChangedAction, SessionTitleChangedAction, SessionServerToolsChangedAction, SessionActiveClientSetAction, SessionActiveClientRemovedAction, SessionWorkingDirectorySetAction, SessionWorkingDirectoryRemovedAction, SessionWorkingDirectoryReplacedAction, SessionInputNeededSetAction, SessionInputNeededRemovedAction, SessionCustomizationsChangedAction, SessionCustomizationToggledAction, SessionCustomizationUpdatedAction, SessionCustomizationRemovedAction, SessionMcpServerStateChangedAction, SessionMcpServerStartRequestedAction, SessionMcpServerStopRequestedAction, SessionMcpServerBackgroundRequestedAction, SessionIsReadChangedAction, SessionIsArchivedChangedAction, SessionActivityChangedAction, SessionChangesetsChangedAction, SessionConfigChangedAction, SessionMetaChangedAction } from '../channels-session/actions.js';
+import type { SessionReadyAction, SessionCreationFailedAction, SessionChatAddedAction, SessionChatRemovedAction, SessionChatUpdatedAction, SessionChatsReorderedAction, SessionDefaultChatChangedAction, SessionTitleChangedAction, SessionServerToolsChangedAction, SessionActiveClientSetAction, SessionActiveClientRemovedAction, SessionWorkingDirectorySetAction, SessionWorkingDirectoryRemovedAction, SessionWorkingDirectoryReplacedAction, SessionInputNeededSetAction, SessionInputNeededRemovedAction, SessionCustomizationsChangedAction, SessionCustomizationToggledAction, SessionCustomizationUpdatedAction, SessionCustomizationRemovedAction, SessionMcpServerStateChangedAction, SessionMcpServerStartRequestedAction, SessionMcpServerStopRequestedAction, SessionMcpServerBackgroundRequestedAction, SessionIsReadChangedAction, SessionIsArchivedChangedAction, SessionActivityChangedAction, SessionChangesetsChangedAction, SessionRepositoriesChangedAction, SessionConfigChangedAction, SessionMetaChangedAction } from '../channels-session/actions.js';
 
-import type { ChatTurnStartedAction, ChatDeltaAction, ChatResponsePartAction, ChatToolCallStartAction, ChatToolCallDeltaAction, ChatToolCallReadyAction, ChatToolCallConfirmedAction, ChatToolCallCompleteAction, ChatToolCallResultConfirmedAction, ChatToolCallContentChangedAction, ChatToolCallAuthRequiredAction, ChatToolCallAuthResolvedAction, ChatTurnCompleteAction, ChatTurnCancelledAction, ChatErrorAction, ChatTurnResumeAction, ChatActivityChangedAction, ChatBackgroundWorkSetAction, ChatBackgroundWorkRemovedAction, ChatMovableChangedAction, ChatChangesetsChangedAction, ChatCanvasesChangedAction, ChatWorkingDirectorySetAction, ChatWorkingDirectoryRemovedAction, ChatUsageAction, ChatReasoningAction, ChatPendingMessageSetAction, ChatPendingMessageRemovedAction, ChatQueuedMessagesReorderedAction, ChatDraftChangedAction, ChatIsReadChangedAction, ChatIsArchivedChangedAction, ChatConfigChangedAction, ChatMovedAction, ChatInputRequestedAction, ChatInputAnswerChangedAction, ChatInputCompletedAction, ChatTruncatedAction, ChatTurnsLoadedAction } from '../channels-chat/actions.js';
+import type { ChatTurnStartedAction, ChatDeltaAction, ChatResponsePartAction, ChatToolCallStartAction, ChatToolCallDeltaAction, ChatToolCallReadyAction, ChatToolCallConfirmedAction, ChatToolCallCompleteAction, ChatToolCallResultConfirmedAction, ChatToolCallContentChangedAction, ChatToolCallAuthRequiredAction, ChatToolCallAuthResolvedAction, ChatTurnCompleteAction, ChatTurnCancelledAction, ChatErrorAction, ChatTurnResumeAction, ChatActivityChangedAction, ChatBackgroundWorkSetAction, ChatBackgroundWorkRemovedAction, ChatMovableChangedAction, ChatChangesetsChangedAction, ChatRepositoriesChangedAction, ChatCanvasesChangedAction, ChatWorkingDirectorySetAction, ChatWorkingDirectoryRemovedAction, ChatUsageAction, ChatReasoningAction, ChatPendingMessageSetAction, ChatPendingMessageRemovedAction, ChatQueuedMessagesReorderedAction, ChatDraftChangedAction, ChatIsReadChangedAction, ChatIsArchivedChangedAction, ChatConfigChangedAction, ChatMovedAction, ChatInputRequestedAction, ChatInputAnswerChangedAction, ChatInputCompletedAction, ChatTruncatedAction, ChatTurnsLoadedAction, ChatTurnsMaterializedAction } from '../channels-chat/actions.js';
 
 import type { CanvasStateChangedAction } from '../channels-canvas/actions.js';
 
@@ -23,6 +23,7 @@ import type { AnnotationsSetAction, AnnotationsUpdatedAction, AnnotationsRemoved
 import type { TerminalDataAction, TerminalInputAction, TerminalResizedAction, TerminalClaimedAction, TerminalTitleChangedAction, TerminalCwdChangedAction, TerminalExitedAction, TerminalClearedAction, TerminalCommandDetectionAvailableAction, TerminalCommandExecutedAction, TerminalCommandFinishedAction } from '../channels-terminal/actions.js';
 
 import type { ResourceWatchChangedAction } from '../channels-resource-watch/actions.js';
+import type { SearchQueryChangedAction, SearchResultsChangedAction, SearchLifecycleChangedAction } from '../channels-search/actions.js';
 import type { AutomationCreateRequestedAction, AutomationRemovedAction, AutomationSetAction, AutomationUpdateRequestedAction } from '../channels-automation/actions.js';
 import type { AutomationRunLifecycleChangedAction, AutomationRunSessionSetAction, AutomationRunSessionRemovedAction, AutomationRunPrimarySessionChangedAction, AutomationRunCancelRequestedAction } from '../channels-automation-run/actions.js';
 
@@ -65,6 +66,7 @@ export const enum ActionType {
 	ChatBackgroundWorkRemoved = 'chat/backgroundWorkRemoved',
 	ChatMovableChanged = 'chat/movableChanged',
 	ChatChangesetsChanged = 'chat/changesetsChanged',
+	ChatRepositoriesChanged = 'chat/repositoriesChanged',
 	ChatCanvasesChanged = 'chat/canvasesChanged',
 	CanvasStateChanged = 'canvas/stateChanged',
 	ChatWorkingDirectorySet = 'chat/workingDirectorySet',
@@ -101,10 +103,12 @@ export const enum ActionType {
 	SessionMcpServerBackgroundRequested = 'session/mcpServerBackgroundRequested',
 	ChatTruncated = 'chat/truncated',
 	ChatTurnsLoaded = 'chat/turnsLoaded',
+	ChatTurnsMaterialized = 'chat/turnsMaterialized',
 	SessionIsReadChanged = 'session/isReadChanged',
 	SessionIsArchivedChanged = 'session/isArchivedChanged',
 	SessionActivityChanged = 'session/activityChanged',
 	SessionChangesetsChanged = 'session/changesetsChanged',
+	SessionRepositoriesChanged = 'session/repositoriesChanged',
 	SessionConfigChanged = 'session/configChanged',
 	SessionMetaChanged = 'session/metaChanged',
 	ChangesetStatusChanged = 'changeset/statusChanged',
@@ -137,6 +141,9 @@ export const enum ActionType {
 	TerminalCommandExecuted = 'terminal/commandExecuted',
 	TerminalCommandFinished = 'terminal/commandFinished',
 	ResourceWatchChanged = 'resourceWatch/changed',
+	SearchQueryChanged = 'search/queryChanged',
+	SearchResultsChanged = 'search/resultsChanged',
+	SearchLifecycleChanged = 'search/lifecycleChanged',
 	AutomationCreateRequested = 'automation/createRequested',
 	AutomationUpdateRequested = 'automation/updateRequested',
 	AutomationSet = 'automation/set',
@@ -217,6 +224,7 @@ export type StateAction =
 	| SessionIsArchivedChangedAction
 	| SessionActivityChangedAction
 	| SessionChangesetsChangedAction
+	| SessionRepositoriesChangedAction
 	| SessionConfigChangedAction
 	| SessionMetaChangedAction
 	| ChatTurnStartedAction
@@ -240,6 +248,7 @@ export type StateAction =
 	| ChatBackgroundWorkRemovedAction
 	| ChatMovableChangedAction
 	| ChatChangesetsChangedAction
+	| ChatRepositoriesChangedAction
 	| ChatCanvasesChangedAction
 	| CanvasStateChangedAction
 	| ChatWorkingDirectorySetAction
@@ -259,6 +268,7 @@ export type StateAction =
 	| ChatInputCompletedAction
 	| ChatTruncatedAction
 	| ChatTurnsLoadedAction
+	| ChatTurnsMaterializedAction
 	| ChangesetStatusChangedAction
 	| ChangesetFileSetAction
 	| ChangesetFileRemovedAction
@@ -284,6 +294,9 @@ export type StateAction =
 	| TerminalCommandExecutedAction
 	| TerminalCommandFinishedAction
 	| ResourceWatchChangedAction
+	| SearchQueryChangedAction
+	| SearchResultsChangedAction
+	| SearchLifecycleChangedAction
 	| AutomationCreateRequestedAction
 	| AutomationUpdateRequestedAction
 	| AutomationSetAction

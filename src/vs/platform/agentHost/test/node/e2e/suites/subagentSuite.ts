@@ -25,6 +25,7 @@ import {
 	type ISessionWithDefaultChat,
 	type ToolResultContent,
 	type ToolResultSubagentContent,
+	getTurnResponseParts,
 } from '../../../../common/state/sessionState.js';
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import { createRealSession, dispatchTurn, driveTurnToCompletion, getMarkdownResponseText, resolveGitHubToken, textFromContent } from '../harness/agentHostE2ETestHarness.js';
@@ -78,7 +79,7 @@ export function defineSubagentTests(context: IAgentHostE2ETestContext): void {
 	}
 
 	function markdownText(state: Pick<ChatState, 'turns'> | undefined): string {
-		return state?.turns.flatMap(turn => turn.responseParts)
+		return state?.turns.flatMap(turn => getTurnResponseParts(turn))
 			.filter(part => part.kind === ResponsePartKind.Markdown)
 			.map(part => part.content)
 			.join('') ?? '';
@@ -109,7 +110,7 @@ export function defineSubagentTests(context: IAgentHostE2ETestContext): void {
 	}
 
 	function responsePartIds(turns: ISessionWithDefaultChat['turns']): string[] {
-		return turns.flatMap(turn => turn.responseParts.flatMap(part => {
+		return turns.flatMap(turn => getTurnResponseParts(turn).flatMap(part => {
 			const id = Reflect.get(part, 'id');
 			return typeof id === 'string' ? [id] : [];
 		}));
@@ -631,14 +632,14 @@ export function defineSubagentTests(context: IAgentHostE2ETestContext): void {
 		await approvalLoop;
 
 		const assistantText = (turns: ISessionWithDefaultChat['turns']): string =>
-			turns.map(t => t.responseParts.map(p => p.kind === ResponsePartKind.Markdown ? p.content : '').join('')).join('\n');
+			turns.map(t => getTurnResponseParts(t).map(p => p.kind === ResponsePartKind.Markdown ? p.content : '').join('')).join('\n');
 
 		const subagentSnapshot = await context.client.call<SubscribeResult>('subscribe', { channel: subagentChatUri });
 		const subagentState = subagentSnapshot.snapshot?.state as ChatState | undefined;
 		assert.ok(subagentState, 'subagent chat should be available after the parent turn completes');
 		const subagentTurns = [...subagentState.turns, ...(subagentState.activeTurn ? [subagentState.activeTurn] : [])];
 		const subagentToolCalls = subagentTurns.flatMap(turn =>
-			turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [part.toolCall] : []));
+			getTurnResponseParts(turn).flatMap(part => part.kind === ResponsePartKind.ToolCall ? [part.toolCall] : []));
 
 		const liveParent = await fetchSessionWithChat(context.client, sessionUri);
 		assert.deepStrictEqual({
@@ -646,7 +647,7 @@ export function defineSubagentTests(context: IAgentHostE2ETestContext): void {
 				success: toolCall.status === ToolCallStatus.Completed && toolCall.success,
 				containsFileContent: toolCall.status === ToolCallStatus.Completed && textFromContent(toolCall.content ?? []).includes(fileContent),
 			})),
-			parentFinalResponse: liveParent.turns.flatMap(turn => turn.responseParts)
+			parentFinalResponse: liveParent.turns.flatMap(turn => getTurnResponseParts(turn))
 				.filter(part => part.kind === ResponsePartKind.Markdown).at(-1)?.content.trim(),
 		}, {
 			subagentToolResults: [{ success: true, containsFileContent: true }],

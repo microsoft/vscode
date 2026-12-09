@@ -16,7 +16,7 @@ import { stripRedundantCdPrefix } from '../../common/commandLineHelpers.js';
 import { getToolCallDurationMs, readToolCallMeta, toToolCallMeta, type IToolCallUiMeta, type ToolKind } from '../../common/meta/agentToolCallMeta.js';
 import { IFileEditRecord, ISessionDatabase, IToolResultResource, MAX_TOOL_RESULT_RESOURCE_BYTES } from '../../common/sessionDataService.js';
 import { MessageAttachmentKind, type ContentRef, type MessageAttachment } from '../../common/state/protocol/state.js';
-import { createErrorResponsePart, MessageKind, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, type AgentSelection, type ErrorInfo, type Message, type ModelSelection, type ResponsePart, type StringOrMarkdown, type TerminalCommandResult, type ToolCallCompletedState, type ToolResultContent, type ToolResultSubagentContent, type ToolResultTerminalContent, type Turn, type UsageInfo } from '../../common/state/sessionState.js';
+import { createErrorResponsePart, MessageKind, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, type AgentSelection, type ErrorInfo, type Message, type ModelSelection, type ResponsePart, type StringOrMarkdown, type TerminalCommandResult, type ToolCallCompletedState, type ToolResultContent, type ToolResultSubagentContent, type ToolResultTerminalContent, type MaterializedTurn, type UsageInfo } from '../../common/state/sessionState.js';
 import { copilotSdkPathToUri, resolveCopilotSdkPath, type ICopilotSdkPathMapper } from './copilotWorkspace.js';
 import { CopilotToolName, getInvocationMessage, getPastTenseMessage, getSdkImageGenerationMetadata, getToolIntention, getShellLanguage, getSubagentMetadata, getPhaseTaskCompleteMarkdown, getTaskCompleteMarkdown, getToolDisplayName, getToolInputString, getToolKind, getToolSummaryInputContract, getViewedResourceType, getSdkToolCallError, isEditTool, isHiddenTool, isTaskCompleteTool, synthesizeSkillToolCall, type SkillToolCallResolver, type TaskCompletionReview, type ToolAgentNameResolver } from './copilotToolDisplay.js';
 import { imageGenerationToolMetaKey } from '../../common/meta/agentImageGenerationMeta.js';
@@ -445,7 +445,7 @@ function makeToolStartInfo(toolName: string, rawArguments: unknown, parentToolCa
 }
 
 /** Seals a turn builder into a {@link Turn}, deriving `duration` from its first and last event timestamps. */
-function finalizeTurn(builder: ITurnBuilder, state: TurnState, logService?: ILogService): Turn {
+function finalizeTurn(builder: ITurnBuilder, state: TurnState, logService?: ILogService): MaterializedTurn {
 	const startedAtMs = builder.startedAt === undefined ? undefined : Date.parse(builder.startedAt);
 	const endedAtMs = builder.lastEventAt === undefined ? undefined : Date.parse(builder.lastEventAt);
 	const duration = startedAtMs !== undefined && endedAtMs !== undefined && Number.isFinite(startedAtMs) && Number.isFinite(endedAtMs)
@@ -485,7 +485,7 @@ export async function mapSessionEvents(
 	routingSession: URI,
 	pathMapper: ICopilotSdkPathMapper,
 	options: IMapSessionEventsOptions | undefined = undefined,
-): Promise<{ turns: Turn[]; subagentTurnsByToolCallId: ReadonlyMap<string, Turn[]> }> {
+): Promise<{ turns: MaterializedTurn[]; subagentTurnsByToolCallId: ReadonlyMap<string, MaterializedTurn[]> }> {
 	const workingDirectory = options?.workingDirectory;
 	let currentModel = options?.model;
 	let currentAgent = options?.agent;
@@ -674,7 +674,7 @@ export async function mapSessionEvents(
 	const sessionUriStr = session.toString();
 	const providerId = AgentSession.provider(routingSession) ?? COPILOT_CLI_AGENT_PROVIDER_ID;
 	const rawSessionId = AgentSession.id(routingSession);
-	const turns: Turn[] = [];
+	const turns: MaterializedTurn[] = [];
 
 	// Each subagent retains its own conversation across follow-up messages.
 	const subagentBuilders = new Map<string, ITurnBuilder>();
@@ -682,7 +682,7 @@ export async function mapSessionEvents(
 	const subagentSeedTurnIds = new Map<string, string>();
 	const subagentTurnStates = new Map<string, TurnState>();
 	const terminatedSubagentTurns = new Set<string>();
-	const subagentTurns = new Map<string, Turn[]>();
+	const subagentTurns = new Map<string, MaterializedTurn[]>();
 	let parentBuilder: ITurnBuilder | undefined;
 	let pendingSkillBuilder: ITurnBuilder | undefined;
 	let parentTurnState = TurnState.Cancelled;
@@ -1350,7 +1350,7 @@ function sdkAttachmentToProtocol(
 }
 
 /** Marks restored phase tiles that own a conversation so their child chats are discovered like subagents. */
-function linkFusionPhaseChats(turns: Turn[], phaseTurns: ReadonlyMap<string, Turn[]>, sessionUriStr: string): Turn[] {
+function linkFusionPhaseChats(turns: MaterializedTurn[], phaseTurns: ReadonlyMap<string, MaterializedTurn[]>, sessionUriStr: string): MaterializedTurn[] {
 	return turns.map(turn => ({
 		...turn,
 		responseParts: turn.responseParts.map(part => {

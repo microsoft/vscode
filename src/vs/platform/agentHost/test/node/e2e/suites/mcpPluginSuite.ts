@@ -14,7 +14,7 @@ import { CompletionItemKind, type CompletionsResult, type SubscribeResult } from
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import { CustomizationEnablementKind, McpServerStatus } from '../../../../common/state/protocol/state.js';
 import { ActionType, type ChatToolCallCompleteAction } from '../../../../common/state/sessionActions.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, customizationId, CustomizationType, ResponsePartKind, ROOT_STATE_URI, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type McpServerCustomization, type PluginCustomization, type SessionState } from '../../../../common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, customizationId, CustomizationType, ResponsePartKind, ROOT_STATE_URI, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type McpServerCustomization, type PluginCustomization, type SessionState, getTurnResponseParts } from '../../../../common/state/sessionState.js';
 import { assertToolCallCompleteText, createRealSession, driveTurnToCompletion, driveTurnWithAnswersToCompletion, driveTurnWithCancelledInputToCompletion, resolveGitHubToken, textFromContent } from '../harness/agentHostE2ETestHarness.js';
 import { fetchSessionWithChat, getActionEnvelope, isActionNotification, type TestProtocolClient, defaultChatChannel } from '../../serverIntegrationTestHelpers.js';
 import { providerHostOnlyTest, type IAgentHostE2ETestContext } from './e2eTestContext.js';
@@ -438,8 +438,8 @@ export function defineMcpPluginTests(context: IAgentHostE2ETestContext): void {
 			const turnId = 'turn-skill-history-restart';
 			await driveTurnToCompletion(context.client, sessionUri, turnId, 'Invoke the probe-skill skill exactly once, follow its instructions, then reply with only the customization probe result.', 2);
 			const before = await fetchSessionWithChat(context.client, sessionUri);
-			const beforeToolNames = before.turns.find(turn => turn.id === turnId)?.responseParts
-				.filter(part => part.kind === ResponsePartKind.ToolCall)
+			const beforeToolNames = getTurnResponseParts(before.turns.find(turn => turn.id === turnId))
+				?.filter(part => part.kind === ResponsePartKind.ToolCall)
 				.map(part => part.toolCall.toolName) ?? [];
 
 			await context.restartServer();
@@ -456,8 +456,8 @@ export function defineMcpPluginTests(context: IAgentHostE2ETestContext): void {
 			}, 30_000);
 			await context.client.call<SubscribeResult>('subscribe', { channel: sessionUri });
 			const restored = await fetchSessionWithChat(context.client, sessionUri);
-			const restoredToolNames = restored.turns.find(turn => turn.id === turnId)?.responseParts
-				.filter(part => part.kind === ResponsePartKind.ToolCall)
+			const restoredToolNames = getTurnResponseParts(restored.turns.find(turn => turn.id === turnId))
+				?.filter(part => part.kind === ResponsePartKind.ToolCall)
 				.map(part => part.toolCall.toolName) ?? [];
 
 			assert.deepStrictEqual(restoredToolNames, beforeToolNames);

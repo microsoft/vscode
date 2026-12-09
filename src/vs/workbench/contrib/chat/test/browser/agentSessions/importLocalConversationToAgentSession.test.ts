@@ -8,7 +8,7 @@ import { MarkdownString, resolveWithBaseUri } from '../../../../../../base/commo
 import { URI } from '../../../../../../base/common/uri.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { getTurnError, MessageAttachmentKind, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type ResponsePart, type ToolCallCompletedState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { getTurnError, MessageAttachmentKind, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type ResponsePart, type ToolCallCompletedState, getTurnResponseParts } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ElicitationState, IChatToolInvocation, ToolConfirmKind, type IChatCodeCitation, type IChatContentReference, type IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
 import { LanguageModelPartAudience, type ILanguageModelsService } from '../../../common/languageModels.js';
 import type { IChatProgressResponseContent, IChatModel, IChatRequestModel, IChatResponseModel } from '../../../common/model/chatModel.js';
@@ -84,7 +84,7 @@ suite('importedTurnsFromChatModel', () => {
 			text: turn.message.text,
 			state: turn.state,
 			error: getTurnError(turn),
-			parts: turn.responseParts.map(part => {
+			parts: getTurnResponseParts(turn).map(part => {
 				if (part.kind === ResponsePartKind.Markdown || part.kind === ResponsePartKind.Reasoning) {
 					return { kind: part.kind, content: part.content };
 				}
@@ -183,7 +183,7 @@ suite('importedTurnsFromChatModel', () => {
 			textEdits(c),
 		]))]));
 
-		assert.deepStrictEqual(turns[0].responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
+		assert.deepStrictEqual(getTurnResponseParts(turns[0]).map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
 			'```ts\ncode\n```',
 			// Control markers between the edits do not split the run, and a file is listed once.
 			// Each summary is its own paragraph, so it cannot join a closing code fence when
@@ -208,7 +208,7 @@ suite('importedTurnsFromChatModel', () => {
 			inlineReference(referenced, 'x]y'),
 		]))]), { resourceUris });
 
-		const links = turns[0].responseParts.flatMap(part => part.kind === ResponsePartKind.Markdown
+		const links = getTurnResponseParts(turns[0]).flatMap(part => part.kind === ResponsePartKind.Markdown
 			? [...part.content.matchAll(/\[(?<label>(?:\\.|[^\]\\])*)\]\((?<target>[^)]*)\)/g)].map(match => ({
 				label: match.groups!.label,
 				// How the restored transcript resolves a link target to a client resource.
@@ -237,7 +237,7 @@ suite('importedTurnsFromChatModel', () => {
 			{ kind: 'markdownContent', content: Object.assign(new MarkdownString('Open [d.ts](d.ts)'), { baseUri: remote('/repo/') }) } as IChatProgressResponseContent,
 		]))]), { resourceUris });
 
-		assert.deepStrictEqual(turns[0].responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
+		assert.deepStrictEqual(getTurnResponseParts(turns[0]).map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
 			`See [b.ts](file:///repo/b.ts "the file") and \`[c](${remote('/repo/c.ts').toString()})\`, or [docs](https://example.com/docs).`,
 			'Read [a\\]b *now*](file:///repo/a.ts) ![shot](file:///repo/shot.png)',
 			'Code [`a]b`](file:///repo/x.ts "a\\\\*b \\"q\\"")',
@@ -260,7 +260,7 @@ suite('importedTurnsFromChatModel', () => {
 			{ kind: 'multiDiffData', multiDiffData: constObservable(diff([{ goToFileUri: file('d.ts') }])) } as unknown as IChatProgressResponseContent,
 		]))]));
 
-		assert.deepStrictEqual(turns[0].responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
+		assert.deepStrictEqual(getTurnResponseParts(turns[0]).map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
 			'Done.',
 			'\n\n> Warning: Tests were skipped\n> on CI\n\n',
 			`\n\n> Opened ${link('a.ts')}\n\n`,
@@ -434,7 +434,7 @@ suite('importedTurnsFromChatModel', () => {
 			call('unrecorded', { isConfirmed: undefined }),
 		]))]), { resourceUris });
 
-		assert.deepStrictEqual(turns[0].responseParts.map(part => {
+		assert.deepStrictEqual(getTurnResponseParts(turns[0]).map(part => {
 			if (part.kind !== ResponsePartKind.ToolCall) {
 				return part.kind;
 			}
@@ -505,7 +505,7 @@ suite('importedTurnsFromChatModel', () => {
 			{ kind: 'confirmation', title: 'Run the tests?', message: 'This takes a while.', data: undefined, isUsed: true } as unknown as IChatProgressResponseContent,
 		]))]));
 
-		assert.deepStrictEqual(turns[0].responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
+		assert.deepStrictEqual(getTurnResponseParts(turns[0]).map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
 			'\n\nQuestions:\n- Which database should we use?: PostgreSQL\n- Features: Auth, Billing, Search\n- Project name: Skipped\n\n',
 			'\n\nAllow access to the issue tracker: Accepted\n\n',
 			'\n\nQuestions:\n- Branch name: Answered outside the chat\n\n',
@@ -528,7 +528,7 @@ suite('importedTurnsFromChatModel', () => {
 			citations: [{ kind: 'codeCitation', value: URI.parse('https://github.com/owner/repo/blob/main/x.ts'), license: 'MIT', snippet: 'x' }],
 		}))]));
 
-		assert.deepStrictEqual(turns[0].responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
+		assert.deepStrictEqual(getTurnResponseParts(turns[0]).map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
 			`\n\nUsed 3 references: [a.ts](${URI.file('/repo/a.ts').toString()}), [b.ts](${URI.file('/repo/b.ts').toString()}), \\#codebase\n\n`,
 			'Answer',
 			// A web link is written as-is.
@@ -583,7 +583,7 @@ suite('importedTurnsFromChatModel', () => {
 			{ kind: 'thinking', value: 'Older history' },
 		]))]));
 
-		assert.deepStrictEqual(turns[0].responseParts.flatMap(part => part.kind === ResponsePartKind.Reasoning
+		assert.deepStrictEqual(getTurnResponseParts(turns[0]).flatMap(part => part.kind === ResponsePartKind.Reasoning
 			? [{ content: part.content, startedAt: part.startedAt, duration: part.duration }] : []), [
 			{ content: 'Measured', startedAt: '1970-01-01T00:00:01.000Z', duration: 45_000 },
 			{ content: 'Immediate', startedAt: undefined, duration: 0 },
@@ -769,7 +769,7 @@ suite('importedTurnsFromChatModel', () => {
 				description: 'Main pass', result: `Main pass ${phaseStatus}`,
 			};
 			const turns = importedTurnsFromChatModel(model([request('q', response([{ ...phase, toolSpecificData }]))]));
-			const part = turns[0].responseParts[0];
+			const part = getTurnResponseParts(turns[0])[0];
 			return part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed ? {
 				success: part.toolCall.success, error: part.toolCall.error, content: part.toolCall.content,
 			} : undefined;

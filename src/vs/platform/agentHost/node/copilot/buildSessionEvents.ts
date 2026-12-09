@@ -12,7 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { generateUuid, isUUID } from '../../../../base/common/uuid.js';
 import { readAttachmentDetail } from '../../common/meta/attachmentMeta.js';
 import { MessageAttachmentKind, type MessageAttachment, type TextRange } from '../../common/state/protocol/state.js';
-import { getInlineToolInput, getTurnError, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type MarkdownResponsePart, type ReasoningResponsePart, type ResponsePart, type StringOrMarkdown, type ToolCallCancelledState, type ToolCallCompletedState, type ToolResultContent, type ToolResultSubagentContent, type Turn } from '../../common/state/sessionState.js';
+import { getInlineToolInput, getTurnError, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type MarkdownResponsePart, type ReasoningResponsePart, type ResponsePart, type StringOrMarkdown, type ToolCallCancelledState, type ToolCallCompletedState, type ToolResultContent, type ToolResultSubagentContent, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { addSimpleAttachmentDisplayKindToMimeType } from './copilotAttachmentUtils.js';
 
 /**
@@ -96,7 +96,7 @@ export interface IBuildSessionEventsOptions {
  * recorded rather than attributing a turn, or the session, to another turn's
  * model.
  */
-export function buildSessionEventsFromTurns(turns: readonly Turn[], options: IBuildSessionEventsOptions): SessionEvent[] {
+export function buildSessionEventsFromTurns(turns: readonly MaterializedTurn[], options: IBuildSessionEventsOptions): SessionEvent[] {
 	const events: SessionEvent[] = [];
 	let parentId: string | null = null;
 	let currentModel = options.model;
@@ -106,7 +106,7 @@ export function buildSessionEventsFromTurns(turns: readonly Turn[], options: IBu
 	// that records when it started and how long it took is stamped at those
 	// times instead, so the reconstructed turn keeps its original timing; the
 	// clock never runs backwards, so the order stays intact either way.
-	const startedAtMs = (turn: Turn): number | undefined => {
+	const startedAtMs = (turn: MaterializedTurn): number | undefined => {
 		const ms = turn.startedAt === undefined ? NaN : Date.parse(turn.startedAt);
 		return Number.isFinite(ms) ? ms : undefined;
 	};
@@ -523,7 +523,7 @@ export function serializeSessionEventsToJsonl(events: readonly SessionEvent[]): 
  * {@link serializeSessionEventsToJsonl}: turns the given VS Code turns directly
  * into the `events.jsonl` bytes to write for the target session.
  */
-export function buildSessionEventLogFromTurns(turns: readonly Turn[], options: IBuildSessionEventsOptions): string {
+export function buildSessionEventLogFromTurns(turns: readonly MaterializedTurn[], options: IBuildSessionEventsOptions): string {
 	return serializeSessionEventsToJsonl(buildSessionEventsFromTurns(turns, options));
 }
 
@@ -537,7 +537,7 @@ export function buildSessionEventLogFromTurns(turns: readonly Turn[], options: I
 export const IMPORTED_TURN_DURATIONS_DB_KEY = 'agentHost.importedTurnDurations';
 
 /** Serializes each imported turn's duration (`null` when unknown) for {@link IMPORTED_TURN_DURATIONS_DB_KEY}. */
-export function serializeImportedTurnDurations(turns: readonly Turn[]): string | undefined {
+export function serializeImportedTurnDurations(turns: readonly MaterializedTurn[]): string | undefined {
 	const durations: Record<string, number | null> = {};
 	for (const turn of turns) {
 		if (isUUID(turn.id)) {
@@ -573,7 +573,7 @@ export function parseImportedTurnDurations(value: string | undefined): ReadonlyM
 }
 
 /** Replaces the inferred durations of imported turns with their recorded originals. */
-export function withImportedTurnDurations(turns: Turn[], durations: ReadonlyMap<string, number | undefined> | undefined): Turn[] {
+export function withImportedTurnDurations(turns: MaterializedTurn[], durations: ReadonlyMap<string, number | undefined> | undefined): MaterializedTurn[] {
 	if (!durations?.size) {
 		return turns;
 	}
@@ -610,7 +610,7 @@ interface IImportedToolCall {
 }
 
 /** Serializes how each imported tool call was shown and confirmed for {@link IMPORTED_TOOL_CALLS_DB_KEY}. */
-export function serializeImportedToolCalls(turns: readonly Turn[]): string | undefined {
+export function serializeImportedToolCalls(turns: readonly MaterializedTurn[]): string | undefined {
 	const calls: Record<string, IImportedToolCall> = {};
 	for (const turn of turns) {
 		for (const part of turn.responseParts) {
@@ -690,7 +690,7 @@ export function parseImportedToolCalls(value: string | undefined): ReadonlyMap<s
 }
 
 /** Restores how imported tool calls were shown and confirmed over what a replay of the event log inferred. */
-export function withImportedToolCalls(turns: Turn[], calls: ReadonlyMap<string, IImportedToolCall> | undefined): Turn[] {
+export function withImportedToolCalls(turns: MaterializedTurn[], calls: ReadonlyMap<string, IImportedToolCall> | undefined): MaterializedTurn[] {
 	if (!calls?.size) {
 		return turns;
 	}

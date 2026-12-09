@@ -15,7 +15,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { ActionType } from '../../../../common/state/sessionActions.js';
 import type { SubscribeResult } from '../../../../common/state/protocol/commands.js';
-import { ChatInputResponseKind, MessageKind, PendingMessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolResultContentType, type ChatInputRequest, type ChatState } from '../../../../common/state/sessionState.js';
+import { ChatInputResponseKind, MessageKind, PendingMessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolResultContentType, type ChatInputRequest, type ChatState, getTurnResponseParts } from '../../../../common/state/sessionState.js';
 import { createRealSession, dispatchTurn, getAcceptedAnswers } from '../harness/agentHostE2ETestHarness.js';
 import { getActionEnvelope, isActionNotification, startRealServer, stopServer, TestProtocolClient, type IServerHandle, defaultChatChannel } from '../../serverIntegrationTestHelpers.js';
 import { CODEX_CONFIG, CODEX_SDK_ROOT } from './codexTestConfiguration.js';
@@ -44,8 +44,8 @@ const REAL_CODEX_ENABLED = process.env['AGENT_HOST_REAL_CODEX'] === '1';
 
 	async function markdownResponse(chat: string, turnId: string): Promise<string> {
 		const turn = (await chatState(chat)).turns.find(turn => turn.id === turnId);
-		return turn?.responseParts
-			.filter(part => part.kind === ResponsePartKind.Markdown)
+		return getTurnResponseParts(turn)
+			?.filter(part => part.kind === ResponsePartKind.Markdown)
 			.map(part => part.content)
 			.join('') ?? '';
 	}

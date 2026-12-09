@@ -10,7 +10,7 @@ import { IInstantiationService, type IConstructorSignature } from '../../instant
 import { ILogService } from '../../log/common/log.js';
 import type { IAgentChatUsageSignal } from '../common/agent.js';
 import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IAgentHostChatContributionHost, IAgentHostChatContributions, IAgentHostWillShutdownEvent, IChatMementoKey, IHydrationContext, IIncomingRequest, IAppliedClientAction, IDispatchedAction, IOutgoingTurn, IOutgoingTurnContributionResult, IncomingRequestDisposition, IRestoredChat, ISessionMementoKey, ITurnEnd } from '../common/agentHostChatContributionsService.js';
-import { isAhpChatChannel, type Turn, type URI as ProtocolURI } from '../common/state/sessionState.js';
+import { isAhpChatChannel, type MaterializedTurn, type URI as ProtocolURI } from '../common/state/sessionState.js';
 
 type MementoKeySegment = string | boolean | number;
 type MementoMap = NKeyMap<ISettableObservable<unknown>, [ProtocolURI, string, ...MementoKeySegment[]]>;
@@ -287,7 +287,7 @@ export class AgentHostChatContributions extends Disposable implements IAgentHost
 		return { kind: 'accept' };
 	}
 
-	async hydrateTurns(context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]> {
+	async hydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> {
 		this._recordChatOwner(context.chat, context.session);
 		let hydratedTurns = turns;
 		for (const registration of this._getOrderedContributions()) {

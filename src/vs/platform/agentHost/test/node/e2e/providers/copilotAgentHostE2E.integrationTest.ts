@@ -31,7 +31,7 @@ import { join } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { CollectAgentHostDebugLogsExtensionMethod, type IAgentHostExtensionCommandMap } from '../../../../common/agentHostExtensionProtocol.js';
 import { readToolCallMeta } from '../../../../common/meta/agentToolCallMeta.js';
-import { ChatInputQuestionKind, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, getErrorResponsePart, getInlineToolInput, type MessageAttachment } from '../../../../common/state/sessionState.js';
+import { ChatInputQuestionKind, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, getErrorResponsePart, getInlineToolInput, type MessageAttachment, getTurnResponseParts } from '../../../../common/state/sessionState.js';
 import { ActionType, type ChatErrorAction, type ChatInputRequestedAction, type ChatToolCallCompleteAction, type ChatToolCallDeltaAction, type ChatToolCallReadyAction, type ChatToolCallStartAction, type ChatUsageAction } from '../../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import {
@@ -355,7 +355,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 				id: turn.id,
 				message: turn.message.text,
 				state: turn.state,
-				errorCount: turn.responseParts.filter(part => part.kind === ResponsePartKind.Error).length,
+				errorCount: getTurnResponseParts(turn).filter(part => part.kind === ResponsePartKind.Error).length,
 			}));
 
 			assert.deepStrictEqual({
@@ -455,7 +455,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 				id: turn.id,
 				message: turn.message.text,
 				state: turn.state,
-				errorCount: turn.responseParts.filter(part => part.kind === ResponsePartKind.Error).length,
+				errorCount: getTurnResponseParts(turn).filter(part => part.kind === ResponsePartKind.Error).length,
 			})),
 		}, {
 			modelRequestCount: 3,
@@ -543,7 +543,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 				id: turn.id,
 				message: turn.message.text,
 				state: turn.state,
-				errorCount: turn.responseParts.filter(part => part.kind === ResponsePartKind.Error).length,
+				errorCount: getTurnResponseParts(turn).filter(part => part.kind === ResponsePartKind.Error).length,
 			})),
 		}, {
 			continuationModelRequestCount: 1,

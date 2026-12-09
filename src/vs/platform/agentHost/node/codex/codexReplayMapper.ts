@@ -23,7 +23,7 @@ import {
 	type ToolCallCompletedState,
 	type ToolCallResponsePart,
 	type ToolResultContent,
-	type Turn,
+	type MaterializedTurn,
 	type MessageResourceAttachment,
 	type ModelSelection,
 } from '../../common/state/sessionState.js';
@@ -77,8 +77,8 @@ export function replayThreadToTurns(
 	modelsByTurnId?: ReadonlyMap<string, ModelSelection>,
 	_threadCoordinationByTurnId?: ReadonlyMap<string, readonly ICodexThreadCoordinationCall[]>,
 	commands?: ICodexReplayedCommand[],
-): Turn[] {
-	const turns: Turn[] = [];
+): MaterializedTurn[] {
+	const turns: MaterializedTurn[] = [];
 	for (const codexTurn of thread.turns ?? []) {
 		const turn = replayTurnToTurn(
 			codexTurn,
@@ -103,7 +103,7 @@ export interface ICodexReplayedCommand {
 	readonly exitCode: number | null;
 }
 
-function replayTurnToTurn(codexTurn: CodexTurn, model: ModelSelection | undefined, rolloutCoordination: readonly ICodexThreadCoordinationCall[] | undefined, commands: ICodexReplayedCommand[] | undefined): Turn | undefined {
+function replayTurnToTurn(codexTurn: CodexTurn, model: ModelSelection | undefined, rolloutCoordination: readonly ICodexThreadCoordinationCall[] | undefined, commands: ICodexReplayedCommand[] | undefined): MaterializedTurn | undefined {
 	let userText = '';
 	const userAttachments: MessageResourceAttachment[] = [];
 	const parts: ResponsePart[] = [];

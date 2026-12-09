@@ -16,7 +16,7 @@ import {
 	ResponsePartKind,
 	type SessionState,
 	StateComponents,
-	type Turn,
+	type MaterializedTurn,
 	type ToolCallState,
 	ToolCallStatus,
 	ToolResultContentType,
@@ -209,17 +209,18 @@ export function createSessionOutputObs(
  */
 export interface IFileEditTurn {
 	readonly id: string;
-	readonly responseParts: Turn['responseParts'];
+	/** Absent for a deferred turn, which has no file edits until it is loaded. */
+	readonly responseParts?: MaterializedTurn['responseParts'];
 }
 
 /** A chat state reduced to just the fields needed to parse its file edits. */
 export interface IFileEditChatState {
 	readonly turns?: readonly IFileEditTurn[];
-	readonly activeTurn?: { readonly responseParts: Turn['responseParts'] };
+	readonly activeTurn?: { readonly responseParts: MaterializedTurn['responseParts'] };
 }
 
 /** Parses the file edits contained in a single turn's response parts. */
-export type ParseTurnFileEdits = (responseParts: Turn['responseParts']) => readonly IParsedFileEdit[];
+export type ParseTurnFileEdits = (responseParts: MaterializedTurn['responseParts']) => readonly IParsedFileEdit[];
 
 function pushUniqueRoot(roots: URI[], root: URI | undefined): void {
 	if (root && !roots.some(existing => isEqual(existing, root))) {
@@ -269,14 +270,14 @@ export function createIncrementalChatFileEditsParser(
 			return [];
 		}
 		if (completedLastTurn?.id !== lastTurn.id) {
-			completedLastTurn = { id: lastTurn.id, edits: parseTurn(lastTurn.responseParts) };
+			completedLastTurn = { id: lastTurn.id, edits: parseTurn(lastTurn.responseParts ?? []) };
 		}
 		return completedLastTurn.edits;
 	};
 }
 
 /** Parses the file edits contained in a turn's response parts (stateless). */
-export function parseResponseParts(responseParts: Turn['responseParts'], mapDiffUri?: AgentHostUriMapper): IParsedFileEdit[] {
+export function parseResponseParts(responseParts: MaterializedTurn['responseParts'], mapDiffUri?: AgentHostUriMapper): IParsedFileEdit[] {
 	const out: IParsedFileEdit[] = [];
 	for (const part of responseParts) {
 		if (part.kind !== ResponsePartKind.ToolCall) {

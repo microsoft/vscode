@@ -10,7 +10,7 @@ import { ILogService } from '../../../../log/common/log.js';
 import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IHydrationContext, type ITurnEnd } from '../../../common/agentHostChatContributionsService.js';
 import { IAgentHostSessionStateStore } from '../../../common/agentHostSessionStateStore.js';
 import type { IPersistedTurnRecord } from '../../../common/sessionDataService.js';
-import { isAhpChatChannel, type Turn } from '../../../common/state/sessionState.js';
+import { isAhpChatChannel, requireMaterializedTurn, type MaterializedTurn } from '../../../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
 import { IAgentHostLocalTurns, parsePersistedTurn } from '../../agentHostLocalTurns.js';
 
@@ -62,10 +62,10 @@ export class PersistedFailedTurnsContribution extends Disposable implements IAge
 		}
 		const anchorTurnId = this._localTurns.findAnchorTurnId(ended.channel, turns, turn.id);
 		knownTurnIds.add(turn.id);
-		this._enqueueMutation(ended.channel, turn.id, () => this._persist(ended.session, ended.channel, turn, anchorTurnId));
+		this._enqueueMutation(ended.channel, turn.id, () => this._persist(ended.session, ended.channel, requireMaterializedTurn(turn), anchorTurnId));
 	}
 
-	async onHydrateTurns(context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]> {
+	async onHydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> {
 		const records = await this._read(context.session, context.chat);
 		if (records.length === 0) {
 			return turns;
@@ -89,7 +89,7 @@ export class PersistedFailedTurnsContribution extends Disposable implements IAge
 		});
 	}
 
-	private async _persist(session: string, chat: string, turn: Turn, anchorTurnId: string | undefined): Promise<void> {
+	private async _persist(session: string, chat: string, turn: MaterializedTurn, anchorTurnId: string | undefined): Promise<void> {
 		const record: IPersistedTurnRecord = { kind: 'failed', turnId: turn.id, chatUri: chat, anchorTurnId, payload: JSON.stringify(turn) };
 		await this._sessionStateStore.chatRows.insertPersistedTurn(URI.parse(session), record);
 	}
@@ -109,9 +109,9 @@ export class PersistedFailedTurnsContribution extends Disposable implements IAge
 }
 
 /** Restores failed turns without pruning persisted records or seeding live mementos. */
-export function applyPersistedFailedTurns(turns: readonly Turn[], records: readonly IPersistedTurnRecord[], logService: ILogService): readonly Turn[] {
+export function applyPersistedFailedTurns(turns: readonly MaterializedTurn[], records: readonly IPersistedTurnRecord[], logService: ILogService): readonly MaterializedTurn[] {
 	const existing = new Set(turns.map(turn => turn.id));
-	const restored: Turn[] = [...turns];
+	const restored: MaterializedTurn[] = [...turns];
 	for (const record of records) {
 		if (existing.has(record.turnId)) {
 			continue;

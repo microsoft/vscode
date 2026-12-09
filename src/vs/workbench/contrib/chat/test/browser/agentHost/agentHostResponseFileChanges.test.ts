@@ -45,7 +45,8 @@ import {
 	type ISessionFileDiff,
 	type SessionState,
 	type ToolCallResponsePart,
-	type Turn
+	type MaterializedTurn,
+	requireMaterializedTurn,
 } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
 import { agentHostChangesetFileToEntryDiff, AgentHostResponseFileChangesProvider } from '../../../browser/agentSessions/agentHost/agentHostResponseFileChanges.js';
@@ -300,7 +301,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		};
 	}
 
-	function completedTurn(id: string, edit: ISessionFileDiff = fileEdit(`/repo/${id}.ts`)): Turn {
+	function completedTurn(id: string, edit: ISessionFileDiff = fileEdit(`/repo/${id}.ts`)): MaterializedTurn {
 		return {
 			id,
 			message: { text: 'Edit a file', origin: { kind: MessageKind.User } },
@@ -310,7 +311,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		};
 	}
 
-	function chatWithTurns(turns: Turn[] = [], activeTurnId = 'active'): ChatState {
+	function chatWithTurns(turns: MaterializedTurn[] = [], activeTurnId = 'active'): ChatState {
 		const chat = createChatState({
 			resource: buildDefaultChatUri(backendSession.toString()),
 			title: 'Chat',
@@ -595,7 +596,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			let historyVisits = 0;
 			let responseReads = 0;
 			let editReads = 0;
-			const turns = Array.from({ length: 5 }, (_, index): Turn => {
+			const turns = Array.from({ length: 5 }, (_, index): MaterializedTurn => {
 				const id = `history-${index}`;
 				const edit = fileEdit(`/repo/${id}.ts`, index + 1, () => editReads++);
 				const turn = completedTurn(id, edit);
@@ -886,7 +887,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		const provider = ds.add(createProvider(conn));
 		const turn = completedTurn('t1', fileEdit('/repo/a.ts', 2));
 		turn.state = TurnState.Error;
-		turn.responseParts.push({
+		requireMaterializedTurn(turn).responseParts.push({
 			kind: ResponsePartKind.Error,
 			error: { errorType: 'network', message: 'Retry' },
 			resumable: true,

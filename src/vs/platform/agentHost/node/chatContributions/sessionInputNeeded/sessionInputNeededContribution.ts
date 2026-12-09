@@ -10,7 +10,7 @@ import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IDi
 import { readToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
 import { SessionInputRequestKind, type SessionInputRequest } from '../../../common/state/protocol/state.js';
 import { ActionType, isChatAction, type ChatAction } from '../../../common/state/sessionActions.js';
-import { isAhpChatChannel, ResponsePartKind, ToolCallContributorKind, ToolCallStatus, type ToolCallState, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
+import { isAhpChatChannel, ResponsePartKind, ToolCallContributorKind, ToolCallStatus, type ToolCallState, type URI as ProtocolURI, getTurnResponseParts } from '../../../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
 import { IAgentHostProviderService } from '../../agentHostProviderService.js';
 import { AgentHostToolCallTracker, IAgentHostToolCallTracker } from '../../agentHostToolCallTracker.js';
@@ -159,7 +159,7 @@ export class SessionInputNeededContribution extends Disposable implements IAgent
 	private _findToolCall(chatUri: ProtocolURI, turnId: string, toolCallId: string): ToolCallState | undefined {
 		const state = this._stateManager.getSessionState(chatUri);
 		const turn = state?.activeTurn?.id === turnId ? state.activeTurn : state?.turns.find(t => t.id === turnId);
-		const part = turn?.responseParts.find(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.toolCallId === toolCallId);
+		const part = getTurnResponseParts(turn)?.find(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.toolCallId === toolCallId);
 		return part?.kind === ResponsePartKind.ToolCall ? part.toolCall : undefined;
 	}
 

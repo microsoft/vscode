@@ -9,7 +9,7 @@
 // Generated from types/actions.ts — do not edit
 // Run `npm run generate` to regenerate.
 
-import { ActionType, type StateAction, type RootAgentsChangedAction, type RootActiveSessionsChangedAction, type RootTerminalsChangedAction, type RootConfigChangedAction, type RootModelSourceRegisterRequestedAction, type RootModelSourceSetAction, type RootModelSourceRemovedAction, type SessionReadyAction, type SessionCreationFailedAction, type SessionChatAddedAction, type SessionChatRemovedAction, type SessionChatUpdatedAction, type SessionChatsReorderedAction, type SessionDefaultChatChangedAction, type SessionTitleChangedAction, type SessionServerToolsChangedAction, type SessionActiveClientSetAction, type SessionActiveClientRemovedAction, type SessionWorkingDirectorySetAction, type SessionWorkingDirectoryRemovedAction, type SessionWorkingDirectoryReplacedAction, type SessionInputNeededSetAction, type SessionInputNeededRemovedAction, type SessionCustomizationsChangedAction, type SessionCustomizationToggledAction, type SessionCustomizationUpdatedAction, type SessionCustomizationRemovedAction, type SessionMcpServerStateChangedAction, type SessionMcpServerStartRequestedAction, type SessionMcpServerStopRequestedAction, type SessionMcpServerBackgroundRequestedAction, type SessionIsReadChangedAction, type SessionIsArchivedChangedAction, type SessionActivityChangedAction, type SessionChangesetsChangedAction, type SessionConfigChangedAction, type SessionMetaChangedAction, type ChatTurnStartedAction, type ChatDeltaAction, type ChatResponsePartAction, type ChatToolCallStartAction, type ChatToolCallDeltaAction, type ChatToolCallReadyAction, type ChatToolCallConfirmedAction, type ChatToolCallCompleteAction, type ChatToolCallResultConfirmedAction, type ChatToolCallContentChangedAction, type ChatToolCallAuthRequiredAction, type ChatToolCallAuthResolvedAction, type ChatTurnCompleteAction, type ChatTurnCancelledAction, type ChatErrorAction, type ChatTurnResumeAction, type ChatActivityChangedAction, type ChatBackgroundWorkSetAction, type ChatBackgroundWorkRemovedAction, type ChatMovableChangedAction, type ChatChangesetsChangedAction, type ChatCanvasesChangedAction, type CanvasStateChangedAction, type ChatWorkingDirectorySetAction, type ChatWorkingDirectoryRemovedAction, type ChatUsageAction, type ChatReasoningAction, type ChatPendingMessageSetAction, type ChatPendingMessageRemovedAction, type ChatQueuedMessagesReorderedAction, type ChatDraftChangedAction, type ChatIsReadChangedAction, type ChatIsArchivedChangedAction, type ChatConfigChangedAction, type ChatMovedAction, type ChatInputRequestedAction, type ChatInputAnswerChangedAction, type ChatInputCompletedAction, type ChatTruncatedAction, type ChatTurnsLoadedAction, type ChangesetStatusChangedAction, type ChangesetFileSetAction, type ChangesetFileRemovedAction, type ChangesetFilesReviewChangedAction, type ChangesetContentChangedAction, type ChangesetOperationsChangedAction, type ChangesetOperationStatusChangedAction, type ChangesetClearedAction, type AnnotationsSetAction, type AnnotationsUpdatedAction, type AnnotationsRemovedAction, type AnnotationsEntrySetAction, type AnnotationsEntryRemovedAction, type TerminalDataAction, type TerminalInputAction, type TerminalResizedAction, type TerminalClaimedAction, type TerminalTitleChangedAction, type TerminalCwdChangedAction, type TerminalExitedAction, type TerminalClearedAction, type TerminalCommandDetectionAvailableAction, type TerminalCommandExecutedAction, type TerminalCommandFinishedAction, type ResourceWatchChangedAction, type AutomationCreateRequestedAction, type AutomationUpdateRequestedAction, type AutomationSetAction, type AutomationRemovedAction, type AutomationRunLifecycleChangedAction, type AutomationRunSessionSetAction, type AutomationRunSessionRemovedAction, type AutomationRunPrimarySessionChangedAction, type AutomationRunCancelRequestedAction } from './actions.js';
+import { ActionType, type StateAction, type RootAgentsChangedAction, type RootActiveSessionsChangedAction, type RootTerminalsChangedAction, type RootConfigChangedAction, type RootModelSourceRegisterRequestedAction, type RootModelSourceSetAction, type RootModelSourceRemovedAction, type SessionReadyAction, type SessionCreationFailedAction, type SessionChatAddedAction, type SessionChatRemovedAction, type SessionChatUpdatedAction, type SessionChatsReorderedAction, type SessionDefaultChatChangedAction, type SessionTitleChangedAction, type SessionServerToolsChangedAction, type SessionActiveClientSetAction, type SessionActiveClientRemovedAction, type SessionWorkingDirectorySetAction, type SessionWorkingDirectoryRemovedAction, type SessionWorkingDirectoryReplacedAction, type SessionInputNeededSetAction, type SessionInputNeededRemovedAction, type SessionCustomizationsChangedAction, type SessionCustomizationToggledAction, type SessionCustomizationUpdatedAction, type SessionCustomizationRemovedAction, type SessionMcpServerStateChangedAction, type SessionMcpServerStartRequestedAction, type SessionMcpServerStopRequestedAction, type SessionMcpServerBackgroundRequestedAction, type SessionIsReadChangedAction, type SessionIsArchivedChangedAction, type SessionActivityChangedAction, type SessionChangesetsChangedAction, type SessionRepositoriesChangedAction, type SessionConfigChangedAction, type SessionMetaChangedAction, type ChatTurnStartedAction, type ChatDeltaAction, type ChatResponsePartAction, type ChatToolCallStartAction, type ChatToolCallDeltaAction, type ChatToolCallReadyAction, type ChatToolCallConfirmedAction, type ChatToolCallCompleteAction, type ChatToolCallResultConfirmedAction, type ChatToolCallContentChangedAction, type ChatToolCallAuthRequiredAction, type ChatToolCallAuthResolvedAction, type ChatTurnCompleteAction, type ChatTurnCancelledAction, type ChatErrorAction, type ChatTurnResumeAction, type ChatActivityChangedAction, type ChatBackgroundWorkSetAction, type ChatBackgroundWorkRemovedAction, type ChatMovableChangedAction, type ChatChangesetsChangedAction, type ChatRepositoriesChangedAction, type ChatCanvasesChangedAction, type CanvasStateChangedAction, type ChatWorkingDirectorySetAction, type ChatWorkingDirectoryRemovedAction, type ChatUsageAction, type ChatReasoningAction, type ChatPendingMessageSetAction, type ChatPendingMessageRemovedAction, type ChatQueuedMessagesReorderedAction, type ChatDraftChangedAction, type ChatIsReadChangedAction, type ChatIsArchivedChangedAction, type ChatConfigChangedAction, type ChatMovedAction, type ChatInputRequestedAction, type ChatInputAnswerChangedAction, type ChatInputCompletedAction, type ChatTruncatedAction, type ChatTurnsLoadedAction, type ChatTurnsMaterializedAction, type ChangesetStatusChangedAction, type ChangesetFileSetAction, type ChangesetFileRemovedAction, type ChangesetFilesReviewChangedAction, type ChangesetContentChangedAction, type ChangesetOperationsChangedAction, type ChangesetOperationStatusChangedAction, type ChangesetClearedAction, type AnnotationsSetAction, type AnnotationsUpdatedAction, type AnnotationsRemovedAction, type AnnotationsEntrySetAction, type AnnotationsEntryRemovedAction, type TerminalDataAction, type TerminalInputAction, type TerminalResizedAction, type TerminalClaimedAction, type TerminalTitleChangedAction, type TerminalCwdChangedAction, type TerminalExitedAction, type TerminalClearedAction, type TerminalCommandDetectionAvailableAction, type TerminalCommandExecutedAction, type TerminalCommandFinishedAction, type ResourceWatchChangedAction, type SearchQueryChangedAction, type SearchResultsChangedAction, type SearchLifecycleChangedAction, type AutomationCreateRequestedAction, type AutomationUpdateRequestedAction, type AutomationSetAction, type AutomationRemovedAction, type AutomationRunLifecycleChangedAction, type AutomationRunSessionSetAction, type AutomationRunSessionRemovedAction, type AutomationRunPrimarySessionChangedAction, type AutomationRunCancelRequestedAction } from './actions.js';
 
 
 // ─── Per-channel Action Unions ───────────────────────────────────────────────
@@ -70,6 +70,7 @@ export type SessionAction =
 	| SessionIsArchivedChangedAction
 	| SessionActivityChangedAction
 	| SessionChangesetsChangedAction
+	| SessionRepositoriesChangedAction
 	| SessionConfigChangedAction
 	| SessionMetaChangedAction
 	;
@@ -109,6 +110,7 @@ export type ServerSessionAction =
 	| SessionMcpServerStateChangedAction
 	| SessionActivityChangedAction
 	| SessionChangesetsChangedAction
+	| SessionRepositoriesChangedAction
 	| SessionMetaChangedAction
 	;
 
@@ -135,6 +137,7 @@ export type ChatAction =
 	| ChatBackgroundWorkRemovedAction
 	| ChatMovableChangedAction
 	| ChatChangesetsChangedAction
+	| ChatRepositoriesChangedAction
 	| ChatCanvasesChangedAction
 	| ChatWorkingDirectorySetAction
 	| ChatWorkingDirectoryRemovedAction
@@ -153,6 +156,7 @@ export type ChatAction =
 	| ChatInputCompletedAction
 	| ChatTruncatedAction
 	| ChatTurnsLoadedAction
+	| ChatTurnsMaterializedAction
 	;
 
 /** Union of chat actions that clients may dispatch. */
@@ -194,12 +198,14 @@ export type ServerChatAction =
 	| ChatBackgroundWorkRemovedAction
 	| ChatMovableChangedAction
 	| ChatChangesetsChangedAction
+	| ChatRepositoriesChangedAction
 	| ChatCanvasesChangedAction
 	| ChatUsageAction
 	| ChatReasoningAction
 	| ChatMovedAction
 	| ChatInputRequestedAction
 	| ChatTurnsLoadedAction
+	| ChatTurnsMaterializedAction
 	;
 
 /** Union of all canvas-scoped actions. */
@@ -317,6 +323,24 @@ export type ServerResourceWatchAction =
 	| ResourceWatchChangedAction
 	;
 
+/** Union of all search-scoped actions. */
+export type SearchAction =
+	| SearchQueryChangedAction
+	| SearchResultsChangedAction
+	| SearchLifecycleChangedAction
+	;
+
+/** Union of search actions that clients may dispatch. */
+export type ClientSearchAction =
+	| SearchQueryChangedAction
+	;
+
+/** Union of search actions that only the server may produce. */
+export type ServerSearchAction =
+	| SearchResultsChangedAction
+	| SearchLifecycleChangedAction
+	;
+
 /** Union of all automation-scoped actions. */
 export type AutomationAction =
 	| AutomationCreateRequestedAction
@@ -401,6 +425,7 @@ export const IS_CLIENT_DISPATCHABLE: { readonly [K in StateAction['type']]: bool
 	[ActionType.SessionIsArchivedChanged]: true,
 	[ActionType.SessionActivityChanged]: false,
 	[ActionType.SessionChangesetsChanged]: false,
+	[ActionType.SessionRepositoriesChanged]: false,
 	[ActionType.SessionConfigChanged]: true,
 	[ActionType.SessionMetaChanged]: false,
 	[ActionType.ChatTurnStarted]: true,
@@ -424,6 +449,7 @@ export const IS_CLIENT_DISPATCHABLE: { readonly [K in StateAction['type']]: bool
 	[ActionType.ChatBackgroundWorkRemoved]: false,
 	[ActionType.ChatMovableChanged]: false,
 	[ActionType.ChatChangesetsChanged]: false,
+	[ActionType.ChatRepositoriesChanged]: false,
 	[ActionType.ChatCanvasesChanged]: false,
 	[ActionType.CanvasStateChanged]: false,
 	[ActionType.ChatWorkingDirectorySet]: true,
@@ -443,6 +469,7 @@ export const IS_CLIENT_DISPATCHABLE: { readonly [K in StateAction['type']]: bool
 	[ActionType.ChatInputCompleted]: true,
 	[ActionType.ChatTruncated]: true,
 	[ActionType.ChatTurnsLoaded]: false,
+	[ActionType.ChatTurnsMaterialized]: false,
 	[ActionType.ChangesetStatusChanged]: false,
 	[ActionType.ChangesetFileSet]: false,
 	[ActionType.ChangesetFileRemoved]: false,
@@ -468,6 +495,9 @@ export const IS_CLIENT_DISPATCHABLE: { readonly [K in StateAction['type']]: bool
 	[ActionType.TerminalCommandExecuted]: false,
 	[ActionType.TerminalCommandFinished]: false,
 	[ActionType.ResourceWatchChanged]: false,
+	[ActionType.SearchQueryChanged]: true,
+	[ActionType.SearchResultsChanged]: false,
+	[ActionType.SearchLifecycleChanged]: false,
 	[ActionType.AutomationCreateRequested]: true,
 	[ActionType.AutomationUpdateRequested]: true,
 	[ActionType.AutomationSet]: false,

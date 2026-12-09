@@ -15,7 +15,7 @@ import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { ModelRouterDiagnosticSeverity, parseModelRouter } from '../../common/modelRouter.js';
 import type { IModelRouterSituation } from '../../common/modelRouterSituation.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
-import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, TurnState, type IModelRoutedInfo, type ResponsePart, type Turn } from '../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, TurnState, type IModelRoutedInfo, type ResponsePart, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { applyPersistedTurnUsage } from '../../node/chatContributions/persistedTurnUsage/persistedTurnUsageContribution.js';
 import { CopilotModelRouter, decideModelRouterSwitch, ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPicker, type IModelRouterPickRequest } from '../../node/copilot/copilotModelRouter.js';
 import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
@@ -36,14 +36,14 @@ function routerFile(extra = ''): IModelRouterFile {
 	return { uri: URI.file('/home/.agents/model-routers/daily.model-router.yaml'), scope: 'user', name: 'daily', router: result.router, diagnostics: result.diagnostics };
 }
 
-function routedTurn(routed: IModelRoutedInfo, inputTokens = 1000): Turn {
+function routedTurn(routed: IModelRoutedInfo, inputTokens = 1000): MaterializedTurn {
 	return {
 		id: `t-${Math.random()}`,
 		message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } },
 		responseParts: [],
 		usage: { inputTokens, outputTokens: 10, _meta: { modelRouted: routed } },
 		state: TurnState.Complete,
-	} as Turn;
+	} as MaterializedTurn;
 }
 
 class FakePicker implements IModelRouterPicker {
@@ -59,7 +59,7 @@ suite('CopilotModelRouter', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	const engine = new CopilotModelRouter(new NullLogService());
-	const resolve = (options: { file?: IModelRouterFile; picker?: IModelRouterPicker; previousTurns?: Turn[]; text?: string; modelId?: string; models?: readonly IAgentModelInfo[] }) => engine.resolve({
+	const resolve = (options: { file?: IModelRouterFile; picker?: IModelRouterPicker; previousTurns?: MaterializedTurn[]; text?: string; modelId?: string; models?: readonly IAgentModelInfo[] }) => engine.resolve({
 		chat: 'chat-1', modelId: options.modelId ?? 'model-router:daily', file: options.file, text: options.text ?? 'plan the migration', models: options.models ?? models, previousTurns: options.previousTurns ?? [], picker: options.picker,
 	});
 
@@ -116,7 +116,7 @@ suite('CopilotModelRouter', () => {
 			kind: ResponsePartKind.ToolCall,
 			toolCall: { status: ToolCallStatus.Completed, toolCallId, toolName: 'tool', displayName: 'Tool', invocationMessage: 'Running', confirmed: ToolCallConfirmationReason.NotNeeded, success, pastTenseMessage: 'Ran', ...(_meta ? { _meta } : {}) },
 		});
-		const lastTurn: Turn = {
+		const lastTurn: MaterializedTurn = {
 			...routedTurn({ router: 'daily', chosenModel: 'opus' }),
 			responseParts: [toolCall('decision', false, toToolCallMeta({ toolKind: 'modelRouterDecision' })), toolCall('read', true), toolCall('edit', false)],
 		};
@@ -174,7 +174,7 @@ suite('CopilotModelRouter', () => {
 		const scores = (haiku: number, opus: number, more?: Partial<IModelRouterPick>) => new FakePicker({ model: haiku > opus ? 'haiku' : 'opus', confidence: Math.max(haiku, opus), probabilities: { haiku, opus }, call, ...more });
 		const file = routerFile('switching: auto\n');
 		const onOpus = [routedTurn({ router: 'daily', chosenModel: 'opus' })];
-		const marked = async (picker: IModelRouterPicker, previousTurns?: Turn[]) => {
+		const marked = async (picker: IModelRouterPicker, previousTurns?: MaterializedTurn[]) => {
 			const { decisions } = await resolve({ file, picker, previousTurns });
 			const marker = decisions?.[0].turn.responseParts.map(part => part.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(part).modelRouterDecision : undefined).find(found => found);
 			const reply = decisions?.[0].turn.responseParts[0];
@@ -243,7 +243,7 @@ suite('CopilotModelRouter', () => {
 
 	test('switching to this router, from another router or a hand-picked model, routes afresh', async () => {
 		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
-		const handPicked = { ...routedTurn({ router: 'x', chosenModel: 'x' }), usage: { inputTokens: 10, outputTokens: 1 }, message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'haiku' } } } as Turn;
+		const handPicked = { ...routedTurn({ router: 'x', chosenModel: 'x' }), usage: { inputTokens: 10, outputTokens: 1 }, message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'haiku' } } } as MaterializedTurn;
 		const fromOtherRouter = await resolve({ file: routerFile(), picker, previousTurns: [routedTurn({ router: 'other', chosenModel: 'haiku' })] });
 		const fromHandPicked = await resolve({ file: routerFile(), picker, previousTurns: [handPicked] });
 		assert.deepStrictEqual({
@@ -281,7 +281,7 @@ suite('CopilotModelRouter', () => {
 
 	test('a pick stays its router\'s only while no other router was selected after it', async () => {
 		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
-		const unrouted = (router: string) => ({ ...routedTurn({ router, chosenModel: 'x' }), usage: undefined, message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: `model-router:${router}` } } } as Turn);
+		const unrouted = (router: string) => ({ ...routedTurn({ router, chosenModel: 'x' }), usage: undefined, message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: `model-router:${router}` } } } as MaterializedTurn);
 		const file = routerFile('switching: first-turn\n');
 		const afterOtherFailed = await resolve({ file, picker, previousTurns: [routedTurn({ router: 'daily', chosenModel: 'haiku' }), unrouted('other')] });
 		const repairedAfterOtherPicked = await resolve({ file, picker, previousTurns: [routedTurn({ router: 'other', chosenModel: 'haiku' }), unrouted('daily')] });
@@ -297,13 +297,13 @@ suite('CopilotModelRouter', () => {
 		const withWindows = models.map((candidate): IAgentModelInfo => ({ ...candidate, configSchema: { type: 'object', properties: { ...candidate.configSchema?.properties, [ContextSizeConfigKey]: contextSize } } }));
 		const content = 'version: 1\ndisplay-name: Daily Driver\ndescription: Test.\neffort: off\nroutes:\n  - model: haiku\n    when: Small edits.\n    context-size: default\n  - model: opus\n    when: Planning.\n    context-size: long\n';
 		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };
-		const route = (previousTurns: Turn[], picker?: IModelRouterPicker) => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'plan the migration', models: withWindows, previousTurns, picker });
+		const route = (previousTurns: MaterializedTurn[], picker?: IModelRouterPicker) => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'plan the migration', models: withWindows, previousTurns, picker });
 		const picked = await route([], new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } }));
 		const unavailable = await route([]);
 		const kept = await route([routedTurn({ router: 'daily', chosenModel: 'haiku', contextSize: 'long', longContext: true })]);
 		// The long window is the chat's, so it holds across another router's pick, a turn on a model with one size, and until the user picks a model by hand.
 		// It also holds when no route asked for it and the earlier model ran on its larger window by default.
-		const handPicked = { ...routedTurn({ router: 'x', chosenModel: 'x' }), usage: { inputTokens: 10, outputTokens: 1 }, message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'haiku' } } } as Turn;
+		const handPicked = { ...routedTurn({ router: 'x', chosenModel: 'x' }), usage: { inputTokens: 10, outputTokens: 1 }, message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'haiku' } } } as MaterializedTurn;
 		const stickyLong = await Promise.all([
 			route([routedTurn({ router: 'other', chosenModel: 'haiku', contextSize: 'long', longContext: true })]),
 			route([routedTurn({ router: 'daily', chosenModel: 'opus', contextSize: 'long', longContext: true }), routedTurn({ router: 'daily', chosenModel: 'haiku' })]),
@@ -318,7 +318,7 @@ suite('CopilotModelRouter', () => {
 		]);
 		// A model that defaults to its larger window is on a long window without the router sending a size.
 		const longByDefault = withWindows.map((candidate): IAgentModelInfo => ({ ...candidate, configSchema: { type: 'object', properties: { ...candidate.configSchema?.properties, [ContextSizeConfigKey]: createContextSizeConfigSchemaPropertyFromLimits(200_000, 1_000_000, 1_000_000)! } } }));
-		const implicit = (previousTurns: Turn[]) => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file: routerFile('effort: off\n'), text: 'plan the migration', models: longByDefault, previousTurns, picker: undefined });
+		const implicit = (previousTurns: MaterializedTurn[]) => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file: routerFile('effort: off\n'), text: 'plan the migration', models: longByDefault, previousTurns, picker: undefined });
 		const implicitLong = [await implicit([]), await implicit([routedTurn({ router: 'daily', chosenModel: 'haiku', longContext: true })])];
 		assert.deepStrictEqual(implicitLong.map(result => [result.selection, result.routed?.longContext, result.routed?.contextSize]), [
 			[{ id: 'haiku' }, true, undefined],
@@ -340,11 +340,11 @@ suite('CopilotModelRouter', () => {
 		const withWindows = models.map((candidate): IAgentModelInfo => ({ ...candidate, configSchema: { type: 'object', properties: { ...candidate.configSchema?.properties, [ContextSizeConfigKey]: contextSize } } }));
 		const content = 'version: 1\ndescription: Test.\neffort: off\nroutes:\n  - model: haiku\n    when: Small edits.\n    context-size: default\n  - model: opus\n    when: Planning.\n    context-size: long\n';
 		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };
-		const route = (previousTurns: readonly Turn[]) => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'plan the migration', models: withWindows, previousTurns, picker: undefined });
+		const route = (previousTurns: readonly MaterializedTurn[]) => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'plan the migration', models: withWindows, previousTurns, picker: undefined });
 		const long = routedTurn({ router: 'daily', chosenModel: 'haiku', contextSize: 'long', longContext: true });
 		// A turn sent while the router file was invalid, as the provider restores it after a host
 		// restart: its selection is the model it ran on, and it has no usage until the saved one is applied.
-		const restored: Turn = { id: 'unrouted', message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'haiku' } }, responseParts: [], usage: undefined, state: TurnState.Complete };
+		const restored: MaterializedTurn = { id: 'unrouted', message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'haiku' } }, responseParts: [], usage: undefined, state: TurnState.Complete };
 		const saved = (usage: object) => new Map([[restored.id, JSON.stringify(usage)]]);
 		const unrouted = await route(applyPersistedTurnUsage([long, restored], saved({ inputTokens: 10, outputTokens: 1, _meta: { modelRouterUnrouted: 'daily' } })));
 		const handPicked = await route(applyPersistedTurnUsage([long, restored], saved({ inputTokens: 10, outputTokens: 1 })));
@@ -378,7 +378,7 @@ suite('CopilotModelRouter', () => {
 
 	test('routes a message that is only an attachment or a "continue" with one, and not one with nothing in it', async () => {
 		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
-		const route = (previousTurns: Turn[], situation: IModelRouterSituation, text = ' ') => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file: routerFile('switching: auto\n'), text, models, previousTurns, picker, situation });
+		const route = (previousTurns: MaterializedTurn[], situation: IModelRouterSituation, text = ' ') => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file: routerFile('switching: auto\n'), text, models, previousTurns, picker, situation });
 		const image: IModelRouterSituation = { attachments: [{ kind: 'image', count: 1 }] };
 		const onHaiku = () => [routedTurn({ router: 'daily', chosenModel: 'haiku' })];
 		const first = await route([], image);
@@ -410,7 +410,7 @@ suite('CopilotModelRouter', () => {
 		const content = 'version: 1\ndescription: Test.\neffort: off\nroutes:\n  - name: feature\n    model: opus\n    when: Building.\n  - name: bug-fix\n    model: opus\n    when: Fixing.\n';
 		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };
 		const picker = new FakePicker({ model: 'bug-fix', confidence: 0.9, probabilities: { 'bug-fix': 0.9, feature: 0.1 } });
-		const route = (previousTurns: Turn[]) => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker });
+		const route = (previousTurns: MaterializedTurn[]) => engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker });
 		const picked = await route([]);
 		const kept = await route([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })]);
 		// A chat routed while named routes were written as playbooks saved the name as `playbook`.

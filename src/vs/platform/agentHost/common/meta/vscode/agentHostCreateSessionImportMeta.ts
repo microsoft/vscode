@@ -28,7 +28,7 @@ import {
 	type JsonPrimitive,
 	type ModelSelection,
 	type ResponsePart,
-	type Turn,
+	type MaterializedTurn,
 } from '../../state/protocol/state.js';
 
 /** Initialize capability: the host honors an imported conversation on `createSession` (see {@link AgentHostCreateSessionImportMetaKey}). */
@@ -650,7 +650,7 @@ export function readCreateSessionImportValue(value: unknown): IAgentCreateSessio
 	if (content.model !== undefined && !content.model.id.trim()) {
 		return 'invalid';
 	}
-	const turns: Turn[] = content.turns.map(turn => ({
+	const turns: MaterializedTurn[] = content.turns.map(turn => ({
 		...turn,
 		usage: turn.usage,
 	}));

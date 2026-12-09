@@ -12,7 +12,7 @@ import { SubscribeResult } from '../../../common/state/protocol/commands.js';
 import type { SessionAddedParams, SessionRemovedParams } from '../../../common/state/protocol/notifications.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
 import type { ListSessionsResult } from '../../../common/state/sessionProtocol.js';
-import { ResponsePartKind, ROOT_STATE_URI, SessionStatus, type MarkdownResponsePart, type ISessionWithDefaultChat, type ToolCallResponsePart } from '../../../common/state/sessionState.js';
+import { ResponsePartKind, ROOT_STATE_URI, SessionStatus, type MarkdownResponsePart, type ISessionWithDefaultChat, type ToolCallResponsePart, getTurnResponseParts } from '../../../common/state/sessionState.js';
 import { AgentHostSessionResidencyLimitEnvVar } from '../../../common/agentService.js';
 import { AgentHostExternalSessionsMode, AgentHostShowExternalSessionsConfigKey } from '../../../common/agentHostSchema.js';
 import { PRE_EXISTING_SESSION_URI } from '../mockAgent.js';
@@ -163,10 +163,10 @@ suite('Protocol WebSocket — Session Lifecycle', function () {
 		const turn = state.turns[0];
 		assert.strictEqual(turn.message.text, 'What files are here?');
 		assert.strictEqual(turn.state, 'complete');
-		const toolCallParts = turn.responseParts.filter((p): p is ToolCallResponsePart => p.kind === ResponsePartKind.ToolCall);
+		const toolCallParts = getTurnResponseParts(turn).filter((p): p is ToolCallResponsePart => p.kind === ResponsePartKind.ToolCall);
 		assert.ok(toolCallParts.length >= 1, 'turn should have tool call response parts');
 		assert.strictEqual(toolCallParts[0].toolCall.toolName, 'list_files');
-		const mdParts = turn.responseParts.filter((p): p is MarkdownResponsePart => p.kind === ResponsePartKind.Markdown);
+		const mdParts = getTurnResponseParts(turn).filter((p): p is MarkdownResponsePart => p.kind === ResponsePartKind.Markdown);
 		assert.ok(mdParts.some(p => p.content.includes('file1.ts')), 'turn should have markdown part mentioning file1.ts');
 
 		// Restoring should NOT emit a duplicate sessionAdded notification
@@ -202,7 +202,7 @@ suite('Protocol WebSocket — Session Lifecycle', function () {
 		// Response-part ids are freshly generated on each reconstruction, so
 		// normalize them out before comparing the durable turn content.
 		const normalizeTurns = (turns: ISessionWithDefaultChat['turns']) =>
-			turns.map(turn => ({ ...turn, responseParts: turn.responseParts.map(part => ({ ...part, id: undefined })) }));
+			turns.map(turn => ({ ...turn, responseParts: getTurnResponseParts(turn).map(part => ({ ...part, id: undefined })) }));
 		assert.deepStrictEqual(normalizeTurns(after.turns), normalizeTurns(before.turns), 'restored turns must match the pre-eviction state');
 	});
 

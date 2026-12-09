@@ -8,7 +8,7 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import type { IAgentHostChatRowStore } from '../common/agentHostSessionStateStore.js';
 import type { IPersistedTurnRecord } from '../common/sessionDataService.js';
-import type { Turn } from '../common/state/sessionState.js';
+import type { MaterializedTurn } from '../common/state/sessionState.js';
 
 export const IAgentHostLocalTurns = createDecorator<IAgentHostLocalTurns>('agentHostLocalTurns');
 
@@ -23,9 +23,9 @@ export interface IAgentHostLocalTurns {
 	 * Resolves the anchor a host-injected turn must be recorded against: the
 	 * nearest preceding turn in `chat` that the agent SDK actually owns.
 	 */
-	findAnchorTurnId(chat: string, turns: readonly Turn[], turnId: string): string | undefined;
+	findAnchorTurnId(chat: string, turns: readonly { readonly id: string }[], turnId: string): string | undefined;
 	/** Records `turn` as a host-injected local turn anchored to `anchorTurnId`. */
-	record(session: string, chat: string, turn: Turn, anchorTurnId: string | undefined): void;
+	record(session: string, chat: string, turn: MaterializedTurn, anchorTurnId: string | undefined): void;
 }
 
 /**
@@ -83,7 +83,7 @@ export class AgentHostLocalTurns implements IAgentHostLocalTurns {
 	 * of the preceding concrete turn in `chat` (or `undefined` when there is
 	 * none). `session` identifies the database to persist into.
 	 */
-	record(session: string, chat: string, turn: Turn, anchorTurnId: string | undefined): void {
+	record(session: string, chat: string, turn: MaterializedTurn, anchorTurnId: string | undefined): void {
 		const seq = (this._seqBySession.get(session) ?? 0) + 1;
 		this._noteInMemory(session, chat, turn.id, anchorTurnId, seq);
 		const record: IPersistedTurnRecord = { kind: 'local', turnId: turn.id, chatUri: chat, anchorTurnId, seq, payload: JSON.stringify(turn) };
@@ -97,7 +97,7 @@ export class AgentHostLocalTurns implements IAgentHostLocalTurns {
 	 * nearest preceding turn in `chat` that the agent SDK actually owns, or
 	 * `undefined` when the turn precedes every concrete turn.
 	 */
-	findAnchorTurnId(chat: string, turns: readonly Turn[], turnId: string): string | undefined {
+	findAnchorTurnId(chat: string, turns: readonly { readonly id: string }[], turnId: string): string | undefined {
 		for (let i = turns.findIndex(turn => turn.id === turnId) - 1; i >= 0; i--) {
 			if (!this.isLocal(chat, turns[i].id)) {
 				return turns[i].id;
@@ -168,7 +168,7 @@ export class AgentHostLocalTurns implements IAgentHostLocalTurns {
 }
 
 /** Deserializes a host-persisted turn while preserving its complete payload. */
-export function parsePersistedTurn(record: IPersistedTurnRecord, logService: ILogService, source: string): Turn | undefined {
+export function parsePersistedTurn(record: IPersistedTurnRecord, logService: ILogService, source: string): MaterializedTurn | undefined {
 	let value: unknown;
 	try {
 		value = JSON.parse(record.payload);
@@ -183,7 +183,7 @@ export function parsePersistedTurn(record: IPersistedTurnRecord, logService: ILo
 	return value;
 }
 
-function isPersistedTurn(value: unknown): value is Turn {
+function isPersistedTurn(value: unknown): value is MaterializedTurn {
 	return isRecord(value)
 		&& typeof value.id === 'string'
 		&& isRecord(value.message)
@@ -199,13 +199,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Merges saved local turns into visible history without indexing them for live execution. */
-export function interleaveLocalTurns(turns: readonly Turn[], records: readonly IPersistedTurnRecord[], logService: ILogService): Turn[] {
+export function interleaveLocalTurns(turns: readonly MaterializedTurn[], records: readonly IPersistedTurnRecord[], logService: ILogService): MaterializedTurn[] {
 	if (records.length === 0) {
 		return [...turns];
 	}
 	const knownIds = new Set(turns.map(t => t.id));
-	const byAnchor = new Map<string, Turn[]>();
-	const head: Turn[] = [];
+	const byAnchor = new Map<string, MaterializedTurn[]>();
+	const head: MaterializedTurn[] = [];
 	for (const record of records) {
 		const turn = parsePersistedTurn(record, logService, AgentHostLocalTurns.name);
 		if (!turn) {
@@ -220,7 +220,7 @@ export function interleaveLocalTurns(turns: readonly Turn[], records: readonly I
 		}
 		// else: orphaned (anchor truncated away) → drop.
 	}
-	const merged: Turn[] = [...head];
+	const merged: MaterializedTurn[] = [...head];
 	for (const turn of turns) {
 		merged.push(turn);
 		const locals = byAnchor.get(turn.id);

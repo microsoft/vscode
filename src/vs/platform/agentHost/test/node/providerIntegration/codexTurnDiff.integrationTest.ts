@@ -21,7 +21,7 @@ import { ContentEncoding } from '../../../common/state/protocol/common/commands.
 import type { ResourceReadResult, SubscribeResult } from '../../../common/state/protocol/commands.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
-import { getToolFileEdits, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, type ChangesetState, type ChatState, type ISessionFileDiff } from '../../../common/state/sessionState.js';
+import { getToolFileEdits, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, type ChangesetState, type ChatState, type ISessionFileDiff, getTurnResponseParts } from '../../../common/state/sessionState.js';
 import { CODEX_SDK_ROOT } from '../e2e/providers/codexTestConfiguration.js';
 import { preserveAgentHostE2ELogs } from '../e2e/harness/agentHostE2EDiagnostics.js';
 import { dispatchTurn } from '../providerIntegrationTestHelpers.js';
@@ -463,7 +463,7 @@ suite('Agent Host Provider Integration — Codex Turn Diffs', function () {
 		await truncate(local);
 		const restored = await restart();
 		assert.deepStrictEqual(restored.turns.map(turn => ({ id: turn.id, text: turn.message.text })), [{ id: local, text: localCommand }]);
-		assert.deepStrictEqual(restored.turns[0].responseParts.filter(part => part.kind === ResponsePartKind.Markdown).map(part => part.content), ['Renamed: kept-local-command']);
+		assert.deepStrictEqual(getTurnResponseParts(restored.turns[0]).filter(part => part.kind === ResponsePartKind.Markdown).map(part => part.content), ['Renamed: kept-local-command']);
 	});
 
 	for (const reloadBeforeTruncation of [false, true]) {
@@ -484,7 +484,7 @@ suite('Agent Host Provider Integration — Codex Turn Diffs', function () {
 			await truncate(local);
 			const restored = await restart();
 			assert.deepStrictEqual(restored.turns.map(turn => turn.message.text), ['[scenario:codex-diff-before-local] Apply the patches.', localCommand]);
-			assert.deepStrictEqual(restored.turns[1].responseParts.filter(part => part.kind === ResponsePartKind.Markdown).map(part => part.content), ['Renamed: kept-local-command']);
+			assert.deepStrictEqual(getTurnResponseParts(restored.turns[1]).filter(part => part.kind === ResponsePartKind.Markdown).map(part => part.content), ['Renamed: kept-local-command']);
 			assert.deepStrictEqual(await changes(), [{ before: { path: 'edit.txt', content: 'before\n' }, after: { path: 'edit.txt', content: 'middle\n' } }]);
 		});
 	}

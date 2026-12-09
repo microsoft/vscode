@@ -14,7 +14,7 @@ import { CompletionItemKind, type CompletionsResult, type ResolveSessionConfigRe
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import type { RootState } from '../../../../common/state/protocol/state.js';
 import { ActionType, type ChatInputRequestedAction, type ChatToolCallReadyAction, type RootAgentsChangedAction } from '../../../../common/state/sessionActions.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, MessageAttachmentKind, MessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallConfirmationReason, TurnState, type ChatInputAnswer, type ChatState, type MessageAttachment, type SessionState } from '../../../../common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, MessageAttachmentKind, MessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallConfirmationReason, TurnState, type ChatInputAnswer, type ChatState, type MessageAttachment, type SessionState, getTurnResponseParts } from '../../../../common/state/sessionState.js';
 import {
 	createRealSession,
 	dispatchTurn,
@@ -412,7 +412,7 @@ export function defineCoreTests(context: IAgentHostE2ETestContext): void {
 			);
 			assert.strictEqual(getActionEnvelope(completed).action.type, ActionType.ChatTurnComplete);
 			const history = await fetchSessionWithChat(context.client, session);
-			const input = history.turns.find(turn => turn.id === turnId)?.responseParts.find(part => part.kind === ResponsePartKind.InputRequest);
+			const input = getTurnResponseParts(history.turns.find(turn => turn.id === turnId))?.find(part => part.kind === ResponsePartKind.InputRequest);
 			assert.ok(input?.kind === ResponsePartKind.InputRequest);
 			assert.deepStrictEqual({ response: input.response, answer: input.request.answers?.[question.id] }, { response, answer });
 			if (response === ChatInputResponseKind.Accept) {
@@ -542,7 +542,7 @@ export function defineCoreTests(context: IAgentHostE2ETestContext): void {
 			replacementTurns: state.turns.filter(turn => turn.id === 'turn-after-input-cancel').map(turn => ({
 				message: turn.message.text,
 				state: turn.state,
-				response: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : []).join('').trim(),
+				response: getTurnResponseParts(turn).flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : []).join('').trim(),
 			})),
 			errors: context.client.receivedNotifications(n => isActionNotification(n, 'chat/error') && getActionEnvelope(n).channel === chatUri),
 			activeTurn: state.activeTurn,

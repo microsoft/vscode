@@ -11,7 +11,7 @@ import { ILogService } from '../../../log/common/log.js';
 import { IAgentHostChatContributions } from '../../common/agentHostChatContributionsService.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { ActionType, StateAction } from '../../common/state/sessionActions.js';
-import { isAhpChatChannel, MessageKind, ResponsePartKind, ToolCallStatus, ToolResultContentType, type ISessionWithDefaultChat, type Message, type Turn, type URI as ProtocolURI } from '../../common/state/sessionState.js';
+import { isAhpChatChannel, MessageKind, requireMaterializedTurn, ResponsePartKind, ToolCallStatus, ToolResultContentType, type ISessionWithDefaultChat, type Message, type MaterializedTurn, type URI as ProtocolURI } from '../../common/state/sessionState.js';
 import { IAgentHostLocalTurns } from '../agentHostLocalTurns.js';
 import { IAgentHostPeerChatPersistenceService } from '../agentHostPeerChatStore.js';
 import { IAgentHostSessionTitleController } from '../agentHostSessionTitleController.js';
@@ -264,7 +264,7 @@ export class AgentHostLocalCommands extends Disposable {
 			return;
 		}
 		const anchorTurnId = this._localTurns.findAnchorTurnId(chat, turns, turnId);
-		this._localTurns.record(session, chat, sanitizeLocalTurnForPersistence(turns[index]), anchorTurnId);
+		this._localTurns.record(session, chat, sanitizeLocalTurnForPersistence(requireMaterializedTurn(turns[index])), anchorTurnId);
 	}
 }
 
@@ -273,7 +273,7 @@ export class AgentHostLocalCommands extends Disposable {
  * {@link ToolResultContentType.Terminal} references from its tool calls — the
  * PTY does not survive a reload, so only the captured output (text) is kept.
  */
-function sanitizeLocalTurnForPersistence(turn: Turn): Turn {
+function sanitizeLocalTurnForPersistence(turn: MaterializedTurn): MaterializedTurn {
 	const responseParts = turn.responseParts.map(part => {
 		if (part.kind !== ResponsePartKind.ToolCall) {
 			return part;

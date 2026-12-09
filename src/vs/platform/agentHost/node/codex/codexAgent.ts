@@ -47,7 +47,7 @@ import { ActionType, isChatAction, type SessionAction, type ChatAction } from '.
 import { parseLeadingSlashCommand } from '../../common/agentHostSlashCommand.js';
 import type { ConfigSchema, ModelSelection, ProtectedResourceMetadata, ToolDefinition, AgentSelection } from '../../common/state/protocol/state.js';
 import type { ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../common/state/protocol/commands.js';
-import { createErrorResponsePart, withSessionWorkspaceless, CustomizationType, type ClientPluginCustomization, type DirectoryCustomization, type ISessionFolderPickerDecision, type McpServerCustomization, type MessageAttachment, type PendingMessage, type ChatInputAnswer, ChatInputResponseKind, type PluginCustomization, type PolicyState, type ToolCallResult, type ToolResultContent, ToolResultContentType, type Turn, ResponsePartKind } from '../../common/state/sessionState.js';
+import { createErrorResponsePart, withSessionWorkspaceless, CustomizationType, type ClientPluginCustomization, type DirectoryCustomization, type ISessionFolderPickerDecision, type McpServerCustomization, type MessageAttachment, type PendingMessage, type ChatInputAnswer, ChatInputResponseKind, type PluginCustomization, type PolicyState, type ToolCallResult, type ToolResultContent, ToolResultContentType, type MaterializedTurn, ResponsePartKind } from '../../common/state/sessionState.js';
 import { deriveLegacyDefaultChat } from '../../common/agentHostLegacyDefaultChat.js';
 import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
 import { ActiveClientToolSet } from '../activeClientState.js';
@@ -1304,7 +1304,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	readonly onDidChangeChatHistory = this._onDidChangeChatHistory.event;
 	private readonly _chatHistoryWatches = this._register(new DisposableMap<string, CodexChatHistory>());
 	private readonly _chatHistoryReads = this._register(new Limiter<void>(2));
-	private readonly _chatHistorySnapshots = new WeakMap<ICodexSession, { readonly thread: Thread; readonly turns: readonly Turn[] }>();
+	private readonly _chatHistorySnapshots = new WeakMap<ICodexSession, { readonly thread: Thread; readonly turns: readonly MaterializedTurn[] }>();
 	private readonly _chatHistoryRolloutMetadata = new WeakMap<ICodexSession, ICodexRolloutMetadata>();
 	private readonly _publishedChatHistories = new WeakMap<CodexChatHistory, { readonly thread: Thread; readonly time: number }>();
 	private _modelsRefreshPromise: Promise<void> | undefined;
@@ -5129,7 +5129,7 @@ export class CodexAgent extends Disposable implements IAgent {
 			return this._changeModel(chat, model, context);
 		},
 		changeAgent: (chat: URI, agent: AgentSelection | undefined, context: URI | IAgentChatContext): Promise<void> => this._changeAgent(chat, agent, context),
-		getMessages: (chat: URI, context: URI | IAgentChatContext): Promise<readonly Turn[]> => {
+		getMessages: (chat: URI, context: URI | IAgentChatContext): Promise<readonly MaterializedTurn[]> => {
 			return this._getChatMessages(chat, context);
 		},
 	};
@@ -7343,7 +7343,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * persisted rollout. Chat-addressed only: the owning session comes from the
 	 * recorded binding or the host-supplied context, never from the URI.
 	 */
-	private async _getChatMessages(chat: URI, context: URI | IAgentChatContext): Promise<readonly Turn[]> {
+	private async _getChatMessages(chat: URI, context: URI | IAgentChatContext): Promise<readonly MaterializedTurn[]> {
 		const operationContext = resolveAgentChatContext(context, chat);
 		const sessionUri = this._resolveConversationSession(chat, operationContext);
 		if (!sessionUri) {

@@ -19,7 +19,7 @@ import { AgentHostMcpConnectorsEnabledConfigKey } from '../../../common/agentHos
 import { readToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
 import { SessionConfigKey } from '../../../common/sessionConfigKeys.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
-import { ResponsePartKind, ROOT_STATE_URI, ToolCallStatus } from '../../../common/state/sessionState.js';
+import { ResponsePartKind, ROOT_STATE_URI, ToolCallStatus, getTurnResponseParts } from '../../../common/state/sessionState.js';
 import { reconcileCopilotConnectors } from '../../../node/copilot/copilotConnectors.js';
 import { getAncillaryStub } from '../e2e/harness/capiStubs.js';
 import { preserveAgentHostE2ELogs } from '../e2e/harness/agentHostE2EDiagnostics.js';
@@ -362,8 +362,8 @@ suite('Agent Host Copilot Connector tool calls (mock LLM)', function () {
 			await client.waitForNotification(n => isActionNotification(n, 'chat/turnComplete'), 90_000);
 
 			const turn = (await fetchSessionWithChat(client, sessionUri)).turns.find(turn => turn.id === 'turn-connector');
-			const toolCall = turn?.responseParts.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolName.endsWith('-mail_ping'));
-			assert.ok(toolCall?.kind === ResponsePartKind.ToolCall, JSON.stringify(turn?.responseParts));
+			const toolCall = getTurnResponseParts(turn)?.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolName.endsWith('-mail_ping'));
+			assert.ok(toolCall?.kind === ResponsePartKind.ToolCall, JSON.stringify(getTurnResponseParts(turn)));
 			const meta = readToolCallMeta(toolCall.toolCall);
 			assert.deepStrictEqual({
 				mcpServerName: meta.mcpServerName?.replace(/[0-9a-f]+$/, '<hash>'),

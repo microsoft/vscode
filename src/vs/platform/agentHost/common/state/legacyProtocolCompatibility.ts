@@ -32,7 +32,7 @@ export function readLegacyTurnError(turn: CompatibleTurn): ErrorInfo | undefined
  * Moves a legacy completed-turn error into its durable response-part position.
  */
 export function normalizeLegacyTurnError(turn: CompatibleTurn): Turn {
-	if (turn.state !== TurnState.Error || !hasKey(turn, { error: true })) {
+	if (turn.isDeferred || turn.state !== TurnState.Error || !hasKey(turn, { error: true })) {
 		return turn;
 	}
 

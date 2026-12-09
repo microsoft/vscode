@@ -103,8 +103,8 @@ import { toRemoteSessionMessageMetadata } from '../../../../../../platform/agent
 import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
-import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type MaterializedTurn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart, getTurnResponseParts, requireMaterializedTurn } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CompletionItemKind as AhpCompletionItemKind, type CreateChatParams, type InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { sessionReducer, chatReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -11611,7 +11611,7 @@ suite('AgentHostChatContribution', () => {
 					_meta: { toolKind: 'modelRouterDecision', subagentChatUri: decisionChat },
 				},
 			};
-			const routedTurn = (id: string, modelRouted: IModelRoutedInfo, responseParts: ResponsePart[]): Turn => ({
+			const routedTurn = (id: string, modelRouted: IModelRoutedInfo, responseParts: ResponsePart[]): MaterializedTurn => ({
 				id, state: TurnState.Complete, message: { text: id, origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } }, responseParts,
 				usage: { inputTokens: 1, outputTokens: 1, _meta: { modelRouted } },
 			});
@@ -11649,7 +11649,7 @@ suite('AgentHostChatContribution', () => {
 			const main = createDefaultChatSummary(summary, defaultChat);
 			agentHostService.sessionStates.set(backend.toString(), { ...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat, chats: [main] });
 			// The router moves a chat when the work changes, so it routes every turn.
-			const routedTurn = (id: string, modelRouted: IModelRoutedInfo): Turn => ({
+			const routedTurn = (id: string, modelRouted: IModelRoutedInfo): MaterializedTurn => ({
 				id, state: TurnState.Complete, message: { text: id, origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } }, responseParts: [],
 				usage: { inputTokens: 1, outputTokens: 1, _meta: { modelRouted } },
 			});
@@ -15476,7 +15476,7 @@ suite('AgentHostChatContribution', () => {
 					const chat = sandbox.agentHostService.chatStates.get(sandbox.chat)!;
 					if (outcome === 'failed turn') {
 						chat.turns[0].state = TurnState.Error;
-						chat.turns[0].responseParts = [createErrorResponsePart({ errorType: 'test', message: 'Earlier request failed' })];
+						requireMaterializedTurn(chat.turns[0]).responseParts = [createErrorResponsePart({ errorType: 'test', message: 'Earlier request failed' })];
 					} else {
 						chat.turns.length = 0;
 					}
@@ -16357,7 +16357,7 @@ suite('AgentHostChatContribution', () => {
 		test('restored Copilot turns reporting the same bare model id are each attributed to the model they selected', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables, { ...createClashingByokLanguageModelTestData('gpt-6-luna', 'gpt-6-luna'), provider: 'copilotcli' });
 			const sessionUri = AgentSession.uri('copilotcli', 'sess-byok-clash');
-			const turn = (id: string, model: string | undefined): Turn => ({
+			const turn = (id: string, model: string | undefined): MaterializedTurn => ({
 				id, state: TurnState.Complete, responseParts: [], usage: { model: 'gpt-6-luna', inputTokens: 100 },
 				message: { text: id, origin: { kind: MessageKind.User }, ...(model ? { model: { id: model } } : {}) },
 			});
@@ -16468,7 +16468,7 @@ suite('AgentHostChatContribution', () => {
 					status: SessionStatus.Idle, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
 				}),
 				lifecycle: SessionLifecycle.Ready,
-				turns: usages.map((usage, index): Turn => ({
+				turns: usages.map((usage, index): MaterializedTurn => ({
 					id: `turn-${index}`,
 					message: { text: 'Question', origin: { kind: MessageKind.User }, model: { id: 'opus-4.7' } },
 					responseParts: [],
@@ -17024,7 +17024,7 @@ suite('AgentHostChatContribution', () => {
 					assert.ok(state.turns);
 					state.activeTurn = {
 						...createActiveTurn('parent-turn', { text: 'Review', origin: { kind: MessageKind.User } }, modifiedAt),
-						responseParts: state.turns[0].responseParts,
+						responseParts: requireMaterializedTurn(state.turns[0]).responseParts,
 					};
 					state.turns = [];
 				}
@@ -17069,7 +17069,7 @@ suite('AgentHostChatContribution', () => {
 				const child = children[0].resource;
 				const grandchild = children[1].resource;
 				assert.ok(state.turns);
-				const nestedLaunch = state.turns[0].responseParts.pop();
+				const nestedLaunch = requireMaterializedTurn(state.turns[0]).responseParts.pop();
 				assert.ok(nestedLaunch);
 				state.chats = [children[0], { ...children[1], origin: { ...children[1].origin, chat: child } }];
 				const childState = agentHostService.chatStates.get(child);
@@ -17225,8 +17225,8 @@ suite('AgentHostChatContribution', () => {
 					const childState = agentHostService.chatStates.get(child);
 					assert.ok(childState);
 					const startedAt = Date.parse(children[0].modifiedAt);
-					const latestTurn: Turn = {
-						...childState.turns[0], startedAt: new Date(startedAt).toISOString(), duration: 20_000,
+					const latestTurn: MaterializedTurn = {
+						...requireMaterializedTurn(childState.turns[0]), startedAt: new Date(startedAt).toISOString(), duration: 20_000,
 						usage: { inputTokens: 10, outputTokens: 5, _meta: { copilotUsage: { totalNanoAiu: 500_000_000 } } },
 					};
 					const tail = { ...childState, turns: [latestTurn], turnsNextCursor: 'older' };
@@ -17324,7 +17324,7 @@ suite('AgentHostChatContribution', () => {
 				const scenario = seed(1);
 				const { state, children, fire, agentHostService } = scenario;
 				const child = children[0].resource;
-				const launch = state.turns?.[0].responseParts[0];
+				const launch = getTurnResponseParts(state.turns?.[0])?.[0];
 				assert.ok(launch?.kind === ResponsePartKind.ToolCall);
 				launch.toolCall._meta = { toolKind: 'subagent', subagentChatUri: child };
 				state.chats = [{ resource: scenario.parentChat, title: 'Parent', status: SessionStatus.Idle, modifiedAt: children[0].modifiedAt }];
@@ -23500,7 +23500,7 @@ suite('AgentHostChatContribution', () => {
 				resource: backend.toString(), provider: 'copilot', title: 'Paged', status: SessionStatus.Idle,
 				createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
 			};
-			const turn = (id: string): Turn => ({ id, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], state: TurnState.Complete, usage: undefined });
+			const turn = (id: string): MaterializedTurn => ({ id, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], state: TurnState.Complete, usage: undefined });
 			const chatSummary = createDefaultChatSummary(summary, chat);
 			agentHostService.sessionStates.set(backend.toString(), { ...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat: chat, chats: [chatSummary] });
 			agentHostService.chatStates.set(chat, { ...createChatState(chatSummary), turns: [turn('newest')], turnsNextCursor: 'first cursor' });
@@ -23552,7 +23552,7 @@ suite('AgentHostChatContribution', () => {
 			};
 			const chatSummary = createDefaultChatSummary(summary, chat);
 			const base = createChatState(chatSummary);
-			const turn = (id: string): Turn => ({ id, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], state: TurnState.Complete, usage: undefined });
+			const turn = (id: string): MaterializedTurn => ({ id, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], state: TurnState.Complete, usage: undefined });
 			agentHostService.sessionStates.set(backend.toString(), { ...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat: chat, chats: [chatSummary] });
 			agentHostService.chatStates.set(chat, { ...base, turns: [turn('b'), turn('c')], turnsNextCursor: 'prev' });
 			let fetches = 0;

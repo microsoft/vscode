@@ -122,7 +122,7 @@ import {
 	type DispatchActionParams,
 } from '../common/state/sessionProtocol.js';
 import { isShapedChatUri } from '../common/agentHostChatIdentity.js';
-import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary } from '../common/state/sessionState.js';
+import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary, getTurnResponseParts } from '../common/state/sessionState.js';
 import { getArtifactChangeOwner } from './shared/sessionArtifacts.js';
 import type { IProtocolServer, IProtocolTransport } from '../common/state/sessionTransport.js';
 import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
@@ -2581,6 +2581,16 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			return client.channels.tcp.create(params);
 		},
+		// This host never sends deferred turns and advertises neither search nor automation validation.
+		fetchDeferredTurns: async () => {
+			throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Method not found: fetchDeferredTurns');
+		},
+		createSearch: async () => {
+			throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Method not found: createSearch');
+		},
+		validateAutomation: async () => {
+			throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Method not found: validateAutomation');
+		},
 		subscribe: async (client, params) => {
 			if (params.channel.startsWith('ahp-tcp:')) {
 				return client.channels.tcp.subscribe(params);
@@ -3530,7 +3540,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			for (const chat of this._stateManager.getSessionState(session)?.chats ?? []) {
 				const state = this._stateManager.getChatState(chat.resource);
 				const turns = state ? [...state.turns, ...(state.activeTurn ? [state.activeTurn] : [])] : [];
-				const published = turns.some(turn => turn.responseParts.some(part =>
+				const published = turns.some(turn => getTurnResponseParts(turn).some(part =>
 					part.kind === ResponsePartKind.InputRequest
 					&& isChatInputRequestWithPlanReview(part.request)
 					&& part.request.planReview?.planUri !== undefined

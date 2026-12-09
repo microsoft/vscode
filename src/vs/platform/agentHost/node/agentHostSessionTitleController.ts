@@ -16,7 +16,7 @@ import { AgentHostTitleGenerationStrategies, type AgentHostTitleGenerationStrate
 import { SessionServerToolName } from '../common/serverToolNames.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
 import { ActionType } from '../common/state/sessionActions.js';
-import { TurnState, isAhpChatChannel, type ModelSelection, type URI as ProtocolURI, type Turn } from '../common/state/sessionState.js';
+import { TurnState, isAhpChatChannel, type ModelSelection, type URI as ProtocolURI, type Turn, getTurnResponseParts } from '../common/state/sessionState.js';
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostGitHubService } from './agentHostGitHubService.js';
 import type { IAgentHostPeerChatPersistenceService } from './agentHostPeerChatStore.js';
@@ -982,7 +982,7 @@ export class AgentHostSessionTitleController extends Disposable implements IAgen
 	 * title in that case).
 	 */
 	private _buildFirstTurnContext(turn: Turn, forkContext?: { readonly sourceTitle?: string; readonly initialPrompt: string }): string | undefined {
-		const response = renderResponseMarkdown(turn.responseParts);
+		const response = renderResponseMarkdown(getTurnResponseParts(turn));
 		if (!response) {
 			return undefined;
 		}

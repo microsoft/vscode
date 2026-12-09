@@ -37,7 +37,7 @@ import { ActionType } from '../../common/state/sessionActions.js';
 import type { ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../common/state/protocol/commands.js';
 import { AHP_AUTH_REQUIRED, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { PolicyState, ProtectedResourceMetadata, type AgentSelection, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
-import { ChatInputResponseKind, type ClientPluginCustomization, type Customization, type ISessionFolderPickerDecision, type MessageAttachment, type PendingMessage, type ChatInputAnswer, type ToolCallResult, type Turn } from '../../common/state/sessionState.js';
+import { ChatInputResponseKind, type ClientPluginCustomization, type Customization, type ISessionFolderPickerDecision, type MessageAttachment, type PendingMessage, type ChatInputAnswer, type ToolCallResult, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { IFileService } from '../../../files/common/files.js';
 import { computeFolderPickerDecisionForRoots } from '../shared/folderPickerDecision.js';
 import { claudeDirectoryQualifiesForPrimary } from './claudeFolderPickerCriteria.js';
@@ -1959,7 +1959,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		return { providerData: encodeProviderData(_toPersistedChat(backing)) };
 	}
 
-	private async _getChatMessages(chat: URI, context: URI | IAgentChatContext): Promise<readonly Turn[]> {
+	private async _getChatMessages(chat: URI, context: URI | IAgentChatContext): Promise<readonly MaterializedTurn[]> {
 		return this._readChatMessages(this._resolveChatContext(chat, context));
 	}
 
@@ -1979,7 +1979,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		return sess?.isPipelineReady ? sess : undefined;
 	}
 
-	private async _readChatMessages(context: IResolvedClaudeChatContext): Promise<readonly Turn[]> {
+	private async _readChatMessages(context: IResolvedClaudeChatContext): Promise<readonly MaterializedTurn[]> {
 		// Normal restore activates the SDK while reading metadata before reaching
 		// this path. Direct reads remain passive.
 		if (!(await this._sdkService.canLoadWithoutDownload())) {
@@ -2017,7 +2017,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 * Without an origin (or without the spawning chat's backing) there is
 	 * nothing to read, and the transcript is empty.
 	 */
-	private async _readSubagentMessages(context: IResolvedClaudeChatContext): Promise<readonly Turn[]> {
+	private async _readSubagentMessages(context: IResolvedClaudeChatContext): Promise<readonly MaterializedTurn[]> {
 		const spawnedFrom = context.spawnedFrom;
 		if (!spawnedFrom) {
 			return [];
@@ -2050,7 +2050,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 * SDK encoded in Task tool_result blocks. Resilient: any failure warn-logs
 	 * and returns `[]` rather than propagating.
 	 */
-	private async _reconstructTurns(sdkSessionId: string, routingUri: URI, subagents: SubagentRegistry | undefined): Promise<readonly Turn[]> {
+	private async _reconstructTurns(sdkSessionId: string, routingUri: URI, subagents: SubagentRegistry | undefined): Promise<readonly MaterializedTurn[]> {
 		let messages;
 		try {
 			messages = await this._sdkService.getSessionMessages(sdkSessionId, { includeSystemMessages: true });
@@ -2058,7 +2058,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 			this._logService.warn(`[Claude] getSessionMessages SDK fetch failed for ${sdkSessionId}`, err);
 			return [];
 		}
-		let turns: readonly Turn[];
+		let turns: readonly MaterializedTurn[];
 		try {
 			turns = mapSessionMessagesToTurns(messages, routingUri, this._logService);
 		} catch (err) {

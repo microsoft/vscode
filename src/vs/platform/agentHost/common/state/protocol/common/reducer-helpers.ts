@@ -17,7 +17,13 @@ import { IS_CLIENT_DISPATCHABLE, type RootAction, type ClientRootAction, type Se
  * clients receiving unknown actions from a newer server degrade gracefully.
  */
 export function softAssertNever(value: never, log?: (msg: string) => void): void {
-	const msg = `Unhandled action type: ${JSON.stringify(value)}`;
+	let serialized: string;
+	try {
+		serialized = JSON.stringify(value);
+	} catch {
+		serialized = String(value);
+	}
+	const msg = `Unhandled action type: ${serialized}`;
 	(log ?? console.warn)(msg);
 }
 
@@ -30,5 +36,6 @@ export function softAssertNever(value: never, log?: (msg: string) => void): void
  * and reject any action the client is not allowed to originate.
  */
 export function isClientDispatchable(action: RootAction | SessionAction | TerminalAction | ChangesetAction | AnnotationsAction | AutomationAction | AutomationRunAction): action is ClientRootAction | ClientSessionAction | ClientTerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction {
-	return IS_CLIENT_DISPATCHABLE[action.type];
+	return Object.prototype.hasOwnProperty.call(IS_CLIENT_DISPATCHABLE, action.type)
+		&& IS_CLIENT_DISPATCHABLE[action.type] === true;
 }

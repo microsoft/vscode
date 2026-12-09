@@ -14,7 +14,7 @@ import { AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext } fro
 import type { IAgentHostChatContributionHost, IAgentHostChatContributions, ISendTurnMessageOptions, ITurnEnd } from '../../common/agentHostChatContributionsService.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnStarted } from '../common/chatActionBuilders.js';
-import { buildDefaultChatUri, MessageKind, SessionStatus, TurnState } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, MessageKind, SessionStatus, TurnState, getTurnResponseParts } from '../../common/state/sessionState.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { AgentHostTurnService } from '../../node/agentHostTurnService.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
@@ -67,7 +67,7 @@ suite('AgentHostTurnService', () => {
 			endedTurn: endedTurn && {
 				id: endedTurn.id,
 				message: endedTurn.message,
-				responseParts: endedTurn.responseParts,
+				responseParts: getTurnResponseParts(endedTurn),
 				state: endedTurn.state,
 			},
 			turnEnds: harness.turnEnds,

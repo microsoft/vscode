@@ -9,7 +9,7 @@ import type { IAgentTurnModelDecision } from '../../../common/agent.js';
 import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IHydrationContext, IOutgoingTurn } from '../../../common/agentHostChatContributionsService.js';
 import { readToolCallMeta, toToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
 import { ActionType, type IToolCallCompleteAction, type IToolCallReadyAction, type IToolCallStartAction } from '../../../common/state/sessionActions.js';
-import { ChatInteractivity, ChatOriginKind, ResponsePartKind, ToolCallConfirmationReason, ToolResultContentType, type ResponsePart, type Turn, type URI } from '../../../common/state/sessionState.js';
+import { ChatInteractivity, ChatOriginKind, ResponsePartKind, ToolCallConfirmationReason, ToolResultContentType, type ResponsePart, type MaterializedTurn, type URI } from '../../../common/state/sessionState.js';
 import { IAgentHostChatOwnershipService, mintSubagentChatUri } from '../../agentHostChatOwnershipService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
 
@@ -41,7 +41,7 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
 			const chat = mintSubagentChatUri(this._chatOwnership, turn.session, turn.chat, `modelRouterDecisions:${turn.chat}:${decision.decider}`);
 			const turns = this._stateManager.getChatState(chat)?.turns;
 			// Not the routed turn's id: a turn id names one turn of a session, whichever of its chats has it.
-			const decisionTurn: Turn = { ...decision.turn, id: toolCallId };
+			const decisionTurn: MaterializedTurn = { ...decision.turn, id: toolCallId };
 			// The chat has the decision before a tool call names it, and gains it without a turn's lifecycle: nothing ran, and nothing is unread.
 			if (turns) {
 				this._stateManager.refreshChatHistory(chat, turns, [...turns, decisionTurn]);
@@ -62,7 +62,7 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
 	}
 
 	/** A restored turn can still have a decision's tool call, when the decisions chat is gone with the host that had it. */
-	onHydrateTurns(_context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(_context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		const namesLostChat = (part: ResponsePart) => {
 			if (part.kind !== ResponsePartKind.ToolCall) {
 				return false;
