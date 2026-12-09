@@ -4689,7 +4689,11 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}
 	}
 
-	public async showCopilotConnectorDetail(connectorName: string, connectorDisplayName?: string): Promise<CopilotConnectorDetailOpenResult> {
+	/**
+	 * Shows the detail of a connector.
+	 * @param connect Whether to start connecting it, as its Connect button does.
+	 */
+	public async showCopilotConnectorDetail(connectorName: string, connectorDisplayName?: string, connect?: boolean): Promise<CopilotConnectorDetailOpenResult> {
 		const navigationGeneration = this.contentNavigationGeneration;
 		const input = this.input;
 		const connectors = await this.copilotConnectorsService.getConnectors(CancellationToken.None);
@@ -4703,6 +4707,9 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}
 		this.selectSectionById(AICustomizationManagementSection.McpServers);
 		this.showEmbeddedConnectorDetail(connector);
+		if (connect) {
+			this.embeddedConnectorDetail?.connect();
+		}
 		return CopilotConnectorDetailOpenResult.Opened;
 	}
 

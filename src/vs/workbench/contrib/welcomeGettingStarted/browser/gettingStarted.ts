@@ -76,6 +76,7 @@ import { createAgentsBanner } from '../../chat/browser/agentSessions/agentSessio
 import { AgentsWindowGraphic, AgentsWindowGraphicDesign } from '../../chat/browser/agentSessions/agentsWindowGraphic.js';
 import { WelcomeSignInCard } from '../../chat/browser/agentSessions/welcomeSignInCard.js';
 import { AgentsWindowGraphicVariant, getWelcomePageCardSurface, WelcomeSignInStyle } from '../../chat/common/constants.js';
+import { logLevelUpWalkthroughTrigger } from '../../chat/browser/levelUp/levelUpWalkthrough.js';
 import { GettingStartedFocusOutline } from './gettingStartedFocusOutline.js';
 import { ISizeService } from '../../../../platform/theme/common/sizeService.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
@@ -479,6 +480,15 @@ export class GettingStartedPage extends EditorPane {
 			}
 			case 'selectCategory': {
 				this.telemetryService.publicLog2<GettingStartedActionEvent, GettingStartedActionClassification>('gettingStarted.ActionExecuted', { command: 'selectCategory', argument, walkthroughId: this.currentWalkthrough?.id });
+				const category = this.gettingStartedCategories.find(category => category.id === argument);
+				if (category?.command) {
+					this.gettingStartedService.markWalkthroughOpened(argument);
+					// Opened walkthroughs are no longer new
+					this.gettingStartedCategories = this.gettingStartedService.getWalkthroughs();
+					this.gettingStartedList.value?.setEntries(this.gettingStartedCategories);
+					this.commandService.executeCommand(category.command, ...category.commandArgs ?? []);
+					break;
+				}
 				this.scrollToCategory(argument);
 				this.gettingStartedService.markWalkthroughOpened(argument);
 				break;
@@ -1098,7 +1108,7 @@ export class GettingStartedPage extends EditorPane {
 			const fistContentBehaviour = daysSinceFirstSession < 1 ? 'openToFirstCategory' : 'index';
 
 			if (fistContentBehaviour === 'openToFirstCategory') {
-				const first = this.gettingStartedCategories.filter(c => !c.when || this.contextService.contextMatchesRules(c.when))[0];
+				const first = this.gettingStartedCategories.filter(c => !c.command && (!c.when || this.contextService.contextMatchesRules(c.when)))[0];
 				if (first && this.editorInput) {
 					this.currentWalkthrough = first;
 					this.editorInput.selectedCategory = this.currentWalkthrough?.id;
@@ -1255,6 +1265,18 @@ export class GettingStartedPage extends EditorPane {
 		return startList;
 	}
 
+	/** The levels of a walkthrough, in order, on one line. */
+	private renderWalkthroughLevels(levels: readonly string[]): HTMLElement {
+		const row = $('.category-levels');
+		levels.forEach((label, index) => {
+			if (index > 0) {
+				append(row, $('span.category-level-separator', { 'aria-hidden': 'true' }, '\u00b7'));
+			}
+			append(row, $('span.category-level', {}, label));
+		});
+		return row;
+	}
+
 	private buildGettingStartedWalkthroughsList(): GettingStartedIndexList<IResolvedWalkthrough> {
 
 		const renderGetttingStaredWalkthrough = (category: IResolvedWalkthrough): HTMLElement => {
@@ -1272,13 +1294,19 @@ export class GettingStartedPage extends EditorPane {
 
 			if (category.isFeatured && this.showFeaturedWalkthrough) {
 				reset(featuredBadge, $('.featured', {}, $('span.featured-icon.codicon.codicon-star-full')));
+			}
+			// A walkthrough that is its own editor describes what it opens
+			if ((category.isFeatured && this.showFeaturedWalkthrough) || category.command) {
 				reset(descriptionContent, ...renderLabelWithIcons(category.description));
 			}
 
 			const titleContent = $('h3.category-title.max-lines-3', { 'x-category-title-for': category.id });
 			reset(titleContent, ...renderLabelWithIcons(category.title));
 
-			return $('button.getting-started-category' + (category.isFeatured && this.showFeaturedWalkthrough ? '.featured' : ''),
+			// A walkthrough that is its own editor stands out until it's first opened
+			const highlighted = !!category.command && category.newEntry;
+
+			return $('button.getting-started-category' + (category.isFeatured && this.showFeaturedWalkthrough ? '.featured' : '') + (category.command ? '.no-progress' : '') + (highlighted ? '.highlighted' : ''),
 				{
 					'x-dispatch': 'selectCategory:' + category.id,
 					'title': category.description
@@ -1297,9 +1325,10 @@ export class GettingStartedPage extends EditorPane {
 					}),
 				),
 				descriptionContent,
-				$('.category-progress', { 'x-data-category-id': category.id, },
+				...(category.levels?.length ? [this.renderWalkthroughLevels(category.levels)] : []),
+				...(category.command ? [] : [$('.category-progress', { 'x-data-category-id': category.id, },
 					$('.progress-bar-outer', { 'role': 'progressbar' },
-						$('.progress-bar-inner'))));
+						$('.progress-bar-inner')))]));
 		};
 
 
@@ -1336,6 +1365,7 @@ export class GettingStartedPage extends EditorPane {
 			this.updateCategoryProgress();
 		});
 
+		logLevelUpWalkthroughTrigger(this.telemetryService);
 		gettingStartedList.setEntries(this.gettingStartedCategories);
 		allWalkthroughsHiddenContext.bindTo(this.contextService).set(gettingStartedList.itemCount === 0);
 

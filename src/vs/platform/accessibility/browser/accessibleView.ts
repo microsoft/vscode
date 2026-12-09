@@ -48,6 +48,7 @@ export const enum AccessibleViewProviderId {
 	ReplHelp = 'replHelp',
 	RunAndDebug = 'runAndDebug',
 	Walkthrough = 'walkthrough',
+	ChatLevelUp = 'chatLevelUp',
 	ReleaseNotes = 'releaseNotes',
 	SourceControl = 'scm',
 	EditorFindHelp = 'editorFindHelp',
