@@ -7,7 +7,7 @@ import * as dom from '../../../base/browser/dom.js';
 import { createStyleSheet } from '../../../base/browser/domStylesheets.js';
 import { StandardKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { IActionViewItem } from '../../../base/browser/ui/actionbar/actionbar.js';
-import { IActionViewItemOptions } from '../../../base/browser/ui/actionbar/actionViewItems.js';
+import { BaseActionViewItem, IActionViewItemOptions } from '../../../base/browser/ui/actionbar/actionViewItems.js';
 import { status } from '../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../base/browser/ui/button/button.js';
 import { HoverStyle, IHoverLifecycleOptions } from '../../../base/browser/ui/hover/hover.js';
@@ -23,7 +23,7 @@ import { Codicon } from '../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { escapeIcons } from '../../../base/common/iconLabels.js';
 import { KeyCode } from '../../../base/common/keyCodes.js';
-import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { ScrollbarVisibility } from '../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { generateUuid } from '../../../base/common/uuid.js';
@@ -105,7 +105,11 @@ export type ManagementModalFilterBarItem =
 	| { readonly kind: 'facet'; readonly id: string; readonly allLabel: string }
 	| { readonly kind: 'notices' }
 	| { readonly kind: 'search'; readonly placeholder: string; readonly ariaLabel: string }
-	| { readonly kind: 'custom'; render(container: HTMLElement, instantiationService: IInstantiationService): IDisposable | void };
+	| {
+		readonly kind: 'custom';
+		/** Each element this adds to the filter bar is one control, which leaves the tab order while the details cover all of it. */
+		render(container: HTMLElement, instantiationService: IInstantiationService): IDisposable | void;
+	};
 
 export interface IManagementModalTableOptions<T> {
 	/** The table's accessible name, such as "Automations. Columns: Name, Schedule." */
@@ -320,6 +324,12 @@ export function getManagementModalAccessibilityHelp(): string[] {
 	];
 }
 
+/** Whether an action's element, or the part of it its view item made focusable, is in the tab order. */
+function hasTabStop(element: HTMLElement): boolean {
+	// eslint-disable-next-line eslint-js/no-restricted-syntax -- Action view items keep their tab stop on the parts they render, and the toolbar exposes no API for it.
+	return element.tabIndex >= 0 || element.querySelector('[tabindex="0"]') !== null;
+}
+
 /**
  * A management modal's content: navigation, a filter bar, a page header with the title, description and actions, a
  * sortable table or a page the consumer renders, and details beside the table with an optional draft form over them.
@@ -347,12 +357,16 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 	private readonly heading: HTMLElement;
 	private readonly description: HTMLElement;
 	private readonly headerActions: HTMLElement | undefined;
+	private readonly headerToolBar: MenuWorkbenchToolBar | undefined;
 	/** Neighboring targets share a hover group, so moving between them shows the next hover without waiting again. */
 	private readonly filterHovers: IHoverLifecycleOptions = { groupId: generateUuid() };
 	private readonly tableHovers: IHoverLifecycleOptions = { groupId: generateUuid() };
 	private readonly panelHovers: IHoverLifecycleOptions = { groupId: generateUuid() };
 	/** Controls the details cover, kept out of the tab order while they're covered. */
 	private readonly coveredControls = new Set<HTMLElement>();
+	/** Watches the size of what the details can cover: a control that grows or shrinks moves the ones after it. */
+	private readonly coverResizeObserver: dom.DisposableResizeObserver;
+	private readonly coverObservations = this._register(new DisposableMap<Element>());
 	/** Every header cell, sortable or not, to find the columns the details cover. */
 	private readonly headerCells: HTMLElement[] = [];
 	/** Hides the cells of columns the details cover, including rows the table renders later, so their controls leave the tab order too. */
@@ -534,7 +548,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		const actions = options.actions;
 		if (actions) {
 			this.headerActions = dom.append(header, dom.$('.management-modal-actions'));
-			this._register(scopedInstantiationService.createInstance(MenuWorkbenchToolBar, this.headerActions, actions.menuId, {
+			this.headerToolBar = this._register(scopedInstantiationService.createInstance(MenuWorkbenchToolBar, this.headerActions, actions.menuId, {
 				ariaLabel: actions.ariaLabel,
 				actionRunner: actions.actionRunner,
 				menuOptions: actions.menuOptions,
@@ -617,12 +631,14 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 				this.closeDetails(false);
 			}
 		}));
-		// A covered control that had focus leaves the tab order once focus moves on.
-		this._register(dom.addDisposableListener(this.domNode, dom.EventType.FOCUS_IN, () => {
-			if (this.coverPending) {
-				this.updateCoveredControls();
-			}
-		}));
+		// A covered control that had focus leaves the tab order once focus moves on, to another control or out of the widget.
+		for (const type of [dom.EventType.FOCUS_IN, dom.EventType.FOCUS_OUT]) {
+			this._register(dom.addDisposableListener(this.domNode, type, () => {
+				if (this.coverPending) {
+					this.updateCoveredControls();
+				}
+			}));
+		}
 		this.detailLayer = dom.append(this.detail, dom.$('.management-modal-panel-layer.details'));
 		this.detailHeader = dom.append(this.detailLayer, dom.$('.management-modal-panel-header'));
 		this.detailIcon = dom.append(this.detailHeader, dom.$('span.management-modal-panel-icon'));
@@ -726,10 +742,21 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		}));
 		const resizeObserver = this._register(new dom.DisposableResizeObserver('ManagementModal', () => this.layout(), dom.getWindow(this.domNode)));
 		this._register(resizeObserver.observe(this.domNode));
-		const headerResizeObserver = this._register(new dom.DisposableResizeObserver('ManagementModalHeaders', () => this.updateCoveredControls(), dom.getWindow(this.domNode)));
+		// What the details cover changes as columns and controls change size, such as with a new count or label, since each
+		// moves the ones after it, and as menus and their actions render again.
+		this.coverResizeObserver = this._register(new dom.DisposableResizeObserver('ManagementModalCover', () => this.updateCoveredControls(), dom.getWindow(this.domNode)));
 		for (const header of this.headerCells) {
-			this._register(headerResizeObserver.observe(header));
+			this._register(this.coverResizeObserver.observe(header));
 		}
+		const observeCoverTargets = () => {
+			this.observeCoverTargets();
+			this.updateCoveredControls();
+		};
+		this._register(dom.sharedMutationObserver.observe(this.filterBar, this._store, { childList: true })(observeCoverTargets));
+		if (this.headerActions) {
+			this._register(dom.sharedMutationObserver.observe(this.headerActions, this._store, { childList: true, subtree: true })(observeCoverTargets));
+		}
+		this.observeCoverTargets();
 		this.updateNavigation();
 	}
 
@@ -852,7 +879,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 
 	private createSegments(ariaLabel: string, segments: readonly IManagementModalSegment[]): void {
 		const container = dom.append(this.filterBar, dom.$('.management-modal-segments', { role: 'radiogroup', 'aria-label': ariaLabel }));
-		for (const [index, segment] of segments.entries()) {
+		for (const segment of segments) {
 			const element = dom.append(container, dom.$<HTMLButtonElement>('button.management-modal-segment', { type: 'button', role: 'radio' }));
 			element.dataset.segment = segment.id;
 			element.setAttribute('aria-description', segment.description);
@@ -867,7 +894,9 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 					: keyboardEvent.keyCode === KeyCode.LeftArrow || keyboardEvent.keyCode === KeyCode.UpArrow ? -1 : 0;
 				if (step) {
 					dom.EventHelper.stop(event, true);
-					const next = this.segments[(index + step + this.segments.length) % this.segments.length];
+					// Segments under the details are out of reach until they close.
+					const reachable = this.segments.filter(candidate => candidate.element === element || !this.coveredControls.has(candidate.element));
+					const next = reachable[(reachable.findIndex(candidate => candidate.element === element) + step + reachable.length) % reachable.length];
 					this.setSegment(next.id);
 					next.element.focus();
 				}
@@ -900,7 +929,19 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 	private updateSegments(): void {
 		for (const { id, element } of this.segments) {
 			element.setAttribute('aria-checked', String(id === this.segment));
-			element.tabIndex = id === this.segment ? 0 : -1;
+		}
+		this.updateSegmentTabStop();
+	}
+
+	/** The checked segment is the tab stop, or while the details cover it, the first segment they leave in reach. */
+	private updateSegmentTabStop(): void {
+		const reachable = this.segments.filter(segment => !this.coveredControls.has(segment.element));
+		const tabStop = reachable.find(segment => segment.id === this.segment) ?? reachable[0];
+		for (const { element } of this.segments) {
+			const tabIndex = element === tabStop?.element ? 0 : -1;
+			if (element.tabIndex !== tabIndex) {
+				element.tabIndex = tabIndex;
+			}
 		}
 	}
 
@@ -1611,8 +1652,10 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 
 	/**
 	 * Beside the table, the details cover the end of the filter bar, the page actions and the last columns. The controls
-	 * they cover leave the tab order and the accessibility tree, so keyboard focus never lands out of sight; they come
-	 * back when the details close. Measuring waits until this task's layout writes are done.
+	 * they cover entirely leave the tab order and the accessibility tree, so keyboard focus never lands out of sight; they
+	 * come back when the details close. In a group they cover in part, such as the state filter or the page actions, the
+	 * controls still in view stay in reach, and arrow keys skip the covered ones. Measuring waits until this task's layout
+	 * writes are done.
 	 */
 	private updateCoveredControls(): void {
 		if (this.detail.hidden || this.narrow) {
@@ -1624,6 +1667,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			}
 			this.coveredControls.clear();
 			this.setCoveredColumns([]);
+			this.updateSegmentTabStop();
 			this.updateSortHeaderTabStop();
 			return;
 		}
@@ -1642,27 +1686,55 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		}
 		this.coverPending = false;
 		const edge = this.detail.getBoundingClientRect().left;
-		const isCovered = (element: HTMLElement) => {
+		// Whether the details cover all of the element, or undefined when it doesn't show.
+		const measure = (element: HTMLElement): boolean | undefined => {
 			const bounds = element.getBoundingClientRect();
-			return bounds.width > 0 && bounds.left >= edge - 1;
+			return bounds.width > 0 ? bounds.left >= edge - 1 : undefined;
 		};
-		// The notices are a live region, so they stay in the accessibility tree to keep announcing.
-		const candidates = [...this.filterBar.children].filter(child => child !== this.noticesContainer);
-		for (const element of [...candidates, this.headerActions, ...this.sortHeaders.map(sortHeader => sortHeader.header)]) {
-			if (!dom.isHTMLElement(element)) {
-				continue;
-			}
-			let covered = isCovered(element);
-			if (covered && dom.isAncestorOfActiveElement(element)) {
-				// Taking focus away would drop it on the page, so the control keeps it until it moves on.
-				covered = false;
+		const covered = new Set<HTMLElement>();
+		// A group the details cover entirely leaves as a whole; otherwise each control in it they cover entirely leaves,
+		// so the rest stay in reach. Taking focus away would drop it on the page, so whatever has focus keeps it until
+		// focus moves on, while the rest of its group leaves.
+		const cover = (element: HTMLElement, controls: readonly HTMLElement[] = []) => {
+			const shown = controls.map(control => ({ control, covered: measure(control) })).filter(entry => entry.covered !== undefined);
+			if (shown.length ? shown.every(entry => entry.covered) : measure(element)) {
+				if (!dom.isAncestorOfActiveElement(element)) {
+					covered.add(element);
+					return;
+				}
 				this.coverPending = true;
 			}
-			element.toggleAttribute('inert', covered);
-			if (covered) {
-				this.coveredControls.add(element);
-			} else {
+			for (const { control } of shown.filter(entry => entry.covered)) {
+				if (dom.isAncestorOfActiveElement(control)) {
+					this.coverPending = true;
+				} else {
+					covered.add(control);
+				}
+			}
+		};
+		for (const child of this.filterBar.children) {
+			// The notices are a live region, so they stay in the accessibility tree to keep announcing.
+			if (dom.isHTMLElement(child) && child !== this.noticesContainer) {
+				cover(child, this.segments.filter(segment => segment.element.parentElement === child).map(segment => segment.element));
+			}
+		}
+		if (this.headerActions) {
+			// Each action is one control, so a split button stays in reach while any of it shows.
+			cover(this.headerActions, this.getHeaderActionItems().map(item => item.element));
+		}
+		for (const { header } of this.sortHeaders) {
+			cover(header);
+		}
+		for (const element of this.coveredControls) {
+			if (!covered.has(element)) {
+				element.toggleAttribute('inert', false);
 				this.coveredControls.delete(element);
+			}
+		}
+		for (const element of covered) {
+			if (!this.coveredControls.has(element)) {
+				element.toggleAttribute('inert', true);
+				this.coveredControls.add(element);
 			}
 		}
 		const active = dom.getActiveElement();
@@ -1670,7 +1742,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		const columns: string[] = [];
 		for (const cell of this.headerCells) {
 			const column = cell.dataset.colIndex;
-			if (column === undefined || !isCovered(cell)) {
+			if (column === undefined || !measure(cell)) {
 				continue;
 			}
 			if (column === activeColumn) {
@@ -1680,7 +1752,63 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			}
 		}
 		this.setCoveredColumns(columns);
+		this.updateSegmentTabStop();
 		this.updateSortHeaderTabStop();
+		this.updateHeaderActionsTabStop();
+	}
+
+	/** The page actions, without their separators, in the order they show. */
+	private getHeaderActionItems(): { readonly index: number; readonly element: HTMLElement }[] {
+		const toolbar = this.headerToolBar;
+		const items: { readonly index: number; readonly element: HTMLElement }[] = [];
+		for (let index = 0; toolbar && index < toolbar.getItemsLength(); index++) {
+			const element = toolbar.getItemElement(index);
+			if (element && toolbar.getItemAction(index)?.id !== Separator.ID) {
+				items.push({ index, element });
+			}
+		}
+		return items;
+	}
+
+	/**
+	 * Once the details cover the page action that has the tab stop and focus is elsewhere, the first action in reach gets
+	 * it, the way the toolbar gives it out when its actions change; the action bar skips inert actions. Tab then still
+	 * reaches the actions in view.
+	 */
+	private updateHeaderActionsTabStop(): void {
+		const toolbar = this.headerToolBar;
+		if (!toolbar || !this.headerActions || this.headerActions.inert || dom.isAncestorOfActiveElement(this.headerActions)) {
+			return;
+		}
+		const items = this.getHeaderActionItems();
+		const reachable = items.filter(item => !item.element.inert);
+		if (!reachable.length || reachable.length === items.length || reachable.some(item => hasTabStop(item.element))) {
+			return;
+		}
+		toolbar.setFocusable(false);
+		toolbar.setFocusable(true);
+		// That's the first enabled one; when none in reach is enabled, the first in reach gets it, as when they rendered.
+		if (!reachable.some(item => hasTabStop(item.element))) {
+			const viewItem = toolbar.getItemViewItem(reachable[0].index);
+			if (viewItem instanceof BaseActionViewItem) {
+				viewItem.setFocusable(true);
+			}
+		}
+	}
+
+	/** Watches the size of the controls the details can cover, and of the page actions as they render again. */
+	private observeCoverTargets(): void {
+		const targets = new Set<Element>([...this.filterBar.children, ...this.segments.map(segment => segment.element), ...this.getHeaderActionItems().map(item => item.element)]);
+		for (const element of [...this.coverObservations.keys()]) {
+			if (!targets.has(element)) {
+				this.coverObservations.deleteAndDispose(element);
+			}
+		}
+		for (const element of targets) {
+			if (!this.coverObservations.has(element)) {
+				this.coverObservations.set(element, this.coverResizeObserver.observe(element));
+			}
+		}
 	}
 
 	/** Hides the table cells of the given columns, which sit fully under the details. */

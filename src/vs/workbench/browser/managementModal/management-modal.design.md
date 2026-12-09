@@ -49,7 +49,7 @@ The content of a [management modal](../../../../../.github/skills/design-system/
 - Call `selectNavigation` once the consumer is ready, or `restoreViewState` to reopen where it was.
 - Show loading and failures that leave the rows usable as notices. Use a collection message when there are no rows to show.
 - Give a form that holds a draft `canClose`, so Escape, Close and choosing a destination ask before discarding it. Call `closeForm` before opening another form over it.
-- Two differences from the pattern while this is a draft: the details open over the end of the table instead of beside a narrower one, and narrow widths stack the navigation, table and details instead of drilling in with Back. Controls the details cover leave the tab order until the details close.
+- Two differences from the pattern while this is a draft: the details open over the end of the table instead of beside a narrower one, and narrow widths stack the navigation, table and details instead of drilling in with Back. Controls the details cover entirely leave the tab order until the details close; in a group they cover only in part, such as the state filter or the page actions, the rest stay in reach.
 
 ## Accessibility
 

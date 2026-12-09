@@ -5,13 +5,16 @@
 
 import assert from 'assert';
 import * as dom from '../../../../base/browser/dom.js';
+import { BaseActionViewItem, IActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { ITableRenderer } from '../../../../base/browser/ui/table/table.js';
-import { toAction } from '../../../../base/common/actions.js';
+import { IAction, toAction } from '../../../../base/common/actions.js';
 import { timeout } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { IMenuService, MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../platform/actions/common/menuService.js';
 import { ContextKeyService } from '../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -74,6 +77,62 @@ function press(element: Element, keyCode: number): void {
 
 const enum Key { Enter = 13, Space = 32, End = 35, Home = 36, Left = 37, Up = 38, Right = 39, Down = 40 }
 
+const testActionsMenu = new MenuId('ManagementModalTestActions');
+
+/** A page action with parts of fixed widths, such as a split button's action and dropdown, each taking focus. */
+class TestActionViewItem extends BaseActionViewItem {
+	private readonly parts: HTMLButtonElement[] = [];
+
+	constructor(action: IAction, options: IActionViewItemOptions, private readonly widths: readonly number[]) {
+		super(undefined, action, options);
+	}
+
+	override render(container: HTMLElement): void {
+		super.render(container);
+		container.style.display = 'flex';
+		for (const width of this.widths) {
+			const part = dom.append(container, dom.$<HTMLButtonElement>('button.test-action-part', { type: 'button' }));
+			part.style.cssText = `flex: none; box-sizing: border-box; width: ${width}px; padding: 0; border: none;`;
+			part.tabIndex = -1;
+			this.parts.push(part);
+		}
+	}
+
+	override focus(fromRight?: boolean): void {
+		const part = fromRight ? this.parts.at(-1) : this.parts[0];
+		if (part) {
+			part.tabIndex = 0;
+			part.focus();
+		}
+	}
+
+	override blur(): void {
+		this.setFocusable(false);
+	}
+
+	override setFocusable(focusable: boolean): void {
+		for (const [index, part] of this.parts.entries()) {
+			part.tabIndex = focusable && index === 0 ? 0 : -1;
+		}
+	}
+}
+
+/** Puts an action in the test menu; {@link testActionsOptions} renders it with the widths given for its label. */
+function addTestAction(store: Pick<DisposableStore, 'add'>, label: string, order: number): void {
+	store.add(MenuRegistry.appendMenuItem(testActionsMenu, { command: { id: `test.${label}`, title: label }, group: 'navigation', order }));
+}
+
+function testActionsOptions(widths: { readonly [label: string]: readonly number[] }): NonNullable<IManagementModalOptions<IItem>['actions']> {
+	return { menuId: testActionsMenu, ariaLabel: 'Item actions', actionViewItemProvider: (action, options) => new TestActionViewItem(action, options, widths[action.label] ?? []) };
+}
+
+/** Where an element sits against the open details, so a test can check it covers what it means to. */
+function placement(element: HTMLElement): 'clear' | 'partly under' | 'under' {
+	const edge = element.closest('.management-modal')!.querySelector<HTMLElement>('.management-modal-detail')!.getBoundingClientRect().left;
+	const bounds = element.getBoundingClientRect();
+	return bounds.right <= edge ? 'clear' : bounds.left >= edge ? 'under' : 'partly under';
+}
+
 suite('ManagementModalWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -84,6 +143,7 @@ suite('ManagementModalWidget', () => {
 		store.add(toDisposable(() => container.remove()));
 		const services = workbenchInstantiationService(undefined, store);
 		services.stub(IContextKeyService, store.add(services.createInstance(ContextKeyService)));
+		services.stub(IMenuService, store.add(services.createInstance(MenuService)));
 		const menus: IContextMenuMenuDelegate[] = [];
 		services.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
 			override showContextMenu(delegate: IContextMenuMenuDelegate): void { menus.push(delegate); }
@@ -440,6 +500,130 @@ suite('ManagementModalWidget', () => {
 			restored: { header: true, cell: 'hidden' },
 			beforeResize: true,
 			resized: false,
+		});
+	});
+
+	test('in a segmented filter the details cover in part, only the covered segments leave, and arrow keys and the tab stop skip them', async () => {
+		const { container, widget } = create();
+		const group = container.querySelector<HTMLElement>('.management-modal-segments')!;
+		const segments = [...container.querySelectorAll<HTMLElement>('.management-modal-segment')];
+		const state = () => ({ group: group.inert, inert: segments.map(segment => segment.inert), tabStops: segments.map(segment => segment.tabIndex) });
+		// Wide segments reach under the details: Small entirely, Big in part.
+		for (const segment of segments) {
+			segment.style.width = '220px';
+		}
+		widget.openDetails('one');
+		await timeout(50);
+		const partly = { placements: segments.map(placement), ...state() };
+		widget.setSegment('small');
+		const checkedCovered = state();
+		segments[0].focus();
+		press(segments[0], Key.Left);
+		const left = { segment: widget.segmentId, focused: dom.getActiveElement() === segments[1] };
+		press(segments[1], Key.Right);
+		const right = { segment: widget.segmentId, focused: dom.getActiveElement() === segments[0] };
+		widget.setSegment('small');
+		// Narrower segments come out from under the details, and the checked one takes the tab stop back.
+		for (const segment of segments) {
+			segment.style.width = '';
+		}
+		await timeout(50);
+		const narrower = state();
+		widget.closeDetails();
+		assert.deepStrictEqual({ partly, checkedCovered, left, right, narrower }, {
+			partly: { placements: ['clear', 'partly under', 'under'], group: false, inert: [false, false, true], tabStops: [0, -1, -1] },
+			checkedCovered: { group: false, inert: [false, false, true], tabStops: [0, -1, -1] },
+			left: { segment: 'big', focused: true },
+			right: { segment: 'all', focused: true },
+			narrower: { group: false, inert: [false, false, false], tabStops: [-1, -1, 0] },
+		});
+	});
+
+	test('a focused control keeps focus while the rest of its covered group leaves, and leaves too once focus leaves the widget', async () => {
+		const { container, widget } = create();
+		const group = container.querySelector<HTMLElement>('.management-modal-segments')!;
+		const segments = [...container.querySelectorAll<HTMLElement>('.management-modal-segment')];
+		const outside = dom.append(dom.getActiveDocument().body, dom.$<HTMLButtonElement>('button', { type: 'button' }));
+		store.add(toDisposable(() => outside.remove()));
+		const state = () => ({ group: group.inert, inert: segments.map(segment => segment.inert) });
+		// The whole filter sits under the details.
+		group.style.marginLeft = '480px';
+		segments[1].focus();
+		widget.openDetails('one');
+		await timeout(50);
+		const focused = { placements: segments.map(placement), ...state() };
+		outside.focus();
+		// The test window never has focus, so the browser sends no focus events; send the one it would.
+		segments[1].dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+		await timeout(0);
+		const left = state();
+		widget.closeDetails();
+		assert.deepStrictEqual({ focused, left }, {
+			focused: { placements: ['under', 'under', 'under'], group: false, inert: [true, false, true] },
+			left: { group: true, inert: [false, false, false] },
+		});
+	});
+
+	test('page actions the details cover in part keep those in view in reach, a split action as a whole, and arrow keys and the tab stop skip the rest', async () => {
+		const widths = { first: [60], split: [80, 30], third: [300] };
+		Object.keys(widths).forEach((label, order) => addTestAction(store, label, order));
+		const { container, widget } = create({ actions: testActionsOptions(widths) });
+		const actions = container.querySelector<HTMLElement>('.management-modal-actions')!;
+		const items = [...actions.querySelectorAll<HTMLElement>('.action-item')];
+		const parts = [...actions.querySelectorAll<HTMLElement>('.test-action-part')];
+		const focusedPart = () => parts.indexOf(dom.getActiveElement() as HTMLElement);
+		const key = (keyCode: Key) => {
+			press(dom.getActiveElement()!, keyCode);
+			return focusedPart();
+		};
+		const state = () => ({ group: actions.inert, inert: items.map(item => item.inert), tabStops: parts.map(part => part.tabIndex) });
+		// The last action has the tab stop when the details cover it, while focus is elsewhere.
+		parts[0].focus();
+		key(Key.Home);
+		key(Key.End);
+		widget.focusSearch();
+		widget.openDetails('one');
+		await timeout(50);
+		const partly = { placements: items.map(placement), ...state() };
+		parts[0].focus();
+		const navigation = [key(Key.Home), key(Key.Right), key(Key.Right), key(Key.Left), key(Key.End)];
+		widget.closeDetails();
+		assert.deepStrictEqual({ partly, navigation, closed: state() }, {
+			partly: { placements: ['clear', 'partly under', 'under'], group: false, inert: [false, false, true], tabStops: [0, -1, -1, -1] },
+			navigation: [0, 1, 0, 2, 2],
+			closed: { group: false, inert: [false, false, false], tabStops: [-1, -1, 0, -1] },
+		});
+	});
+
+	test('page actions leave as a whole once the details cover them all, except one with focus until focus moves on, and are measured again as their menu changes', async () => {
+		const widths = { wide: [420], first: [60], second: [60] };
+		addTestAction(store, 'first', 1);
+		addTestAction(store, 'second', 2);
+		const { container, widget } = create({ actions: testActionsOptions(widths) });
+		const actions = container.querySelector<HTMLElement>('.management-modal-actions')!;
+		const outside = dom.append(dom.getActiveDocument().body, dom.$<HTMLButtonElement>('button', { type: 'button' }));
+		store.add(toDisposable(() => outside.remove()));
+		const state = () => ({ group: actions.inert, inert: [...actions.querySelectorAll<HTMLElement>('.action-item')].map(item => item.inert) });
+		const second = actions.querySelectorAll<HTMLElement>('.test-action-part')[1];
+		second.focus();
+		widget.openDetails('one');
+		await timeout(50);
+		const focused = { placements: [...actions.querySelectorAll<HTMLElement>('.action-item')].map(placement), ...state() };
+		outside.focus();
+		// The test window never has focus, so the browser sends no focus events; send the one it would.
+		second.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+		await timeout(0);
+		const movedOn = state();
+		// A wide action comes first and reaches out from under the details.
+		addTestAction(store, 'wide', 0);
+		await timeout(150);
+		const items = [...actions.querySelectorAll<HTMLElement>('.action-item')];
+		const rebuilt = { placements: items.map(placement), ...state(), tabStops: [...actions.querySelectorAll<HTMLElement>('.test-action-part')].map(part => part.tabIndex) };
+		widget.closeDetails();
+		assert.deepStrictEqual({ focused, movedOn, rebuilt }, {
+			focused: { placements: ['under', 'under'], group: false, inert: [true, false] },
+			movedOn: { group: true, inert: [false, false] },
+			rebuilt: { placements: ['partly under', 'under', 'under'], group: false, inert: [false, true, true], tabStops: [0, -1, -1] },
 		});
 	});
 
