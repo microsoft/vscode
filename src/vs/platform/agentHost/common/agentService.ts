@@ -193,6 +193,9 @@ export const ArtifactToolsSettingId = 'chat.artifactTools.enabled';
 /** Configuration key gating Canvas extensions and presentation in agent-host sessions. */
 export const CanvasesEnabledSettingId = 'chat.canvases.enabled';
 
+/** Configuration key listing the directories whose child folders are canvas packages that the agent host serves to every provider. */
+export const CanvasPackageDirectoriesSettingId = 'chat.canvases.packageDirectories';
+
 /** Configuration key controlling automatic pull request association for the checked-out branch. */
 export const AgentHostAutoAttachPullRequestsSettingId = 'chat.agentHost.experimental.autoAttachPullRequests';
 

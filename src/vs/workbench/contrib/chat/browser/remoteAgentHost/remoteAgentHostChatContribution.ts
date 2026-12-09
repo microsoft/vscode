@@ -530,7 +530,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			extensionId: 'vscode.remote-agent-host',
 			extensionDisplayName: 'Remote Agent Host',
 			// The Agents window gates availability per session through its sessions provider.
-			supportsCanvasPresentation: this._isSessionsWindow && !isWeb && agent.provider === 'copilotcli' ? constObservable(true) : undefined,
+			supportsCanvasPresentation: this._isSessionsWindow && !isWeb ? constObservable(true) : undefined,
 			resolveWorkingDirectory,
 			prepareSession: prepareSession ? async (sessionResource, token) => {
 				const directory = await prepareSession(resolveWorkingDirectory(sessionResource) ?? undefined, token);

@@ -1978,6 +1978,146 @@ suite('AgentService (node dispatcher)', () => {
 		});
 	});
 
+	suite('host Canvas sources', () => {
+
+		interface IFakeSourceCalls { readonly opened: string[]; readonly closed: string[] }
+
+		function registerFakeSource(): { readonly calls: IFakeSourceCalls; readonly registration: IDisposable } {
+			const calls: IFakeSourceCalls = { opened: [], closed: [] };
+			const registration = getTestAgentServiceComposition(service).canvasSources.registerSource({
+				id: 'packages',
+				listCanvases: async () => [{ canvasId: 'preview', extensionId: 'pkg', extensionSource: 'unknown', displayName: 'Preview', description: 'A preview', actionCount: 0 }],
+				openCanvas: async request => {
+					calls.opened.push(`${request.extensionId}/${request.canvasId}`);
+					return { kind: 'opened', content: { uri: 'http://127.0.0.1:1/preview' } };
+				},
+				closeCanvas: async request => { calls.closed.push(`${request.extensionId}/${request.canvasId}`); },
+			});
+			disposables.add(registration);
+			return { calls, registration };
+		}
+
+		async function requestRegistry(collection: string): Promise<void> {
+			const ready = Event.toPromise(Event.filter(getStateManager(service).onDidEmitEnvelope, envelope =>
+				envelope.action.type === ActionType.CanvasesRegistryChanged && envelope.action.registry.status === CanvasRegistryStatus.Ready));
+			await service.dispatchAction(collection, { type: ActionType.CanvasesRegistryRequested }, 'canvas-client', 1);
+			await ready;
+		}
+
+		test('serve the chats of a provider that implements none, which then advertises the capability', async () => {
+			const claude = disposables.add(new MockAgent('claude'));
+			registerTestAgentProvider(service, claude);
+			getConfigurationService(service).updateRootConfig({ [AgentHostCanvasesEnabledConfigKey]: true });
+			const stateManager = getStateManager(service);
+			const advertised = () => stateManager.rootState.agents.find(agent => agent.provider === 'claude')?.capabilities?.canvases;
+			const before = advertised();
+			const { calls } = registerFakeSource();
+			const session = await service.createSession({ legacyChatUris: true, provider: 'claude' });
+			const chat = buildDefaultChatUri(session.toString());
+			const collection = stateManager.ensureCanvasCollection(chat);
+			await requestRegistry(collection);
+			const resource = buildCanvasUri(URI.parse(chat), 'host-preview');
+			await service.openCanvas({ channel: resource.toString(), canvases: collection, extensionId: 'host:packages:pkg', canvasId: 'preview' });
+			const open = { state: stateManager.getCanvas(resource.toString())?.state.uri, membership: stateManager.getCanvasCollection(collection)?.state.canvases };
+			await service.disposeCanvas(resource);
+			assert.deepStrictEqual({
+				before, after: advertised(),
+				registry: stateManager.getCanvasCollection(collection)?.state.registry,
+				open, calls,
+				closedMembership: stateManager.getCanvasCollection(collection)?.state.canvases,
+			}, {
+				before: undefined, after: {},
+				registry: { status: CanvasRegistryStatus.Ready, extensions: [{ id: 'host:packages:pkg', canvases: [{ id: 'preview', label: 'Preview', description: 'A preview' }] }] },
+				open: { state: 'http://127.0.0.1:1/preview', membership: [{ resource: resource.toString() }] },
+				calls: { opened: ['pkg/preview'], closed: ['pkg/preview'] },
+				closedMembership: [],
+			});
+		});
+
+		test('stop being advertised by a chat whose registry is ready once Canvases are turned off', async () => {
+			registerTestAgentProvider(service, disposables.add(new MockAgent('claude')));
+			getConfigurationService(service).updateRootConfig({ [AgentHostCanvasesEnabledConfigKey]: true });
+			const stateManager = getStateManager(service);
+			const { registration } = registerFakeSource();
+			const session = await service.createSession({ legacyChatUris: true, provider: 'claude' });
+			const collection = stateManager.ensureCanvasCollection(buildDefaultChatUri(session.toString()));
+			await requestRegistry(collection);
+			const before = stateManager.getCanvasCollection(collection)?.state.registry;
+			getConfigurationService(service).updateRootConfig({ [AgentHostCanvasesEnabledConfigKey]: false });
+			registration.dispose();
+			assert.deepStrictEqual({ before, after: stateManager.getCanvasCollection(collection)?.state.registry }, {
+				before: { status: CanvasRegistryStatus.Ready, extensions: [{ id: 'host:packages:pkg', canvases: [{ id: 'preview', label: 'Preview', description: 'A preview' }] }] },
+				after: { status: CanvasRegistryStatus.Ready, extensions: [] },
+			});
+		});
+
+		test('give a chat that exists before the first source registers a canvas collection', async () => {
+			registerTestAgentProvider(service, disposables.add(new MockAgent('claude')));
+			getConfigurationService(service).updateRootConfig({ [AgentHostCanvasesEnabledConfigKey]: true });
+			const stateManager = getStateManager(service);
+			const session = await service.createSession({ legacyChatUris: true, provider: 'claude' });
+			const chat = buildDefaultChatUri(session.toString());
+			const before = stateManager.getChatState(chat)?.canvasesUri;
+			registerFakeSource();
+			const after = stateManager.getChatState(chat)?.canvasesUri;
+			assert.deepStrictEqual({ before, hasCollection: after !== undefined && stateManager.getCanvasCollection(after)?.chat === chat }, { before: undefined, hasCollection: true });
+		});
+
+		test('merge with the canvases a provider implements and route by extension id', async () => {
+			copilotAgent.setCapabilities({ canvases: {} });
+			const providerCalls: string[] = [];
+			copilotAgent.listSessionCanvases = async () => [{ canvasId: 'notes', extensionId: 'user:notes', extensionSource: 'user', displayName: 'Notes', description: 'Notes', actionCount: 0 }];
+			copilotAgent.materializeSessionCanvases = async (_session, chat) => {
+				getStateManager(service).setCanvasRegistry(chat.toString(), { status: CanvasRegistryStatus.Ready, extensions: [{ id: 'user:notes', canvases: [{ id: 'notes', label: 'Notes', description: 'Notes' }] }] });
+			};
+			copilotAgent.openSessionCanvas = async (_session, request) => { providerCalls.push(`open ${request.extensionId}`); return { kind: 'opened' }; };
+			registerTestAgentProvider(service, copilotAgent);
+			getConfigurationService(service).updateRootConfig({ [AgentHostCanvasesEnabledConfigKey]: true });
+			const { calls } = registerFakeSource();
+			const session = await service.createSession({ legacyChatUris: true, provider: 'copilot' });
+			const chat = buildDefaultChatUri(session.toString());
+			const stateManager = getStateManager(service);
+			const collection = stateManager.ensureCanvasCollection(chat);
+			await requestRegistry(collection);
+			const listed = await service.listSessionCanvases(session, URI.parse(chat));
+			await service.openCanvas({ channel: 'ahp-canvas:/client.provider', canvases: collection, extensionId: 'user:notes', canvasId: 'notes' });
+			await service.openCanvas({ channel: 'ahp-canvas:/client.host', canvases: collection, extensionId: 'host:packages:pkg', canvasId: 'preview' });
+			assert.deepStrictEqual({
+				extensions: (stateManager.getCanvasCollection(collection)?.state.registry as { extensions?: { id: string }[] }).extensions?.map(extension => extension.id),
+				listed: listed?.map(canvas => canvas.extensionId),
+				providerCalls, calls,
+			}, {
+				extensions: ['user:notes', 'host:packages:pkg'],
+				listed: ['user:notes', 'host:packages:pkg'],
+				providerCalls: ['open user:notes'],
+				calls: { opened: ['pkg/preview'], closed: [] },
+			});
+		});
+
+		test('are refused while Canvases are disabled and once no source remains', async () => {
+			registerTestAgentProvider(service, disposables.add(new MockAgent('claude')));
+			const stateManager = getStateManager(service);
+			const { calls, registration } = registerFakeSource();
+			const session = await service.createSession({ legacyChatUris: true, provider: 'claude' });
+			const chat = buildDefaultChatUri(session.toString());
+			const collection = stateManager.ensureCanvasCollection(chat);
+			const open = (channel: string) => service.openCanvas({ channel, canvases: collection, extensionId: 'host:packages:pkg', canvasId: 'preview' }).then(() => 'opened', (error: Error) => error.message);
+			const disabled = await open('ahp-canvas:/client.disabled');
+			getConfigurationService(service).updateRootConfig({ [AgentHostCanvasesEnabledConfigKey]: true });
+			const advertised = stateManager.rootState.agents.find(agent => agent.provider === 'claude')?.capabilities?.canvases;
+			registration.dispose();
+			const withoutSource = await open('ahp-canvas:/client.unregistered');
+			assert.deepStrictEqual({
+				disabled, advertised, withoutSource,
+				advertisedAfter: stateManager.rootState.agents.find(agent => agent.provider === 'claude')?.capabilities?.canvases,
+				calls,
+			}, {
+				disabled: 'Canvases are disabled.', advertised: {}, withoutSource: `Canvas commands are unavailable for chat '${chat}'.`,
+				advertisedAfter: undefined, calls: { opened: [], closed: [] },
+			});
+		});
+	});
+
 	test('subscribing checks writer ownership and Retry refreshes shared input state without a turn', async () => {
 		registerTestAgentProvider(service, copilotAgent);
 		const session = await service.createSession({ legacyChatUris: true, provider: 'copilot' });

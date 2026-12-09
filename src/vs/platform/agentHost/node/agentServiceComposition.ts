@@ -18,7 +18,11 @@ import { IAgentHostCheckpointService } from '../common/agentHostCheckpointServic
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { IAgentHostReviewService } from '../common/agentHostReviewService.js';
 import { AgentHostLaunchKind } from '../common/agentHostTelemetry.js';
-import { AgentHostAgentOrchestrationLimitsConfigKey, platformRootSchema, AgentHostArtifactIntegrationsConfigKey } from '../common/agentHostSchema.js';
+import { AgentHostAgentOrchestrationLimitsConfigKey, AgentHostCanvasesEnabledConfigKey, platformRootSchema, AgentHostArtifactIntegrationsConfigKey } from '../common/agentHostSchema.js';
+import { buildCanvasUri } from '../common/canvasUri.js';
+import { IAgentHostCanvasSources } from './agentHostCanvasSources.js';
+import { CanvasPackageServerClient } from './canvasPackages/canvasPackageServerClient.js';
+import { CanvasPackageSource } from './canvasPackages/canvasPackageSource.js';
 import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, ResponsePartKind } from '../common/state/sessionState.js';
 import { CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AgentProvider, type IAgent } from '../common/agent.js';
 import { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
@@ -44,6 +48,7 @@ import { IAgentSessionRegistry } from './agentSessionRegistry.js';
 import { AgentSideEffects } from './agentSideEffects.js';
 import { AgentMergeController } from './agentMergeController.js';
 import { URI } from '../../../base/common/uri.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import { AgentMergeTools } from './agentMergeTools.js';
 import { AgentServerToolHost, IAgentHostServerToolService } from './shared/agentServerToolHost.js';
 import { buildServerToolGroups } from './shared/serverToolGroups.js';
@@ -69,6 +74,7 @@ import { getEnabledArtifactAutomation } from './shared/artifactIntegrationServer
 import { getArtifactTurnSource } from './shared/artifactTurnProvenance.js';
 
 export interface IAgentServiceComposition {
+	readonly canvasSources: IAgentHostCanvasSources;
 	readonly artifactRuntime: AgentHostArtifactRuntime;
 	readonly agentService: AgentService;
 	readonly authenticationService: IAgentHostAuthenticationService;
@@ -150,6 +156,7 @@ export function createAgentServiceComposition(
 			: undefined;
 		const { callbackAdapter, stateManager, configurationService, authenticationService, gitHubEndpointService } = foundation;
 		const providerService = accessor.get(IAgentHostProviderService);
+		const canvasSources = accessor.get(IAgentHostCanvasSources);
 		const sessionRegistry = accessor.get(IAgentSessionRegistry);
 		const core: IAgentServiceCore = {
 			disposables: owned,
@@ -198,6 +205,7 @@ export function createAgentServiceComposition(
 				sessionDataService,
 				localTurns,
 				agents: providerService.agents,
+				hasHostCanvasSources: canvasSources.hasSources,
 				hostLaunchKind: options.hostLaunchKind ?? AgentHostLaunchKind.Unknown,
 				resolveWorkingDirectoryBeforeSend: params => callbackAdapter.value.resolveWorkingDirectoryBeforeSend(params),
 				resolveChatAttachmentTurns: resource => callbackAdapter.value.resolveChatAttachmentTurns(resource),
@@ -213,6 +221,7 @@ export function createAgentServiceComposition(
 		const artifactIntegrationDirectory = accessor.get(IAgentHostArtifactIntegrationDirectory);
 		// The artifact runtime is created after the server-tool host, so its tools bind it late.
 		const hostArtifactIntegrations: { value: IArtifactIntegrationAccess | undefined } = { value: undefined };
+		const areCanvasesEnabled = () => configurationService.getRootValue(platformRootSchema, AgentHostCanvasesEnabledConfigKey) === true;
 		const isArtifactIntegrationsEnabled = () => configurationService.getRootValue(platformRootSchema, AgentHostArtifactIntegrationsConfigKey) === true;
 		const acquireIntegratedArtifact = (session: string, artifactId: string, chat: string, _turnId: string | undefined) => {
 			if (!hostArtifactIntegrations.value || !isArtifactIntegrationsEnabled()) {
@@ -277,22 +286,65 @@ export function createAgentServiceComposition(
 					getIntegrations: () => artifactIntegrationDirectory.integrations.get(),
 					acquireArtifact: acquireIntegratedArtifact,
 				},
+				{
+					isEnabled: () => areCanvasesEnabled() && canvasSources.hasSources.get(),
+					providesNativeCanvasTools: session => providerService.getProviderForSession(URI.parse(session))?.getDescriptor().capabilities?.canvases !== undefined,
+					listCanvases: (session, chat) => canvasSources.listCanvases({ session: URI.parse(session), chat: URI.parse(chat) }),
+					listActions: (session, chat, extensionId, canvasId) => canvasSources.listActions({ session: URI.parse(session), chat: URI.parse(chat) }, extensionId, canvasId),
+					getOpenCanvases: chat => canvasSources.getOpenCanvases(chat),
+					openCanvas: async (session, chat, extensionId, canvasId, input) => {
+						const open = canvasSources.getOpenCanvases(chat).find(canvas => canvas.extensionId === extensionId && canvas.canvasId === canvasId);
+						const resource = open?.resource ?? buildCanvasUri(URI.parse(chat), generateUuid()).toString();
+						const result = await canvasSources.openCanvas({
+							session: URI.parse(session),
+							chat: URI.parse(chat),
+							resource,
+							extensionId,
+							canvasId,
+							...(input !== undefined ? { input } : {}),
+						});
+						if (result.kind !== 'opened') {
+							throw new Error(`Canvas could not be opened${result.kind === 'failed' ? `: ${result.failure}` : ''}.`);
+						}
+						const instanceId = canvasSources.getOpenCanvases(chat).find(canvas => canvas.resource === resource)?.instanceId;
+						if (instanceId === undefined) {
+							throw new Error('Canvas could not be opened: it closed while opening.');
+						}
+						return { instanceId };
+					},
+					invokeAction: (session, instanceId, action, input) => canvasSources.invokeAction({ session: URI.parse(session), instanceId, action, ...(input !== undefined ? { input } : {}) }),
+				},
 			),
 		);
 		services.set(IAgentHostServerToolService, serverToolHost);
 		let chatMovesEnabled = configurationService.getRootValue(chatMoveRootConfigSchema, ChatMoveConfigKey.Enabled) === true;
 		let artifactIntegrationsEnabled = isArtifactIntegrationsEnabled();
+		let canvasToolsEnabled = areCanvasesEnabled() && canvasSources.hasSources.get();
+		const advertiseSessionTools = () => {
+			for (const session of stateManager.getSessionUris()) {
+				serverToolHost.advertise(session);
+			}
+		};
 		owned.add(configurationService.onDidRootConfigChange(() => {
 			const enabled = configurationService.getRootValue(chatMoveRootConfigSchema, ChatMoveConfigKey.Enabled) === true;
 			const integrationsEnabled = isArtifactIntegrationsEnabled();
-			if (enabled !== chatMovesEnabled || integrationsEnabled !== artifactIntegrationsEnabled) {
+			const canvasesEnabled = areCanvasesEnabled() && canvasSources.hasSources.get();
+			if (enabled !== chatMovesEnabled || integrationsEnabled !== artifactIntegrationsEnabled || canvasesEnabled !== canvasToolsEnabled) {
 				chatMovesEnabled = enabled;
 				artifactIntegrationsEnabled = integrationsEnabled;
-				for (const session of stateManager.getSessionUris()) {
-					serverToolHost.advertise(session);
-				}
+				canvasToolsEnabled = canvasesEnabled;
+				advertiseSessionTools();
 			}
 		}));
+		owned.add(canvasSources.onDidChangeCanvases(() => {
+			const canvasesEnabled = areCanvasesEnabled() && canvasSources.hasSources.get();
+			if (canvasesEnabled !== canvasToolsEnabled) {
+				canvasToolsEnabled = canvasesEnabled;
+				advertiseSessionTools();
+			}
+		}));
+		// Registers its canvases with the host while packages exist, so it comes after the listeners that follow the registration.
+		owned.add(instantiationService.createInstance(CanvasPackageSource, canvasPackage => instantiationService.createInstance(CanvasPackageServerClient, canvasPackage, undefined)));
 		workspaceConversionService.value = owned.add(instantiationService.createInstance(SessionWorkspaceConversionService, {
 			runWithChatCatalogLock: (session, operation) => agentService!.runWithChatCatalogLock(session, operation),
 			prepareChatWorkingDirectory: callbackAdapter.sessionServerToolAccessor.prepareChatWorkingDirectory,
@@ -373,6 +425,7 @@ export function createAgentServiceComposition(
 			owned.add(disposable);
 		}
 		return {
+			canvasSources,
 			artifactRuntime,
 			agentService,
 			authenticationService: core.authenticationService,

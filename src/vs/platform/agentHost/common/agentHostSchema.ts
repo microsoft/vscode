@@ -680,6 +680,9 @@ export const AgentHostGitHubArtifactIgnoredChecksConfigKey = 'githubArtifactMark
 /** Root config key controlling Canvas extensions in Copilot sessions. */
 export const AgentHostCanvasesEnabledConfigKey = 'canvasesEnabled';
 
+/** Root config key listing the absolute paths of directories whose child folders are canvas packages. */
+export const AgentHostCanvasPackageDirectoriesConfigKey = 'canvasPackageDirectories';
+
 export const AgentHostAhpJsonlLoggingEnabledConfigKey = 'ahpJsonlLoggingEnabled';
 
 /** Root config key controlling automatic pull request association for the checked-out branch. */
@@ -1089,6 +1092,13 @@ export const platformRootSchema = createSchema({
 		title: localize('agentHost.config.canvases.title', "Canvases"),
 		description: localize('agentHost.config.canvases.description', "Whether Copilot sessions can use Canvas extensions to present interactive content."),
 		default: false,
+	}),
+	[AgentHostCanvasPackageDirectoriesConfigKey]: schemaProperty<readonly string[]>({
+		type: 'array',
+		title: localize('agentHost.config.canvasPackageDirectories.title', "Canvas Package Directories"),
+		description: localize('agentHost.config.canvasPackageDirectories.description', "Absolute paths of directories whose child folders are canvas packages. Each package runs a local process with your privileges, so only add directories you trust."),
+		items: { type: 'string', title: localize('agentHost.config.canvasPackageDirectories.item', "Directory Path") },
+		default: [],
 	}),
 	[AgentHostAutoAttachPullRequestsConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',

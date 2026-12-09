@@ -85,6 +85,25 @@ suite('claudeJsonSchemaToZod', () => {
 		assert.strictEqual(withDefault.success && (withDefault.data as { n: string }).n, 'd');
 	});
 
+	test('object without declared properties keeps its keys', () => {
+		const shape = jsonSchemaToZodRawShape({
+			type: 'object',
+			properties: { input: { type: 'object' } },
+		});
+		assert.deepStrictEqual(parse(shape, { input: { title: 'Deck', slides: [{ id: 'a' }] } }), { success: true, data: { input: { title: 'Deck', slides: [{ id: 'a' }] } } });
+	});
+
+	test('object with empty properties keeps its keys unless additional properties are forbidden', () => {
+		const shape = jsonSchemaToZodRawShape({
+			type: 'object',
+			properties: {
+				free: { type: 'object', properties: {} },
+				strict: { type: 'object', properties: {}, additionalProperties: false },
+			},
+		});
+		assert.deepStrictEqual(parse(shape, { free: { a: 1 }, strict: { a: 1 } }), { success: true, data: { free: { a: 1 }, strict: {} } });
+	});
+
 	test('unsupported property schema falls back to z.any() — never rejects the tool', () => {
 		const shape = jsonSchemaToZodRawShape({
 			type: 'object',

@@ -49,6 +49,8 @@ import { resolveSessionWorkingDirectoryAction } from '../common/state/sessionWor
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult, SessionConfigPropertySchema, SessionConfigSchema } from '../common/state/protocol/commands.js';
 import { AHP_CANVAS_SCHEME, AHP_CANVASES_SCHEME, isCanvasChannel } from '../common/canvasUri.js';
 import { IAgentHostCanvases } from './agentHostCanvases.js';
+import { IAgentHostCanvasSources } from './agentHostCanvasSources.js';
+import { isHostCanvasExtensionId } from '../common/agentHostCanvasRegistry.js';
 import type { ClientCanvasesAction } from '../common/state/protocol/action-origin.generated.js';
 import type { AutomationCapabilities } from '../common/state/protocol/common/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../common/state/protocol/channels-automation/commands.js';
@@ -1289,6 +1291,7 @@ export class AgentService extends Disposable implements IAgentService {
 		@IAgentHostChatContributions private readonly _chatContributions: IAgentHostChatContributions,
 		@IAgentHostSubscriptionService private readonly _subscriptions: IAgentHostSubscriptionService,
 		@IAgentHostCanvases private readonly _canvasService: IAgentHostCanvases,
+		@IAgentHostCanvasSources private readonly _canvasSources: IAgentHostCanvasSources,
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 		@IAgentHostChatInputService private readonly _chatInputService: IAgentHostChatInputService,
 		@INetworkDiagnosticsService private readonly _networkDiagnostics: INetworkDiagnosticsService,
@@ -6953,10 +6956,16 @@ export class AgentService extends Disposable implements IAgentService {
 		this._assertCanvasesEnabled();
 		await this._restoreSessionChat(session, chat, 'Canvas operation');
 		const provider = this._providerService.getProviderForChat(session, chat);
-		if (!provider?.listSessionCanvases) {
+		const hasHostCanvases = this._canvasSources.hasSources.get();
+		if (!provider?.listSessionCanvases && !hasHostCanvases) {
 			throw new Error(`Canvas inventory is unavailable for session '${session.toString()}'.`);
 		}
-		return provider.listSessionCanvases(session, chat, this._chatContext(session, chat, this._chatStorageResource(session, chat)));
+		const native = await provider?.listSessionCanvases?.(session, chat, this._chatContext(session, chat, this._chatStorageResource(session, chat)));
+		if (provider?.listSessionCanvases && native === undefined) {
+			// The provider has not settled its inventory, so the host's canvases are not reported on their own.
+			return undefined;
+		}
+		return [...native ?? [], ...await this._canvasSources.listCanvases({ session, chat })];
 	}
 
 	async openCanvas(params: OpenCanvasParams, credentials?: IAgentHostCredentialSource): Promise<void> {
@@ -7057,6 +7066,20 @@ export class AgentService extends Disposable implements IAgentService {
 		await this._restoreSessionChat(session, chat, 'Canvas operation');
 		this._checkCredentialPrincipal(session.toString(), credentials);
 		this._assertCanvasCommandsSupported(chat.toString());
+		// The extension id decides who owns the canvas: ids that start with the host prefix belong to the host's sources.
+		if (isHostCanvasExtensionId(request.extensionId)) {
+			const resource = request.resourceId ?? request.resource?.toString();
+			if (!resource) {
+				throw new Error('A canvas resource is required to open a host canvas.');
+			}
+			return this._canvasSources.openCanvas({
+				session,
+				chat,
+				resource,
+				extensionId: request.extensionId!,
+				canvasId: request.canvasId,
+			});
+		}
 		const provider = this._providerService.getProviderForChat(session, chat);
 		if (!provider?.openSessionCanvas) {
 			throw new Error(`Opening canvases is unavailable for session '${session.toString()}'.`);
@@ -7077,6 +7100,11 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		this._assertSessionOwnsChat(session, chat, 'Canvas operation');
 		this._assertCanvasCommandsSupported(chat.toString());
+		const resource = request.resourceId ?? request.resource.toString();
+		if (this._canvasSources.hasCanvas(resource, { session, chat })) {
+			await this._canvasSources.closeCanvas(resource, { session, chat });
+			return;
+		}
 		const provider = this._providerService.getProviderForChat(session, chat);
 		if (!provider?.closeSessionCanvas) {
 			throw new Error(`Closing canvases is unavailable for session '${session.toString()}'.`);
@@ -7090,8 +7118,13 @@ export class AgentService extends Disposable implements IAgentService {
 			?? (owner ? this._stateManager.getSessionState(owner)?.provider : undefined)
 			?? (owner ? this._providerService.getProviderForChat(owner, chat)?.id : undefined);
 		const advertised = provider === undefined ? undefined : this._stateManager.rootState.agents.find(candidate => candidate.provider === provider)?.capabilities?.canvases;
-		const implemented = owner ? this._providerService.getProviderForChat(owner, chat)?.getDescriptor().capabilities?.canvases : undefined;
-		if (advertised === undefined && implemented === undefined) {
+		const resolved = owner ? this._providerService.getProviderForChat(owner, chat) : undefined;
+		const implemented = resolved?.getDescriptor().capabilities?.canvases;
+		// The chat is served when its provider implements canvases, or when the host's own sources can serve it. For the
+		// latter the advertised capability is only a projection of the sources, which may be gone by now, so it is
+		// consulted alone only when the provider cannot be resolved.
+		const servedByHost = this._canvasSources.hasSources.get();
+		if (implemented === undefined && !servedByHost && (resolved !== undefined || advertised === undefined)) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, `Canvas commands are unavailable for chat '${chat}'.`);
 		}
 	}

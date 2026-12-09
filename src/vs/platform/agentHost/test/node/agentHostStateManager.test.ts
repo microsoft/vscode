@@ -348,6 +348,48 @@ suite('AgentHostStateManager', () => {
 		});
 	});
 
+	test('a provider membership update keeps the live canvases the host serves', () => {
+		manager.createSession(makeSessionSummary());
+		const state = (id: string): CanvasState => ({ instanceId: id, extensionId: id === 'host' ? 'host:packages:preview' : 'user:preview', canvasId: 'preview' });
+		const providerCanvas = 'ahp-canvas:/provider';
+		const hostCanvas = 'ahp-canvas:/host';
+		manager.setCanvasState(sessionChatUri, providerCanvas, state('provider'));
+		manager.dispatchServerAction(sessionChatUri, { type: ActionType.ChatCanvasesChanged, canvases: [{ resource: providerCanvas }] });
+		manager.setHostCanvas(sessionChatUri, hostCanvas, state('host'));
+		const both = manager.getChatState(sessionChatUri)?.canvases;
+		manager.dispatchServerAction(sessionChatUri, { type: ActionType.ChatCanvasesChanged, canvases: undefined });
+		const afterProviderRemoval = [manager.getChatState(sessionChatUri)?.canvases, manager.getCanvas(providerCanvas)?.state, manager.getCanvas(hostCanvas)?.state];
+		manager.removeHostCanvas(sessionChatUri, hostCanvas);
+		assert.deepStrictEqual({ both, afterProviderRemoval, removed: [manager.getChatState(sessionChatUri)?.canvases, manager.getCanvas(hostCanvas)] }, {
+			both: [{ resource: providerCanvas }, { resource: hostCanvas }],
+			afterProviderRemoval: [[{ resource: hostCanvas }], undefined, state('host')],
+			removed: [undefined, undefined],
+		});
+	});
+
+	test('the registry merges the host extensions into a ready provider registry only', () => {
+		manager.createSession(makeSessionSummary());
+		const collection = manager.ensureCanvasCollection(sessionChatUri);
+		const hostExtension = { id: 'host:packages:preview', canvases: [{ id: 'preview', label: 'Preview', description: 'A preview' }] };
+		const providerExtension = { id: 'user:notes', canvases: [{ id: 'notes', label: 'Notes', description: 'Notes' }] };
+		const impostor = { id: 'host:packages:impostor', canvases: [] };
+		const registry = () => manager.getCanvasCollection(collection)?.state.registry;
+		manager.setHostCanvasExtensions(sessionChatUri, [hostExtension]);
+		const uninitialized = registry();
+		manager.setCanvasRegistry(sessionChatUri, { status: CanvasRegistryStatus.Loading });
+		const loading = registry();
+		manager.setCanvasRegistry(sessionChatUri, { status: CanvasRegistryStatus.Ready, extensions: [providerExtension, impostor] });
+		const merged = registry();
+		manager.setHostCanvasExtensions(sessionChatUri, []);
+		assert.deepStrictEqual({ uninitialized, loading, merged, withoutHost: registry(), provider: manager.getProviderCanvasRegistry(sessionChatUri) }, {
+			uninitialized: { status: CanvasRegistryStatus.Uninitialized },
+			loading: { status: CanvasRegistryStatus.Loading },
+			merged: { status: CanvasRegistryStatus.Ready, extensions: [providerExtension, hostExtension] },
+			withoutHost: { status: CanvasRegistryStatus.Ready, extensions: [providerExtension] },
+			provider: { status: CanvasRegistryStatus.Ready, extensions: [providerExtension, impostor] },
+		});
+	});
+
 	test('restored Canvas collection identity survives lazy chat hydration', async () => {
 		manager.createSession(makeSessionSummary());
 		const peer = buildChatUri(sessionUri, 'canvas-peer');

@@ -50,6 +50,7 @@ interface JsonSchemaProperty {
 	items?: JsonSchemaProperty;
 	properties?: Record<string, JsonSchemaProperty>;
 	required?: string[];
+	additionalProperties?: boolean | JsonSchemaProperty;
 }
 
 function jsonPropertyToZod(prop: JsonSchemaProperty): ZodTypeAny {
@@ -93,6 +94,11 @@ function jsonPropertyToZod(prop: JsonSchemaProperty): ZodTypeAny {
 				base = z.array(prop.items ? jsonPropertyToZod(prop.items) : z.any());
 				break;
 			case 'object': {
+				if ((!prop.properties || Object.keys(prop.properties).length === 0) && prop.additionalProperties !== false) {
+					// An object schema that declares no properties is free-form unless it forbids additional ones; `z.object({})` would strip every key.
+					base = z.record(z.string(), z.any());
+					break;
+				}
 				const sub: Record<string, ZodTypeAny> = {};
 				const subRequired = new Set(prop.required ?? []);
 				for (const [n, p] of Object.entries(prop.properties ?? {})) {

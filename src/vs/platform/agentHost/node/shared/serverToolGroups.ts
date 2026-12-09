@@ -9,6 +9,7 @@ import type { IServerToolDisplay, IServerToolDisplayResult, IServerToolDisplaySo
 import { createAgentMergeServerToolGroup, type IAgentMergeToolAccessor } from './agentMergeServerTools.js';
 import { createArtifactIntegrationServerToolGroup, type IArtifactIntegrationToolAccessor } from './artifactIntegrationServerTools.js';
 import { createArtifactServerToolGroup, type IArtifactServerToolAccessor } from './artifactServerTools.js';
+import { createCanvasServerToolGroup, type ICanvasServerToolAccessor } from './canvasServerTools.js';
 import { createSessionIsolationToolGroup, type ISessionIsolationToolAccessor } from './sessionIsolationTools.js';
 import { createSessionMoveToolGroup, moveSessionToolDisplay } from './sessionMoveTools.js';
 
@@ -30,7 +31,7 @@ import { createSessionMoveToolGroup, moveSessionToolDisplay } from './sessionMov
  * runs only with both `sessionAccessor` and `areAgentOrchestrationLimitsEnabled`,
  * as the host provides them, and is otherwise left out.
  */
-export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccessor, agentMergeAccessor?: IAgentMergeToolAccessor, artifactAccessor?: IArtifactServerToolAccessor, areAgentOrchestrationLimitsEnabled?: () => boolean, isolationAccessor?: ISessionIsolationToolAccessor, artifactIntegrationAccessor?: IArtifactIntegrationToolAccessor): readonly IServerToolGroup[] {
+export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccessor, agentMergeAccessor?: IAgentMergeToolAccessor, artifactAccessor?: IArtifactServerToolAccessor, areAgentOrchestrationLimitsEnabled?: () => boolean, isolationAccessor?: ISessionIsolationToolAccessor, artifactIntegrationAccessor?: IArtifactIntegrationToolAccessor, canvasAccessor?: ICanvasServerToolAccessor): readonly IServerToolGroup[] {
 	return [
 		feedbackServerToolGroup,
 		createSessionServerToolGroup(sessionAccessor, areAgentOrchestrationLimitsEnabled),
@@ -38,6 +39,7 @@ export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccess
 		createArtifactServerToolGroup(artifactAccessor),
 		createArtifactIntegrationServerToolGroup(artifactIntegrationAccessor),
 		createSessionIsolationToolGroup(isolationAccessor),
+		createCanvasServerToolGroup(canvasAccessor),
 		// Only where it can run, which takes the host's limits too: the pure display path below displays it through `moveSessionToolDisplay`.
 		...(sessionAccessor && areAgentOrchestrationLimitsEnabled ? [createSessionMoveToolGroup(sessionAccessor, areAgentOrchestrationLimitsEnabled)] : []),
 	];

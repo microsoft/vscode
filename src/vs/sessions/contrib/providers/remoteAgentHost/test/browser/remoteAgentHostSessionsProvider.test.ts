@@ -1672,7 +1672,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		assert.strictEqual(provider.sessionTypes[0].label, 'Copilot');
 	});
 
-	test('offers canvases for Copilot CLI sessions only while the browser proxy is enabled and the host can proxy', async () => {
+	test('offers canvases for sessions of any agent only while the browser proxy is enabled and the host can proxy', async () => {
 		const tcpConnection = disposables.add(new class extends MockAgentConnection {
 			override async openTcpConnection(): Promise<IAgentHostTcpConnection> { throw new Error('unused'); }
 		}());
@@ -1714,7 +1714,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		provider.clearConnection();
 
 		assert.deepStrictEqual({ proxyDisabled, enabled, otherAgent, unsupportedHost, disconnected: supports() }, {
-			proxyDisabled: false, enabled: true, otherAgent: false, unsupportedHost: false, disconnected: true,
+			proxyDisabled: false, enabled: true, otherAgent: true, unsupportedHost: false, disconnected: true,
 		});
 	});
 

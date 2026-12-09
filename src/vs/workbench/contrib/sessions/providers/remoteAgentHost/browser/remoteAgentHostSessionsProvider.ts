@@ -904,8 +904,8 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			allowOfflineDrafts: this._allowOfflineDrafts,
 			// Support is unknown while disconnected; only a host known not to proxy browser connections removes canvases,
 			// so a temporary disconnect keeps their pages.
-			supportsCanvasPresentation: (agentProvider: string, connection: IAgentConnection | undefined, reader: IReader) =>
-				!this.isWebPlatform && agentProvider === 'copilotcli' && remoteProxyEnabled.read(reader)
+			supportsCanvasPresentation: (_agentProvider: string, connection: IAgentConnection | undefined, reader: IReader) =>
+				!this.isWebPlatform && remoteProxyEnabled.read(reader)
 				&& getAgentHostTcpSupport(connection, reader) !== AgentHostTcpSupport.Unsupported,
 			defaultChangesetKind: this._defaultChangesetKind,
 			useSessionTitleForDefaultChat: agentProvider === 'copilot',

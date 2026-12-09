@@ -28,7 +28,8 @@ import { CanvasRegistryStatus, type CanvasesState, type CanvasRegistryState } fr
 import type { ClientCanvasesAction } from '../common/state/protocol/action-origin.generated.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import type { SessionConfigSchema } from '../common/state/protocol/commands.js';
-import type { CanvasState } from '../common/state/protocol/channels-canvas/state.js';
+import type { CanvasExtension, CanvasState } from '../common/state/protocol/channels-canvas/state.js';
+import { mergeCanvasRegistry } from '../common/agentHostCanvasRegistry.js';
 import { AHP_CANVAS_SCHEME, AHP_CANVASES_SCHEME, isCanvasChannel } from '../common/canvasUri.js';
 import { withLegacyCanvasState } from '../common/agentHostProtocolTransition.js';
 import { preserveProviderBackedRootConfigValues } from '../common/agentCustomizationSettings.js';
@@ -425,6 +426,14 @@ export class AgentHostStateManager extends Disposable {
 	private readonly _chatCanvasCollections = new Map<string, string>();
 	/** Canvas channel bindings survive disposal and may only be reused after their owning chat ends. */
 	private readonly _canvasOwners = new Map<string, string>();
+	/** What each chat's provider last reported as its canvas registry; the host's own canvases are merged into it. */
+	private readonly _providerCanvasRegistries = new Map<string, CanvasRegistryState>();
+	/** The extensions the host's canvas sources declare per chat. */
+	private readonly _hostCanvasExtensions = new Map<string, readonly CanvasExtension[]>();
+	/** What each chat's provider last reported as the chat's live canvases, in addition to {@link _hostCanvases}. */
+	private readonly _providerCanvasMembership = new Map<string, readonly { readonly resource: string }[]>();
+	/** Live canvases the host serves itself, by channel, with their chat. A provider's membership updates never remove them. */
+	private readonly _hostCanvases = new Map<string, string>();
 
 	/**
 	 * Active turns per session, keyed by session URI string with the value
@@ -1295,20 +1304,80 @@ export class AgentHostStateManager extends Disposable {
 		return this._canvasCollections.get(resource);
 	}
 
+	/**
+	 * Records the registry the chat's provider reports. Clients see it merged with the canvases the host serves itself
+	 * (see {@link setHostCanvasExtensions}).
+	 */
 	setCanvasRegistry(chat: string, registry: CanvasRegistryState): void {
 		if (!this._chatEntries.get(chat)?.valid) {
 			return;
 		}
+		this._providerCanvasRegistries.set(chat, registry);
+		this._publishCanvasRegistry(chat);
+	}
+
+	/** The registry the chat's provider last reported, before the host's own canvases are merged into it. */
+	getProviderCanvasRegistry(chat: string): CanvasRegistryState | undefined {
+		return this._providerCanvasRegistries.get(chat);
+	}
+
+	/** Records the extensions the host's canvas sources declare for the chat. */
+	setHostCanvasExtensions(chat: string, extensions: readonly CanvasExtension[]): void {
+		if (!this._chatEntries.get(chat)?.valid) {
+			return;
+		}
+		this._hostCanvasExtensions.set(chat, extensions);
+		this._publishCanvasRegistry(chat);
+	}
+
+	/** Registered chats that clients can read, which advertise a canvas collection once one is allocated. */
+	getLiveChats(): readonly string[] {
+		return [...this._chatEntries].filter(([, entry]) => entry.valid && entry.state && !this._dataOnlySessions.has(entry.session)).map(([chat]) => chat);
+	}
+
+	/** Chats that advertise a canvas collection. */
+	getChatsWithCanvasCollection(): readonly string[] {
+		return [...this._chatCanvasCollections.keys()];
+	}
+
+	private _publishCanvasRegistry(chat: string): void {
 		const resource = this.ensureCanvasCollection(chat);
+		const registry = mergeCanvasRegistry(this._providerCanvasRegistries.get(chat) ?? { status: CanvasRegistryStatus.Uninitialized }, this._hostCanvasExtensions.get(chat) ?? []);
 		if (!equals(this._canvasCollections.get(resource)?.state.registry, registry)) {
 			this.dispatchServerAction(resource, { type: ActionType.CanvasesRegistryChanged, registry });
 		}
 	}
 
+	/**
+	 * Publishes a live canvas that the host serves itself, through the path a provider's `canvas` signal takes, and adds
+	 * it to the chat's membership. A provider's own membership updates keep it.
+	 */
+	setHostCanvas(chat: string, resource: string, state: CanvasState): void {
+		this._hostCanvases.set(resource, chat);
+		this.setCanvasState(chat, resource, state);
+		this._applyChatCanvasMembership(chat);
+	}
+
+	/** Removes a canvas that {@link setHostCanvas} published. */
+	removeHostCanvas(chat: string, resource: string): void {
+		if (this._hostCanvases.get(resource) === chat) {
+			this._hostCanvases.delete(resource);
+			this._applyChatCanvasMembership(chat);
+		}
+	}
+
 	private _setChatCanvasMembership(chat: string, canvases: readonly { readonly resource: string }[]): void {
+		this._providerCanvasMembership.set(chat, canvases);
+		this._applyChatCanvasMembership(chat);
+	}
+
+	private _applyChatCanvasMembership(chat: string): void {
 		if (!this._chatEntries.get(chat)?.valid) {
 			return;
 		}
+		const providerCanvases = this._providerCanvasMembership.get(chat) ?? [];
+		const hostCanvases = [...this._hostCanvases].filter(([resource, owner]) => owner === chat && !providerCanvases.some(canvas => canvas.resource === resource)).map(([resource]) => ({ resource }));
+		const canvases = [...providerCanvases, ...hostCanvases];
 		const resource = this.ensureCanvasCollection(chat);
 		const current = this._canvasCollections.get(resource)!.state.canvases;
 		const next = new Set(canvases.map(canvas => canvas.resource));
@@ -2933,6 +3002,14 @@ export class AgentHostStateManager extends Disposable {
 
 	private _invalidateChatEntry(chat: URI): void {
 		this._pruneChatCanvases(chat, new Set());
+		this._providerCanvasRegistries.delete(chat);
+		this._hostCanvasExtensions.delete(chat);
+		this._providerCanvasMembership.delete(chat);
+		for (const [resource, owner] of this._hostCanvases) {
+			if (owner === chat.toString()) {
+				this._hostCanvases.delete(resource);
+			}
+		}
 		const collection = this._chatCanvasCollections.get(chat);
 		if (collection) {
 			this._canvasCollections.delete(collection);

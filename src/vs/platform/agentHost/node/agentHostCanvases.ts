@@ -14,6 +14,7 @@ import { IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
 import { AgentHostCanvasesEnabledConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { CanvasRegistryStatus } from '../common/state/protocol/channels-canvases/state.js';
 import { AgentConfigurationService, IAgentConfigurationService } from './agentConfigurationService.js';
+import { IAgentHostCanvasSources } from './agentHostCanvasSources.js';
 import { createAgentChatContext } from './agentChatContext.js';
 import { IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
@@ -35,6 +36,7 @@ export class AgentHostCanvases extends Disposable implements IAgentHostCanvases 
 	constructor(
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IAgentHostProviderService private readonly _providers: IAgentHostProviderService,
+		@IAgentHostCanvasSources private readonly _sources: IAgentHostCanvasSources,
 		@IAgentHostAuthenticationService private readonly _authentication: IAgentHostAuthenticationService,
 		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
 		@IAgentConfigurationService private readonly _configuration: AgentConfigurationService,
@@ -48,6 +50,7 @@ export class AgentHostCanvases extends Disposable implements IAgentHostCanvases 
 				}
 			}
 		}));
+		this._register(_sources.onDidChangeCanvases(() => this._republishHostCanvases()));
 	}
 
 	observe(resource: URI): void {
@@ -75,7 +78,10 @@ export class AgentHostCanvases extends Disposable implements IAgentHostCanvases 
 		}
 		const session = this._stateManager.getChatOwner(collection.chat);
 		const provider = session ? this._providers.getProviderForChat(session, collection.chat) : undefined;
-		if (!session || !provider?.getDescriptor().capabilities?.canvases) {
+		// A provider that implements canvases natively reports its own registry; the host's sources serve every chat, so
+		// a chat whose provider has none is served by them alone.
+		const native = provider?.getDescriptor().capabilities?.canvases ? provider : undefined;
+		if (!session || !provider || (!native && !this._sources.hasSources.get())) {
 			return Promise.resolve();
 		}
 		const chat = URI.parse(collection.chat);
@@ -87,11 +93,18 @@ export class AgentHostCanvases extends Disposable implements IAgentHostCanvases 
 		if (activate) {
 			this._stateManager.setCanvasRegistry(collection.chat, { status: CanvasRegistryStatus.Loading });
 		}
-		const registryAtStart = collection.state.registry;
-		const canPublish = () => current() && collection.state.registry === registryAtStart;
+		const registryAtStart = this._stateManager.getProviderCanvasRegistry(collection.chat);
+		const canPublish = () => current() && this._stateManager.getProviderCanvasRegistry(collection.chat) === registryAtStart;
 		const operation = (async () => {
 			try {
-				if (activate && provider.materializeSessionCanvases) {
+				if (this._sources.hasSources.get()) {
+					await this._publishHostExtensions(collection.chat, sessionUri, chat);
+				}
+				if (!native) {
+					if (canPublish()) {
+						this._stateManager.setCanvasRegistry(collection.chat, { status: CanvasRegistryStatus.Ready, extensions: [] });
+					}
+				} else if (activate && provider.materializeSessionCanvases) {
 					await provider.materializeSessionCanvases(sessionUri, chat, { ...context, ...(credentials ? { credentials } : {}) });
 				} else {
 					if (activate && !provider.listSessionCanvases) {
@@ -119,5 +132,42 @@ export class AgentHostCanvases extends Disposable implements IAgentHostCanvases 
 		});
 		this._materializations.set(resource, { activate, promise: refresh });
 		return refresh;
+	}
+
+	/** Declares the canvases of the host's sources for a chat. A source's failure never fails the chat's registry. */
+	private async _publishHostExtensions(chat: string, session: URI, chatUri: URI): Promise<void> {
+		const canvases = await this._sources.listCanvases({ session, chat: chatUri });
+		if (this._store.isDisposed) {
+			return;
+		}
+		this._stateManager.setHostCanvasExtensions(chat, toAgentCanvasRegistry(canvases).extensions);
+	}
+
+	/** Brings the registries that already exist up to date with the host's sources. */
+	private _republishHostCanvases(): void {
+		if (this._store.isDisposed) {
+			return;
+		}
+		const enabled = this._configuration.getRootValue(platformRootSchema, AgentHostCanvasesEnabledConfigKey) === true;
+		if (enabled && this._sources.hasSources.get()) {
+			// Chats subscribed before the first source registered have no collection yet, and providers without canvases of their own never allocate one.
+			for (const chat of this._stateManager.getLiveChats()) {
+				const session = this._stateManager.getChatOwner(chat);
+				if (session && this._providers.getProviderForChat(session, chat)) {
+					this._stateManager.ensureCanvasCollection(chat);
+				}
+			}
+		}
+		for (const chat of this._stateManager.getChatsWithCanvasCollection()) {
+			const session = this._stateManager.getChatOwner(chat);
+			if (session && this._stateManager.getProviderCanvasRegistry(chat) !== undefined) {
+				if (!enabled) {
+					// Canvases were turned off: registries that already exist stop advertising the host's extensions.
+					this._stateManager.setHostCanvasExtensions(chat, []);
+					continue;
+				}
+				void this._publishHostExtensions(chat, URI.parse(session), URI.parse(chat)).catch(error => this._logService.error('[AgentHostCanvases] Updating host canvases failed', error));
+			}
+		}
 	}
 }

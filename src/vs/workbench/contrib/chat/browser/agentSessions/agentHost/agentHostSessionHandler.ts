@@ -1555,7 +1555,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				reader.store.add(textFileService.files.retainResolvedContent());
 			}
 		}));
-		if (config.supportsCanvasPresentation && config.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+		if (config.supportsCanvasPresentation) {
 			const provider = this._register(this._instantiationService.createInstance(AgentHostCanvasCollection, `${config.connectionAuthority}/${config.provider}`, config.connection, config.provider));
 			this._canvases = { provider, available: config.supportsCanvasPresentation };
 		}
