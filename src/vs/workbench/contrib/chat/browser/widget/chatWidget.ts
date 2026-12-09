@@ -799,10 +799,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	) {
 		super();
 		this.requestParser = instantiationService.createInstance(ChatRequestParser);
-		// The empty input names the key that asks Next Action Prediction for a suggestion, as it is bound now.
+		// The empty input names the key that asks Next Action Prediction for a suggestion, as it is bound now, once the chat has a session.
 		this._register(Event.any(
 			keybindingService.onDidUpdateKeybindings,
 			Event.filter(configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(NextActionPredictionEnabledSettingId)),
+			Event.filter(contextKeyService.onDidChangeContext, event => event.affectsSome(new Set([ChatContextKeys.chatSessionIsEmpty.key]))),
 		)(() => this._applyInputPlaceholder()));
 		this._persistentContentHeight = viewOptions.persistentContentHeight ?? 0;
 		this.policyRequiresAgentHost = observableFromEvent(this, Event.any(
@@ -3961,7 +3962,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private _updateInputPlaceholder(placeholder: string | undefined): void {
 		const base = this.viewOptions.inputPlaceholder ?? placeholder;
 		const key = base && isCopilotAgentHostProvider(this._lockedAgent?.agentHostProviderId) && this.configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true
-			? this.keybindingService.lookupKeybinding(NextActionPredictionSuggestCommandId)?.getLabel() : undefined;
+			&& this._sessionIsEmptyContextKey.get() === false ? this.keybindingService.lookupKeybinding(NextActionPredictionSuggestCommandId)?.getLabel() : undefined;
 		const hinted = base && key ? localize('chat.input.placeholder.suggestHint', "{0} ({1} for a suggestion)", base, key) : base;
 		this.inputEditor?.updateOptions({ placeholder: hinted && getSandboxPlaceholder(hinted, this.input.sandboxToggleChecked.get()) });
 	}

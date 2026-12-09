@@ -331,23 +331,28 @@ suite('ChatWidget', () => {
 		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (sandbox enabled)', 'Chat with Copilot', 'Chat with Copilot (sandbox enabled)']);
 	});
 
-	test('in a Copilot chat with Next Action Prediction on, the empty input names the key that asks for a suggestion, as it is bound now', () => {
+	test('in a Copilot chat with a session and Next Action Prediction on, the empty input names the key that asks for a suggestion, as it is bound now', () => {
 		const { widget, editorPlaceholders } = createRespondentWidget(true);
 		let key = "Ctrl+'";
+		let empty = true;
 		const configurationService = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: true });
 		Object.assign(widget, {
 			_lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ', agentHostProviderId: 'copilotcli' },
 			configurationService,
 			keybindingService: upcastPartial<IKeybindingService>({ lookupKeybinding: () => upcastPartial<ResolvedKeybinding>({ getLabel: () => key }) }),
+			_sessionIsEmptyContextKey: { get: () => empty },
 		});
+		// A new chat has no session to ask until its first send.
 		widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
-		// What a rebinding or a settings change triggers.
+		// What the first send, a rebinding or a settings change triggers.
 		const reapply = () => (widget as unknown as { _applyInputPlaceholder(): void })._applyInputPlaceholder();
+		empty = false;
+		reapply();
 		key = "Ctrl+Alt+'";
 		reapply();
 		configurationService.setUserConfiguration(NextActionPredictionEnabledSettingId, false);
 		reapply();
-		assert.deepStrictEqual(editorPlaceholders, ["Chat with Copilot (Ctrl+' for a suggestion)", "Chat with Copilot (Ctrl+Alt+' for a suggestion)", 'Chat with Copilot']);
+		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', "Chat with Copilot (Ctrl+' for a suggestion)", "Chat with Copilot (Ctrl+Alt+' for a suggestion)", 'Chat with Copilot']);
 	});
 
 	test('unbinding clears running-request controls before refreshing the toolbars', () => {

@@ -562,14 +562,15 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual({ asked, statuses }, { asked: ['agent-host-copilot:/s', 'agent-host-copilot:/s', 'agent-host-copilot:/s'], statuses: ['No suggestion right now @input', 'No suggestion right now @input'] });
 	});
 
-	test('Suggest Next Message has its key and its sparkle in Copilot chats only', () => {
+	test('Suggest Next Message has its key and its sparkle in Copilot chats with a session only', () => {
 		const keybinding = KeybindingsRegistry.getDefaultKeybindings().find(item => item.command === NextActionPredictionSuggestCommandId);
 		const sparkle = MenuRegistry.getMenuItems(MenuId.ChatExecute).find(item => isIMenuItem(item) && item.command.id === NextActionPredictionSuggestCommandId);
-		const offered = (provider: string) => {
-			const values: Record<string, unknown> = { [ChatContextKeys.enabled.key]: true, [ChatContextKeys.inChatSession.key]: true, [ChatContextKeys.chatIsAgentHostSession.key]: true, [ChatContextKeys.chatAgentHostProviderId.key]: provider, [`config.${NextActionPredictionEnabledSettingId}`]: true };
+		const offered = (provider: string, empty = false) => {
+			const values: Record<string, unknown> = { [ChatContextKeys.enabled.key]: true, [ChatContextKeys.inChatSession.key]: true, [ChatContextKeys.chatIsAgentHostSession.key]: true, [ChatContextKeys.chatAgentHostProviderId.key]: provider, [ChatContextKeys.chatSessionIsEmpty.key]: empty, [`config.${NextActionPredictionEnabledSettingId}`]: true };
 			const context: IContext = { getValue: <T>(key: string) => values[key] as T };
 			return [keybinding?.when?.evaluate(context), sparkle?.when?.evaluate(context)];
 		};
-		assert.deepStrictEqual(['copilotcli', 'copilot', 'claude'].map(offered), [[true, true], [true, true], [false, false]]);
+		// A new chat before its first send has no session to ask: the key falls through, and the sparkle is hidden.
+		assert.deepStrictEqual([offered('copilotcli'), offered('copilot'), offered('claude'), offered('copilotcli', true)], [[true, true], [true, true], [false, false], [false, false]]);
 	});
 });
