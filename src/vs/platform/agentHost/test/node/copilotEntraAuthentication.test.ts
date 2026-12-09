@@ -14,7 +14,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { AuthenticateParams, IAgent } from '../../common/agent.js';
-import { copilotEntraAuthorizationServer, copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources } from '../../common/copilotEntraAuthentication.js';
+import { copilotEntraAuthorizationServer, copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources, createCopilotEntraNoCredentialAnswer } from '../../common/copilotEntraAuthentication.js';
 import { AuthRequiredReason } from '../../common/state/sessionActions.js';
 import { AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { AgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
@@ -429,7 +429,7 @@ suite('Copilot Entra authentication', () => {
 
 		const askedFor = await signedIn();
 		askedFor.acquire(emu);
-		const declined = await askedFor.authenticate({ resource: emuResource, scopes: emu.scopes, token: '', accountId: 'selected' });
+		const declined = await askedFor.authenticate(createCopilotEntraNoCredentialAnswer(emuResource, emu.scopes, 'selected'));
 
 		// The host rejects an empty token that names another account, and keeps the credential it holds.
 		const otherAccount = await signedIn();
@@ -437,8 +437,8 @@ suite('Copilot Entra authentication', () => {
 		otherAccount.acquire(m365);
 		await otherAccount.authenticate(otherAccount.credential(m365Resource, m365.scopes));
 		const otherAccountRefused = [
-			await otherAccount.refused({ resource: emuResource, scopes: emu.scopes, token: '', accountId: 'other' }),
-			await otherAccount.refused({ resource: m365Resource, scopes: m365.scopes, token: '', accountId: 'other' }),
+			await otherAccount.refused(createCopilotEntraNoCredentialAnswer(emuResource, emu.scopes, 'other')),
+			await otherAccount.refused(createCopilotEntraNoCredentialAnswer(m365Resource, m365.scopes, 'other')),
 		];
 
 		// An empty token that names no account still signs the account out.
@@ -455,7 +455,7 @@ suite('Copilot Entra authentication', () => {
 		const held = await signedIn();
 		held.acquire(m365);
 		await held.authenticate(held.credential(m365Resource, m365.scopes));
-		await held.authenticate({ resource: m365Resource, scopes: m365.scopes, token: '', accountId: 'selected' });
+		await held.authenticate(createCopilotEntraNoCredentialAnswer(m365Resource, m365.scopes, 'selected'));
 
 		const signedOut = await signedIn();
 		signedOut.acquire(emu);

@@ -17,7 +17,7 @@ import { isObject } from '../../../../../../base/common/types.js';
 import type { AuthenticateResult } from '../../../../../../platform/agentHost/common/agent.js';
 import { readAgentModelByokIdentifier } from '../../../../../../platform/agentHost/common/agentModelByokMeta.js';
 import { IAgentHostMcpOAuthMetadataService } from '../../../../../../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';
-import { copilotEntraDiscoveryResource, copilotEntraResources, copilotServiceForResource } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
+import { copilotEntraDiscoveryResource, copilotEntraResources, copilotServiceForResource, createCopilotEntraNoCredentialAnswer } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
 import { AgentHostAuthenticationPendingError } from '../../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
 import { agentEntitlementHintMeta, readAgentEntitlementHint, type IAgentEntitlementHint } from '../../../../../../platform/agentHost/common/meta/agentEntitlementHintMeta.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -745,7 +745,7 @@ export interface IAgentHostAuthenticateRequest {
 	readonly target?: AuthenticateTarget;
 	readonly resource: string;
 	readonly scopes?: readonly string[];
-	/** An empty token revokes the credential previously forwarded for this resource and scope set. */
+	/** An empty token revokes the credential previously forwarded for this resource and scope set, unless it is the answer that `createCopilotEntraNoCredentialAnswer` builds. */
 	readonly token: string;
 	/** The access token's remaining lifetime in seconds, when known. */
 	readonly expiresIn?: number;
@@ -856,6 +856,10 @@ export function toAuthenticateRequest(
 	const accountId = providerId && session?.account?.id
 		? JSON.stringify([providerId, session.account.id, session.authorizationServer?.toString()])
 		: undefined;
+	if (accountId !== undefined && !session?.accessToken && copilotServiceForResource(resource)) {
+		// A session with an account and no access token means the account has no credential for this Copilot service.
+		return createCopilotEntraNoCredentialAnswer(resource, scopes, accountId);
+	}
 	return {
 		resource,
 		scopes,

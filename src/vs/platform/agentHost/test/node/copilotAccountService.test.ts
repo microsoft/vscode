@@ -17,7 +17,7 @@ import { InstantiationService } from '../../../instantiation/common/instantiatio
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import type { AuthenticateParams, IAgent } from '../../common/agent.js';
-import { copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources } from '../../common/copilotEntraAuthentication.js';
+import { copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources, createCopilotEntraNoCredentialAnswer } from '../../common/copilotEntraAuthentication.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { CopilotAccountService } from '../../node/copilot/copilotAccountService.js';
@@ -364,14 +364,14 @@ suite('Copilot account resource authentication', () => {
 				kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
 				audience: service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience, scopes: [...f.credential(service).scopes!], skipCachedAccessToken: false,
 			}, CancellationToken.None as Parameters<EntraTokenProvider>[1]));
-			const decline = (f: ReturnType<typeof fixture>, service: 'github' | 'm365') => f.authenticate({ ...f.credential(service), token: '' });
+			const decline = (f: ReturnType<typeof fixture>, service: 'github' | 'm365', accountId = 'entra-identity') => f.authenticate(createCopilotEntraNoCredentialAnswer(f.credential(service).resource, f.credential(service).scopes, accountId));
 			const askedFor = (f: ReturnType<typeof fixture>) => f.context.authentication!.getProtectedResources().map(resource => resource.resource);
 			/** Asks for a credential, leaves the request unanswered for three seconds, then has a client decline it. */
 			const declineHeldRequest = async (f: ReturnType<typeof fixture>, service: 'github' | 'm365') => {
 				const asked = Date.now();
 				const requested = requestToken(f, service);
 				// The host rejects an empty token from another Microsoft account and keeps waiting.
-				const otherAccount = await f.authenticate({ ...f.credential(service, 'another-account'), token: '' }).then(() => undefined, error => error.message);
+				const otherAccount = await decline(f, service, 'another-account').then(() => undefined, error => error.message);
 				const answeredBeforeDecline = await raceTimeout(requested, 3_000);
 				await decline(f, service);
 				return { otherAccount, answeredBeforeDecline, answer: await requested, waitedSeconds: (Date.now() - asked) / 1000 };

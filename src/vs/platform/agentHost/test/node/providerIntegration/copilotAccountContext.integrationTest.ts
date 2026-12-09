@@ -20,7 +20,7 @@ import { InstantiationService } from '../../../../instantiation/common/instantia
 import { ServiceCollection } from '../../../../instantiation/common/serviceCollection.js';
 import { ILogService, NullLogService } from '../../../../log/common/log.js';
 import type { AuthenticateParams, IAgent } from '../../../common/agent.js';
-import { copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources } from '../../../common/copilotEntraAuthentication.js';
+import { copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources, createCopilotEntraNoCredentialAnswer } from '../../../common/copilotEntraAuthentication.js';
 import { AuthRequiredReason } from '../../../common/state/sessionActions.js';
 import { waitForState } from '../../../../../base/common/observable.js';
 import { IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
@@ -146,7 +146,7 @@ suite('Copilot account context native SDK', () => {
 			const discovering = authentication.authenticate(discovery, [provider]);
 			// This account has no GitHub Copilot credential to give. Told so, the runtime goes on to Microsoft 365 Copilot without waiting for one.
 			await declinable;
-			assert.deepStrictEqual(await authentication.authenticate({ resource: gitHubCopilotResource, scopes: [`${copilotEntraEmuAudience}/user_impersonation`], token: '', accountId }, [provider]), { authenticated: true });
+			assert.deepStrictEqual(await authentication.authenticate(createCopilotEntraNoCredentialAnswer(gitHubCopilotResource, [`${copilotEntraEmuAudience}/user_impersonation`], accountId), [provider]), { authenticated: true });
 			await challenged;
 			assert.deepStrictEqual(await authentication.authenticate({
 				resource: copilotEntraResources.get(copilotEntraM365Audience)!, scopes: [`${copilotEntraM365Audience}/.default`], token: 'synthetic-m365-token',

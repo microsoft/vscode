@@ -10,7 +10,7 @@ import type { IDefaultAccount } from '../../../../../../base/common/defaultAccou
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { copilotEntraAuthorizationServer, copilotEntraDiscoveryResource, copilotEntraM365Audience, copilotEntraResources } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
+import { copilotEntraAuthorizationServer, copilotEntraDiscoveryResource, copilotEntraM365Audience, copilotEntraResources, isCopilotEntraNoCredentialAnswer } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
 import { gitHubCopilotResource } from '../../../../../../platform/agentHost/common/githubEndpoints.js';
 import { deriveGitHubEndpoints } from '../../../../../../platform/github/common/githubEndpoints.js';
 import type { ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -638,7 +638,7 @@ suite('Agent Host Microsoft credential acquisition', () => {
 			const recovery = f.instantiation.createInstance(AgentHostAuthenticationRecovery);
 			const recoveryOptions = {
 				logPrefix: '[test]', authTokenCache: new AgentHostAuthTokenCache(), canDeclineCredential: options.canDeclineCredential ?? true,
-				authenticate: async (request: IAgentHostAuthenticateRequest) => { sent.push(`${request.resource === service.resource ? 'service' : 'identity'}: ${request.token ? 'credential' : 'none'} for ${request.accountId}`); },
+				authenticate: async (request: IAgentHostAuthenticateRequest) => { sent.push(`${request.resource === service.resource ? 'service' : 'identity'}: ${request.token ? 'credential' : isCopilotEntraNoCredentialAnswer(request) ? 'none' : 'empty'} for ${request.accountId}`); },
 			};
 			for (let i = 0; i < (options.times ?? 1); i++) {
 				await f.instantiation.invokeFunction(accessor => recovery.recover(accessor, options.requirement ?? service, recoveryOptions));

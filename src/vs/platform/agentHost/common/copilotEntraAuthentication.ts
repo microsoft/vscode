@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { CopilotServiceKind } from '../../../base/common/defaultAccount.js';
+import type { AuthenticateParams } from './agent.js';
 
 export const copilotEntraClientId = 'aebc6443-996d-45c2-90f0-388ff96faa56';
 /**
@@ -29,4 +30,25 @@ export function copilotServiceForResource(resource: string): CopilotServiceKind 
 		case copilotEntraResources.get(copilotEntraM365Audience): return 'm365';
 		default: return undefined;
 	}
+}
+
+/**
+ * Builds the authenticate request that tells the host "this Microsoft account has no credential for this Copilot service".
+ *
+ * The protocol has no message for this yet (microsoft/agent-host-protocol#769), so the request uses an empty token, which otherwise signs the account out.
+ * The host reads it as "no credential" only when three things are true: the resource is a Copilot service, `accountId` names the host's Microsoft account,
+ * and the host is waiting for that credential. The host then stops waiting and the account stays signed in.
+ * The host rejects an empty token that names another account. Every other empty token signs the account out.
+ *
+ * Send this only to an agent host that runs the same build as the client. An older host reads it as a sign-out.
+ *
+ * @param accountId The `accountId` that this account's credentials carry in their authenticate requests.
+ */
+export function createCopilotEntraNoCredentialAnswer(resource: string, scopes: readonly string[] | undefined, accountId: string): AuthenticateParams {
+	return { resource, scopes, token: '', accountId };
+}
+
+/** Whether a request has the form that {@link createCopilotEntraNoCredentialAnswer} builds. The host also checks the account and that it is waiting. */
+export function isCopilotEntraNoCredentialAnswer(params: AuthenticateParams): params is AuthenticateParams & { readonly accountId: string } {
+	return !params.token && !params.target && params.accountId !== undefined && copilotServiceForResource(params.resource) !== undefined;
 }

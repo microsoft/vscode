@@ -17,7 +17,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { CopilotServiceKind, IDefaultAccount } from '../../../../../../base/common/defaultAccount.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AuthenticateParams } from '../../../../../../platform/agentHost/common/agent.js';
-import { copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraM365Audience, copilotEntraEmuAudience, copilotEntraResources } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
+import { copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraM365Audience, copilotEntraEmuAudience, copilotEntraResources, isCopilotEntraNoCredentialAnswer } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
 import { ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { AuthRequiredReason, INotification, NotificationType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ROOT_STATE_URI, RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -116,8 +116,8 @@ suite('Microsoft Copilot resource setup UI', () => {
 				deliveries.push(request);
 				if (!request.token) {
 					events.push(`empty token for ${request.resource === discovery.resource ? 'discovery' : request.resource}`);
-					// Like the real host, an empty token for a credential it is asking for ends nothing; any other ends the account.
-					if (request.resource !== state.challenge?.resource) {
+					// Like the real host, keep the account for a "no credential" answer to a credential it is waiting for. Any other empty token signs out.
+					if (!isCopilotEntraNoCredentialAnswer(request) || request.resource !== state.challenge?.resource) {
 						publish([unrelated, discovery]);
 					}
 					return { authenticated: true };
