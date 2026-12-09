@@ -21394,6 +21394,29 @@ suite('AgentHostChatContribution', () => {
 			});
 		}));
 
+		test('handler forwards the Codex permission default on direct workspace-less creation', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const sessionType = 'agent-host-codex';
+			const config = { 'codex.permissionsPreset': 'auto-review' };
+			const { instantiationService, agentHostService, chatAgentService } = createTestServices(
+				disposables, undefined, undefined, undefined,
+				{ getInitialSessionConfig: provider => provider === 'codex' ? config : undefined },
+			);
+			sinon.stub(agentHostService, 'resolveSessionConfig').resolves({
+				schema: { type: 'object', properties: { 'codex.permissionsPreset': { type: 'string', title: 'Permissions' } } },
+				values: config,
+			});
+			disposables.add(instantiationService.createInstance(AgentHostSessionHandler, {
+				provider: 'codex', agentId: sessionType, sessionType, fullName: 'Codex', description: 'test',
+				connection: agentHostService, connectionAuthority: 'local',
+			}));
+
+			const sessionResource = URI.from({ scheme: sessionType, path: '/untitled-permission-default' });
+			const { turnPromise, session, turnId, fire } = await startDynamicAgentTurn(chatAgentService, agentHostService, sessionType, { sessionResource });
+			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+			await turnPromise;
+			assert.deepStrictEqual(agentHostService.createSessionCalls.map(call => call.config), [config]);
+		}));
+
 		test('handler waits for an in-flight provisional before falling back to direct creation', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const pending = new DeferredPromise<URI | undefined>();
 			const backendSession = AgentSession.uri('copilot', 'new-pending-config');

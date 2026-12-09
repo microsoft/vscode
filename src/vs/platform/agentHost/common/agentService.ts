@@ -244,6 +244,9 @@ export const AgentHostClaudeAgentEnabledSettingId = 'chat.agentHost.claudeAgent.
  */
 export const AgentHostCodexAgentEnabledSettingId = 'chat.agentHost.codexAgent.enabled';
 
+export const AgentHostClaudeDefaultPermissionModeSettingId = 'chat.agentHost.claudeAgent.defaultPermissionMode';
+export const AgentHostCodexDefaultPermissionsPresetSettingId = 'chat.agentHost.codexAgent.defaultPermissionsPreset';
+
 /**
  * Configuration key controlling whether extension-provided BYOK ("bring your
  * own key") models are published and included in new agent-host sessions.

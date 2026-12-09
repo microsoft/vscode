@@ -34,7 +34,7 @@ import { AgentSession, CODEX_AGENT_PROVIDER_ID, type IAgentCanvasCloseRequest, t
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
 import { agentSdkSetupStatusKey } from '../../../../../../platform/agentHost/common/agentSdkSetup.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { AgentHostCodexAgentEnabledSettingId, AgentHostPrewarmSessionsSettingId, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostClaudeDefaultPermissionModeSettingId, AgentHostCodexAgentEnabledSettingId, AgentHostCodexDefaultPermissionsPresetSettingId, AgentHostPrewarmSessionsSettingId, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { getAgentHostExtensionInitializeResultMeta } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
 import { AgentHostAutonomousAutomationsCapabilityMetaKey, agentHostAutomationSessionOrigin } from '../../../../../../platform/agentHost/common/meta/agentHostAutomationsMeta.js';
 import { AgentHostCreateChatWorkspaceCapabilityMetaKey } from '../../../../../../platform/agentHost/common/meta/agentHostCreateChatWorkspaceMeta.js';
@@ -11787,6 +11787,34 @@ suite('LocalAgentHostSessionsProvider', () => {
 			isolation: 'worktree',
 		});
 	});
+
+	for (const { agent, setting, property, value } of [
+		{ agent: 'claude', setting: AgentHostClaudeDefaultPermissionModeSettingId, property: 'permissionMode', value: 'auto' },
+		{ agent: 'codex', setting: AgentHostCodexDefaultPermissionsPresetSettingId, property: 'codex.permissionsPreset', value: 'auto-review' },
+	]) {
+		test(`createNewSession uses the configured ${agent} permission default until a pick is remembered`, async () => {
+			const configurationService = new TestConfigurationService({ [AgentHostCodexAgentEnabledSettingId]: true });
+			await configurationService.setUserConfiguration(setting, value);
+			const storageService = disposables.add(new InMemoryStorageService());
+			agentHost.setAgents([{ provider: agent, displayName: agent, description: '', models: [], capabilities: {} }]);
+			agentHost.resolveSessionConfigResult = {
+				schema: createVSCodeSessionConfigSchema({ [property]: { type: 'string', title: 'Permissions', enum: ['default', value] } }),
+				values: {},
+			};
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService, storageService });
+			const workspace = URI.file('/home/user/project');
+			provider.createNewSession(workspace, agent);
+			await timeout(0);
+			const configured = agentHost.resolveSessionConfigRequests.at(-1)?.config?.[property];
+
+			storageService.store(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, JSON.stringify({ [property]: 'default' }), StorageScope.PROFILE, StorageTarget.MACHINE);
+			provider.createNewSession(workspace, agent);
+			await timeout(0);
+			const remembered = agentHost.resolveSessionConfigRequests.at(-1)?.config?.[property];
+
+			assert.deepStrictEqual({ configured, remembered }, { configured: value, remembered: 'default' });
+		});
+	}
 
 	test('createNewSession lets an enterprise policy chat.defaultConfiguration override remembered picks', async () => {
 		const storageService = disposables.add(new InMemoryStorageService());

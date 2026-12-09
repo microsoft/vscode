@@ -105,7 +105,7 @@ import { assertAutomationSessionTemplate, IAutomationSessionTemplate } from '../
 import { fromAgentHostFileUri, getAgentHostCustomizationUri } from '../../../../chat/common/agentHostSessionCustomizations.js';
 import { AutomationModelConfiguration } from '../../../browser/automationModelConfiguration.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, getChatPermissionLevelFromDefaultConfiguration, isChatPermissionLevel, type IChatDefaultConfiguration } from '../../../../chat/common/constants.js';
-import { getAgentHostApprovalDefault, getChatDefaultConfiguration, isAutoApprovePolicyRestricted, normalizeAgentHostApprovalConfig, normalizeSessionConfigValue } from '../../../../chat/common/agentHostConfigPolicy.js';
+import { getAgentHostApprovalDefault, getAgentHostProviderPermissionDefaults, getChatDefaultConfiguration, isAutoApprovePolicyRestricted, normalizeAgentHostApprovalConfig, normalizeSessionConfigValue } from '../../../../chat/common/agentHostConfigPolicy.js';
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { getRegisteredLanguageModels, getVisibleLanguageModelsForTarget, resolveConfiguredModel, resolveModelIdentifier, resolveModelIdentifierFromLanguageModels } from '../../../../chat/common/modelSelection.js';
 import { canInitializeCodexWithoutGitHub } from '../../../../../services/agentHost/browser/codexAccountService.js';
@@ -6424,7 +6424,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				...this._derivedNewSessionConfig(workspace),
 				...initialSessionTemplate?.config,
 			}
-			: this._initialNewSessionConfig(workspace);
+			: this._initialNewSessionConfig(sessionType.id, workspace);
 		const permissionConfig = initialPermissionId
 			? getAgentHostSessionPermissionConfig(
 				sessionType.id,
@@ -6729,8 +6729,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 * first folder) is seeded into the `worktreeBranchPrefix` slot so the agent
 	 * host can prepend it to the branch it creates for an isolated worktree.
 	 */
-	protected _initialNewSessionConfig(workspace?: ISessionWorkspace): Record<string, unknown> | undefined {
+	protected _initialNewSessionConfig(provider: string, workspace?: ISessionWorkspace): Record<string, unknown> | undefined {
 		const config = Object.create(null) as Record<string, unknown>;
+		Object.assign(config, getAgentHostProviderPermissionDefaults(this._baseConfigurationService, provider));
 
 		// Seed session config values from the last user picks, migrating any
 		// legacy `autoApprove='autopilot'` remembered value into the new

@@ -158,6 +158,7 @@ import { ChatMode } from '../../../common/chatModes.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatConfiguration, ChatModeKind, getAgentHostSessionResource } from '../../../common/constants.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { normalizeAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { getLocalAgentHostSessionProvider } from './agentHostSessionUri.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
 import { HIDE_AUTO_EXPLAINABILITY_TREATMENT } from '../../../common/chatAutoModeExplainability.js';
@@ -2425,8 +2426,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}, 500);
 				}
 				const model = imported?.model ?? this._createModelSelection(request.userSelectedModelId, request.modelConfiguration);
+				const provider = isUntitledChatSession(request.sessionResource) || this._isNewSessionResource(request.sessionResource)
+					? getLocalAgentHostSessionProvider(request.sessionResource)
+					: undefined;
 				const initialConfig = {
-					...this._provisionalService.getInitialSessionConfig(),
+					...this._provisionalService.getInitialSessionConfig(provider),
 					...this._getNewSessionSensitiveEditLocationsConfig(sessionKey, request.sessionResource),
 					...this._config.resolveInitialSessionConfig?.(request.sessionResource),
 					...request.agentHostSessionConfig,

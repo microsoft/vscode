@@ -80,7 +80,7 @@ import { IWorkspaceTrustManagementService } from '../../../../../../platform/wor
 import { localize } from '../../../../../../nls.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ILifecycleService, WillShutdownJoinerOrder } from '../../../../../services/lifecycle/common/lifecycle.js';
-import { getAgentHostApprovalDefault, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { getAgentHostApprovalDefault, getAgentHostProviderPermissionDefaults, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatMode } from '../../../common/chatModes.js';
@@ -126,7 +126,7 @@ export interface IAgentHostUntitledProvisionalSessionService {
 	 * Returns `undefined` in the Agents window, where the sessions provider owns
 	 * the initial config supplied on the request.
 	 */
-	getInitialSessionConfig(): Record<string, unknown> | undefined;
+	getInitialSessionConfig(provider?: string): Record<string, unknown> | undefined;
 
 	/** Resolves a trusted new editor chat's initial picker configuration before its widget is shown. */
 	prepareSessionConfig(sessionResource: URI, token?: CancellationToken): Promise<void>;
@@ -682,8 +682,8 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		this._sessionCreationMetadata.delete(sessionResource);
 	}
 
-	getInitialSessionConfig(): Record<string, unknown> | undefined {
-		return this._getInitialConfig();
+	getInitialSessionConfig(provider?: string): Record<string, unknown> | undefined {
+		return this._getInitialConfig(undefined, provider);
 	}
 
 	async prepareSessionConfig(sessionResource: URI, token = CancellationToken.None): Promise<void> {
@@ -1516,11 +1516,14 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	 * Skipped entirely in the Agents window, where the sessions provider
 	 * supplies config via `request.agentHostSessionConfig` instead.
 	 */
-	private _getInitialConfig(sessionResource?: URI): Record<string, unknown> | undefined {
+	private _getInitialConfig(sessionResource?: URI, provider = sessionResource && getLocalAgentHostSessionProvider(sessionResource)): Record<string, unknown> | undefined {
 		if (this._environmentService.isSessionsWindow) {
 			return undefined;
 		}
-		const config: Record<string, unknown> = { [SessionConfigKey.Isolation]: sessionResource && this._newSessionFolderService.isNewWorktree(sessionResource) ? 'worktree' : 'folder' };
+		const config: Record<string, unknown> = {
+			[SessionConfigKey.Isolation]: sessionResource && this._newSessionFolderService.isNewWorktree(sessionResource) ? 'worktree' : 'folder',
+			...getAgentHostProviderPermissionDefaults(this._configurationService, provider),
+		};
 
 		const configuredDefaults = getChatDefaultConfiguration(this._configurationService);
 		const configuredApprovals = getAgentHostApprovalDefault(this._configurationService);
