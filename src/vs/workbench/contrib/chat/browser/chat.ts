@@ -572,6 +572,8 @@ export interface IChatWidget {
 	readonly rendersInputOnTop: boolean;
 	readonly attachmentCapabilities: IChatAgentAttachmentCapabilities;
 	readonly parsedInput: IParsedChatRequest;
+	readonly isReadOnly: boolean;
+	readonly isLockedToCodingAgent: boolean;
 	readonly lockedAgentId: string | undefined;
 	lastSelectedAgent: IChatAgentData | undefined;
 	readonly scopedContextKeyService: IContextKeyService;

@@ -3945,6 +3945,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.rerenderListIfConnected();
 	}
 
+	get isReadOnly(): boolean {
+		return this._readOnly || this.isTranscriptProgressActive;
+	}
+
 	get isLockedToCodingAgent(): boolean {
 		return !!this._lockedAgent;
 	}
