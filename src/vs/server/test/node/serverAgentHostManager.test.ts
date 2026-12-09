@@ -226,6 +226,10 @@ suite('ServerAgentHostManager', () => {
 		starter.connectionTrackerChannel.getEmitter('onDidChangeGitHubEnvironmentRegistered').fire(registered);
 	}
 
+	function fireScheduledWork(hasScheduledWork: boolean): void {
+		starter.connectionTrackerChannel.getEmitter('onDidChangeScheduledWork').fire(hasScheduledWork);
+	}
+
 	test('no lifetime token initially', async () => {
 		const manager = createManager();
 		await waitForStart(manager);
@@ -542,7 +546,7 @@ suite('ServerAgentHostManager', () => {
 		assert.strictEqual(lifetimeService.hasActiveConsumers, true);
 	});
 
-	test('releases token only when sessions, standalone WebSocket connections and client GitHub environment registration are gone', async () => {
+	test('releases token only when sessions, standalone WebSocket connections, client GitHub environment registration and scheduled Automation work are gone', async () => {
 		const manager = createManager();
 		await waitForStart(manager);
 		const states: boolean[] = [];
@@ -550,14 +554,29 @@ suite('ServerAgentHostManager', () => {
 			() => fireActiveSessions(1),
 			() => fireConnectionCount(1),
 			() => fireGitHubEnvironmentRegistered(true),
+			() => fireScheduledWork(true),
 			() => fireActiveSessions(0),
 			() => fireConnectionCount(0),
 			() => fireGitHubEnvironmentRegistered(false),
+			() => fireScheduledWork(false),
 		]) {
 			fire();
 			states.push(lifetimeService.hasActiveConsumers);
 		}
-		assert.deepStrictEqual(states, [true, true, true, true, true, false]);
+		assert.deepStrictEqual(states, [true, true, true, true, true, true, true, false]);
+	});
+
+	test('scheduled Automation work alone keeps the server alive and is reported again by a restarted host', async () => {
+		const manager = createManager();
+		await waitForStart(manager);
+		fireScheduledWork(true);
+		const states = [lifetimeService.hasActiveConsumers];
+		starter.fireProcessExit(1);
+		states.push(lifetimeService.hasActiveConsumers);
+		await manager.ensureStarted();
+		fireScheduledWork(true);
+		states.push(lifetimeService.hasActiveConsumers);
+		assert.deepStrictEqual(states, [true, false, true]);
 	});
 
 	test('process exit resets all signals and clears token', async () => {
@@ -566,6 +585,7 @@ suite('ServerAgentHostManager', () => {
 		fireActiveSessions(2);
 		fireConnectionCount(1);
 		fireGitHubEnvironmentRegistered(true);
+		fireScheduledWork(true);
 		assert.strictEqual(lifetimeService.hasActiveConsumers, true);
 
 		starter.fireProcessExit(1);

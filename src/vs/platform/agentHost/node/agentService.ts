@@ -18,6 +18,7 @@ import { ResourceMap, ResourceSet } from '../../../base/common/map.js';
 import { getExtensionForMimeType, getMediaMime } from '../../../base/common/mime.js';
 import { Schemas } from '../../../base/common/network.js';
 import { equals } from '../../../base/common/objects.js';
+import type { IObservable } from '../../../base/common/observable.js';
 import { basename as resourcesBasename, dirname as resourcesDirname, extname as resourcesExtname, extUriBiasedIgnorePathCase, isEqual, isEqualOrParent, joinPath, getComparisonKey, relativePath } from '../../../base/common/resources.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
 import { URI } from '../../../base/common/uri.js';
@@ -12024,6 +12025,11 @@ export class AgentService extends Disposable implements IAgentService {
 
 	get automationsSupportExistingConversation(): boolean {
 		return this._automationService.supportsExistingConversation;
+	}
+
+	/** See {@link AgentHostAutomationService.hasScheduledWork}. */
+	get hasScheduledAutomationWork(): IObservable<boolean> {
+		return this._automationService.hasScheduledWork;
 	}
 
 	get multipleChatProvidersEnabled(): boolean {

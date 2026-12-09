@@ -8,7 +8,7 @@ import { disposableTimeout, SequencerByKey } from '../../../base/common/async.js
 import { Disposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals, stableStringify } from '../../../base/common/objects.js';
 import { Iterable } from '../../../base/common/iterator.js';
-import { autorun, type IReader } from '../../../base/common/observable.js';
+import { autorun, observableValue, type IObservable, type IReader } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
@@ -188,6 +188,14 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	private readonly _customizations: AgentHostAutomationCustomizations;
 	private readonly _startup: Promise<void>;
 	private readonly _mcpAuthenticationChallenges = new Map<string, Map<string, Set<string>>>();
+	private readonly _hasScheduledWork = observableValue<boolean>(this, false);
+
+	/**
+	 * Whether persisted state has an enabled future schedule or an unfinished run, so the host
+	 * process should stay alive without clients. Execution readiness, such as authentication, is
+	 * deliberately ignored.
+	 */
+	readonly hasScheduledWork: IObservable<boolean> = this._hasScheduledWork;
 
 	constructor(
 		private readonly _execution: IAgentHostAutomationExecution,
@@ -230,6 +238,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...(stored.catalog._meta ? { _meta: stored.catalog._meta } : {}),
 		} : undefined;
 		this._manualRunRequests = new Map(stored?.manualRunRequests?.map(request => [request.requestId, request]));
+		this._hasScheduledWork.set(hasScheduledWork(this._catalog, this._runs), undefined);
 		if (this._catalog) {
 			this._stateManager.setAutomationCatalogState(this._catalog);
 		}
@@ -875,6 +884,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...(historyDeletionReceipts.size > 0 ? { historyDeletionReceipts: [...historyDeletionReceipts.values()] } : {}),
 			...(sessionShapes.size > 0 ? { sessionShapes: Object.fromEntries(sessionShapes) } : {}),
 		});
+		this._hasScheduledWork.set(hasScheduledWork(catalog, runs), undefined);
 		this._runProviders = nextRunProviders;
 		this._sessionShapes = sessionShapes;
 		this._sessionCreations = new Map(sessionCreations);
@@ -2164,6 +2174,14 @@ function withRunWindow(automation: AutomationEntry, allRuns: ReadonlyMap<string,
 		runs,
 		runsNextCursor: terminal.length > terminalLimit ? String(terminalLimit) : undefined,
 	};
+}
+
+/** Mirrors the schedule timer's eligibility, minus execution availability, and keeps admitted runs until they finish. */
+function hasScheduledWork(catalog: AutomationState | undefined, runs: ReadonlyMap<string, AutomationRunState>): boolean {
+	return !!catalog && (catalog.entries.some(automation => automation.definition.enabled
+		&& automation.operations.includes(AutomationOperation.Run)
+		&& automation.nextRunAt !== undefined)
+		|| Iterable.some(runs.values(), run => !isTerminalLifecycle(run.lifecycle)));
 }
 
 function isTerminalLifecycle(lifecycle: AutomationRunLifecycle): lifecycle is Extract<AutomationRunLifecycle, { status: AutomationRunStatus.Completed | AutomationRunStatus.Failed | AutomationRunStatus.Cancelled }> {

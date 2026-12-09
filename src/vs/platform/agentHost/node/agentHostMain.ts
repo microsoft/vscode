@@ -10,6 +10,7 @@ import { Server as UtilityProcessServer } from '../../../base/parts/ipc/node/ipc
 import { isUtilityProcess } from '../../../base/parts/sandbox/node/electronTypes.js';
 import { Emitter, type Event } from '../../../base/common/event.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { autorun } from '../../../base/common/observable.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
@@ -336,6 +337,7 @@ async function startAgentHost(): Promise<void> {
 	// management IPC channel.
 	const connectionCountEmitter = disposables.add(new Emitter<number>());
 	const githubEnvironmentRegisteredEmitter = disposables.add(new Emitter<boolean>());
+	const scheduledWorkEmitter = disposables.add(new Emitter<boolean>());
 	const githubEnvironmentPolicyWithdrawnEmitter = disposables.add(new Emitter<string>());
 	let dynamicSocketInfo: IAgentHostSocketInfo | undefined;
 	const configuredWebSocketServer = new DeferredPromise<void>();
@@ -343,6 +345,7 @@ async function startAgentHost(): Promise<void> {
 	const connectionTrackerService: IConnectionTrackerService = {
 		onDidChangeConnectionCount: connectionCountEmitter.event,
 		onDidChangeGitHubEnvironmentRegistered: githubEnvironmentRegisteredEmitter.event,
+		onDidChangeScheduledWork: scheduledWorkEmitter.event,
 		onDidWithdrawGitHubEnvironmentForPolicy: githubEnvironmentPolicyWithdrawnEmitter.event,
 		onDidChangeRemoteDeviceCount: clientConnections.onDidChangeRemoteDeviceCount,
 		getRemoteDeviceCount: async () => clientConnections.getRemoteDeviceCount(),
@@ -470,6 +473,8 @@ async function startAgentHost(): Promise<void> {
 	if (!(server instanceof UtilityProcessServer)) {
 		// No client of this channel watches the device count, so emissions must not accumulate before one listens.
 		server.registerChannel(AgentHostIpcChannels.ConnectionTracker, ProxyChannel.fromService(connectionTrackerService, disposables, { unbufferedEvents: ['onDidChangeRemoteDeviceCount'] }));
+		// The channel buffers events until the parent listens, so this reports the initial state too.
+		disposables.add(autorun(reader => scheduledWorkEmitter.fire(agentService.hasScheduledAutomationWork.read(reader))));
 	}
 
 	if (server instanceof UtilityProcessServer) {

@@ -889,6 +889,9 @@ export interface IConnectionTrackerService {
 	/** Fires when a protocol client registers or unregisters this host as a GitHub environment. */
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
 
+	/** Fires with whether scheduled Automation work needs this host, starting with its current state. */
+	readonly onDidChangeScheduledWork: Event<boolean>;
+
 	/** Fires with the reason when enterprise policy withdraws this host's GitHub environment registration. */
 	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
 

@@ -7,7 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Event } from '../../../../base/common/event.js';
-import { constObservable, observableValue } from '../../../../base/common/observable.js';
+import { autorun, constObservable, observableValue } from '../../../../base/common/observable.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -1468,6 +1468,70 @@ suite('AgentHostAutomationService', () => {
 			AutomationOperation.Run,
 		]);
 	});
+
+	test('scheduled work follows enabled far-future schedules and the feature gate across restart, regardless of execution readiness', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		const resource = createAction().resource;
+		const unavailable = { isSessionTemplateAvailable: () => false };
+		const original = createService(unavailable);
+		const states = [original.hasScheduledWork.get()];
+		await original.handleCreate({
+			...createAction(),
+			definition: { ...definition(), triggers: [{ id: 'yearly', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 0 1 1 *', timeZone: 'UTC' } }] },
+		});
+		states.push(original.hasScheduledWork.get());
+		for (const enabled of [false, true]) {
+			stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: enabled } });
+			await original.handleConfigurationChanged();
+			states.push(original.hasScheduledWork.get());
+		}
+		for (const enabled of [false, true]) {
+			await original.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource, changes: { enabled } });
+			states.push(original.hasScheduledWork.get());
+		}
+		original.dispose();
+		const restarted = createService(unavailable);
+		states.push(restarted.hasScheduledWork.get());
+		await restarted.handleRemove({ type: ActionType.AutomationRemoved, resource });
+		states.push(restarted.hasScheduledWork.get());
+		assert.deepStrictEqual(states, [false, true, false, true, false, true, true, false]);
+	}));
+
+	test('scheduled work passes from the last due occurrence to its run and ends when the run finishes', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		const session = URI.parse('mock:/last-occurrence');
+		const started = new DeferredPromise<void>();
+		const service = createService({
+			createSession: async () => {
+				stateManager.createSession({
+					resource: session.toString(), provider: 'mock', title: '', status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+					defaultChat: buildDefaultChatUri(session.toString()),
+				});
+				return session;
+			},
+			startSession: async (createdSession, message) => {
+				stateManager.dispatchServerAction(buildDefaultChatUri(createdSession), {
+					type: ActionType.ChatTurnStarted, turnId: 'last-turn', startedAt: new Date().toISOString(), message,
+				});
+				await started.complete();
+			},
+		});
+		const states: boolean[] = [];
+		disposables.add(autorun(reader => { states.push(service.hasScheduledWork.read(reader)); }));
+		await service.handleCreate({
+			...createAction(),
+			definition: { ...definition(), triggers: [{ id: 'once', kind: AutomationTriggerKind.OneTime, runAt: '2026-01-01T00:01:00.000Z' }] },
+		});
+		await started.p;
+		const entry = stateManager.getAutomationCatalogState()!.entries[0];
+		const beforeCompletion = { states: [...states], next: entry.nextRunAt, run: entry.runs[0].lifecycle.status };
+		const completed = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, envelope => envelope.action.type === ActionType.AutomationRunLifecycleChanged && envelope.action.lifecycle.status === AutomationRunStatus.Completed));
+		stateManager.dispatchServerAction(buildDefaultChatUri(session), chatTurnComplete('last-turn', 10));
+		await completed;
+		assert.deepStrictEqual({ beforeCompletion, states }, {
+			beforeCompletion: { states: [false, true], next: undefined, run: AutomationRunStatus.Running },
+			states: [false, true, false],
+		});
+	}));
 
 	test('manual run is durable, idempotent, linked before send, and completed from chat state', async () => {
 		const session = URI.parse('mock:/automation-session');
