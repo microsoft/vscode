@@ -46,6 +46,8 @@ type ConfigDescriptor = Pick<IMcpConfigPath, 'section' | 'scope' | 'target'> & {
 	serversKey?: string;
 	/** Set for files read by other clients, which expand `${VAR}` environment references instead of VS Code variables. */
 	expandsEnvironmentVariables?: boolean;
+	/** Set for files VS Code reads but whose variable syntax belongs to another client, so unknown VS Code variables are not reported. */
+	skipVariableDiagnostics?: boolean;
 };
 
 const copilotGlobalConfigFileName = 'mcp-config.json';
@@ -136,7 +138,7 @@ export class McpLanguageFeatures extends Disposable implements IWorkbenchContrib
 
 		const uri = model.uri;
 		const inConfig: ConfigDescriptor | undefined = uri.path.endsWith('/.mcp.json')
-			? { scope: StorageScope.WORKSPACE, target: ConfigurationTarget.WORKSPACE_FOLDER, serversKey: 'mcpServers' }
+			? { scope: StorageScope.WORKSPACE, target: ConfigurationTarget.WORKSPACE_FOLDER, serversKey: 'mcpServers', skipVariableDiagnostics: true }
 			: basename(uri) === copilotGlobalConfigFileName
 				? (await this._isCopilotGlobalConfig(uri) ? { scope: StorageScope.PROFILE, target: ConfigurationTarget.USER, serversKey: 'mcpServers', expandsEnvironmentVariables: true } : undefined)
 				: await this._mcpWorkbenchService.getMcpConfigPath(model.uri);
@@ -173,7 +175,7 @@ export class McpLanguageFeatures extends Disposable implements IWorkbenchContrib
 	}
 
 	private _addDiagnostics(tm: ITextModel, value: string, tree: Node, inConfig: ConfigDescriptor) {
-		if (inConfig.expandsEnvironmentVariables) {
+		if (inConfig.expandsEnvironmentVariables || inConfig.skipVariableDiagnostics) {
 			return;
 		}
 
