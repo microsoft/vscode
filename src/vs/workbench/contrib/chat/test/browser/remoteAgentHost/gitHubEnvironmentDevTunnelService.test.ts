@@ -5,14 +5,15 @@
 
 import assert from 'assert';
 import { Emitter } from '../../../../../../base/common/event.js';
-import { observableValue } from '../../../../../../base/common/observable.js';
+import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { IObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { cloudSandboxAddress } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import type { IAgentHostDevTunnelStatus } from '../../../../../../platform/agentHost/common/meta/agentHostDevTunnelMeta.js';
 import { IMissionControlEnvironmentService, IMissionControlHost } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IDialogService, IPrompt } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
@@ -34,13 +35,20 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 				return { name: 'laptop', tunnelId: 'tunnel' };
 			}
 			override async stopDevTunnel() {
+				if (stopFailures) {
+					stopFailures--;
+					calls.push('stop failed');
+					throw new Error('Busy');
+				}
 				calls.push('stop');
 				devTunnel.set({}, undefined);
 			}
 		}();
 		let connected = true;
-		// Label of the button the user picks when asked, `undefined` to cancel.
-		let promptAnswer: string | undefined;
+		let stopFailures = 0;
+		// Labels of the buttons the user picks when asked, in order, `undefined` to cancel.
+		let promptAnswers: (string | undefined)[] = [];
+		let autoConnectExclusion: IObservable<(entry: IRemoteAgentHostEntry) => boolean> | undefined;
 		const storage = store.add(new InMemoryStorageService());
 		const hosts = observableValue<readonly IMissionControlHost[]>('hosts', [{ id: 'environment', status: 'online', kind: 'user-local', name: 'Laptop' }]);
 		const create = () => {
@@ -51,13 +59,18 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 						return connected ? [{ address, name: 'Laptop', status: RemoteAgentHostConnectionStatus.connected }] : [];
 					}
 					override getConnection(candidate: string) { return connected && candidate === address ? connection : undefined; }
+					override registerAutoConnectExclusion(excludes: IObservable<(entry: IRemoteAgentHostEntry) => boolean>) {
+						autoConnectExclusion = excludes;
+						return toDisposable(() => autoConnectExclusion = undefined);
+					}
 				}(),
 				new class extends mock<IMissionControlEnvironmentService>() { override readonly hosts = hosts; }(),
 				storage,
 				new class extends mock<IDialogService>() {
 					override async prompt<T>(prompt: IPrompt<T>) {
 						calls.push(`prompt: ${prompt.message}`);
-						const button = prompt.buttons?.find(button => button.label.replace('&&', '') === promptAnswer);
+						const answer = promptAnswers.shift();
+						const button = prompt.buttons?.find(button => button.label.replace('&&', '') === answer);
 						return { result: await button?.run({ checkboxChecked: false }) };
 					}
 				}(),
@@ -68,8 +81,13 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 		};
 		return {
 			calls, create,
-			setPromptAnswer(answer: string | undefined) { promptAnswer = answer; },
+			setPromptAnswers(...answers: (string | undefined)[]) { promptAnswers = answers; },
 			setStatus(status: IAgentHostDevTunnelStatus) { devTunnel.set(status, undefined); },
+			failStops(count: number) { stopFailures = count; },
+			removeEnvironment() { hosts.set([], undefined); },
+			excludesFromAutoConnect(tunnelId: string) {
+				return !!autoConnectExclusion?.get()({ name: tunnelId, connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId, clusterId: 'use' } });
+			},
 			disconnect() {
 				connected = false;
 				connectionsChanged.fire();
@@ -78,14 +96,14 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 	}
 
 	test('lists a Dev Tunnel shared next to a GitHub environment by the environment, also after a reload, until the user keeps it on disconnect', async () => {
-		const { calls, create, setPromptAnswer, disconnect } = fixture();
+		const { calls, create, setPromptAnswers, disconnect } = fixture();
 		const service = create();
 		const before = { canShare: service.canShare(address), tunnel: service.getTunnel(address), tunnelIds: [...service.tunnelIds.get()] };
 		const shared = await service.share(address);
 		const reloaded = [...create().tunnelIds.get()];
-		setPromptAnswer(undefined);
+		setPromptAnswers(undefined);
 		const canceled = await service.confirmDisconnect(address, 'Laptop');
-		setPromptAnswer('Keep Dev Tunnel');
+		setPromptAnswers('Keep Dev Tunnel');
 		const kept = await service.confirmDisconnect(address, 'Laptop');
 		// The connection reports the tunnel until it closes, which must not list it by the environment again.
 		const whileDisconnecting = [...service.tunnelIds.get()];
@@ -109,7 +127,7 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 	});
 
 	test('keeps listing a reconnecting Dev Tunnel by its GitHub environment and asks about it on disconnect, until its computer stops sharing it', async () => {
-		const { calls, create, setPromptAnswer, setStatus } = fixture();
+		const { calls, create, setPromptAnswers, setStatus } = fixture();
 		const service = create();
 		await service.share(address);
 		setStatus({ shared: true });
@@ -118,7 +136,7 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 		const afterSharingStops = [...service.tunnelIds.get()];
 		await service.share(address);
 		setStatus({ shared: true });
-		setPromptAnswer('Keep Dev Tunnel');
+		setPromptAnswers('Keep Dev Tunnel');
 		const kept = await service.confirmDisconnect(address, 'Laptop');
 
 		assert.deepStrictEqual({ whileReconnecting, afterSharingStops, kept, calls }, {
@@ -130,11 +148,11 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 	});
 
 	test('stops the Dev Tunnel when the user stops it on disconnect, and does not ask without one', async () => {
-		const { calls, create, setPromptAnswer } = fixture();
+		const { calls, create, setPromptAnswers } = fixture();
 		const service = create();
 		const withoutTunnel = await service.confirmDisconnect(address, 'Laptop');
 		await service.share(address);
-		setPromptAnswer('Stop Dev Tunnel');
+		setPromptAnswers('Stop Dev Tunnel');
 		const stopped = await service.confirmDisconnect(address, 'Laptop');
 
 		assert.deepStrictEqual({ withoutTunnel, stopped, tunnelIds: [...service.tunnelIds.get()], calls }, {
@@ -142,6 +160,50 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 			stopped: true,
 			tunnelIds: [],
 			calls: ['share', 'prompt: Keep sharing \'Laptop\' through a Dev Tunnel?', 'stop'],
+		});
+	});
+
+	test('keeps a Dev Tunnel listed by its GitHub environment while stopping it fails, until the user tries again or disconnects without stopping it', async () => {
+		const { calls, create, setPromptAnswers, failStops } = fixture();
+		const service = create();
+		await service.share(address);
+		failStops(2);
+		setPromptAnswers('Stop Dev Tunnel', 'Try Again', undefined);
+		const canceled = await service.confirmDisconnect(address, 'Laptop');
+		const afterCanceling = [...service.tunnelIds.get()];
+		failStops(1);
+		setPromptAnswers('Stop Dev Tunnel', 'Disconnect Without Stopping');
+		const disconnectedWithoutStopping = await service.confirmDisconnect(address, 'Laptop');
+		const afterDisconnectingWithoutStopping = [...service.tunnelIds.get()];
+		failStops(1);
+		setPromptAnswers('Stop Dev Tunnel', 'Try Again');
+		const stopped = await service.confirmDisconnect(address, 'Laptop');
+
+		const keep = 'prompt: Keep sharing \'Laptop\' through a Dev Tunnel?';
+		const failed = 'prompt: Couldn\'t stop sharing \'Laptop\' through a Dev Tunnel';
+		assert.deepStrictEqual({ canceled, afterCanceling, disconnectedWithoutStopping, afterDisconnectingWithoutStopping, stopped, afterStopping: [...service.tunnelIds.get()], calls }, {
+			canceled: false,
+			afterCanceling: ['tunnel'],
+			disconnectedWithoutStopping: true,
+			afterDisconnectingWithoutStopping: ['tunnel'],
+			stopped: true,
+			afterStopping: [],
+			calls: ['share', keep, 'stop failed', failed, 'stop failed', failed, keep, 'stop failed', failed, keep, 'stop failed', failed, 'stop'],
+		});
+	});
+
+	test('keeps paired Dev Tunnels from connecting automatically, also once their GitHub environments are no longer listed', async () => {
+		const { create, removeEnvironment, excludesFromAutoConnect } = fixture();
+		const service = create();
+		const before = excludesFromAutoConnect('tunnel');
+		await service.share(address);
+		const paired = { tunnel: excludesFromAutoConnect('tunnel'), other: excludesFromAutoConnect('other') };
+		removeEnvironment();
+
+		assert.deepStrictEqual({ before, paired, unlisted: { tunnelIds: [...service.tunnelIds.get()], excluded: excludesFromAutoConnect('tunnel') } }, {
+			before: false,
+			paired: { tunnel: true, other: false },
+			unlisted: { tunnelIds: [], excluded: true },
 		});
 	});
 });

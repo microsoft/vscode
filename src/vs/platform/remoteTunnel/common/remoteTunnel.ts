@@ -29,6 +29,11 @@ export interface IRemoteTunnelService {
 
 	startTunnel(mode: ActiveTunnelMode): Promise<TunnelStatus>;
 	stopTunnel(): Promise<void>;
+	/**
+	 * Makes a tunnel shared next to the GitHub environment ({@link ActiveTunnelMode.secondary}) the sharing method, if it
+	 * still is one, without restarting it. Resolves to the resulting mode.
+	 */
+	promoteSecondaryTunnel(): Promise<TunnelMode>;
 	getTunnelName(): Promise<string | undefined>;
 
 }

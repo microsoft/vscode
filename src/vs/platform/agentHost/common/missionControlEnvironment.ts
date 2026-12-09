@@ -187,7 +187,9 @@ export interface IGitHubEnvironmentDevTunnelService {
 	share(address: string): Promise<IAgentHostDevTunnel>;
 	/**
 	 * Before the user disconnects from a GitHub environment whose computer is shared through a Dev Tunnel as well, asks
-	 * whether to keep the Dev Tunnel and stops it if not. Resolves to `false` if the user cancels the disconnect.
+	 * whether to keep the Dev Tunnel and stops it if not. Until its computer confirms the stop, the tunnel stays listed by
+	 * the environment, and the user can try again or disconnect without stopping it. Resolves to `false` if the user
+	 * cancels the disconnect.
 	 */
 	confirmDisconnect(address: string, name: string): Promise<boolean>;
 	/**

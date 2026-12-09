@@ -551,7 +551,8 @@ export class RemoteConnectionsSharing extends Disposable {
 		}
 		if (secondaryTunnel) {
 			try {
-				await this._remoteTunnelService.startTunnel({ ...secondaryTunnel, secondary: false });
+				// Changes only a tunnel still shared next to the GitHub environment, so it can't undo a later Off.
+				await this._remoteTunnelService.promoteSecondaryTunnel();
 			} catch (error) {
 				return this._fail(error, 'devTunnel', 'devTunnel');
 			}

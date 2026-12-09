@@ -179,6 +179,15 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 	 * the GitHub environment the method, and keeps one that already is, as each window applies the change.
 	 */
 	private async _applySharingBackend(): Promise<void> {
+		if (!this._usesGitHubEnvironment()) {
+			try {
+				// Changes only a tunnel still shared next to the GitHub environment, so it can't undo a later Off.
+				await this.remoteTunnelService.promoteSecondaryTunnel();
+			} catch (error) {
+				this.logService.error('Failed to keep the Dev Tunnel shared', error);
+			}
+			return;
+		}
 		let mode: TunnelMode;
 		try {
 			mode = await this.remoteTunnelService.getMode();
@@ -186,16 +195,8 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 			this.logService.error('Failed to read the Dev Tunnel sharing mode', error);
 			return;
 		}
-		if (this._usesGitHubEnvironment()) {
-			if (!mode.active || !mode.secondary) {
-				this._stopDevTunnelSharing();
-			}
-		} else if (mode.active && mode.secondary) {
-			try {
-				await this.remoteTunnelService.startTunnel({ ...mode, secondary: false });
-			} catch (error) {
-				this.logService.error('Failed to keep the Dev Tunnel shared', error);
-			}
+		if (!mode.active || !mode.secondary) {
+			this._stopDevTunnelSharing();
 		}
 	}
 

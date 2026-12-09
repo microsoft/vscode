@@ -5,19 +5,22 @@
 
 import { raceTimeout } from '../../../../../base/common/async.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derivedOpts, IObservable, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, IObservable, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { localize } from '../../../../../nls.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { cloudSandboxEnvironmentId } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import type { IAgentHostDevTunnel } from '../../../../../platform/agentHost/common/meta/agentHostDevTunnelMeta.js';
 import { IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 
 /** The Dev Tunnels shared next to GitHub environments, by environment ID, so they stay listed by their environments across reloads. */
 const pairsStorageKey = 'agentHost.gitHubEnvironmentDevTunnels';
+/** How long to wait for a computer to confirm that it stopped its Dev Tunnel before offering to retry. */
+const STOP_TIMEOUT = 10 * 1000;
 
 type IDevTunnelConnection = IAgentConnection & Required<Pick<IAgentConnection, 'devTunnel' | 'shareDevTunnel' | 'stopDevTunnel'>>;
 
@@ -68,6 +71,11 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 			return result;
 		});
 		this.pairedTunnelIds = derivedOpts<ReadonlySet<string>>({ owner: this, equalsFn: setEquals }, reader => new Set(this._pairs.read(reader).values()));
+		// Their environments list them instead. The user can still connect them.
+		this._register(this._remoteAgentHostService.registerAutoConnectExclusion(derived(this, reader => {
+			const paired = this.pairedTunnelIds.read(reader);
+			return (entry: IRemoteAgentHostEntry) => entry.connection.type === RemoteAgentHostEntryType.Tunnel && paired.has(entry.connection.tunnelId);
+		})));
 
 		// The tunnel a connected environment reports replaces what was remembered for it.
 		const connectionsChanged = observableSignalFromEvent(this, this._remoteAgentHostService.onDidChangeConnections);
@@ -147,22 +155,67 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 		if (result === undefined) {
 			return false;
 		}
-		// Either way the tunnel is no longer listed by the environment: it is listed on its own, or gone.
+		if (!result) {
+			return this._stopBeforeDisconnect(address, environmentId, name);
+		}
+		// The tunnel is listed on its own from now on.
+		this._release(environmentId);
+		for (const handler of [...this._keepTunnelHandlers]) {
+			try {
+				handler(address, tunnelId);
+			} catch (error) {
+				this._logService.error('[GitHubEnvironmentDevTunnels] Failed to continue sessions through a kept Dev Tunnel', error);
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Stops the Dev Tunnel before the environment disconnects. Until its computer confirms, the tunnel stays listed by the
+	 * environment, and the user can try again, disconnect without stopping it, or cancel the disconnect.
+	 */
+	private async _stopBeforeDisconnect(address: string, environmentId: string, name: string): Promise<boolean> {
+		while (true) {
+			const error = await this._stop(address);
+			if (error === undefined) {
+				this._release(environmentId);
+				return true;
+			}
+			this._logService.warn('[GitHubEnvironmentDevTunnels] Failed to stop a Dev Tunnel', address, error);
+			const { result } = await this._dialogService.prompt<'retry' | 'disconnect'>({
+				type: 'error',
+				message: localize('gitHubEnvironmentDevTunnel.stopFailed', "Couldn't stop sharing '{0}' through a Dev Tunnel", name),
+				detail: error,
+				buttons: [
+					{ label: localize({ key: 'gitHubEnvironmentDevTunnel.retryStop', comment: ['&& denotes a mnemonic'] }, "&&Try Again"), run: () => 'retry' },
+					{ label: localize({ key: 'gitHubEnvironmentDevTunnel.disconnectWithoutStopping', comment: ['&& denotes a mnemonic'] }, "&&Disconnect Without Stopping"), run: () => 'disconnect' },
+				],
+				cancelButton: true,
+			});
+			if (result !== 'retry') {
+				return result === 'disconnect';
+			}
+		}
+	}
+
+	/** Resolves to why the Dev Tunnel couldn't be stopped, or `undefined` once its computer confirms. */
+	private async _stop(address: string): Promise<string | undefined> {
+		const connection = this._getConnection(address);
+		if (!connection) {
+			return localize('gitHubEnvironmentDevTunnel.stopNotConnected', "The GitHub environment is no longer connected.");
+		}
+		try {
+			const stopped = await raceTimeout(connection.stopDevTunnel().then(() => true), STOP_TIMEOUT);
+			return stopped ? undefined : localize('gitHubEnvironmentDevTunnel.stopTimeout', "The computer didn't confirm in time that it stopped the Dev Tunnel.");
+		} catch (error) {
+			return toErrorMessage(error);
+		}
+	}
+
+	/** The connection reports the tunnel until it closes, which must not pair it again. */
+	private _release(environmentId: string): void {
 		this._released.add(environmentId);
 		this._setPair(environmentId, undefined);
-		if (result) {
-			for (const handler of [...this._keepTunnelHandlers]) {
-				try {
-					handler(address, tunnelId);
-				} catch (error) {
-					this._logService.error('[GitHubEnvironmentDevTunnels] Failed to continue sessions through a kept Dev Tunnel', error);
-				}
-			}
-			return true;
-		}
-		// Stopping needs the connection; a slow host must not block the disconnect.
-		await raceTimeout(connection.stopDevTunnel().catch(error => this._logService.warn('[GitHubEnvironmentDevTunnels] Failed to stop a Dev Tunnel', address, error)), 5000);
-		return true;
 	}
 
 	private _getConnection(address: string): IDevTunnelConnection | undefined {

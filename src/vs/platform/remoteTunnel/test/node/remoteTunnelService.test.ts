@@ -300,7 +300,7 @@ suite('Remote tunnel', () => {
 		assert.strictEqual(await service.getTunnelName(), 'new-name');
 	});
 
-	test('restores whether the tunnel is shared next to the GitHub environment', async () => {
+	test('restores whether the tunnel is shared next to the GitHub environment, and promotes it only while it still is', async () => {
 		const loggerService = new NullLoggerService();
 		const storageService = new InMemoryStorageService();
 		const coordinators: TestTunnelProcessCoordinator[] = [];
@@ -332,13 +332,22 @@ suite('Remote tunnel', () => {
 		const restored = createService();
 		services.push(restored);
 		const restoredMode = await restored.getMode();
-		await restored.startTunnel({ active: true, asService: false, session });
+		await restored.promoteSecondaryTunnel();
 		const promoted = createService();
 		services.push(promoted);
+		const promotedMode = await promoted.getMode();
+		// A promotion that arrives after the tunnel stopped, e.g. from another window, leaves it stopped.
+		await promoted.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		await promoted.stopTunnel();
+		const promotedAfterStop = await promoted.promoteSecondaryTunnel();
+		const reloadedAfterStop = createService();
+		services.push(reloadedAfterStop);
 
-		assert.deepStrictEqual({ restored: restoredMode, promoted: await promoted.getMode() }, {
+		assert.deepStrictEqual({ restored: restoredMode, promoted: promotedMode, promotedAfterStop, reloadedAfterStop: await reloadedAfterStop.getMode() }, {
 			restored: { active: true, asService: false, secondary: true, session },
 			promoted: { active: true, asService: false, session },
+			promotedAfterStop: { active: false },
+			reloadedAfterStop: { active: false },
 		});
 	});
 });
