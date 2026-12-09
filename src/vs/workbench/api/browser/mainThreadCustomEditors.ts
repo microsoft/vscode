@@ -68,6 +68,7 @@ interface CustomEditorDiffInitData {
 interface CustomEditorSideBySideDiffData {
 	readonly handle: extHostProtocol.WebviewHandle;
 	readonly initData: CustomEditorDiffInitData;
+	readonly input: CustomEditorSideBySideDiffInput;
 }
 
 interface PendingCustomEditorSideBySideDiffResolution {
@@ -192,6 +193,7 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 			isTextEditor: modelType === CustomEditorModelType.Text,
 			supportsInlineDiff: capabilities.supportsInlineDiff,
 			supportsSideBySideDiff: capabilities.supportsSideBySideDiff,
+			supportsDiffNavigation: capabilities.supportsDiffNavigation,
 		}));
 
 		disposables.add(this._webviewWorkbenchService.registerResolver({
@@ -319,7 +321,17 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 							cancellation
 						);
 					} else if (webviewInput instanceof CustomEditorSideBySideDiffInput) {
-						await this.resolveCustomEditorSideBySideDiff(modelType, webviewInput, handle, viewType, initData, position, cancellation);
+						await this.resolveCustomEditorSideBySideDiff(
+							modelType,
+							webviewInput,
+							handle,
+							viewType,
+							initData,
+							position,
+							cancellation,
+							modelType === CustomEditorModelType.Text && capabilities.supportsDiffNavigation === true,
+							disposables,
+						);
 					} else {
 						const actualResource = modelType === CustomEditorModelType.Text ? this._uriIdentityService.asCanonicalUri(resource) : resource;
 						await this._proxyCustomEditors.$resolveCustomEditor(actualResource, handle, viewType, initData, position, cancellation);
@@ -417,6 +429,8 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 		initData: CustomEditorDiffInitData,
 		position: EditorGroupColumn,
 		cancellation: CancellationToken,
+		supportsDiffNavigation: boolean,
+		providerDisposables: DisposableStore,
 	): Promise<void> {
 		let pending = this._pendingSideBySideDiffResolutions.get(webviewInput.diffId);
 		if (!pending) {
@@ -442,7 +456,7 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 			}
 		}));
 
-		pending[webviewInput.side] = { handle, initData };
+		pending[webviewInput.side] = { handle, initData, input: webviewInput };
 
 		if (pending.original && pending.modified && !pending.started) {
 			pending.started = true;
@@ -465,6 +479,27 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 						position,
 						pending.cancellation.token
 					);
+					if (supportsDiffNavigation && !pending.cancellation.token.isCancellationRequested) {
+						const modified = pending.modified!;
+						if (!modified.input.isDisposed()) {
+							modified.input.setChangeNavigator(next => this._proxyCustomEditors.$navigateCustomEditorDiffChange(
+								modified.handle,
+								viewType,
+								next ? 'next' : 'previous',
+								CancellationToken.None
+							));
+
+							const changeNavigatorDisposables = new DisposableStore();
+							const clearChangeNavigator = () => changeNavigatorDisposables.dispose();
+							changeNavigatorDisposables.add(toDisposable(() => {
+								providerDisposables.delete(changeNavigatorDisposables);
+								modified.input.setChangeNavigator(undefined);
+							}));
+							changeNavigatorDisposables.add(modified.input.onWillDispose(clearChangeNavigator));
+							changeNavigatorDisposables.add(modified.input.webview.onDidDispose(clearChangeNavigator));
+							providerDisposables.add(changeNavigatorDisposables);
+						}
+					}
 				} finally {
 					cleanup();
 				}

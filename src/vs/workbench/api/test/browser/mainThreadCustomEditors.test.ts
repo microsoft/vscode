@@ -25,7 +25,7 @@ import { IUndoRedoService } from '../../../../platform/undoRedo/common/undoRedo.
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { createTextModel } from '../../../../editor/test/common/testTextModel.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../editor/common/services/resolverService.js';
-import { CustomEditorDiffInput } from '../../../contrib/customEditor/browser/customEditorDiffInput.js';
+import { CustomEditorDiffInput, CustomEditorSideBySideDiffInput } from '../../../contrib/customEditor/browser/customEditorDiffInput.js';
 import { CustomEditorInput } from '../../../contrib/customEditor/browser/customEditorInput.js';
 import { ICustomEditorService } from '../../../contrib/customEditor/common/customEditor.js';
 import { CustomEditorModelManager } from '../../../contrib/customEditor/common/customEditorModelManager.js';
@@ -112,6 +112,14 @@ suite('MainThreadCustomEditors', () => {
 
 			override async $resolveCustomEditorInlineDiff(originalResource: UriComponents, modifiedResource: UriComponents, handle: string) {
 				calls.push(`$resolveCustomEditorInlineDiff(${URI.revive(originalResource).path}, ${URI.revive(modifiedResource).path}, ${handleName(handle)})`);
+			}
+
+			override async $resolveCustomEditorSideBySideDiff(_originalResource: UriComponents, _modifiedResource: UriComponents, handles: { original: string; modified: string }) {
+				calls.push(`$resolveCustomEditorSideBySideDiff(${handleName(handles.original)}, ${handleName(handles.modified)})`);
+			}
+
+			override async $navigateCustomEditorDiffChange(handle: string, _viewType: string, direction: 'next' | 'previous') {
+				calls.push(`navigate(${handleName(handle)}, ${direction})`);
 			}
 
 			override async $resolveCustomTextEditorNavigation(handle: string, _viewType: string, _resource: UriComponents, token: CancellationToken) {
@@ -248,8 +256,115 @@ suite('MainThreadCustomEditors', () => {
 			return { input };
 		}
 
-		return { calls, copies, models, resolvers, createInput, createDiffInput, customEditors, outlineChanges: () => outlineChanges };
+		function createSideBySideDiffInputs(originalResource: URI) {
+			const init = { originalResource, modifiedResource: resource, viewType, label: undefined, description: undefined, iconPath: undefined, diffId: 'side-by-side-diff' };
+			const originalInput = store.add(instantiationService.createInstance(CustomEditorSideBySideDiffInput, { ...init, side: 'original' }, createWebview()));
+			const modifiedInput = store.add(instantiationService.createInstance(CustomEditorSideBySideDiffInput, { ...init, side: 'modified' }, createWebview()));
+			return { originalInput, modifiedInput };
+		}
+
+		return { calls, copies, models, resolvers, createInput, createDiffInput, createSideBySideDiffInputs, customEditors, outlineChanges: () => outlineChanges };
 	}
+
+	test('side-by-side text diff with diff navigation forwards navigateToChange to the modified panel', async () => {
+		const fixture = createCustomEditors({
+			createCustomDocument: async () => ({ editable: false }),
+			textEditor: true,
+			capabilities: { supportsSideBySideDiff: true, supportsDiffNavigation: true },
+		});
+		const { originalInput, modifiedInput } = fixture.createSideBySideDiffInputs(URI.file('/workspace/original.custom'));
+
+		await Promise.all([originalInput.resolve(), modifiedInput.resolve()]);
+		await modifiedInput.navigateToChange(true);
+		await modifiedInput.navigateToChange(false);
+
+		assert.deepStrictEqual(fixture.calls.filter(call => call.startsWith('navigate(')), [
+			'navigate(webview#2, next)',
+			'navigate(webview#2, previous)',
+		]);
+
+		originalInput.dispose();
+		modifiedInput.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(unexpectedErrors, []);
+	});
+
+	test('side-by-side diff without diff navigation does not call the extension host', async () => {
+		const fixture = createCustomEditors({
+			createCustomDocument: async () => ({ editable: false }),
+			textEditor: true,
+			capabilities: { supportsSideBySideDiff: true },
+		});
+		const { originalInput, modifiedInput } = fixture.createSideBySideDiffInputs(URI.file('/workspace/original.custom'));
+
+		await Promise.all([originalInput.resolve(), modifiedInput.resolve()]);
+		await modifiedInput.navigateToChange(true);
+
+		assert.strictEqual(fixture.calls.some(call => call.startsWith('navigate(')), false);
+
+		originalInput.dispose();
+		modifiedInput.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(unexpectedErrors, []);
+	});
+
+	test('side-by-side diff navigation is cleared when its input is disposed', async () => {
+		const fixture = createCustomEditors({
+			createCustomDocument: async () => ({ editable: false }),
+			textEditor: true,
+			capabilities: { supportsSideBySideDiff: true, supportsDiffNavigation: true },
+		});
+		const { originalInput, modifiedInput } = fixture.createSideBySideDiffInputs(URI.file('/workspace/original.custom'));
+
+		await Promise.all([originalInput.resolve(), modifiedInput.resolve()]);
+		modifiedInput.dispose();
+		await modifiedInput.navigateToChange(true);
+
+		assert.strictEqual(fixture.calls.some(call => call.startsWith('navigate(')), false);
+
+		originalInput.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(unexpectedErrors, []);
+	});
+
+	test('side-by-side diff input clears its change navigator on disposal', async () => {
+		const fixture = createCustomEditors({
+			createCustomDocument: async () => ({ editable: false }),
+			textEditor: true,
+		});
+		const { originalInput, modifiedInput } = fixture.createSideBySideDiffInputs(URI.file('/workspace/original.custom'));
+		let navigationCalls = 0;
+		modifiedInput.setChangeNavigator(async () => { navigationCalls++; });
+
+		modifiedInput.dispose();
+		await modifiedInput.navigateToChange(true);
+
+		assert.strictEqual(navigationCalls, 0);
+
+		originalInput.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(unexpectedErrors, []);
+	});
+
+	test('side-by-side diff navigation is cleared when its provider is unregistered', async () => {
+		const fixture = createCustomEditors({
+			createCustomDocument: async () => ({ editable: false }),
+			textEditor: true,
+			capabilities: { supportsSideBySideDiff: true, supportsDiffNavigation: true },
+		});
+		const { originalInput, modifiedInput } = fixture.createSideBySideDiffInputs(URI.file('/workspace/original.custom'));
+
+		await Promise.all([originalInput.resolve(), modifiedInput.resolve()]);
+		fixture.customEditors.$unregisterEditorProvider(viewType);
+		await modifiedInput.navigateToChange(true);
+
+		assert.strictEqual(fixture.calls.some(call => call.startsWith('navigate(')), false);
+
+		originalInput.dispose();
+		modifiedInput.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(unexpectedErrors, []);
+	});
 
 	test('custom text navigation resolves only after its editor and invalidates Outline capability on disposal', async () => {
 		const fixture = createCustomEditors({ createCustomDocument: async () => ({ editable: false }), textEditor: true, capabilities: { supportsNavigation: true } });

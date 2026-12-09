@@ -2198,6 +2198,7 @@ export function createApiFactoryAndRegisterActors(accessor: ServicesAccessor): I
 			ViewColumn: extHostTypes.ViewColumn,
 			WorkspaceEdit: extHostTypes.WorkspaceEdit,
 			// proposed api types
+			CustomEditorDiffChangeDirection: extHostTypes.CustomEditorDiffChangeDirection,
 			DocumentPasteTriggerKind: extHostTypes.DocumentPasteTriggerKind,
 			DocumentDropEdit: extHostTypes.DocumentDropEdit,
 			DocumentDropOrPasteEditKind: extHostTypes.DocumentDropOrPasteEditKind,

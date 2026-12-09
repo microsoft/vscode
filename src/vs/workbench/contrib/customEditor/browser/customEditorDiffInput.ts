@@ -12,6 +12,7 @@ import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IUndoRedoService } from '../../../../platform/undoRedo/common/undoRedo.js';
+import type { IDiffEditorChangeNavigator } from '../../../browser/parts/editor/diffEditorCommandsService.js';
 import { EditorInputCapabilities, GroupIdentifier, IEditorInputWithDiffResources, IResourceDiffEditorInput, IRevertOptions, ISaveOptions, IUntypedEditorInput, isEditorInput, isResourceEditorInput, isResourceDiffEditorInput, Verbosity } from '../../../common/editor.js';
 import { EditorInput, IUntypedEditorOptions } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
@@ -274,9 +275,10 @@ export class CustomEditorDiffInput extends LazilyResolvedWebviewEditorInput impl
 	}
 }
 
-export class CustomEditorSideBySideDiffInput extends LazilyResolvedWebviewEditorInput {
+export class CustomEditorSideBySideDiffInput extends LazilyResolvedWebviewEditorInput implements IDiffEditorChangeNavigator {
 
 	private readonly _modelRef = this._register(new MutableDisposable<IReference<ICustomEditorModel>>());
+	private _changeNavigator: ((next: boolean) => Promise<void>) | undefined;
 
 	static create(
 		instantiationService: IInstantiationService,
@@ -352,6 +354,19 @@ export class CustomEditorSideBySideDiffInput extends LazilyResolvedWebviewEditor
 
 	get diffId(): string {
 		return this.init.diffId;
+	}
+
+	setChangeNavigator(navigate: ((next: boolean) => Promise<void>) | undefined): void {
+		this._changeNavigator = navigate;
+	}
+
+	navigateToChange(next: boolean): Promise<void> {
+		return this._changeNavigator?.(next) ?? Promise.resolve();
+	}
+
+	override dispose(): void {
+		this.setChangeNavigator(undefined);
+		super.dispose();
 	}
 
 	override getName(): string {
