@@ -1564,6 +1564,39 @@ suite('WorkspacePicker - session folders', () => {
 		}, { cleared: gone, removedFromRecents: gone });
 	});
 
+	test('removing the only recent workspace, restored after a restart with folders the user added, also removes their pills', async () => {
+		const storage = store.add(new TestStorageService());
+		const workspacesService = upcastPartial<IWorkspacesService>({ getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None, removeRecentlyOpened: async () => { } });
+		const createPicker = () => {
+			const providersService = store.add(new MockSessionsProvidersService());
+			providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+			const picker = createTestPicker(store, providersService, storage, undefined, DispatchingWorkspacePicker, undefined, workspacesService, undefined, { restoreFromSessions: false, supportsSessionFolders: constObservable(true) });
+			assert.ok(picker instanceof DispatchingWorkspacePicker);
+			return picker;
+		};
+		const picker = createPicker();
+		await picker.dispatchFolder(app, 'local-agent-host');
+		picker.addSessionFolders([lib]);
+		// After a restart: the picker restores the selection, which nobody picked, and the composer shows its pills
+		const restarted = createPicker();
+		let attachments: IChatRequestVariableEntry[] = [];
+		store.add(new SessionFolderPills(restarted, {
+			onDidChangeAttachments: Event.None,
+			onDidRemoveAttachments: Event.None,
+			get attachments() { return attachments; },
+			removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
+			addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
+		}, extUri, () => { }));
+		const restored = { folder: restarted.selectedFolderUri?.path, pills: attachments.map(attachment => attachment.name) };
+		(restarted as unknown as { _removeRecentWorkspace(folderUri: URI): void })._removeRecentWorkspace(app);
+		assert.deepStrictEqual({ restored, folder: restarted.selectedFolderUri?.path, added: restarted.addedSessionFolderUris.map(folder => folder.path), pills: attachments.map(attachment => attachment.name) }, {
+			restored: { folder: '/agent-host/app', pills: ['lib'] },
+			folder: undefined,
+			added: [],
+			pills: [],
+		});
+	});
+
 	test('offers adding folders only while the session can work in more folders, and forgets them for another selection', async () => {
 		const { picker, supported, state } = setupPicker({ picked: [lib] });
 		const beforeSelection = picker.canAddSessionFolders;

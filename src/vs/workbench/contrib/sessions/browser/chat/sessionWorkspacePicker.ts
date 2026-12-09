@@ -1864,6 +1864,14 @@ export class WorkspacePicker extends Disposable {
 		if (this._getAllowedFolders()) {
 			return;
 		}
+		this._clearSelectionByUser();
+	}
+
+	/**
+	 * Selects nothing, as the user decided: neither a restore nor another provider selects a workspace afterwards. The
+	 * folders the user added to the session go too.
+	 */
+	private _clearSelectionByUser(): void {
 		this.options.onUserSelection?.();
 		this._selectionGeneration++;
 		this._hidePicker();
@@ -4067,12 +4075,7 @@ export class WorkspacePicker extends Disposable {
 
 		// Clear current selection if it was the removed workspace
 		if (this._isSelectedFolder(folderUri)) {
-			this.options.onUserSelection?.();
-			this._hidePicker();
-			this._forgetSelectedFolder();
-			this._updateTriggerLabel();
-			this._onDidChangeSelection.fire();
-			this._onDidSelectWorkspace.fire(undefined);
+			this._clearSelectionByUser();
 		}
 	}
 
