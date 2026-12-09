@@ -5,12 +5,13 @@
 
 import assert from 'assert';
 import type { CopilotClient, CopilotSession, EntraTokenProvider } from '@microsoft/copilot-sdk';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { InstantiationService } from '../../../instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
@@ -274,7 +275,7 @@ suite('Copilot account resource authentication', () => {
 		});
 	});
 
-	test('a ready conversation returns a credential challenge without waiting and retries after delivery', async () => {
+	test('a ready conversation returns a credential challenge for the other service without waiting and retries after delivery', async () => {
 		const f = fixture();
 		await f.authenticate();
 		await f.authenticate(f.credential('github'));
@@ -323,6 +324,37 @@ suite('Copilot account resource authentication', () => {
 			readyOnM365: { github: { kind: 'unavailable' }, githubRejected: { kind: 'unavailable' }, m365: token },
 			publishedUnchanged: publishedBefore,
 			readyOnGitHub: { github: token },
+		});
+	});
+
+	test('a ready conversation waits for a client to replace the expired credential of its own service', async () => {
+		await runWithFakedTimers({}, async () => {
+			const readyWithExpiredCredential = async () => {
+				const f = fixture();
+				await f.authenticate();
+				await f.authenticate({ ...f.credential('m365'), expiresIn: 1 });
+				await timeout(1_001);
+				return f;
+			};
+			const requestToken = (f: ReturnType<typeof fixture>) => f.context.authenticationOptions!.tokenProvider!({
+				kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+				audience: copilotEntraM365Audience, scopes: [...f.credential('m365').scopes!], skipCachedAccessToken: false,
+			}, CancellationToken.None as Parameters<EntraTokenProvider>[1]);
+
+			const replaced = await readyWithExpiredCredential();
+			const requested = Promise.resolve(requestToken(replaced));
+			const answeredBeforeDelivery = await raceTimeout(requested, 3_000);
+			await replaced.authenticate({ ...replaced.credential('m365'), token: 'replacement-credential' });
+
+			const unanswered = await readyWithExpiredCredential();
+			const asked = Date.now();
+			const refused = await requestToken(unanswered);
+
+			assert.deepStrictEqual({ answeredBeforeDelivery, replaced: await requested, unanswered: { refused, waitedSeconds: (Date.now() - asked) / 1000 } }, {
+				answeredBeforeDelivery: undefined,
+				replaced: { kind: 'token', accountId: 'entra-identity', accessToken: 'replacement-credential' },
+				unanswered: { refused: { kind: 'unavailable' }, waitedSeconds: 30 },
+			});
 		});
 	});
 

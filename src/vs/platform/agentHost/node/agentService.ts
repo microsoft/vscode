@@ -542,6 +542,7 @@ const HOST_OWNED_SESSION_CONFIG_KEYS = [
 	SessionConfigKey.WorktreeIncludeFiles,
 	SessionConfigKey.WorktreeSymlinkFolders,
 	SessionConfigKey.WorktreeFolders,
+	SessionConfigKey.WorktreeFolderBranches,
 	SessionConfigKey.PullRequestUrl,
 ] as const;
 
@@ -2132,6 +2133,23 @@ export class AgentService extends Disposable implements IAgentService {
 				}
 			}
 			let attempted = 0;
+			// A folder's picked base branch, else its repository's default branch, as for the session's own worktree
+			const pickedBranches = this._configurationService.getSessionConfigValues(session.toString())?.[SessionConfigKey.WorktreeFolderBranches];
+			const pickedBranch = (key: string) => {
+				if (!pickedBranches || typeof pickedBranches !== 'object') {
+					return undefined;
+				}
+				for (const [index, folder] of folders.entries()) {
+					const root = checkoutRoots[index];
+					if (root && extUriBiasedIgnorePathCase.getComparisonKey(root) === key) {
+						const entry = Object.entries(pickedBranches).find(([candidate, branch]) => typeof branch === 'string' && extUriBiasedIgnorePathCase.isEqual(URI.parse(candidate), folder));
+						if (entry) {
+							return entry[1] as string;
+						}
+					}
+				}
+				return undefined;
+			};
 			try {
 				for (const [key, checkoutRoot] of checkouts) {
 					attempted++;
@@ -2141,8 +2159,9 @@ export class AgentService extends Disposable implements IAgentService {
 					});
 					try {
 						const repositoryRoot = await tryResolvePrimaryWorktreeRoot(this._gitService, checkoutRoot) ?? checkoutRoot;
-						const baseBranch = await this._gitService.getCurrentBranch(checkoutRoot)
-							?? (await this._gitService.getDefaultBranch(repositoryRoot))?.name
+						const baseBranch = pickedBranch(key)
+							?? (await this._gitService.getDefaultBranch(repositoryRoot))?.startPoint
+							?? await this._gitService.getCurrentBranch(checkoutRoot)
 							?? 'HEAD';
 						// It replaces the folders of its checkout for every chat of the session, so other folders of that checkout move into it too
 						created.set(key, URI.parse((await this._createAdditionalWorktree(session, checkoutRoot, repositoryRoot, baseBranch, credentials, prompt, undefined, true)).workingDirectory));
@@ -11939,6 +11958,9 @@ export class AgentService extends Disposable implements IAgentService {
 		if (iso.worktreeFoldersProperty) {
 			properties[SessionConfigKey.WorktreeFolders] = iso.worktreeFoldersProperty.protocol;
 		}
+		if (iso.worktreeFolderBranchesProperty) {
+			properties[SessionConfigKey.WorktreeFolderBranches] = iso.worktreeFolderBranchesProperty.protocol;
+		}
 		properties[SessionConfigKey.PullRequestUrl] = iso.pullRequestUrlProperty.protocol;
 		const values = omitHostOwnedSessionConfig(result.values);
 		values[SessionConfigKey.Isolation] = iso.isolationValue;
@@ -11947,6 +11969,9 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		if (iso.worktreeFoldersProperty) {
 			values[SessionConfigKey.WorktreeFolders] = iso.worktreeFoldersProperty.validate(params.config?.[SessionConfigKey.WorktreeFolders]) ? params.config![SessionConfigKey.WorktreeFolders] : 'primary';
+		}
+		if (iso.worktreeFolderBranchesProperty?.validate(params.config?.[SessionConfigKey.WorktreeFolderBranches])) {
+			values[SessionConfigKey.WorktreeFolderBranches] = params.config![SessionConfigKey.WorktreeFolderBranches];
 		}
 		if (iso.worktreeBranchPrefixProperty && typeof params.config?.[SessionConfigKey.WorktreeBranchPrefix] === 'string') {
 			values[SessionConfigKey.WorktreeBranchPrefix] = params.config[SessionConfigKey.WorktreeBranchPrefix];

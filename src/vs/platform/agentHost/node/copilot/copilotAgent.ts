@@ -4368,8 +4368,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	isReadyForAutomation(model: ModelSelection | undefined, reader?: IReader): boolean {
-		if (isMicrosoftCopilotAccountContext(this._accountService.state.read(reader))) {
-			return false;
+		const account = this._accountService.state.read(reader);
+		if (isMicrosoftCopilotAccountContext(account)) {
+			// A Microsoft account runs unattended like a GitHub one: once it is signed in to a service and no client is being asked for that service's credential.
+			return account.kind === 'ready' && !this._entraAuthentication?.getProtectedResources(reader).some(resource => resource.resource === account.choice.resource);
 		}
 		const authenticated = this._automationAuthenticationReady.read(reader) && this._authenticationRequired.read(reader) === undefined;
 		if (authenticated) {
