@@ -423,6 +423,25 @@ export class UnwrappedImageExport {
 		const listItems = card.ranking?.length ? card.ranking : card.split ?? [];
 		const listTitle = card.ranking?.length ? localize('unwrapped.export.ranking', "Top {0}", card.ranking.length) : localize('unwrapped.export.split', "Breakdown");
 		const listHeight = UnwrappedCanvasPainter.listHeight(listItems.length);
+		const titleSize = landscape ? 68 : 88;
+		context.font = painter.font(800, titleSize);
+		const titleLines = wrapUnwrappedText(card.title, text => context.measureText(text).width, textWidth).slice(0, 2);
+		const captionSize = landscape ? 32 : 40;
+		context.font = painter.font(500, captionSize);
+		const captionLines = wrapUnwrappedText(card.caption, text => context.measureText(text).width, textWidth).slice(0, landscape ? 4 : 3);
+		const valueTop = padding + 26 + titleSize * 1.25 + titleLines.length * titleSize * 1.1 - titleSize * 0.6 + 16;
+		let minimumPanelsTop = padding;
+		if (!landscape) {
+			context.font = painter.font(900, 48);
+			const measured = context.measureText(card.value);
+			const minimumValueSize = measured.width > textWidth ? Math.max(1, Math.floor(48 * textWidth / measured.width)) : 48;
+			context.font = painter.font(900, minimumValueSize);
+			const valueMetrics = context.measureText(card.value);
+			context.font = painter.font(500, captionSize);
+			const captionDescent = Math.max(0, ...captionLines.map(line => context.measureText(line).actualBoundingBoxDescent));
+			minimumPanelsTop = valueTop + valueMetrics.actualBoundingBoxAscent + valueMetrics.actualBoundingBoxDescent
+				+ captionSize * 1.4 + (captionLines.length - 1) * captionSize * 1.3 + captionDescent + 32;
+		}
 
 		// Supporting panels: the right column in landscape, the lower half in portrait.
 		let panelsTop: number;
@@ -441,8 +460,10 @@ export class UnwrappedImageExport {
 				painter.grid(card.facts, panelX, factsTop, panelWidth, 2, (bottom - factsTop - gap * (factRows - 1)) / factRows, gap, sprite ? 52 : (listHeight ? 48 : 64), index + 2);
 			}
 		} else {
-			const factBudget = height * (listHeight ? 0.6 : 0.42) - chartHeight - (listHeight ? listHeight + gap : 0);
-			const factHeight = factRows ? Math.min(210, (factBudget - (factRows - 1) * gap) / factRows) : 0;
+			const otherPanelsHeight = listHeight + (factRows && listHeight ? gap : 0)
+				+ (chartHeight ? chartHeight + ((factRows || listHeight) ? gap : 0) : 0)
+				+ (sprite ? spriteHeight + gap : 0);
+			const factHeight = factRows ? Math.min(210, (bottom - minimumPanelsTop - otherPanelsHeight - (factRows - 1) * gap) / factRows) : 0;
 			const factsHeight = factRows ? factRows * factHeight + (factRows - 1) * gap : 0;
 			const listTop = bottom - factsHeight - (factRows && listHeight ? gap : 0) - listHeight;
 			painter.list(listTitle, listItems, panelX, listTop, panelWidth, listHeight, painter.palette[(index + 1) % painter.palette.length], !!card.ranking?.length);
@@ -464,19 +485,15 @@ export class UnwrappedImageExport {
 		context.fillText(`${card.label} · ${dashboard.year}`.toLocaleUpperCase(), padding, padding + 26, textWidth);
 
 		context.fillStyle = painter.text.toString();
-		const titleSize = landscape ? 68 : 88;
 		context.font = painter.font(800, titleSize);
 		let y = padding + 26 + titleSize * 1.25;
-		for (const line of wrapUnwrappedText(card.title, text => context.measureText(text).width, textWidth).slice(0, 2)) {
+		for (const line of titleLines) {
 			context.fillText(line, padding, y, textWidth);
 			y += titleSize * 1.1;
 		}
 
-		const captionSize = landscape ? 32 : 40;
 		context.font = painter.font(500, captionSize);
-		const captionLines = wrapUnwrappedText(card.caption, text => context.measureText(text).width, textWidth).slice(0, landscape ? 4 : 3);
 		const textBottom = landscape ? bottom : panelsTop - 32;
-		const valueTop = y - titleSize * 0.6 + 16;
 		const valueSpace = textBottom - captionSize * (0.6 + captionLines.length * 1.3) - valueTop;
 		let valueSize = Math.max(48, Math.min(landscape ? 300 : 360, valueSpace / 0.85));
 		context.font = painter.font(900, valueSize);

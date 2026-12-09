@@ -347,6 +347,35 @@ suite('VS Code Unwrapped presentation', () => {
 		]);
 	});
 
+	test('keeps the portrait commits caption clear of its breakdown panel', () => {
+		const at = (day: number) => new Date(2026, 3, day, 10).getTime();
+		const git = aggregateCommits(Array.from({ length: 6 }, (_, index) => ({
+			id: `c${index}`, timestamp: at(index + 1), insertions: 10, deletions: 1,
+		})), 2026, timestamp)!;
+		const snapshot = {
+			...aggregateUnwrapped([], 2026, timestamp),
+			editor: { ...aggregateEditorActivity([], 2026, timestamp), git },
+		};
+		const dashboard = unwrappedDashboard(snapshot);
+		const card = dashboard.cards.find(card => card.id === 'commits')!;
+		const exporter = new UnwrappedImageExport(
+			new class extends mock<IFileDialogService>() { },
+			new class extends mock<IFileService>() { },
+			new class extends mock<IThemeService>() { override getColorTheme() { return new TestColorTheme(); } },
+		);
+		const canvas = mainWindow.document.createElement('canvas');
+		const context = canvas.getContext('2d')!;
+		const draw = sinon.spy(context, 'fillText');
+		const roundRect = sinon.spy(context, 'roundRect');
+		exporter.render(canvas, dashboard, 'card-commits');
+
+		const valueIndex = draw.getCalls().findIndex(({ args }) => args[0] === card.value);
+		const captionCalls = draw.getCalls().slice(valueIndex + 1).filter(({ args: [, x, y] }) => x === 56 && y < canvas.height - 100);
+		const breakdown = roundRect.getCalls().find(({ args: [x, , width, height] }) => x === 56 && width === 968 && height === 160);
+		assert.ok(breakdown && captionCalls.length > 0);
+		assert.ok(Math.max(...captionCalls.map(({ args }) => args[2])) + 32 <= breakdown.args[1]);
+	});
+
 	test('prints the share hashtag on all recap and stat card formats', () => {
 		const snapshot = aggregateUnwrapped([{ id: 'turn', session: 'session', harness: 'Copilot', startedAt: timestamp, completed: false }], 2026, timestamp + 1);
 		const dashboard = unwrappedDashboard(snapshot);
