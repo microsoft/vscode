@@ -2343,7 +2343,7 @@ export class WorkspacePicker extends Disposable {
 				if (folderUri.scheme === Schemas.file && this.fileService.hasProvider(folderUri)) {
 					const error = await this._statLocalFolder(folderUri);
 					if (error && toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND && !this._store.isDisposed) {
-						this._removeRecentWorkspace(folderUri);
+						this._removeRecentWorkspace(folderUri, false);
 					}
 				}
 			});
@@ -2366,7 +2366,7 @@ export class WorkspacePicker extends Disposable {
 			}
 			if (error) {
 				if (removeMissingWorkspace) {
-					this._removeRecentWorkspace(folderUri);
+					this._removeRecentWorkspace(folderUri, false);
 				}
 				await this.dialogService.info(
 					localize('pathNotExistTitle', "Path does not exist"),
@@ -4070,13 +4070,29 @@ export class WorkspacePicker extends Disposable {
 		return [...recentWorkspaces, ...sessionWorkspaces];
 	}
 
-	protected _removeRecentWorkspace(folderUri: URI): void {
+	/**
+	 * Removes a folder from the recent workspaces, and the selection of it.
+	 * @param byUser Whether the user removed it, as with the remove button of its row, which clears the selection as the
+	 *        user's choice. Otherwise, such as when it is found missing, the selection is only forgotten, so that a
+	 *        workspace can still be restored for it.
+	 */
+	protected _removeRecentWorkspace(folderUri: URI, byUser = true): void {
 		this.recentWorkspacesService.removeRecentWorkspace(folderUri, true);
 
 		// Clear current selection if it was the removed workspace
-		if (this._isSelectedFolder(folderUri)) {
-			this._clearSelectionByUser();
+		if (!this._isSelectedFolder(folderUri)) {
+			return;
 		}
+		if (byUser) {
+			this._clearSelectionByUser();
+			return;
+		}
+		this.options.onUserSelection?.();
+		this._hidePicker();
+		this._forgetSelectedFolder();
+		this._updateTriggerLabel();
+		this._onDidChangeSelection.fire();
+		this._onDidSelectWorkspace.fire(undefined);
 	}
 
 }

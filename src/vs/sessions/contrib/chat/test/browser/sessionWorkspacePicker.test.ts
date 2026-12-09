@@ -1597,6 +1597,40 @@ suite('WorkspacePicker - session folders', () => {
 		});
 	});
 
+	test('a restored recent workspace found missing is forgotten without counting as the user\'s choice, so a recent workspace added later is still restored', async () => {
+		const storage = store.add(new TestStorageService());
+		const workspacesService = upcastPartial<IWorkspacesService>({ getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None, removeRecentlyOpened: async () => { } });
+		const createPicker = async (fileService?: IFileService) => {
+			const providersService = store.add(new MockSessionsProvidersService());
+			providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+			const recents = await createResolvedRecentWorkspacesService(store, storage, providersService, workspacesService);
+			const picker = createTestPicker(store, providersService, storage, undefined, DispatchingWorkspacePicker, undefined, workspacesService, recents, { restoreFromSessions: false, supportsSessionFolders: constObservable(true) }, fileService);
+			assert.ok(picker instanceof DispatchingWorkspacePicker);
+			return { picker, recents };
+		};
+		const { picker } = await createPicker();
+		await picker.dispatchFolder(app, 'local-agent-host');
+		picker.addSessionFolders([lib]);
+		// After a restart, the restored folder, the only recent one, is gone
+		const { picker: restarted, recents } = await createPicker(upcastPartial<IFileService>({
+			onDidFilesChange: Event.None,
+			onDidChangeFileSystemProviderRegistrations: Event.None,
+			hasProvider: () => true,
+			...statFolders(folder => extUri.isEqual(folder, app) ? notFoundError() : undefined),
+		}));
+		const restored = restarted.selectedFolderUri?.path;
+		const selectionId = restarted.selectionId;
+		await (restarted as unknown as { _removeMissingLocalWorkspaces(): Promise<void> })._removeMissingLocalWorkspaces();
+		const removed = { folder: restarted.selectedFolderUri?.path, added: restarted.addedSessionFolderUris.map(folder => folder.path), restoring: restarted.isRestoringSelection, sameSelection: restarted.selectionId === selectionId };
+		// As another window checks a recent workspace: not the user's choice here, so the picker restores it
+		recents.addRecentWorkspace(docs, 'local-agent-host', true);
+		assert.deepStrictEqual({ restored, removed, folder: restarted.selectedFolderUri?.path }, {
+			restored: '/agent-host/app',
+			removed: { folder: undefined, added: [], restoring: true, sameSelection: true },
+			folder: '/agent-host/docs',
+		});
+	});
+
 	test('offers adding folders only while the session can work in more folders, and forgets them for another selection', async () => {
 		const { picker, supported, state } = setupPicker({ picked: [lib] });
 		const beforeSelection = picker.canAddSessionFolders;
