@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -247,15 +248,19 @@ suite('SimpleFileDialog', () => {
 			await timeout(10);
 			const prompt = quickInputService.currentQuickInput as IQuickPick<IQuickPickItem>;
 			const promptState = { isPrompt: prompt !== picker, title: prompt.title, value: prompt.value, selection: prompt.valueSelection };
-			// The user deletes the last character to change the folder name.
-			prompt.value = '/root/missin';
+			// The user moves the cursor in front of the folder name and types a character.
+			const input = mainWindow.document.activeElement;
+			assert.ok(input instanceof HTMLInputElement);
+			input.value = '/root/Xmissing';
+			input.setSelectionRange('/root/X'.length, '/root/X'.length);
+			input.dispatchEvent(new Event('input'));
 			await timeout(0);
 			const pickerState = { isPicker: quickInputService.currentQuickInput === picker, value: picker.value, selection: picker.valueSelection };
 			picker.hide();
 
 			assert.deepStrictEqual({ promptState, pickerState, result: await result }, {
 				promptState: { isPrompt: true, title: 'The folder missing does not exist. Would you like to create it?', value: '/root/missing', selection: ['/root/missing'.length, '/root/missing'.length] },
-				pickerState: { isPicker: true, value: '/root/missin', selection: ['/root/missin'.length, '/root/missin'.length] },
+				pickerState: { isPicker: true, value: '/root/Xmissing', selection: ['/root/X'.length, '/root/X'.length] },
 				result: undefined,
 			});
 		});
