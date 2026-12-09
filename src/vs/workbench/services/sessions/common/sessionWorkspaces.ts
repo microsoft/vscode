@@ -83,6 +83,28 @@ export interface IRecentSessionWorkspace {
 	readonly color?: string;
 }
 
+/**
+ * When a recent folder or workspace was last used, so that the two can be listed together, most recently used first. The
+ * Agents window's own uses are more recent than what only VS Code's history has.
+ */
+export interface IWorkspaceRecency {
+	/**
+	 * When the Agents window last used it, in milliseconds since the epoch; 0 for one it used but did not record when, such
+	 * as a version before it recorded the time.
+	 */
+	readonly lastUsed?: number;
+	/** Its position in VS Code's recently opened folders and workspaces, for one the Agents window did not use. */
+	readonly historyIndex?: number;
+}
+
+/** Orders `a` before `b` when it was used more recently, see {@link IWorkspaceRecency}. */
+export function compareWorkspaceRecency(a: IWorkspaceRecency, b: IWorkspaceRecency): number {
+	if (a.lastUsed !== undefined || b.lastUsed !== undefined) {
+		return (b.lastUsed ?? -1) - (a.lastUsed ?? -1);
+	}
+	return (a.historyIndex ?? Number.MAX_SAFE_INTEGER) - (b.historyIndex ?? Number.MAX_SAFE_INTEGER);
+}
+
 /** A workspace file as it is read now. */
 export interface IResolvedSessionWorkspaceFile extends IRecentSessionWorkspace {
 	/** Whether folder entries of the file were not read, such as invalid ones or paths on a remote, so {@link folders} are not all of its folders. */
@@ -156,8 +178,11 @@ export interface ISessionWorkspacesService {
 	/** Reads an existing workspace file and adds it to the managed catalogue. */
 	openWorkspace(workspaceFile: URI): Promise<IRecentSessionWorkspace>;
 
-	/** Marks a managed workspace as the most recently used. */
+	/** Records that a workspace was used now: a managed one also becomes the first of {@link managedWorkspaces}. */
 	touchWorkspace(uri: URI): void;
+
+	/** When a workspace of {@link workspaces} was last used. */
+	getRecency(uri: URI): IWorkspaceRecency;
 
 	/** Reloads workspace files so that edits made outside the Agents window are reflected in the catalogue. */
 	refresh(): Promise<void>;

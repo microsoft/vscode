@@ -10,7 +10,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../../../base/common/observable.js';
-import { isDefined } from '../../../../base/common/types.js';
+import { isDefined, isObject } from '../../../../base/common/types.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -22,8 +22,14 @@ import { ISessionWorkspace } from '../../../services/sessions/common/session.js'
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { ISessionWorkspaceFileContent, ISessionWorkspaceFileMetadata, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
 import { WorkspaceHistoryLoadState } from '../../../services/sessions/common/workspaceSelection.js';
+import { IWorkspaceRecency } from '../../../services/sessions/common/sessionWorkspaces.js';
 
 const STORAGE_KEY_RECENT_WORKSPACES = 'sessions.recentlyPickedWorkspaces';
+/**
+ * When each folder of {@link STORAGE_KEY_RECENT_WORKSPACES} was last picked, by comparison key, apart from it so that versions
+ * that do not know it keep it as it is.
+ */
+const STORAGE_KEY_RECENT_WORKSPACES_LAST_USED = 'sessions.recentlyPickedWorkspacesLastUsed';
 const STORAGE_KEY_NO_WORKSPACE_CHECKED = 'sessions.noWorkspaceChecked';
 const STORAGE_KEY_EXCLUDED_VSCODE_FOLDERS = 'sessions.excludedVSCodeRecentFolders';
 const STORAGE_KEY_DISMISSED_WORKSPACES = 'sessions.dismissedWorkspaces';
@@ -54,8 +60,12 @@ function getRepositoryUriForWorktree(uri: URI): URI | undefined {
 	return uri.with({ path: segments.slice(0, worktreesIndex + 1).join('/') || '/' });
 }
 
-/** A recently used folder, resolved to its workspace. `checked` marks the currently selected folder in the new-session workspace picker. */
-export interface IRecentWorkspace {
+/**
+ * A recently used folder, resolved to its workspace. `checked` marks the currently selected folder in the new-session workspace
+ * picker. One of the Agents window's own history has a {@link IWorkspaceRecency.lastUsed}, and one of VS Code's a
+ * {@link IWorkspaceRecency.historyIndex}.
+ */
+export interface IRecentWorkspace extends IWorkspaceRecency {
 	readonly workspace: ISessionWorkspace;
 	readonly providerId: string;
 	readonly checked: boolean;
@@ -78,11 +88,15 @@ interface IStoredRecentWorkspace {
 export interface IVSCodeRecentWorkspaceFile extends ISessionWorkspaceFileMetadata {
 	readonly uri: URI;
 	readonly folders: readonly URI[];
+	/** Its position in VS Code's recently opened folders and workspaces. */
+	readonly historyIndex?: number;
 }
 
 interface IVSCodeRecentFolder {
 	readonly folderUri: URI;
 	readonly source: 'vscode' | 'vscodeWorkspace';
+	/** The position in VS Code's recently opened folders and workspaces of the folder, or of the workspace file it is a folder of. */
+	readonly historyIndex: number;
 }
 
 export const ISessionsRecentWorkspacesService = createDecorator<ISessionsRecentWorkspacesService>('sessionsRecentWorkspacesService');
@@ -160,6 +174,8 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 	private readonly _historyRefresh = this._register(new MutableDisposable<DisposableStore>());
 	/** The workspace files of VS Code's history as last listed, in its order. */
 	private _historyWorkspaceFiles: readonly IRecentWorkspaceFile[] = [];
+	/** The position of each workspace file in VS Code's history as last listed, by comparison key. */
+	private _historyIndexes: ReadonlyMap<string, number> = new Map();
 	/** How many callers of {@link watchWorkspaceFiles} watch the workspace files of VS Code's history. */
 	private _workspaceFilesWatchers = 0;
 	/** How many callers of {@link watchWorkspaceFile} watch each workspace file of VS Code's history, by comparison key. */
@@ -207,7 +223,7 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 	}
 
 	private _getWorkspaces(includeVSCodeRecents: boolean, collapseWorktrees: boolean, limit?: number, resolveMetadata = true): IRecentWorkspace[] {
-		const storedOwn = this._getStoredRecentWorkspaces().slice(0, limit).map(entry => this._canonicalizeStoredRecentWorkspace(entry, resolveMetadata));
+		const storedOwn = this._withLastUsed(this._getStoredRecentWorkspaces()).slice(0, limit).map(entry => this._canonicalizeStoredRecentWorkspace(entry, resolveMetadata));
 		if (!includeVSCodeRecents) {
 			return this._resolveStored(storedOwn, 'agents', resolveMetadata);
 		}
@@ -234,9 +250,45 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		const ownUris = new Set(own.map(o => this.uriIdentityService.extUri.getComparisonKey(URI.revive(o.uri))));
 		const vsCode = imported
 			.filter(entry => !ownUris.has(this.uriIdentityService.extUri.getComparisonKey(entry.folderUri)))
-			.flatMap(entry => this._resolveStored([{ uri: entry.folderUri.toJSON(), checked: false }], entry.source, resolveMetadata));
+			.flatMap(entry => this._resolveStored([{ uri: entry.folderUri.toJSON(), checked: false, historyIndex: entry.historyIndex }], entry.source, resolveMetadata));
 
 		return [...this._resolveStored(own, 'agents', resolveMetadata), ...vsCode];
+	}
+
+	/**
+	 * The own entries are most recently picked first, also those that an older version, which did not record when, added: each
+	 * was picked no earlier than the entries after it.
+	 */
+	private _withLastUsed(entries: readonly IStoredRecentWorkspace[]): (IStoredRecentWorkspace & IWorkspaceRecency)[] {
+		const stored = this._readLastUsed();
+		const result: (IStoredRecentWorkspace & IWorkspaceRecency)[] = [...entries];
+		let lastUsed = 0;
+		for (let index = result.length - 1; index >= 0; index--) {
+			lastUsed = Math.max(lastUsed, stored.get(this.uriIdentityService.extUri.getComparisonKey(URI.revive(result[index].uri))) ?? 0);
+			result[index] = { ...result[index], lastUsed };
+		}
+		return result;
+	}
+
+	private _readLastUsed(): Map<string, number> {
+		const stored = this.storageService.getObject<Record<string, unknown>>(STORAGE_KEY_RECENT_WORKSPACES_LAST_USED, StorageScope.PROFILE, {});
+		return new Map(isObject(stored) ? Object.entries(stored).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1])) : []);
+	}
+
+	/** Records that `folderUri` was picked now, keeping the times of the other folders of `entries` only. */
+	private _recordLastUsed(folderUri: URI, entries: readonly IStoredRecentWorkspace[]): void {
+		const extUri = this.uriIdentityService.extUri;
+		const stored = this._readLastUsed();
+		const lastUsed: Record<string, number> = {};
+		for (const entry of entries) {
+			const key = extUri.getComparisonKey(URI.revive(entry.uri));
+			const time = stored.get(key);
+			if (time !== undefined) {
+				lastUsed[key] = time;
+			}
+		}
+		lastUsed[extUri.getComparisonKey(folderUri)] = Date.now();
+		this.storageService.store(STORAGE_KEY_RECENT_WORKSPACES_LAST_USED, JSON.stringify(lastUsed), StorageScope.PROFILE, StorageTarget.MACHINE);
 	}
 
 	private _canonicalizeStoredRecentWorkspace(entry: IStoredRecentWorkspace, resolveMetadata: boolean): IStoredRecentWorkspace {
@@ -249,7 +301,7 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		return source ? { ...entry, uri: source.workspace.uri.toJSON(), providerId: source.providerId } : entry;
 	}
 
-	private _resolveStored(stored: readonly IStoredRecentWorkspace[], source: IRecentWorkspace['source'], resolveMetadata: boolean): IRecentWorkspace[] {
+	private _resolveStored(stored: readonly (IStoredRecentWorkspace & IWorkspaceRecency)[], source: IRecentWorkspace['source'], resolveMetadata: boolean): IRecentWorkspace[] {
 		const recents: IRecentWorkspace[] = [];
 		for (const entry of stored) {
 			const folderUri = URI.revive(entry.uri);
@@ -257,7 +309,11 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			if (resolved && !this.isWorkspaceDismissed(resolved.workspace.folders[0]?.root ?? resolved.workspace.uri)) {
 				const sessionWorkspaceUri = entry.checked && entry.sessionWorkspace ? URI.revive(entry.sessionWorkspace) : undefined;
 				const addedSessionFolders = entry.checked && entry.addedSessionFolders?.length ? entry.addedSessionFolders.map(folder => URI.revive(folder)) : undefined;
-				recents.push({ workspace: resolved.workspace, providerId: resolved.providerId, checked: entry.checked, ...(sessionWorkspaceUri ? { sessionWorkspaceUri } : {}), ...(addedSessionFolders ? { addedSessionFolders } : {}), source });
+				recents.push({
+					workspace: resolved.workspace, providerId: resolved.providerId, checked: entry.checked, ...(sessionWorkspaceUri ? { sessionWorkspaceUri } : {}), ...(addedSessionFolders ? { addedSessionFolders } : {}), source,
+					...(entry.lastUsed !== undefined ? { lastUsed: entry.lastUsed } : {}),
+					...(entry.historyIndex !== undefined ? { historyIndex: entry.historyIndex } : {}),
+				});
 			}
 		}
 		return recents;
@@ -287,6 +343,7 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 		if (checked) {
 			this.storageService.remove(STORAGE_KEY_NO_WORKSPACE_CHECKED, StorageScope.PROFILE);
 		}
+		this._recordLastUsed(folderUri, updated);
 		this._persistRecentWorkspaces(updated);
 	}
 
@@ -396,9 +453,10 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			}
 			this._historyGeneration++;
 			this._historyWorkspaceFiles = recentlyOpened.workspaces.filter((entry): entry is IRecentWorkspaceFile => !isRecentFolder(entry));
+			this._historyIndexes = new Map(recentlyOpened.workspaces.flatMap((entry, index): [string, number][] => isRecentFolder(entry) ? [] : [[this.uriIdentityService.extUri.getComparisonKey(entry.workspace.configPath), index]]));
 			this._watchHistoryWorkspaceFiles();
-			const loaded: { folders: IVSCodeRecentFolder[]; hasErrors: boolean; workspaceFile?: IVSCodeRecentWorkspaceFile }[] = recentlyOpened.workspaces.map(entry => ({
-				folders: isRecentFolder(entry) ? [{ folderUri: entry.folderUri, source: 'vscode' }] : [],
+			const loaded: { folders: IVSCodeRecentFolder[]; hasErrors: boolean; workspaceFile?: IVSCodeRecentWorkspaceFile }[] = recentlyOpened.workspaces.map((entry, index) => ({
+				folders: isRecentFolder(entry) ? [{ folderUri: entry.folderUri, source: 'vscode', historyIndex: index }] : [],
 				hasErrors: false,
 			}));
 			const publish = (state?: WorkspaceHistoryLoadState) => {
@@ -440,9 +498,9 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 						const result = await raceCancellationError(workspaceFileReads.queue(() => this._readWorkspaceFolders(entry, cancellation.token)), cancellation.token);
 						const { hasErrors, ...workspaceFile } = result;
 						loaded[index] = {
-							folders: result.folders.map(folderUri => ({ folderUri, source: 'vscodeWorkspace' })),
+							folders: result.folders.map(folderUri => ({ folderUri, source: 'vscodeWorkspace', historyIndex: index })),
 							hasErrors,
-							...(result.folders.length ? { workspaceFile: { ...workspaceFile, uri: entry.workspace.configPath } } : {}),
+							...(result.folders.length ? { workspaceFile: { ...workspaceFile, uri: entry.workspace.configPath, historyIndex: index } } : {}),
 						};
 					} catch (error) {
 						if (!cancellation.token.isCancellationRequested) {
@@ -574,7 +632,7 @@ export class SessionsRecentWorkspacesService extends Disposable implements ISess
 			const version = this._workspaceFileVersions.get(extUri.getComparisonKey(entry.workspace.configPath)) ?? 0;
 			try {
 				const { hasErrors: _hasErrors, ...content } = await this._readWorkspaceFolders(entry, token);
-				return [entry, version, content.folders.length ? { ...content, uri: entry.workspace.configPath } : undefined] as const;
+				return [entry, version, content.folders.length ? { ...content, uri: entry.workspace.configPath, historyIndex: this._historyIndexes.get(extUri.getComparisonKey(entry.workspace.configPath)) } : undefined] as const;
 			} catch (error) {
 				if (!token.isCancellationRequested) {
 					this.logService.warn('[SessionsRecentWorkspaces] Could not read a recent workspace file again', error);

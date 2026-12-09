@@ -122,6 +122,64 @@ suite('SessionsRecentWorkspacesService', () => {
 		}));
 	}
 
+	test('records when a folder is picked apart from the recent folders, which older versions keep as they are, and orders VS Code history by its position', async () => {
+		const third = URI.file(isWindows ? 'c:\\third' : '/third');
+		const fourth = URI.file(isWindows ? 'c:\\fourth' : '/fourth');
+		const fifth = URI.file(isWindows ? 'c:\\fifth' : '/fifth');
+		const storage = disposables.add(new TestStorageService());
+		const key = 'sessions.recentlyPickedWorkspaces';
+		// As a version that did not record when stored them: most recently picked first, without the time
+		storage.store(key, JSON.stringify([
+			{ uri: firstFolder.toJSON(), providerId: 'provider', checked: false },
+			{ uri: secondFolder.toJSON(), providerId: 'provider', checked: false },
+		]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		const harness = createHarness([{ folderUri: third }, recentWorkspace()], new Map([[extUri.getComparisonKey(workspaceFile), `{ "folders": [{ "uri": "${fourth.toString()}" }] }`]]), storage);
+		await harness.ready();
+		const now = Date.now();
+		const recency = () => harness.service.getRecentWorkspaces().map(entry => ({
+			folder: extUri.basename(entry.workspace.uri),
+			lastUsed: entry.lastUsed !== undefined && entry.lastUsed >= now ? 'now' : entry.lastUsed,
+			historyIndex: entry.historyIndex,
+		}));
+		const restored = recency();
+		harness.service.addRecentWorkspace(secondFolder, 'provider', true);
+		const picked = recency();
+		const stored = JSON.parse(storage.get(key, StorageScope.PROFILE)!) as Record<string, unknown>[];
+		// As a version that did not record when picks a folder: first, without the time, keeping the others as they are
+		storage.store(key, JSON.stringify([{ uri: fifth.toJSON(), providerId: 'provider', checked: true }, ...stored.map(entry => ({ ...entry, checked: false }))]), StorageScope.PROFILE, StorageTarget.MACHINE);
+
+		assert.deepStrictEqual({
+			restored,
+			picked,
+			stored: stored.map(entry => Object.keys(entry).sort()),
+			pickedByOlderVersion: recency(),
+			workspaceFiles: harness.service.vsCodeRecentWorkspaceFiles.get().map(file => file.historyIndex),
+		}, {
+			restored: [
+				{ folder: 'first', lastUsed: 0, historyIndex: undefined },
+				{ folder: 'second', lastUsed: 0, historyIndex: undefined },
+				{ folder: 'third', lastUsed: undefined, historyIndex: 0 },
+				{ folder: 'fourth', lastUsed: undefined, historyIndex: 1 },
+			],
+			picked: [
+				{ folder: 'second', lastUsed: 'now', historyIndex: undefined },
+				{ folder: 'first', lastUsed: 0, historyIndex: undefined },
+				{ folder: 'third', lastUsed: undefined, historyIndex: 0 },
+				{ folder: 'fourth', lastUsed: undefined, historyIndex: 1 },
+			],
+			stored: [['checked', 'providerId', 'uri'], ['checked', 'providerId', 'uri']],
+			// Picked after the folder after it
+			pickedByOlderVersion: [
+				{ folder: 'fifth', lastUsed: 'now', historyIndex: undefined },
+				{ folder: 'second', lastUsed: 'now', historyIndex: undefined },
+				{ folder: 'first', lastUsed: 0, historyIndex: undefined },
+				{ folder: 'third', lastUsed: undefined, historyIndex: 0 },
+				{ folder: 'fourth', lastUsed: undefined, historyIndex: 1 },
+			],
+			workspaceFiles: [1],
+		});
+	});
+
 	test('expands JSONC multi-root history in order while preserving Agents history, filtering, and deduplication', async () => {
 		const harness = createHarness([
 			recentWorkspace(),

@@ -308,6 +308,47 @@ suite('SessionWorkspacesService', () => {
 		});
 	});
 
+	test('records when workspaces are used apart from the catalogue, which older versions keep as it is, and orders those used without the time by their place', async () => {
+		const fileService = await createFileService();
+		const storage = disposables.add(new TestStorageService());
+		const platform = localFile('/work/platform.code-workspace');
+		const other = localFile('/work/other.code-workspace');
+		const recentWorkspaceFiles = observableValue<readonly IVSCodeRecentWorkspaceFile[]>('recentWorkspaceFiles', [
+			{ uri: platform, name: 'platform', folders: [vscode, docs], historyIndex: 0 },
+			{ uri: other, name: 'other', folders: [vscode, chat], historyIndex: 3 },
+		]);
+		const { service } = await createService({ storage, fileService, recentWorkspaceFiles });
+		const now = Date.now();
+		const owned = await service.createWorkspace('Owned', [vscode, chat]);
+		const external = localFile('/work/external.code-workspace');
+		await fileService.writeFile(external, VSBuffer.fromString('{ "folders": [{ "path": "/work/vscode-docs" }] }'));
+		await service.openWorkspace(external);
+		const recency = (target = service) => [owned.uri, external, platform, other].map(uri => {
+			const { lastUsed, historyIndex } = target.getRecency(uri);
+			return lastUsed === undefined ? `history ${historyIndex}` : lastUsed >= now ? 'now' : lastUsed;
+		});
+		const used = recency();
+		// As a version that did not record when stored them
+		storage.remove('sessions.workspacesLastUsed', StorageScope.APPLICATION);
+		const usedWithoutTime = recency();
+		service.touchWorkspace(platform);
+		service.touchWorkspace(owned.uri);
+		const touched = recency();
+		// As a version that did not record when moves the external workspace first, keeping the catalogue's format
+		const catalogue = JSON.parse(storage.get('sessions.workspaces', StorageScope.APPLICATION)!) as Record<string, unknown>[];
+		storage.store('sessions.workspaces', JSON.stringify([...catalogue].reverse()), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const restarted = recency((await createService({ storage, fileService, recentWorkspaceFiles })).service);
+
+		assert.deepStrictEqual({ used, usedWithoutTime, touched, restarted, catalogue: catalogue.map(entry => Object.keys(entry).sort()) }, {
+			used: ['now', 'now', 'history 0', 'history 3'],
+			usedWithoutTime: [0, 0, 'history 0', 'history 3'],
+			touched: ['now', 0, 'now', 'history 3'],
+			// The external workspace was used after the owned one
+			restarted: ['now', 'now', 'now', 'history 3'],
+			catalogue: [['folders', 'name', 'owned', 'uri'], ['folders', 'name', 'owned', 'uri']],
+		});
+	});
+
 	test('keeps workspaces most recently used first across restarts, and removing one keeps its file unless asked to delete it', async () => {
 		const fileService = await createFileService();
 		const storage = disposables.add(new TestStorageService());

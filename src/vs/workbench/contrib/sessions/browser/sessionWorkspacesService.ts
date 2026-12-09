@@ -26,11 +26,17 @@ import { hasWorkspaceFileExtension } from '../../../../platform/workspace/common
 import { isRecentWorkspace, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { observableSessionWorkspacesEnabled } from '../common/sessionConfig.js';
 import { ISessionWorkspaceFileContent, ISessionWorkspaceFileEdit, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
-import { getOwnedSessionWorkspacesHome, IRecentSessionWorkspace, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getOwnedSessionWorkspacesHome, IRecentSessionWorkspace, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, IWorkspaceRecency, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsRecentWorkspacesService } from './sessionsRecentWorkspacesService.js';
 
 const STORAGE_KEY_WORKSPACES = 'sessions.workspaces';
 const STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES = 'sessions.forgottenRecentWorkspaceFiles';
+/**
+ * When each workspace was last used, by comparison key, apart from {@link STORAGE_KEY_WORKSPACES} so that versions that
+ * do not know it keep it as it is.
+ */
+const STORAGE_KEY_WORKSPACES_LAST_USED = 'sessions.workspacesLastUsed';
+const MAX_LAST_USED_WORKSPACES = 100;
 const MAX_UNOWNED_WORKSPACES = 50;
 const MAX_RECENT_WORKSPACE_FILES = 20;
 const MAX_WORKSPACE_FILE_SIZE = 1024 * 1024;
@@ -415,7 +421,26 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const workspace = this._getManagedWorkspace(uri);
 		if (workspace) {
 			this._upsert(workspace);
+		} else if (this.getWorkspace(uri)) {
+			this._recordLastUsed(uri);
 		}
+	}
+
+	getRecency(uri: URI): IWorkspaceRecency {
+		const extUri = this.uriIdentityService.extUri;
+		const lastUsed = this._readLastUsed();
+		const managed = this._managedWorkspaces.get();
+		const index = managed.findIndex(workspace => extUri.isEqual(workspace.uri, uri));
+		if (index !== -1) {
+			// Most recently used first, also those that a version that did not record when used: none was used before the ones after it
+			return { lastUsed: Math.max(0, ...managed.slice(index).map(workspace => lastUsed.get(extUri.getComparisonKey(workspace.uri)) ?? 0)) };
+		}
+		const used = lastUsed.get(extUri.getComparisonKey(uri));
+		if (used !== undefined) {
+			return { lastUsed: used };
+		}
+		const historyIndex = this.recentWorkspacesService.vsCodeRecentWorkspaceFiles.get().find(file => extUri.isEqual(file.uri, uri))?.historyIndex;
+		return historyIndex !== undefined ? { historyIndex } : {};
 	}
 
 	refresh(): Promise<void> {
@@ -814,11 +839,25 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		}
 	}
 
-	/** Puts `workspace` first, dropping the entry with its URI. */
+	/** Puts `workspace` first, dropping the entry with its URI, and records that it was used now. */
 	private _upsert(workspace: IRecentSessionWorkspace): void {
 		const extUri = this.uriIdentityService.extUri;
 		const workspaces = [workspace, ...this._managedWorkspaces.get().filter(candidate => !extUri.isEqual(candidate.uri, workspace.uri))];
+		this._recordLastUsed(workspace.uri);
 		this._persist(capUnownedWorkspaces(workspaces));
+	}
+
+	private _recordLastUsed(uri: URI): void {
+		const lastUsed = this._readLastUsed();
+		const key = this.uriIdentityService.extUri.getComparisonKey(uri);
+		lastUsed.delete(key);
+		const entries = [[key, Date.now()] as const, ...[...lastUsed].sort((a, b) => b[1] - a[1])].slice(0, MAX_LAST_USED_WORKSPACES);
+		this.storageService.store(STORAGE_KEY_WORKSPACES_LAST_USED, JSON.stringify(Object.fromEntries(entries)), StorageScope.APPLICATION, StorageTarget.MACHINE);
+	}
+
+	private _readLastUsed(): Map<string, number> {
+		const stored = this.storageService.getObject<Record<string, unknown>>(STORAGE_KEY_WORKSPACES_LAST_USED, StorageScope.APPLICATION, {});
+		return new Map(isObject(stored) ? Object.entries(stored).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1])) : []);
 	}
 
 	private _persist(workspaces: readonly IRecentSessionWorkspace[]): void {

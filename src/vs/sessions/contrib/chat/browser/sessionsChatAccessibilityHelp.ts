@@ -271,7 +271,7 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 		}
 		const contextKeyService = accessor.get(IContextKeyService);
 		if (!isWeb && SessionWorkspacesEnabledContext.getValue(contextKeyService) === true) {
-			content.push(localize('sessionsChat.sessionWorkspaces', "When This Computer is selected, the workspace picker lists your workspaces, named sets of folders, under Workspaces. Choosing one starts the session in its default folder, with its other folders when the harness can work in several. Press Tab from a workspace to move through its actions, such as Edit Workspace and Remove Workspace."));
+			content.push(localize('sessionsChat.sessionWorkspaces', "When This Computer is selected, the workspace picker lists your workspaces, named sets of folders, with the recent folders, most recently used first. A workspace's name ends in (Workspace). Choosing one starts the session in its default folder, with its other folders when the harness can work in several. Press Tab from a workspace to move through its actions, such as Edit Workspace and Remove Workspace."));
 			content.push(localize('sessionsChat.worktreeForAllFolders', "When a new session's folders are in several Git repositories, the isolation picker also offers New Worktree for All Folders, which creates a worktree of each repository. New Worktree then creates a worktree of the default folder only."));
 		}
 		if (contextKeyService.contextMatchesRules(SESSION_WORKSPACE_EDITOR_WHEN)) {

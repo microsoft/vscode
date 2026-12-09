@@ -24,7 +24,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService, IWorkspaceRecency } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
@@ -484,7 +484,7 @@ function createTestPicker(
 	instantiationService.stub(IHoverService, options?.hoverService ?? NullHoverService);
 	instantiationService.stub(IKeybindingService, new MockKeybindingService());
 	instantiationService.stub(IAgentHostFilterService, { isDiscovering: false, rediscover: async () => true });
-	instantiationService.stub(ISessionWorkspacesService, options?.sessionWorkspacesService ?? { workspaces: constObservable([]), getWorkspace: () => undefined, touchWorkspace: () => { } });
+	instantiationService.stub(ISessionWorkspacesService, { getRecency: () => ({}), ...options?.sessionWorkspacesService ?? { workspaces: constObservable([]), getWorkspace: () => undefined, touchWorkspace: () => { } } });
 	instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path }));
 	instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options?.quality }));
 	if (agentHostFilterService) {
@@ -560,7 +560,7 @@ function assertSelectedProvider(picker: WorkspacePicker, expectedProviderId: str
 
 // ---- Tests ------------------------------------------------------------------
 
-suite('WorkspacePicker - Workspaces group', () => {
+suite('WorkspacePicker - Workspaces', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const app = URI.file('/work/app');
@@ -571,7 +571,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 	const formerProductUri = URI.file('/ws/old-product.code-workspace');
 	const gone: IRecentSessionWorkspace = { uri: URI.file('/ws/gone.code-workspace'), name: 'Gone', folders: [docs], owned: true, missing: true };
 
-	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService, allowedWorkspace?: IObservable<URI | undefined>) {
+	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService, allowedWorkspace?: IObservable<URI | undefined>, recency: (uri: URI) => IWorkspaceRecency = () => ({})) {
 		const catalog = Array.isArray(workspaceList) ? constObservable(workspaceList) : workspaceList as IObservable<readonly IRecentSessionWorkspace[]>;
 		const touched: URI[] = [];
 		const commands: [string, unknown][] = [];
@@ -589,18 +589,11 @@ suite('WorkspacePicker - Workspaces group', () => {
 				// As the service resolves a workspace by its former file too, after a rename
 				getWorkspace: uri => catalog.get().find(workspace => extUri.isEqual(workspace.uri, uri) || (workspace === product && extUri.isEqual(formerProductUri, uri))),
 				touchWorkspace: uri => { touched.push(uri); },
+				getRecency: recency,
 			},
 		});
 		assert.ok(picker instanceof DispatchingWorkspacePicker);
-		const workspaceRows = () => {
-			const items = picker.getItems();
-			const header = items.findIndex(item => item.kind === ActionListItemKind.Header && item.label === 'Workspaces');
-			if (header === -1) {
-				return [];
-			}
-			const end = items.findIndex((item, index) => index > header && item.kind !== ActionListItemKind.Action);
-			return items.slice(header + 1, end);
-		};
+		const workspaceRows = () => picker.getItems().filter(item => item.item?.id?.startsWith('workspacePicker.sessionWorkspace.'));
 		return { picker, touched, commands, workspaceRows };
 	}
 
@@ -614,8 +607,8 @@ suite('WorkspacePicker - Workspaces group', () => {
 	test('lists workspaces with their folders, and a missing workspace file that cannot be picked', () => {
 		const { workspaceRows } = setupPicker();
 		assert.deepStrictEqual(workspaceRows().map(row => ({ label: row.label, description: row.description, disabled: !!row.disabled, aria: row.item?.ariaLabel, folder: row.item?.folderUri?.path, actions: row.toolbarActions?.map(action => action.id) })), [
-			{ label: 'Product', description: 'app, work/app-lib, other/app-lib', disabled: false, aria: 'Workspace Product, app, work/app-lib, other/app-lib', folder: '/work/app', actions: ['workspacePicker.sessionWorkspace.openInEditor', 'workspacePicker.sessionWorkspace.edit', 'workspacePicker.sessionWorkspace.remove'] },
-			{ label: 'Gone', description: 'Workspace file missing', disabled: false, aria: 'Workspace Gone, Workspace file missing, activate to open Edit Workspace', folder: undefined, actions: ['workspacePicker.sessionWorkspace.edit', 'workspacePicker.sessionWorkspace.remove'] },
+			{ label: 'Product (Workspace)', description: 'app, work/app-lib, other/app-lib', disabled: false, aria: 'Product (Workspace), app, work/app-lib, other/app-lib', folder: '/work/app', actions: ['workspacePicker.sessionWorkspace.openInEditor', 'workspacePicker.sessionWorkspace.edit', 'workspacePicker.sessionWorkspace.remove'] },
+			{ label: 'Gone (Workspace)', description: 'Workspace file missing', disabled: false, aria: 'Gone (Workspace), Workspace file missing, activate to open Edit Workspace', folder: undefined, actions: ['workspacePicker.sessionWorkspace.edit', 'workspacePicker.sessionWorkspace.remove'] },
 		]);
 	});
 
@@ -623,8 +616,8 @@ suite('WorkspacePicker - Workspaces group', () => {
 		const remote: IRecentSessionWorkspace = { uri: URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/ws/remote.code-workspace' }), name: 'Remote', folders: [URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/work/remote' })], owned: true };
 		const { workspaceRows } = setupPicker(true, undefined, undefined, [product, remote]);
 		assert.deepStrictEqual(workspaceRows().map(row => ({ label: row.label, actions: row.toolbarActions?.map(action => action.id) })), [
-			{ label: 'Product', actions: ['workspacePicker.sessionWorkspace.openInEditor', 'workspacePicker.sessionWorkspace.edit', 'workspacePicker.sessionWorkspace.remove'] },
-			{ label: 'Remote', actions: ['workspacePicker.sessionWorkspace.edit', 'workspacePicker.sessionWorkspace.remove'] },
+			{ label: 'Product (Workspace)', actions: ['workspacePicker.sessionWorkspace.openInEditor', 'workspacePicker.sessionWorkspace.edit', 'workspacePicker.sessionWorkspace.remove'] },
+			{ label: 'Remote (Workspace)', actions: ['workspacePicker.sessionWorkspace.edit', 'workspacePicker.sessionWorkspace.remove'] },
 		]);
 	});
 
@@ -641,6 +634,57 @@ suite('WorkspacePicker - Workspaces group', () => {
 	test('shows no Workspaces group while workspaces are off', () => {
 		const { workspaceRows } = setupPicker(false);
 		assert.deepStrictEqual(workspaceRows(), []);
+	});
+
+	suite('with the recent folders', () => {
+		// Folders the mock local agent host resolves
+		const web = URI.file('/agent-host/web');
+		const api = URI.file('/agent-host/api');
+
+		function labels(picker: DispatchingWorkspacePicker): string[] {
+			return picker.getItems().map(item => item.kind === ActionListItemKind.Separator ? '---' : item.kind === ActionListItemKind.Header ? `header ${item.label}` : item.label ?? '');
+		}
+
+		/** The picker with the recent folders `web` and `api`, picked at the times given, and `product` and `gone`, used at theirs. */
+		function setupMixed(times: { readonly web?: number; readonly api?: number; readonly product: number; readonly gone: number }, enabled = true) {
+			const storage = store.add(new TestStorageService());
+			seedStorage(storage, [{ uri: web, providerId: 'local-agent-host', checked: false }, { uri: api, providerId: 'local-agent-host', checked: false }]);
+			if (times.web !== undefined && times.api !== undefined) {
+				storage.store('sessions.recentlyPickedWorkspacesLastUsed', JSON.stringify({ [extUri.getComparisonKey(web)]: times.web, [extUri.getComparisonKey(api)]: times.api }), StorageScope.PROFILE, StorageTarget.MACHINE);
+			}
+			return setupPicker(enabled, undefined, undefined, undefined, storage, undefined, uri => ({ lastUsed: extUri.isEqual(uri, product.uri) ? times.product : times.gone }));
+		}
+
+		test('lists the workspaces among the recent folders of this computer, most recently used first, without a Workspaces header', () => {
+			const rows = (picker: DispatchingWorkspacePicker) => picker.getItems().filter(item => item.kind === ActionListItemKind.Action && (item.item?.folderUri || item.item?.id?.startsWith('workspacePicker.sessionWorkspace.'))).map(item => ({ label: item.label, aria: item.item?.ariaLabel ?? item.label }));
+			const workspaceFirst = setupMixed({ web: 300, api: 100, product: 400, gone: 200 }).picker;
+			const folderFirst = setupMixed({ web: 300, api: 100, product: 50, gone: 200 }).picker;
+			assert.deepStrictEqual({ workspaceFirst: labels(workspaceFirst), folderFirst: labels(folderFirst), rows: rows(workspaceFirst) }, {
+				workspaceFirst: ['Product (Workspace)', 'agent-host/web', 'Gone (Workspace)', 'agent-host/api', '---', 'Open Folder...', 'Open Workspace from File...'],
+				folderFirst: ['agent-host/web', 'Gone (Workspace)', 'agent-host/api', 'Product (Workspace)', '---', 'Open Folder...', 'Open Workspace from File...'],
+				rows: [
+					{ label: 'Product (Workspace)', aria: 'Product (Workspace), app, work/app-lib, other/app-lib' },
+					{ label: 'agent-host/web', aria: 'agent-host/web' },
+					{ label: 'Gone (Workspace)', aria: 'Gone (Workspace), Workspace file missing, activate to open Edit Workspace' },
+					{ label: 'agent-host/api', aria: 'agent-host/api' },
+				],
+			});
+		});
+
+		test('lists only the recent folders, in their order, while workspaces are off', () => {
+			assert.deepStrictEqual(labels(setupMixed({ web: 300, api: 100, product: 400, gone: 200 }, false).picker), ['agent-host/web', 'agent-host/api', '---', 'Open Folder...']);
+		});
+
+		test('restores recent folders stored before they recorded when they were picked, after workspaces used as long ago, until one is picked', async () => {
+			// As an older version stored them: in their order, without the time; and the workspaces it used, without one either
+			const { picker } = setupMixed({ product: 0, gone: 0 });
+			const restored = labels(picker);
+			await picker.dispatchFolder(api, 'local-agent-host');
+			assert.deepStrictEqual({ restored, afterPick: labels(picker) }, {
+				restored: ['Product (Workspace)', 'Gone (Workspace)', 'agent-host/web', 'agent-host/api', '---', 'Open Folder...', 'Open Workspace from File...'],
+				afterPick: ['agent-host/api', 'Product (Workspace)', 'Gone (Workspace)', 'agent-host/web', '---', 'Open Folder...', 'Open Workspace from File...'],
+			});
+		});
 	});
 
 	test('picking a workspace selects its default folder and its configuration until another folder is picked', async () => {
@@ -777,8 +821,8 @@ suite('WorkspacePicker - Workspaces group', () => {
 			picks.push({ label: row.label, sessionWorkspaceUri: row.item?.sessionWorkspaceUri?.path, folder: picker.selectedFolderUri?.path, workspace: picker.selectedSessionWorkspace?.name, config: config && { uri: config.uri.path, folders: config.folders.map(folder => folder.path) } });
 		}
 		assert.deepStrictEqual(picks, [
-			{ label: 'Agents', sessionWorkspaceUri: '/ws/agents/Agents.code-workspace', folder: '/work/app', workspace: 'Agents', config: { uri: '/ws/agents/Agents.code-workspace', folders: ['/work/app'] } },
-			{ label: 'Tools', sessionWorkspaceUri: '/ws/tools/Tools.code-workspace', folder: '/work/app', workspace: 'Tools', config: { uri: '/ws/tools/Tools.code-workspace', folders: ['/work/app'] } },
+			{ label: 'Agents (Workspace)', sessionWorkspaceUri: '/ws/agents/Agents.code-workspace', folder: '/work/app', workspace: 'Agents', config: { uri: '/ws/agents/Agents.code-workspace', folders: ['/work/app'] } },
+			{ label: 'Tools (Workspace)', sessionWorkspaceUri: '/ws/tools/Tools.code-workspace', folder: '/work/app', workspace: 'Tools', config: { uri: '/ws/tools/Tools.code-workspace', folders: ['/work/app'] } },
 		]);
 	});
 
@@ -855,7 +899,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 		pressEnter(action);
 		await timeout(0);
 		assert.deepStrictEqual({ focused, onRow, actionLabel, onAction: editCommands() }, {
-			focused: 'Gone',
+			focused: 'Gone (Workspace)',
 			onRow: { selected: undefined, commands: ['sessions.workspaces.edit /ws/gone.code-workspace'] },
 			actionLabel: 'Edit Workspace',
 			onAction: ['sessions.workspaces.edit /ws/gone.code-workspace', 'sessions.workspaces.edit /ws/gone.code-workspace'],
@@ -900,7 +944,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 	test('offers Open Workspace from File... right under Open Folder..., only while workspaces are on', () => {
 		const labels = (enabled: boolean) => setupPicker(enabled).picker.getItems().map(item => item.kind === ActionListItemKind.Separator ? '---' : item.label);
 		assert.deepStrictEqual({ on: labels(true), off: labels(false) }, {
-			on: ['Workspaces', 'Product', 'Gone', '---', '---', 'Open Folder...', 'Open Workspace from File...'],
+			on: ['Product (Workspace)', 'Gone (Workspace)', '---', 'Open Folder...', 'Open Workspace from File...'],
 			off: ['Open Folder...'],
 		});
 	});
@@ -1019,8 +1063,8 @@ suite('WorkspacePicker - Workspaces group', () => {
 		test('is offered under Open Workspace from File..., only where the window has the Workspace editor', () => {
 			const labels = (contextKeys: Record<string, boolean>) => setup(undefined, contextKeys).picker.getItems().map(item => item.kind === ActionListItemKind.Separator ? '---' : item.label);
 			assert.deepStrictEqual({ editor: labels(editorKeys), noEditor: labels({ ...editorKeys, [SessionWorkspaceEditorAvailableContext.key]: false }) }, {
-				editor: ['Workspaces', 'Product', '---', '---', 'Open Folder...', 'Open Workspace from File...', 'New Workspace...'],
-				noEditor: ['Workspaces', 'Product', '---', '---', 'Open Folder...', 'Open Workspace from File...'],
+				editor: ['Product (Workspace)', '---', 'Open Folder...', 'Open Workspace from File...', 'New Workspace...'],
+				noEditor: ['Product (Workspace)', '---', 'Open Folder...', 'Open Workspace from File...'],
 			});
 		});
 
