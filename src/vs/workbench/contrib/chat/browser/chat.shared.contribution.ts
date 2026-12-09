@@ -611,6 +611,11 @@ configurationRegistry.registerConfiguration({
 			markdownDescription: nls.localize('chat.editing.openChangedFileInDiffEditor.modifier', "Controls whether selecting a file in the changed files list of a chat response opens it in a diff editor showing the changes made by chat, or in a regular editor. Holding `{0}` while selecting the file opens it with the opposite behavior.", isMacintosh ? 'Option' : 'Alt'),
 			default: true,
 		},
+		[ChatConfiguration.ReviewInDiffEditor]: {
+			type: 'boolean',
+			markdownDescription: nls.localize('chat.editing.reviewInDiffEditor', "Controls whether files changed by chat open in a diff editor instead of a regular editor that shows the changes inline. Applies when opening a file from the working set above the chat input or when navigating between changed files. The diff editor follows `#diffEditor.renderSideBySide#`."),
+			default: false,
+		},
 		[ChatConfiguration.EditorWorkingSetEnabled]: {
 			type: 'boolean',
 			description: nls.localize('chat.editor.workingSet.enabled', "Show Agent Host session changes as a working set above the chat input instead of the Changes pill in the editor window. Use its context menu to enable or disable Keep and Undo in both the working set and the editor, or choose Show Pill to turn this setting off. View All Edits opens all changed files in a diff editor. Hosts without a session changeset keep the Changes pill. Local and other chat harnesses are unaffected."),
