@@ -1533,6 +1533,25 @@ suite('AgentHostAutomationService', () => {
 		});
 	}));
 
+	test('scheduled work excludes occurrences after the end date and manual runs waiting for a provider', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		const service = createService({ isSessionTemplateAvailable: () => false });
+		await service.handleCreate({
+			...createAction('ahp-automation:/ends-first'),
+			definition: {
+				...definition(),
+				triggers: [{ id: 'yearly', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 0 1 1 *', timeZone: 'UTC' } }],
+				disableConditions: [{ kind: AutomationDisableConditionKind.AfterDate, date: '2026-06-01T00:00:00.000Z' }],
+			},
+		});
+		await service.handleCreate(createAction('ahp-automation:/manual-only'));
+		const run = await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/manual-only', requestId: 'waiting-for-provider' });
+		assert.deepStrictEqual({
+			nextRunAt: stateManager.getAutomationCatalogState()!.entries.find(entry => entry.resource === 'ahp-automation:/ends-first')?.nextRunAt,
+			manualRun: stateManager.getAutomationRunState(run.resource)?.lifecycle.status,
+			hasScheduledWork: service.hasScheduledWork.get(),
+		}, { nextRunAt: '2027-01-01T00:00:00.000Z', manualRun: AutomationRunStatus.Pending, hasScheduledWork: false });
+	}));
+
 	test('manual run is durable, idempotent, linked before send, and completed from chat state', async () => {
 		const session = URI.parse('mock:/automation-session');
 		const started = new DeferredPromise<{ readonly turnId: string }>();

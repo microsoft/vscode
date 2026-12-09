@@ -579,6 +579,21 @@ suite('ServerAgentHostManager', () => {
 		assert.deepStrictEqual(states, [true, false, true]);
 	});
 
+	test('a host that reports scheduled Automation work and then fails startup does not keep the server alive', async () => {
+		const ready = new DeferredPromise<void>();
+		starter.connectionTrackerChannel.setCallResult('waitForConfiguredWebSocketServer', ready.p);
+		const manager = createManager({ startMode: 'lazy' });
+		const start = manager.ensureStarted();
+
+		await Promise.resolve();
+		fireScheduledWork(true);
+		starter.connectionTrackerChannel.setCallResult('waitForConfiguredWebSocketServer', Promise.resolve());
+		ready.error(new Error('listener failed'));
+		await start;
+
+		assert.deepStrictEqual({ starts: starter.startCount, held: lifetimeService.hasActiveConsumers }, { starts: 2, held: false });
+	});
+
 	test('process exit resets all signals and clears token', async () => {
 		const manager = createManager();
 		await waitForStart(manager);

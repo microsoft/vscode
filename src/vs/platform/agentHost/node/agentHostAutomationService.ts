@@ -191,9 +191,9 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	private readonly _hasScheduledWork = observableValue<boolean>(this, false);
 
 	/**
-	 * Whether persisted state has an enabled future schedule or an unfinished run, so the host
-	 * process should stay alive without clients. Execution readiness, such as authentication, is
-	 * deliberately ignored.
+	 * Whether persisted state has an enabled schedule with a future occurrence or an unfinished scheduled
+	 * run, so the host process should stay alive without clients. Execution readiness, such as
+	 * authentication, is deliberately ignored.
 	 */
 	readonly hasScheduledWork: IObservable<boolean> = this._hasScheduledWork;
 
@@ -2176,12 +2176,13 @@ function withRunWindow(automation: AutomationEntry, allRuns: ReadonlyMap<string,
 	};
 }
 
-/** Mirrors the schedule timer's eligibility, minus execution availability, and keeps admitted runs until they finish. */
+/** Mirrors the schedule timer's eligibility, minus execution availability, and keeps admitted scheduled runs until they finish. */
 function hasScheduledWork(catalog: AutomationState | undefined, runs: ReadonlyMap<string, AutomationRunState>): boolean {
 	return !!catalog && (catalog.entries.some(automation => automation.definition.enabled
 		&& automation.operations.includes(AutomationOperation.Run)
-		&& automation.nextRunAt !== undefined)
-		|| Iterable.some(runs.values(), run => !isTerminalLifecycle(run.lifecycle)));
+		&& automation.nextRunAt !== undefined
+		&& !isAutomationDisabledByCondition(automation, Date.parse(automation.nextRunAt)))
+		|| Iterable.some(runs.values(), run => run.origin.kind === AutomationRunOriginKind.Trigger && !isTerminalLifecycle(run.lifecycle)));
 }
 
 function isTerminalLifecycle(lifecycle: AutomationRunLifecycle): lifecycle is Extract<AutomationRunLifecycle, { status: AutomationRunStatus.Completed | AutomationRunStatus.Failed | AutomationRunStatus.Cancelled }> {

@@ -275,6 +275,16 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		// Connect logger channel so agent host logs appear in the output channel
 		connection.store.add(new RemoteLoggerChannelClient(this._loggerService, connection.client.getChannel(AgentHostIpcChannels.Logger)));
 
+		// Subscribed only after startup succeeds, so a failed start leaves no hold; the channel buffers earlier reports.
+		const connectionTracker = ProxyChannel.toService<IConnectionTrackerService>(connection.client.getChannel(AgentHostIpcChannels.ConnectionTracker));
+		connection.store.add(connectionTracker.onDidChangeScheduledWork(hasScheduledWork => {
+			if (this._hasScheduledWork !== hasScheduledWork) {
+				this._logService.info(`ServerAgentHostManager: scheduled Automation work ${hasScheduledWork ? 'keeps the server alive' : 'no longer keeps the server alive'}`);
+			}
+			this._hasScheduledWork = hasScheduledWork;
+			this._updateLifetimeToken();
+		}));
+
 		// Only watch for crashes once startup has fully succeeded. An exit during
 		// startup already surfaces as a rejection of the readiness request above,
 		// so the retry loop owns that case exclusively and the two paths can never
@@ -397,13 +407,6 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		}));
 		connection.store.add(connectionTracker.onDidChangeGitHubEnvironmentRegistered(registered => {
 			this._githubEnvironmentRegistered = registered;
-			this._updateLifetimeToken();
-		}));
-		connection.store.add(connectionTracker.onDidChangeScheduledWork(hasScheduledWork => {
-			if (this._hasScheduledWork !== hasScheduledWork) {
-				this._logService.info(`ServerAgentHostManager: scheduled Automation work ${hasScheduledWork ? 'keeps the server alive' : 'no longer keeps the server alive'}`);
-			}
-			this._hasScheduledWork = hasScheduledWork;
 			this._updateLifetimeToken();
 		}));
 		if (this._options.githubEnvironment) {
