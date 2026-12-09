@@ -7,8 +7,9 @@ import { DisposableStore } from '../../base/common/lifecycle.js';
 import { URI } from '../../base/common/uri.js';
 import { localize } from '../../nls.js';
 import { ContextKeyExpr, IContextKeyService, IContextKey, RawContextKey } from '../../platform/contextkey/common/contextkey.js';
-import { IsMacNativeContext } from '../../platform/contextkey/common/contextkeys.js';
+import { InputFocusedContext, IsMacNativeContext } from '../../platform/contextkey/common/contextkeys.js';
 import { basename, dirname, extname, isEqual } from '../../base/common/resources.js';
+import { EditorContextKeys } from '../../editor/common/editorContextKeys.js';
 import { ILanguageService } from '../../editor/common/languages/language.js';
 import { IFileService } from '../../platform/files/common/files.js';
 import { IModelService } from '../../editor/common/services/model.js';
@@ -140,6 +141,21 @@ export const ChatPartEnabledContext = new RawContextKey<boolean>('chatPartEnable
 export const ChatPartVisibleContext = new RawContextKey<boolean>('chatPartVisible', false, localize('chatPartVisible', "Whether the chat area is visible"));
 export const EditorAreaHiddenByChatContext = new RawContextKey<boolean>('editorAreaHiddenByChat', false, localize('editorAreaHiddenByChat', "Whether the editor area is hidden so that the chat area takes its space"));
 export const EditorTabsVisibleContext = new RawContextKey<boolean>('editorTabsVisible', true, localize('editorTabsVisible', "Whether editor tabs are visible"));
+
+/**
+ * Where the last key of a chord that repeats, such as the arrow of Focus Left Editor Group's, alone repeats it (see
+ * `IKeybindingRule.repeat`): not in a plain text field or the terminal, nor while a chat question carousel has focus or
+ * suggestions, inline suggestions or parameter hints show, which take the arrows themselves. Their keys are named here, as
+ * this layer cannot import them.
+ */
+export const ChordRepeatContext = ContextKeyExpr.and(
+	ContextKeyExpr.or(InputFocusedContext.negate(), EditorContextKeys.textInputFocus),
+	ContextKeyExpr.not('terminalFocus'),
+	ContextKeyExpr.not('inChatQuestionCarousel'),
+	ContextKeyExpr.not('suggestWidgetVisible'),
+	ContextKeyExpr.not('inlineSuggestionVisible'),
+	ContextKeyExpr.not('parameterHintsVisible'),
+)!;
 
 //#endregion
 
