@@ -82,7 +82,7 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: { empt
 		context.focus({ focus: () => target.focus() });
 	}
 	if (options.focusRestored) {
-		const blobby = [...chapters].find(button => button.textContent === 'Blobby');
+		const blobby = [...chapters].find(button => button.textContent?.startsWith('Blobby'));
 		if (!blobby) {
 			throw new Error('Expected Blobby chapter is missing');
 		}
