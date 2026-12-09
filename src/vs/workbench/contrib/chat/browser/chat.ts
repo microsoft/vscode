@@ -239,6 +239,9 @@ export interface IChatFileTreeInfo {
 
 export type ChatTreeItem = ChatViewModelItem;
 
+/** The actions of a suggested draft's row in the chat list. */
+export const ChatDraftRequestMenu = new MenuId('ChatDraftRequest');
+
 export interface IChatContextMenuActionContext {
 	readonly $chatContextMenu: true;
 	readonly item: ChatTreeItem | null;

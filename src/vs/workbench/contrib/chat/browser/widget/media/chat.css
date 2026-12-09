@@ -5743,25 +5743,37 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 }
 
-.interactive-item-container.draft-request .value {
-	border: 1px dashed var(--vscode-focusBorder);
-	border-radius: 6px;
-	padding: 4px 8px;
-	color: var(--vscode-descriptionForeground);
+.interactive-item-container.draft-request {
+	.value > .rendered-markdown {
+		border: 1px dashed var(--vscode-focusBorder);
+		color: var(--vscode-descriptionForeground);
+	}
+
+	.draft-request-header {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+		font-size: var(--vscode-chat-font-size-body-xs);
+	}
+
+	.draft-request-actions {
+		margin-inline-start: auto;
+	}
+
+	.draft-request-warning {
+		color: var(--vscode-editorWarning-foreground);
+		font-size: 12px;
+	}
+
+	.draft-request-text {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
 }
 
-.interactive-item-container.pending-divider .pending-divider-content.pending-divider-draft {
-	min-width: 0;
-}
-
-.interactive-item-container.pending-divider .pending-divider-draft > .codicon-sparkle,
+.interactive-item-container.draft-request .draft-request-header > .codicon-sparkle,
 .interactive-item-container .chat-request-steered-by-assistant > .codicon-sparkle {
 	color: var(--vscode-focusBorder);
-	font-size: 12px;
-}
-
-.interactive-item-container.pending-divider .pending-divider-warning {
-	color: var(--vscode-editorWarning-foreground);
 	font-size: 12px;
 }
 

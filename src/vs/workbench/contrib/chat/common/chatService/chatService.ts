@@ -2052,9 +2052,7 @@ export const enum ChatRequestQueueKind {
 	/** Request is queued to be sent after current request completes */
 	Queued = 'queued',
 	/** Request is queued and signals the active request to yield */
-	Steering = 'steering',
-	/** A suggested message (Next Action Prediction): shown in the pending list, never sent on its own */
-	Draft = 'draft'
+	Steering = 'steering'
 }
 
 /**

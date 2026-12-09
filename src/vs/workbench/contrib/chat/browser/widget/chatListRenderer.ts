@@ -71,7 +71,7 @@ import { ChatQuestionCarouselData, maskPasswordAnswers } from '../../common/mode
 import { localChatSessionType } from '../../common/chatSessionsService.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { getExplicitFileOrImageAttachmentSummary, IChatRequestVariableEntry, isExplicitFileOrImageVariableEntry, isPasteVariableEntry } from '../../common/attachments/chatVariableEntries.js';
-import { getStickyScrollTargetItem, IChatChangesSummaryPart, IChatCodeCitations, IChatErrorDetailsPart, IChatReferences, IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatWorkingProgress, isRequestVM, isResponseVM, IChatPendingDividerViewModel, isPendingDividerVM, IChatTurnPillsPart, IChatScheduledRequestViewModel, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
+import { getStickyScrollTargetItem, IChatChangesSummaryPart, IChatCodeCitations, IChatErrorDetailsPart, IChatReferences, IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatWorkingProgress, isRequestVM, isResponseVM, IChatPendingDividerViewModel, isPendingDividerVM, IChatTurnPillsPart, IChatScheduledRequestViewModel, isScheduledRequestVM, IChatDraftRequestViewModel, isDraftRequestVM } from '../../common/model/chatViewModel.js';
 import { getNWords } from '../../common/model/chatWordCounter.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, ChatResponseStats, CollapsedToolsDisplayMode, ThinkingDisplayMode } from '../../common/constants.js';
 import { getConfiguredProgressAnimation } from './chatWorkingLogo.js';
@@ -80,7 +80,7 @@ import { ClickAnimation } from '../../../../../base/browser/ui/animations/animat
 import { ForkConversationActionId } from '../actions/chatForkActions.js';
 import { MarkHelpfulActionId } from '../actions/chatTitleActions.js';
 import { focusChatModelFeedbackSurveyAction } from '../actions/chatModelFeedbackSurveyActions.js';
-import { ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService } from '../chat.js';
+import { ChatDraftRequestMenu, ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService } from '../chat.js';
 import { getCompactCodicon } from '../chatIcons.js';
 import { stripSystemNotificationWrapper } from '../chatRequestText.js';
 import { ChatModelFeedbackSurveyWidget } from '../feedbackSurvey/chatModelFeedbackSurveyWidget.js';
@@ -2059,7 +2059,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			templateData.renderedParts = undefined;
 			templateData.renderedContent = undefined;
 			dom.clearNode(templateData.value);
-		} else if (isPendingDividerVM(templateData.currentElement) || isScheduledRequestVM(templateData.currentElement)) {
+		} else if (isPendingDividerVM(templateData.currentElement) || isScheduledRequestVM(templateData.currentElement) || isDraftRequestVM(templateData.currentElement)) {
 			dom.clearNode(templateData.value);
 		}
 		templateData.stickyScrollSource = undefined;
@@ -2153,7 +2153,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		delete templateData.rowContainer.dataset.pendingKind;
 
 		const rowRoot = templateData.rowContainer.parentElement?.parentElement?.parentElement;
-		rowRoot?.classList.toggle('request', isRequestVM(element) || isScheduledRequestVM(element));
+		rowRoot?.classList.toggle('request', isRequestVM(element) || isScheduledRequestVM(element) || isDraftRequestVM(element));
 		rowRoot?.classList.toggle('response', isResponseVM(element));
 
 		// Handle pending divider with simplified rendering
@@ -2163,6 +2163,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		if (isScheduledRequestVM(element)) {
 			this.renderScheduledRequest(element, templateData, element.editing ? !wasScheduledEditing || hadScheduledFocus : hadScheduledFocus);
+			return;
+		}
+		if (isDraftRequestVM(element)) {
+			this.renderDraftRequest(element, templateData);
 			return;
 		}
 
@@ -2176,9 +2180,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		ChatContextKeys.itemId.bindTo(templateData.contextKeyService).set(element.id);
 		ChatContextKeys.isRequest.bindTo(templateData.contextKeyService).set(isRequestVM(element) && !element.isPendingRequestHandoff);
 		ChatContextKeys.isFirstRequest.bindTo(templateData.contextKeyService).set(isRequestVM(element) && this.viewModel?.model.getRequests()[0]?.id === element.id);
-		const isDraft = isRequestVM(element) && element.pendingKind === ChatRequestQueueKind.Draft;
-		ChatContextKeys.isPendingRequest.bindTo(templateData.contextKeyService).set(isRequestVM(element) && !!element.pendingKind && !element.isPendingRequestHandoff && !isDraft);
-		ChatContextKeys.isDraftRequest.bindTo(templateData.contextKeyService).set(isDraft);
+		ChatContextKeys.isPendingRequest.bindTo(templateData.contextKeyService).set(isRequestVM(element) && !!element.pendingKind && !element.isPendingRequestHandoff);
 		ChatContextKeys.responseDetectedAgentCommand.bindTo(templateData.contextKeyService).set(isResponseVM(element) && element.agentOrSlashCommandDetected);
 		if (isResponseVM(element)) {
 			ChatContextKeys.responseSupportsIssueReporting.bindTo(templateData.contextKeyService).set(!!element.agent?.metadata.supportIssueReporting);
@@ -2593,6 +2595,41 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 	}
 
+	private renderDraftRequest(element: IChatDraftRequestViewModel, templateData: IChatListItemTemplate): void {
+		this.preparePendingItem(templateData);
+		// Cleared before each render of the row, as for a scheduled request.
+		const store = templateData.scheduledRequestDisposables;
+		templateData.rowContainer.classList.add('draft-request', 'interactive-request');
+		const content = dom.append(templateData.value, dom.$('.rendered-markdown'));
+		const header = dom.append(content, dom.$('.draft-request-header'));
+		dom.append(header, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`, { 'aria-hidden': 'true' }));
+		const label = dom.append(header, dom.$('span.draft-request-label', undefined, element.label));
+		label.title = localize('draftDividerTooltip', "A suggested message: edit it, steer with it or queue it. It is never sent on its own.");
+		if (element.warning) {
+			const warning = dom.append(header, dom.$(`span.draft-request-warning${ThemeIcon.asCSSSelector(Codicon.warning)}`));
+			warning.title = element.warning;
+			warning.setAttribute('aria-label', element.warning);
+		}
+		// Its actions stay in the row, clear of the rows around it.
+		const toolbar = store.add(templateData.instantiationService.createInstance(MenuWorkbenchToolBar, dom.append(header, dom.$('.draft-request-actions')), ChatDraftRequestMenu, { menuOptions: { shouldForwardArgs: true } }));
+		toolbar.context = element;
+		const text = dom.append(content, dom.$('.draft-request-text', undefined, element.text));
+		content.tabIndex = 0;
+		if (!this.rendererOptions.editable) {
+			return;
+		}
+		// A click on its text or Enter on the row takes it into the input to edit, as its Edit action and Tab do.
+		store.add(dom.addDisposableListener(text, dom.EventType.CLICK, () => this._onDidClickRequest.fire(templateData)));
+		store.add(dom.addDisposableListener(templateData.rowContainer, dom.EventType.KEY_DOWN, e => {
+			const ev = new StandardKeyboardEvent(e);
+			if ((e.target === content || e.target === templateData.rowContainer) && (ev.equals(KeyCode.Enter) || ev.equals(KeyCode.Space))) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this._onDidClickRequest.fire(templateData);
+			}
+		}));
+	}
+
 	private renderScheduledRequestEditor(element: IChatScheduledRequestViewModel, templateData: IChatListItemTemplate): void {
 		const editing = element.editing!;
 		const store = templateData.scheduledRequestDisposables;
@@ -2666,16 +2703,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		if (element.dividerKind === 'scheduled') {
 			label.textContent = localize('scheduledDivider', "Scheduled");
-		} else if (element.dividerKind === ChatRequestQueueKind.Draft && element.draft) {
-			dividerContent.classList.add('pending-divider-draft');
-			dom.prepend(dividerContent, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`));
-			label.textContent = element.draft.label;
-			label.title = localize('draftDividerTooltip', "A suggested message: edit it, steer with it or queue it. It is never sent on its own.");
-			if (element.draft.warning) {
-				const warning = dom.append(dividerContent, dom.$(`span.pending-divider-warning${ThemeIcon.asCSSSelector(Codicon.warning)}`));
-				warning.title = element.draft.warning;
-				warning.setAttribute('aria-label', element.draft.warning);
-			}
 		} else if (element.dividerKind === ChatRequestQueueKind.Steering) {
 			if (element.isSystemInitiated) {
 				label.textContent = localize('systemNotificationDivider', "System notification");
@@ -3284,7 +3311,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.stickyScrollSource = undefined;
 		templateData.rowContainer.classList.toggle('chat-response-loading', false);
 		templateData.rowContainer.classList.toggle('pending-request', !!element.pendingKind);
-		templateData.rowContainer.classList.toggle('draft-request', element.pendingKind === ChatRequestQueueKind.Draft);
 		templateData.rowContainer.classList.toggle('system-initiated-request', !!element.isSystemInitiated);
 		templateData.rowContainer.classList.toggle('terminal-command-request', !element.isSystemInitiated && element.isTerminalCommand);
 
@@ -3294,7 +3320,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			return;
 		}
 
-		if (element.pendingKind && element.pendingKind !== ChatRequestQueueKind.Draft && !element.isPendingRequestHandoff && this._pendingDragController) {
+		if (element.pendingKind && !element.isPendingRequestHandoff && this._pendingDragController) {
 			templateData.rowContainer.dataset.pendingRequestId = element.id;
 			templateData.rowContainer.dataset.pendingKind = element.pendingKind;
 

@@ -21,7 +21,6 @@ import { IChatResponseFileChangesService } from '../../../browser/chatResponseFi
 import { PromptTimelineModel } from '../../../browser/promptTimeline/promptTimelineModel.js';
 import { PromptTimelineWidgetContrib } from '../../../browser/promptTimeline/promptTimelineWidgetContrib.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
-import { ChatRequestQueueKind } from '../../../common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../../common/constants.js';
 import { IChatEditingService, IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
 import { IChatModel } from '../../../common/model/chatModel.js';
@@ -378,20 +377,18 @@ suite('PromptTimelineModel', () => {
 		});
 	});
 
-	test('does not count system-initiated requests or unsent drafts as prompts', () => {
+	test('does not count system-initiated requests as prompts', () => {
 		const { model, scrollTo } = createModel([
 			{ item: request('request-1', 'First prompt', 1), top: 0 },
 			{ item: request('system-request', '[Terminal notification]', 2, true), top: 300 },
-			{ item: { ...request('draft', 'Unsent suggestion', 2), pendingKind: ChatRequestQueueKind.Draft }, top: 500 },
 			{ item: request('request-2', 'Second prompt', 3), top: 700 },
 		]);
-		const states = [350, 550, 703].map(top => {
+		const states = [350, 703].map(top => {
 			scrollTo(top);
 			return state(model);
 		});
 
 		assert.deepStrictEqual(states, [
-			{ active: { text: 'First prompt', index: 1, total: 2 }, pinned: true },
 			{ active: { text: 'First prompt', index: 1, total: 2 }, pinned: true },
 			{ active: { text: 'Second prompt', index: 2, total: 2 }, pinned: true },
 		]);

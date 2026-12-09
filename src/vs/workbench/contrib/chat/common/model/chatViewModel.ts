@@ -18,10 +18,8 @@ import { IChatRequestVariableEntry } from '../attachments/chatVariableEntries.js
 import { IChatDraft } from '../attachments/chatDraft.js';
 import { ChatAgentVoteDirection, ChatRequestQueueKind, IChatCodeCitation, IChatContentReference, IChatDisabledClaudeHooksPart, IChatFollowup, IChatMcpAuthenticationRequired, IChatMcpServersStarting, IChatMcpServersStartingSlow, IChatPlanReview, IChatProgressMessage, IChatQuestionCarousel, IChatResponseErrorDetails, IChatUsage, IChatUsedContext } from '../chatService/chatService.js';
 import { getFullyQualifiedId, IChatAgentCommand, IChatAgentData, IChatAgentNameService, IChatAgentResult } from '../participants/chatAgents.js';
-import { ChatRequestTextPart, IParsedChatRequest } from '../requestParser/chatParserTypes.js';
-import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
-import { Range } from '../../../../../editor/common/core/range.js';
-import { ChatModel, ChatRequestModel, IChatModel, IChatProgressRenderableResponseContent, IChatRequestDisablement, IChatRequestModel, IChatResponseModel, IChatTextEditGroup, IResponse } from './chatModel.js';
+import { IParsedChatRequest } from '../requestParser/chatParserTypes.js';
+import { IChatModel, IChatProgressRenderableResponseContent, IChatRequestDisablement, IChatRequestModel, IChatResponseModel, IChatTextEditGroup, IResponse } from './chatModel.js';
 import { ChatStreamStatsTracker, IChatStreamStats } from './chatStreamStats.js';
 import { countWords } from './chatWordCounter.js';
 import { IChatDraftRequest, IChatDraftRequestService } from '../sessionObserver/chatSessionObserver.js';
@@ -42,6 +40,10 @@ export function isScheduledRequestVM(item: unknown): item is IChatScheduledReque
 	return !!item && typeof item === 'object' && 'kind' in item && item.kind === 'scheduledRequest';
 }
 
+export function isDraftRequestVM(item: unknown): item is IChatDraftRequestViewModel {
+	return !!item && typeof item === 'object' && 'kind' in item && item.kind === 'draftRequest';
+}
+
 interface IChatViewModelItemWithPendingState {
 	readonly id: string;
 	readonly kind?: string;
@@ -49,7 +51,7 @@ interface IChatViewModelItemWithPendingState {
 }
 
 function isPendingChatViewModelItem(item: IChatViewModelItemWithPendingState): boolean {
-	return item.kind === 'pendingDivider' || item.kind === 'scheduledRequest' || item.pendingKind !== undefined;
+	return item.kind === 'pendingDivider' || item.kind === 'scheduledRequest' || item.kind === 'draftRequest' || item.pendingKind !== undefined;
 }
 
 /**
@@ -303,7 +305,20 @@ export interface IChatScheduledRequestViewModel extends IChatScheduledRequest {
 	currentRenderedHeight: number | undefined;
 }
 
-export type ChatViewModelItem = IChatRequestViewModel | IChatResponseViewModel | IChatPendingDividerViewModel | IChatScheduledRequestViewModel;
+/** A suggested message: shown after the pending requests, never one of the model's requests or queued, never sent on its own. */
+export interface IChatDraftRequestViewModel {
+	readonly kind: 'draftRequest';
+	readonly id: string;
+	readonly sessionResource: URI;
+	readonly dataId: string;
+	readonly isComplete: true;
+	readonly text: string;
+	readonly label: string;
+	readonly warning?: string;
+	currentRenderedHeight: number | undefined;
+}
+
+export type ChatViewModelItem = IChatRequestViewModel | IChatResponseViewModel | IChatPendingDividerViewModel | IChatScheduledRequestViewModel | IChatDraftRequestViewModel;
 
 export interface IChatPendingDividerViewModel {
 	readonly kind: 'pendingDivider';
@@ -312,7 +327,6 @@ export interface IChatPendingDividerViewModel {
 	readonly isComplete: true;
 	readonly dividerKind: ChatRequestQueueKind | 'scheduled';
 	readonly isSystemInitiated?: boolean;
-	readonly draft?: { readonly id: string; readonly label: string; readonly warning?: string };
 	currentRenderedHeight: number | undefined;
 }
 
@@ -476,7 +490,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 
 	private _draftSource: Pick<IChatDraftRequestService, 'getDrafts' | 'onDidChangeDrafts'> | undefined;
 	private readonly _draftListener = new MutableDisposable();
-	private readonly _draftRequests = new Map<string, ChatRequestModel>();
+	private readonly _draftRequests = new Map<string, IChatDraftRequestViewModel>();
 
 	setDraftSource(source: Pick<IChatDraftRequestService, 'getDrafts' | 'onDidChangeDrafts'> | undefined): void {
 		this._draftSource = source;
@@ -488,14 +502,11 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 		this._onDidChange.fire(null);
 	}
 
-	private draftRequest(d: IChatDraftRequest): ChatRequestModel {
+	private draftRequest(d: IChatDraftRequest): IChatDraftRequestViewModel {
+		const dataId = `${d.id}:${JSON.stringify([d.text, d.label, d.warning])}`;
 		let r = this._draftRequests.get(d.id);
-		if (!r || r.message.text !== d.text) {
-			r = new ChatRequestModel({
-				session: this._model as ChatModel, restoredId: d.id, timestamp: d.createdAt, variableData: { variables: [] },
-				version: r ? r.version + 1 : undefined,
-				message: { text: d.text, parts: [new ChatRequestTextPart(new OffsetRange(0, d.text.length), new Range(1, 1, 1, d.text.length + 1), d.text)] },
-			});
+		if (r?.dataId !== dataId) {
+			r = { kind: 'draftRequest', id: d.id, sessionResource: this._model.sessionResource, dataId, isComplete: true, text: d.text, label: d.label, ...(d.warning ? { warning: d.warning } : {}), currentRenderedHeight: undefined };
 			this._draftRequests.set(d.id, r);
 		}
 		return r;
@@ -564,7 +575,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 			items.push(...this._scheduledRequests);
 		}
 
-		// Drafts last, each under its own labeled divider; never part of the model's queue.
+		// Drafts last: never part of the model's queue.
 		const drafts = this._options?.latestRequestOnly ? [] : this._draftSource?.getDrafts(this._model.sessionResource) ?? [];
 		const draftIds = new Set(drafts.map(d => d.id));
 		for (const id of this._draftRequests.keys()) {
@@ -572,10 +583,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 				this._draftRequests.delete(id);
 			}
 		}
-		for (const d of drafts) {
-			items.push({ kind: 'pendingDivider', id: `pending-divider-draft-${d.id}`, sessionResource: this._model.sessionResource, isComplete: true, dividerKind: ChatRequestQueueKind.Draft, draft: { id: d.id, label: d.label, ...(d.warning ? { warning: d.warning } : {}) }, currentRenderedHeight: undefined });
-			items.push(this.instantiationService.createInstance(ChatRequestViewModel, this.draftRequest(d), ChatRequestQueueKind.Draft));
-		}
+		items.push(...drafts.map(d => this.draftRequest(d)));
 
 		return items;
 	}

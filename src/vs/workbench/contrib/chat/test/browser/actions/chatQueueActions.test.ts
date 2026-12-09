@@ -31,7 +31,7 @@ import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSideChatService } from '../../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
-import { IChatViewModel } from '../../../common/model/chatViewModel.js';
+import { IChatDraftRequestViewModel, IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { ChatRequestQueueKind } from '../../../common/chatService/chatService.js';
 import { IChatDraftRequestService } from '../../../common/sessionObserver/chatSessionObserver.js';
 
@@ -267,7 +267,7 @@ suite('Suggested draft actions', () => {
 		const draft = { id: 'd1', session, text: 'Run tests', label: 'Suggested', createdAt: 0 };
 		drafts.setDraft(draft);
 		const viewModel = upcastPartial<IChatViewModel>({ sessionResource: session });
-		const row = { id: draft.id, message: draft.text, sessionResource: session, pendingKind: ChatRequestQueueKind.Draft };
+		const row = upcastPartial<IChatDraftRequestViewModel>({ kind: 'draftRequest', id: draft.id, text: draft.text, sessionResource: session });
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IChatDraftRequestService, drafts);
 		const sends: unknown[] = [];
@@ -297,7 +297,9 @@ suite('Suggested draft actions', () => {
 			resolveDraft: (...args: unknown[]) => { resolved.push(args); },
 		}));
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getWidgetBySessionResource: () => undefined }));
-		const row = { id: 'd1', message: 'Run the tests', pendingKind: ChatRequestQueueKind.Draft };
+		const row = upcastPartial<IChatDraftRequestViewModel>({ kind: 'draftRequest', id: 'd1', text: 'Run the tests' });
+		// A queued request is no draft, even with a draft's id.
+		instantiationService.invokeFunction(accessor => new ChatDiscardDraftAction().run(accessor, { id: 'd1', message: 'Run the tests', pendingKind: ChatRequestQueueKind.Queued }));
 		instantiationService.invokeFunction(accessor => new ChatDiscardDraftAction().run(accessor, row));
 		assert.deepStrictEqual(resolved, [['d1', 'discarded', { reason: 'escape' }]]);
 	});

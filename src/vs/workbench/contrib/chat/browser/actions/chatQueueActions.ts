@@ -20,8 +20,8 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
 import { IChatSideChatService } from '../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { isRequestVM } from '../../common/model/chatViewModel.js';
-import { IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
+import { isDraftRequestVM, isRequestVM } from '../../common/model/chatViewModel.js';
+import { ChatDraftRequestMenu, IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
 import { IChatDraftRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { captureSideChatSelection } from '../chatSideChat.js';
@@ -380,19 +380,14 @@ export class ChatRemoveAllPendingRequestsAction extends Action2 {
 
 function draftTarget(accessor: ServicesAccessor, args: unknown[]) {
 	const [context] = args;
-	if (!isRequestVM(context) || context.pendingKind !== ChatRequestQueueKind.Draft) {
+	if (!isDraftRequestVM(context)) {
 		return undefined;
 	}
 	const draft = accessor.get(IChatDraftRequestService).getDraft(context.id);
 	return draft && { draft, widget: accessor.get(IChatWidgetService).getWidgetBySessionResource(context.sessionResource) };
 }
 
-const draftMenu = (order: number) => [{
-	id: MenuId.ChatMessageTitle,
-	group: 'navigation',
-	order,
-	when: ContextKeyExpr.and(ChatContextKeys.isRequest, ChatContextKeys.isDraftRequest),
-}];
+const draftMenu = (order: number) => [{ id: ChatDraftRequestMenu, group: 'navigation', order }];
 
 export class ChatEditDraftRequestAction extends Action2 {
 	static readonly ID = 'workbench.action.chat.editDraftRequest';

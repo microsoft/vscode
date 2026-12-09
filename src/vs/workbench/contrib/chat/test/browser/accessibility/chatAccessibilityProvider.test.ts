@@ -19,9 +19,7 @@ import { Response } from '../../../common/model/chatModel.js';
 import { IChatResponseIdentity } from '../../../browser/chat.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
-import { IChatPendingDividerViewModel, IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
-import { ChatRequestQueueKind } from '../../../common/chatService/chatService.js';
-import { URI } from '../../../../../../base/common/uri.js';
+import { IChatDraftRequestViewModel, IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
 import { ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
 
 suite('ChatAccessibilityProvider', () => {
@@ -53,16 +51,12 @@ suite('ChatAccessibilityProvider', () => {
 		assert.deepStrictEqual([ownAgent, provider.getAriaLabel(element)], [' Hello', 'Claude:  Hello']);
 	});
 
-	test('distinguishes unsent drafts, assistant steers, and draft divider details', () => {
+	test('distinguishes unsent drafts, with their warning, and assistant steers', () => {
 		const request = upcastPartial<IChatRequestViewModel>({ message: { text: 'Run tests', parts: [] }, messageText: 'Run tests', variables: [] });
-		const draft = upcastPartial<IChatRequestViewModel>({ ...request, pendingKind: ChatRequestQueueKind.Draft });
+		const draft = upcastPartial<IChatDraftRequestViewModel>({ kind: 'draftRequest', text: 'Run tests', label: 'Suggested', warning: 'Review first' });
 		const steer = upcastPartial<IChatRequestViewModel>({ ...request, agentHostMetadata: withNextActionPredictionSteer(undefined) });
-		const divider = upcastPartial<IChatPendingDividerViewModel>({
-			kind: 'pendingDivider', sessionResource: URI.parse('test:/session'), dividerKind: ChatRequestQueueKind.Draft,
-			draft: { id: 'd', label: 'Suggested', warning: 'Review first' },
-		});
-		assert.deepStrictEqual([provider.getAriaLabel(request), provider.getAriaLabel(draft), provider.getAriaLabel(steer), provider.getAriaLabel(divider)], [
-			'Run tests', 'Suggested draft, not sent: Run tests', 'Steered by your assistant: Run tests', 'Suggested, Review first',
+		assert.deepStrictEqual([provider.getAriaLabel(request), provider.getAriaLabel(draft), provider.getAriaLabel(steer)], [
+			'Run tests', 'Suggested draft, not sent: Run tests, Review first', 'Steered by your assistant: Run tests',
 		]);
 	});
 
