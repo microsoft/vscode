@@ -35,7 +35,7 @@ const CHAT = URI.parse('agent-host-chat:/chat-1');
 /** A contribution's other services, for tests that keep no reply. */
 const noKeptReplies = [upcastPartial<IAgentHostChatOwnershipService>({}), upcastPartial<IAgentHostSessionStateStore>({}), upcastPartial<ISessionDataService>({}), upcastPartial<AgentHostStateManager>({}), new NullLogService()] as const;
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
-const noSessions: IAgentServiceNextActionPredictionSessions = { onDidChange: Event.None, list: async () => [], turns: () => undefined };
+const noSessions: IAgentServiceNextActionPredictionSessions = { onDidChange: Event.None, list: async () => [], turns: () => undefined, draft: () => undefined };
 
 /** A contribution context whose mementos live in a map the test can count. */
 function createMementoContext(): { context: IAgentHostChatContributionContext; entries: Map<string, ISettableObservable<unknown>> } {
@@ -456,6 +456,7 @@ suite('CopilotNextActionPrediction', () => {
 			// A session with no agent in this host, such as another host's, is never reported.
 			list: async () => [session('claude:/a', now, withSessionGitState(undefined, { branchName: 'main', githubOwner: 'o', githubRepo: 'r' })), session('claude:/b'), session('claude:/c'), session('claude:/old', now - 8 * 86_400_000), session('copilot:/own'), session('remote:/x')],
 			turns: s => held.get(s),
+			draft: () => undefined,
 		}));
 		// The host lets a session go after it changed: it reports what the session last held, and never loads it.
 		changed.fire({ session: 'claude:/a' });
@@ -685,6 +686,28 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.report({ suggestionId: 's3', action: 'dismissed' });
 		assert.strictEqual(bridge.beforeSend(undefined), undefined);
 		assert.deepStrictEqual(session.reports.slice(2).map(r => [r.suggestionId, r.action]), [['s2', 'accepted'], ['s3', 'accepted'], ['s3', 'dismissed']]);
+	});
+
+	test('a window that starts sharing a chat sends the chat\'s own draft, once, and again after it reconnects', () => {
+		const hub = disposables.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		disposables.add(hub.register(createBridge(session).bridge));
+		const agent = new class extends mock<IAgent>() { override readonly nextActionPrediction = hub; }();
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override readonly onDidRegisterProvider = Event.None;
+			override getProviders() { return [agent]; }
+			override getProviderForChat() { return agent; }
+		}();
+		const ownership = new class extends mock<IAgentHostChatOwnershipService>() { override getChatOwner() { return 'ahp-session:/s'; } }();
+		let draft = 'half a thought';
+		const service = disposables.add(new AgentServiceNextActionPrediction(providers, ownership, { ...noSessions, draft: () => draft }));
+		service.updatePresence('w', [{ ...sharingPresence, shareClientData: undefined }]);
+		service.updatePresence('w', [sharingPresence]);
+		service.updatePresence('w', [{ ...sharingPresence, inputFocused: false }]);
+		service.clientDisconnected('w');
+		draft = 'a whole thought';
+		service.updatePresence('w', [sharingPresence]);
+		assert.deepStrictEqual(session.inputs.map(i => i.text), ['half a thought', undefined, undefined, 'a whole thought']);
 	});
 
 	test('a window\'s presence never sends composer text, so another chat\'s presence or closing never overwrites a live draft', () => {

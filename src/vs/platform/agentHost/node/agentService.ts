@@ -1348,6 +1348,7 @@ export class AgentService extends Disposable implements IAgentService {
 			onDidChange: this._stateManager.onDidChangeSessionSummary,
 			list: () => this.listSessions(),
 			turns: session => this._stateManager.getDefaultChatState(session)?.turns,
+			draft: chat => this._stateManager.getChatState(chat)?.draft?.text,
 		}));
 		this.customChannels = new Map([[NextActionPredictionChannelScheme, new NextActionPredictionChannelProvider(this.nextActionPrediction)]]);
 		this._gitHubEndpointService = collaborators.gitHubEndpointService;

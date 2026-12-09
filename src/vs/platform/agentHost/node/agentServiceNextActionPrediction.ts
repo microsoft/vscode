@@ -25,6 +25,8 @@ export interface IAgentServiceNextActionPredictionSessions {
 	list(): Promise<readonly IAgentSessionMetadata[]>;
 	/** The turns of the session's chat while the host holds it in memory. */
 	turns(session: string): readonly Turn[] | undefined;
+	/** The chat's draft in the host's state, which every client showing the chat shows. */
+	draft(chat: string): string | undefined;
 }
 
 function reportedTurns(turns: readonly Turn[]): IAgentHostNextActionReportedTurn[] {
@@ -48,6 +50,8 @@ export class AgentServiceNextActionPrediction extends Disposable {
 	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._all.forEach(nap => nap.reportSessions(this._readSessions)), REPORT_SESSIONS_DEBOUNCE_MS));
 	/** What each session held when the host last had it in memory: a session is never loaded to report it. */
 	private _turns = new Map<string, IAgentHostNextActionReportedTurn[]>();
+	/** By client, the chats it shares its data of. */
+	private readonly _sharing = new Map<string, ReadonlySet<string>>();
 
 	constructor(
 		private readonly _providerService: IAgentHostProviderService,
@@ -155,6 +159,16 @@ export class AgentServiceNextActionPrediction extends Disposable {
 		for (const nap of this._all) {
 			nap.updatePresence(clientId, presence);
 		}
+		// A client that starts sharing a chat holds the chat's draft, which the runtime then gets from the host's state.
+		const shared = this._sharing.get(clientId);
+		const sharing = new Set(presence.filter(p => p.shareClientData).map(p => p.chat));
+		this._sharing.set(clientId, sharing);
+		for (const chat of sharing) {
+			const draft = shared?.has(chat) ? undefined : this._sessions.draft(chat);
+			if (draft) {
+				this.updateInput(URI.parse(chat), clientId, { kind: 'composer', text: draft });
+			}
+		}
 	}
 
 	updateInput(chat: URI, clientId: string, input: Parameters<IAgentNextActionPrediction['updateInput']>[2]): void {
@@ -162,6 +176,7 @@ export class AgentServiceNextActionPrediction extends Disposable {
 	}
 
 	clientDisconnected(clientId: string): void {
+		this._sharing.delete(clientId);
 		for (const nap of this._all) {
 			nap.clientDisconnected(clientId);
 		}
