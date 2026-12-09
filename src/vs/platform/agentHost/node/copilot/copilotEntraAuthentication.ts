@@ -99,9 +99,9 @@ export class CopilotEntraAuthentication extends Disposable {
 		}
 		this.validateAuthentication(params, resource);
 		if (!params.token) {
-			// An empty token says the client has no credential for this resource. For a Copilot service that the host
-			// is still asking for, that is not a sign-out: the account stays signed in and goes on without that service.
-			if (params.resource !== copilotEntraDiscoveryResource && this._requirements.get().some(requirement => requirement.resource.resource === params.resource)) {
+			// An empty token that names the host's account says the client has no credential for this resource. For a Copilot service
+			// that the host is still asking for, that is not a sign-out: the account stays signed in and goes on without that service.
+			if (params.accountId !== undefined && params.resource !== copilotEntraDiscoveryResource && this._requirements.get().some(requirement => requirement.resource.resource === params.resource)) {
 				return true;
 			}
 			// Any other empty token signs the account out.
@@ -120,6 +120,9 @@ export class CopilotEntraAuthentication extends Disposable {
 		}
 		if (params.token) {
 			this.validateCredential(params, resource);
+		} else if (params.accountId !== undefined && params.resource !== copilotEntraDiscoveryResource) {
+			// Like a credential, an empty token for a service that names an account is taken only from the host's account.
+			validateEntraAccount(params.accountId, this._authority.get()?.accountId);
 		}
 	}
 

@@ -370,9 +370,11 @@ suite('Copilot account resource authentication', () => {
 			const declineHeldRequest = async (f: ReturnType<typeof fixture>, service: 'github' | 'm365') => {
 				const asked = Date.now();
 				const requested = requestToken(f, service);
+				// Another Microsoft account's decline is refused and leaves the request waiting.
+				const otherAccount = await f.authenticate({ ...f.credential(service, 'another-account'), token: '' }).then(() => undefined, error => error.message);
 				const answeredBeforeDecline = await raceTimeout(requested, 3_000);
 				await decline(f, service);
-				return { answeredBeforeDecline, answer: await requested, waitedSeconds: (Date.now() - asked) / 1000 };
+				return { otherAccount, answeredBeforeDecline, answer: await requested, waitedSeconds: (Date.now() - asked) / 1000 };
 			};
 
 			// While services are discovered, the service that cannot be had is declined and the other one is then set up.
@@ -402,7 +404,7 @@ suite('Copilot account resource authentication', () => {
 			await timeout(1_001);
 			const whileExpired = await declineHeldRequest(expired, 'm365');
 
-			const held = { answeredBeforeDecline: undefined, answer: { kind: 'unavailable' }, waitedSeconds: 3 };
+			const held = { otherAccount: 'Microsoft authentication requires the original account.', answeredBeforeDecline: undefined, answer: { kind: 'unavailable' }, waitedSeconds: 3 };
 			assert.deepStrictEqual({
 				whileDiscovering, afterDiscovery,
 				otherService: { stillReady: otherService.context.state.get() === readyOnGitHub, askedFor: askedFor(otherService) },

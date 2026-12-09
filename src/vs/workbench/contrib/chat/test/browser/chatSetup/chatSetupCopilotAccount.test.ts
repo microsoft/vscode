@@ -362,7 +362,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 	});
 
 	for (const [kind, consentError] of [['refused', new Error('access_denied')], ['declined', new CancellationError()]] as const) {
-		test(`a ${kind} permission for one service tells the host that no credential will come and does not fail setup when the host offers another`, async () => {
+		test(`a ${kind} permission for one service tells the host that the account has no credential for it and does not fail setup when the host offers another`, async () => {
 			const f = fixture();
 			const pendingDiscovery = new DeferredPromise<void>();
 			f.state.discovery = pendingDiscovery;
@@ -379,12 +379,13 @@ suite('Microsoft Copilot resource setup UI', () => {
 				const beforeHostResult = { returned: await raceTimeout(pending, 50) !== undefined, failureShown: f.retryShown.isSettled };
 				await pendingDiscovery.complete();
 				const result = await raceTimeout(pending, 500);
-				assert.deepStrictEqual({ beforeHostResult, success: result?.success, choices: f.state.prompts.length, calls: f.calls, delivered: f.deliveries.map(request => ({ resource: request.resource, scopes: request.scopes, credential: !!request.token })) }, {
+				const accountId = '["microsoft","opaque-account",null]';
+				assert.deepStrictEqual({ beforeHostResult, success: result?.success, choices: f.state.prompts.length, calls: f.calls, delivered: f.deliveries.map(request => ({ resource: request.resource, scopes: request.scopes, credential: !!request.token, accountId: request.accountId })) }, {
 					beforeHostResult: { returned: false, failureShown: false }, success: true, choices: 0, calls: ['signIn', 'install'],
 					delivered: [
-						{ resource: discovery.resource, scopes: discovery.scopes_supported, credential: true },
-						{ resource: services[0].resource, scopes: services[0].scopes_supported, credential: false },
-						{ resource: services[1].resource, scopes: services[1].scopes_supported, credential: true },
+						{ resource: discovery.resource, scopes: discovery.scopes_supported, credential: true, accountId },
+						{ resource: services[0].resource, scopes: services[0].scopes_supported, credential: false, accountId },
+						{ resource: services[1].resource, scopes: services[1].scopes_supported, credential: true, accountId },
 					],
 				});
 			} finally {

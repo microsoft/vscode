@@ -626,7 +626,7 @@ suite('Agent Host Microsoft credential acquisition', () => {
 		}, { interactiveAccounts: [], tokens: [] });
 	});
 
-	test('recovery sends an empty token when Microsoft issues the account of the window no credential for a service, to a host that accepts one', async () => {
+	test('recovery sends an empty token naming the account of the window when Microsoft issues it no credential for a service, to a host that accepts one', async () => {
 		const audience = [...copilotEntraResources.keys()][0];
 		const service: ProtectedResourceMetadata = {
 			resource: copilotEntraResources.get(audience)!, authorization_servers: [copilotEntraAuthorizationServer], scopes_supported: [`${audience}/.default`], required: false,
@@ -638,7 +638,7 @@ suite('Agent Host Microsoft credential acquisition', () => {
 			const recovery = f.instantiation.createInstance(AgentHostAuthenticationRecovery);
 			const recoveryOptions = {
 				logPrefix: '[test]', authTokenCache: new AgentHostAuthTokenCache(), canDeclineCredential: options.canDeclineCredential ?? true,
-				authenticate: async (request: IAgentHostAuthenticateRequest) => { sent.push(`${request.resource === service.resource ? 'service' : 'identity'}: ${request.token ? 'credential' : 'none'}`); },
+				authenticate: async (request: IAgentHostAuthenticateRequest) => { sent.push(`${request.resource === service.resource ? 'service' : 'identity'}: ${request.token ? 'credential' : 'none'} for ${request.accountId}`); },
 			};
 			for (let i = 0; i < (options.times ?? 1); i++) {
 				await f.instantiation.invokeFunction(accessor => recovery.recover(accessor, options.requirement ?? service, recoveryOptions));
@@ -648,7 +648,9 @@ suite('Agent Host Microsoft credential acquisition', () => {
 		const gitHubAccount: IDefaultAccount = { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, sessionId: 'github', accountName: 'GitHub', enterprise: false };
 
 		assert.deepStrictEqual({
+			// The provider lists both Microsoft accounts without scopes, and the empty token names the one the window is on.
 			askedTwice: await recover(() => { }, { times: 2 }),
+			windowOnTheOtherAccount: await recover(f => { f.defaults.currentDefaultAccount = { ...f.defaults.currentDefaultAccount!, sessionId: other.id, accountName: other.account.label }; }),
 			hostDoesNotTakeIt: await recover(() => { }, { canDeclineCredential: false }),
 			credentialAvailable: await recover(f => { f.authentication.sessions = [{ ...selected, scopes: service.scopes_supported! }]; }),
 			identityMissing: await recover(f => { f.authentication.sessions = [{ ...selected, scopes: [] }]; }, { requirement: { ...resource, required: false } }),
@@ -661,9 +663,10 @@ suite('Agent Host Microsoft credential acquisition', () => {
 			accountNotListed: await recover(f => { f.authentication.sessions = []; }),
 			silentRequestFailed: await recover(f => { f.authentication.pending = new DeferredPromise(); void f.authentication.pending.error(new Error('provider unavailable')); }).catch(() => 'failed'),
 		}, {
-			askedTwice: { sent: ['service: none', 'service: none'], prompts: 0 },
+			askedTwice: { sent: ['service: none for ["microsoft","selected",null]', 'service: none for ["microsoft","selected",null]'], prompts: 0 },
+			windowOnTheOtherAccount: { sent: ['service: none for ["microsoft","other",null]'], prompts: 0 },
 			hostDoesNotTakeIt: { sent: [], prompts: 0 },
-			credentialAvailable: { sent: ['service: credential'], prompts: 0 },
+			credentialAvailable: { sent: ['service: credential for ["microsoft","selected",null]'], prompts: 0 },
 			identityMissing: { sent: [], prompts: 0 },
 			windowOnGitHubAccount: { sent: [], prompts: 0 },
 			anotherAccountHasIt: { sent: [], prompts: 0 },

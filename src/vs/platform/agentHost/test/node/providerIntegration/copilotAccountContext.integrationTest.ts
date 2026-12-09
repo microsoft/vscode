@@ -146,7 +146,7 @@ suite('Copilot account context native SDK', () => {
 			const discovering = authentication.authenticate(discovery, [provider]);
 			// This account has no GitHub Copilot credential to give. Told so, the runtime goes on to Microsoft 365 Copilot without waiting for one.
 			await declinable;
-			assert.deepStrictEqual(await authentication.authenticate({ resource: gitHubCopilotResource, scopes: [`${copilotEntraEmuAudience}/user_impersonation`], token: '' }, [provider]), { authenticated: true });
+			assert.deepStrictEqual(await authentication.authenticate({ resource: gitHubCopilotResource, scopes: [`${copilotEntraEmuAudience}/user_impersonation`], token: '', accountId }, [provider]), { authenticated: true });
 			await challenged;
 			assert.deepStrictEqual(await authentication.authenticate({
 				resource: copilotEntraResources.get(copilotEntraM365Audience)!, scopes: [`${copilotEntraM365Audience}/.default`], token: 'synthetic-m365-token',

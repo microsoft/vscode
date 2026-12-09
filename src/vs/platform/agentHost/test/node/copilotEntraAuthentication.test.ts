@@ -407,7 +407,7 @@ suite('Copilot Entra authentication', () => {
 		}, { reason: AuthRequiredReason.Expired, identity: { kind: 'identity', accountId: 'replacement', tenantId: 'tenant' }, storedAccount: 'replacement' });
 	});
 
-	test('an empty token for a service credential being asked for keeps the account, and any other empty token ends it', async () => {
+	test('an empty token that names the account declines a service credential being asked for, and any other empty token ends the account or is refused', async () => {
 		const emu = tokenRequest();
 		const m365 = tokenRequest(copilotEntraM365Audience);
 		const emuResource = copilotEntraResources.get(copilotEntraEmuAudience)!;
@@ -417,16 +417,34 @@ suite('Copilot Entra authentication', () => {
 			await f.signIn();
 			let revoked = 0;
 			store.add(f.bridge.onDidRevoke(() => revoked++));
+			let authenticated = 0;
+			store.add(f.authentication.onDidAuthenticate(() => authenticated++));
 			const state = async () => ({
 				revoked, identity: (await f.acquire({ ...identity, accountId: 'selected', reason: 'renewal' })).kind,
 				askedFor: f.bridge.getProtectedResources().map(resource => resource.resource),
 			});
-			return { ...f, state };
+			const refused = (params: AuthenticateParams) => f.authenticate(params).then(() => ({ refused: undefined, authenticated }), error => ({ refused: error.message, authenticated }));
+			return { ...f, state, refused };
 		};
 
 		const askedFor = await signedIn();
 		askedFor.acquire(emu);
-		const declined = await askedFor.authenticate({ resource: emuResource, scopes: emu.scopes, token: '' });
+		const declined = await askedFor.authenticate({ resource: emuResource, scopes: emu.scopes, token: '', accountId: 'selected' });
+
+		// Another account can neither decline for this one nor drop a credential it holds.
+		const otherAccount = await signedIn();
+		otherAccount.acquire(emu);
+		otherAccount.acquire(m365);
+		await otherAccount.authenticate(otherAccount.credential(m365Resource, m365.scopes));
+		const otherAccountRefused = [
+			await otherAccount.refused({ resource: emuResource, scopes: emu.scopes, token: '', accountId: 'other' }),
+			await otherAccount.refused({ resource: m365Resource, scopes: m365.scopes, token: '', accountId: 'other' }),
+		];
+
+		// Without an account the empty token means what it always did.
+		const unidentified = await signedIn();
+		unidentified.acquire(emu);
+		await unidentified.authenticate({ resource: emuResource, scopes: emu.scopes, token: '' });
 
 		// The identity is itself being asked for here, and its empty token still ends the account.
 		const identityEnded = await signedIn();
@@ -437,23 +455,27 @@ suite('Copilot Entra authentication', () => {
 		const held = await signedIn();
 		held.acquire(m365);
 		await held.authenticate(held.credential(m365Resource, m365.scopes));
-		await held.authenticate({ resource: m365Resource, scopes: m365.scopes, token: '' });
+		await held.authenticate({ resource: m365Resource, scopes: m365.scopes, token: '', accountId: 'selected' });
 
 		const signedOut = await signedIn();
 		signedOut.acquire(emu);
 		await signedOut.authenticate({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: '' });
 		await signedOut.authenticate({ resource: emuResource, scopes: emu.scopes, token: '' });
 
+		const ended = { revoked: 1, identity: 'unavailable', askedFor: [copilotEntraDiscoveryResource] };
+		const refused = { refused: 'Microsoft authentication requires the original account.', authenticated: 1 };
 		assert.deepStrictEqual({
 			declined, askedFor: await askedFor.state(), stillAnswered: askedFor.acquire(emu),
-			identityEnded: await identityEnded.state(), held: await held.state(), signedOut: await signedOut.state(),
+			otherAccountRefused, otherAccount: await otherAccount.state(), otherAccountHeld: otherAccount.acquire(m365),
+			unidentified: await unidentified.state(), identityEnded: await identityEnded.state(), held: await held.state(), signedOut: await signedOut.state(),
 		}, {
 			declined: { authenticated: true },
 			askedFor: { revoked: 0, identity: 'identity', askedFor: [copilotEntraDiscoveryResource, emuResource] },
 			stillAnswered: { kind: 'unavailable' },
-			identityEnded: { revoked: 1, identity: 'unavailable', askedFor: [copilotEntraDiscoveryResource] },
-			held: { revoked: 1, identity: 'unavailable', askedFor: [copilotEntraDiscoveryResource] },
-			signedOut: { revoked: 1, identity: 'unavailable', askedFor: [copilotEntraDiscoveryResource] },
+			otherAccountRefused: [refused, refused],
+			otherAccount: { revoked: 0, identity: 'identity', askedFor: [copilotEntraDiscoveryResource, emuResource] },
+			otherAccountHeld: { kind: 'token', accountId: 'selected', accessToken: 'synthetic-resource-credential' },
+			unidentified: ended, identityEnded: ended, held: ended, signedOut: ended,
 		});
 	});
 

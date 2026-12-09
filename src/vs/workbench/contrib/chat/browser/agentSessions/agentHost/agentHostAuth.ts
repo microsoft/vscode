@@ -252,10 +252,17 @@ type AuthenticationSessionResolution =
 	| { readonly kind: 'resolved'; readonly providerId: string; readonly session: AuthenticationSession; readonly match: 'exact' | 'superset'; readonly entitlement?: IAgentEntitlementHint }
 	/**
 	 * `accountMismatch` is set when the preferred account cannot satisfy the resource but other accounts are signed in.
-	 * `noCredentialIssued` is set when the provider was asked silently for the preferred account's credential and returned none.
+	 * `noCredentialIssued` names the preferred account when the provider was asked silently for its credential and returned none.
 	 */
-	| { readonly kind: 'signedOut'; readonly accountMismatch?: true; readonly noCredentialIssued?: true }
+	| { readonly kind: 'signedOut'; readonly accountMismatch?: true; readonly noCredentialIssued?: IAccountWithoutCredential }
 	| { readonly kind: 'unavailable'; readonly reason: 'provider' | 'sessions' };
+
+/** The provider and account to name when telling the host that the account was issued no credential. */
+interface IAccountWithoutCredential {
+	readonly providerId: string;
+	readonly account: AuthenticationSession['account'];
+	readonly authorizationServer?: URI;
+}
 
 interface RejectedAuthenticationSession {
 	readonly id: string;
@@ -427,10 +434,12 @@ export class AgentHostAuthenticationRecovery {
 				initialSessionMatch: resolution.kind === 'signedOut' ? 'none' : 'unavailable',
 				quarantinePresent,
 			});
-			// Microsoft returned no credential for this service for the window's account. Tell the host with an empty token so that it stops waiting for one.
-			if (options.canDeclineCredential && resolution.kind === 'signedOut' && resolution.noCredentialIssued && resource.required === false && isCopilotEntraServiceResource(resource)) {
+			// Microsoft returned no credential for this service for the window's account. Tell the host with an empty token
+			// that names the account, as a credential would, so that it stops waiting for this account's credential.
+			const declined = resolution.kind === 'signedOut' ? resolution.noCredentialIssued : undefined;
+			if (options.canDeclineCredential && declined && resource.required === false && isCopilotEntraServiceResource(resource)) {
 				options.authTokenCache?.invalidate(resource.resource, scopes);
-				await forwardAuthenticationToken(options, resource.resource, scopes, undefined);
+				await forwardAuthenticationToken(options, resource.resource, scopes, { accessToken: '', account: declined.account, authorizationServer: declined.authorizationServer }, declined.providerId);
 			}
 			return;
 		}
@@ -590,7 +599,7 @@ async function resolveAuthenticationSessionForResource(
 	let hasUnavailableProvider = false;
 	let hasLoadingProvider = false;
 	let accountMismatch = false;
-	let noCredentialIssued = false;
+	let noCredentialIssued: IAccountWithoutCredential | undefined;
 	let scopedAcquisitionFailure: { readonly error: unknown } | undefined;
 	const requestedSet = new Set(scopes);
 	for (const server of authorizationServers) {
@@ -714,7 +723,9 @@ async function resolveAuthenticationSessionForResource(
 				return { kind: 'resolved', providerId, session: acquired.session, match: acquired.match, ...(entitlement ? { entitlement } : {}) };
 			}
 			// With no session ruled out as rejected, the provider issued the account none for these scopes.
-			noCredentialIssued ||= rejectedSession === null;
+			if (rejectedSession === null) {
+				noCredentialIssued ??= { providerId, account, authorizationServer: preferredIdentity.authorizationServer };
+			}
 		}
 		if (selection.kind === 'accountMismatch' && allSessions.some(session => scopes.every(scope => session.scopes.includes(scope)))) {
 			accountMismatch = true;
@@ -727,7 +738,7 @@ async function resolveAuthenticationSessionForResource(
 	if (hasUnavailableProvider) {
 		return { kind: 'unavailable', reason: hasLoadingProvider ? 'provider' : 'sessions' };
 	}
-	return accountMismatch ? { kind: 'signedOut', accountMismatch: true } : noCredentialIssued ? { kind: 'signedOut', noCredentialIssued: true } : { kind: 'signedOut' };
+	return accountMismatch ? { kind: 'signedOut', accountMismatch: true } : noCredentialIssued ? { kind: 'signedOut', noCredentialIssued } : { kind: 'signedOut' };
 }
 
 export interface IAgentHostAuthenticateRequest {
