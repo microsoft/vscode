@@ -28,6 +28,7 @@ import { newAgentHostSessionUri } from '../common/agentHostSessionIdentity.js';
 import { AgentHostChatUrisCapabilityMetaKey, AgentHostSessionUrisCapabilityMetaKey } from '../common/meta/agentHostSessionUrisMeta.js';
 import { readRelayKeepAliveTimeout } from '../common/meta/relayConnectionMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
+import { servesAgentHostCustomChannel } from '../common/meta/agentHostCustomChannelsMeta.js';
 import { supportsAgentHostManagedWorktrees, supportsAgentHostWorktreeCleanup, supportsForceWorktreeCleanup, supportsPrepareSessionWorktreeCleanup } from '../common/meta/agentHostWorktreeCleanupMeta.js';
 import { CleanupManagedWorktreeExtensionMethod, ListManagedWorktreesExtensionMethod, managedWorktreesValidator, PrepareSessionWorktreeCleanupExtensionMethod, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupStatusValidator, type IAgentHostManagedWorktree, type IAgentHostWorktreeCleanupStatus } from '../common/agentHostWorktreeCleanup.js';
 import { serializeChatWorkspace, withCreateChatWorkspaceMeta } from '../common/meta/agentHostCreateChatWorkspaceMeta.js';
@@ -3913,8 +3914,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				// Protocol envelope → VS Code envelope (superset of action types)
 				const envelope = msg.params;
 				const customChannel = this._customChannels.get(envelope.channel);
-				if (customChannel) {
-					customChannel(envelope);
+				// A custom channel's actions reach only its subscription, so one that arrives after it closed is dropped.
+				if (customChannel || servesAgentHostCustomChannel(this._initializeResult.get(), envelope.channel.slice(0, envelope.channel.indexOf(':')))) {
+					customChannel?.(envelope);
 					break;
 				}
 				this._serverSeq = Math.max(this._serverSeq, envelope.serverSeq);

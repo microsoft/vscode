@@ -4873,7 +4873,7 @@ suite('AgentHostProtocolClient', () => {
 				override send(message: ProtocolTransportMessage): void {
 					super.send(message);
 					if (hasKey(message, { id: true, method: true }) && typeof message.id === 'number') {
-						const result = message.method === 'initialize' ? { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [] }
+						const result = message.method === 'initialize' ? { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { 'vscode.customChannels': ['x-test'] } }
 							: message.method === 'reconnect' ? { type: ReconnectResultType.Replay, actions: [], missing: [] }
 								: message.method === 'subscribe' && (message.params as { channel?: string }).channel === 'x-test:/c' ? { snapshot: { resource: 'x-test:/c', state: { connection: connections.indexOf(this) }, fromSeq: 10 } } : {};
 						queueMicrotask(() => this.fireMessage({ jsonrpc: '2.0', id: message.id, result }));
@@ -4898,7 +4898,6 @@ suite('AgentHostProtocolClient', () => {
 		action(11, 'x-test/first');
 		await timeout(0);
 		action(12, 'x-test/live');
-		const serverSeq = client['_serverSeq'];
 		action(13, 'x-test/other', 'x-test:/other');
 		subscription.dispatch({ type: 'x-test/ping' });
 		const reconnected = Event.toPromise(client.onDidReconnect);
@@ -4909,13 +4908,16 @@ suite('AgentHostProtocolClient', () => {
 		client['_onDidReconnect'].fire();
 		await timeout(0);
 		subscription.dispose();
+		// The host can still send an action while the unsubscribe is on its way.
+		action(14, 'x-test/late');
+		const serverSeq = client['_serverSeq'];
 		const sent = (transport: TestProtocolTransport) => transport.sentMessages.flatMap(message => {
 			const params = (message as { params?: { channel?: string; action?: { type: string } } }).params;
 			return hasKey(message, { method: true }) && params?.channel?.startsWith('x-test:') ? [`${message.method} ${params.action?.type ?? params.channel}`] : [];
 		});
 		assert.deepStrictEqual({ received, others, serverSeq, sent: connections.map(sent) }, {
 			received: [{ connection: 0 }, 'x-test/first', 'x-test/live', { connection: 1 }, { connection: 1 }],
-			others: ['x-test:/other'],
+			others: [],
 			serverSeq: 0,
 			sent: [['subscribe x-test:/c', 'dispatchAction x-test/ping'], ['subscribe x-test:/c', 'subscribe x-test:/c', 'unsubscribe x-test:/c']],
 		});
