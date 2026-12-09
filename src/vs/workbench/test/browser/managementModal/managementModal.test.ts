@@ -506,6 +506,21 @@ suite('ManagementModalWidget', () => {
 		assert.deepStrictEqual({ focused: dom.getActiveElement()?.textContent, key: widget.getDetailsFocusKey() }, { focused: 'Open Alpha', key: 'open' });
 	});
 
+	test('removing a selected row clears covered search before restoring details focus', async () => {
+		const { container, widget, setRows } = create();
+		widget.openDetails('one');
+		await timeout(50);
+		const search = container.querySelector<HTMLElement>('.management-modal-search')!;
+		const wasCovered = search.inert;
+		container.querySelector<HTMLButtonElement>('.test-detail-action')!.focus();
+		setRows(items.filter(item => item.id !== 'one'));
+		assert.deepStrictEqual({
+			wasCovered,
+			covered: search.inert,
+			focused: dom.getActiveElement() === widget.searchInputElement,
+		}, { wasCovered: true, covered: false, focused: true });
+	});
+
 	test('a re-render restores lost untracked details focus without stealing deliberate focus', () => {
 		let moveFocus = false;
 		const { widget } = create({

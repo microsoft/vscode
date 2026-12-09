@@ -1325,8 +1325,12 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 				details.clear?.();
 			}
 			this.updatePanel(false);
+			// Clear covered controls before restoring focus to the collection.
+			if (wasShown || !this.detail.hidden) {
+				this.layoutPanel();
+			}
 			if (hadDetailFocus && keepFocus) {
-				this.focusSearch();
+				this.focus();
 			} else if (removed) {
 				// A confirmation dialog returns focus to the removed panel, so give it to the table instead.
 				this.pendingFocus.value = disposableTimeout(() => {
@@ -1335,10 +1339,6 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 						this.table.domFocus();
 					}
 				}, 50);
-			}
-			// Rows changing under closed details, such as while typing a search, leave the layout as it is.
-			if (wasShown || !this.detail.hidden) {
-				this.layoutPanel();
 			}
 			return;
 		}
