@@ -46,7 +46,8 @@ export function answerText(answer: ChatInputAnswer | undefined): string {
 export class NextActionPredictionContribution extends Disposable implements IAgentHostChatContribution {
 
 	static readonly id = 'nextActionPrediction';
-	readonly order = 610;
+	// Before queue draining, which can start a queued message's turn as it applies: the take's record then precedes its cleanup.
+	readonly order = 190;
 
 	/** The chats whose kept reply is persisted. */
 	private readonly _keptReplies = new Set<string>();
