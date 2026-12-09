@@ -596,7 +596,7 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.answerRecorded('rt-1');
 		assert.deepStrictEqual(session.reports, [
 			{ suggestionId: 'r', action: 'shown' },
-			{ suggestionId: 'r', action: 'applied', requestId: 'rt-1' },
+			{ suggestionId: 'r', action: 'applied', requestId: 'rt-1', suggestedText: 'text r' },
 		]);
 
 		bridge.updatePresence('client-a', sharingPresence);
@@ -674,6 +674,25 @@ suite('CopilotNextActionPrediction', () => {
 		third.bridge.start();
 		third.bridge.report({ suggestionId: 'r2', action: 'dismissed' });
 		assert.deepStrictEqual([third.published.map(c => c.suggestions.map(s => s.id))], [[['r2'], []]]);
+	});
+
+	test('an applied report carries the text the user took, of a kept reply too, and no other report does', () => {
+		const session = new FakeSession();
+		const { bridge, changed } = createBridge(session);
+		bridge.adopt({ chat: CHAT.toString(), epoch: 1, revision: 1, suggestions: [{ id: 'k', kind: 'reply', text: 'kept text' }], served: true, kept: true }, undefined);
+		bridge.start();
+		changed.fire({ epoch: 2, revision: 0, suggestions: [suggestion('r')] });
+		bridge.report({ suggestionId: 'r', action: 'shown' });
+		for (const [id, messageId] of [['r', 'm1'], ['k', 'm2'], ['never offered', 'm3']]) {
+			bridge.sent({ id }, messageId);
+			bridge.messageRecorded(messageId);
+		}
+		assert.deepStrictEqual(session.reports, [
+			{ suggestionId: 'r', action: 'shown' },
+			{ suggestionId: 'r', action: 'applied', messageId: 'm1', suggestedText: 'text r' },
+			{ suggestionId: 'k', action: 'applied', messageId: 'm2', suggestedText: 'kept text' },
+			{ suggestionId: 'never offered', action: 'applied', messageId: 'm3' },
+		]);
 	});
 
 	test('a send the runtime never records is forgotten in time, the latest kept', () => {

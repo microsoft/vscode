@@ -172,6 +172,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	private readonly _answeredWith = new Map<string, string>();
 	private readonly _sentFrom = new Map<string, string>();
+	/** The text of each suggestion lately offered, which an `applied` report carries: the runtime may no longer hold it. */
+	private readonly _texts = new Map<string, string>();
 	/** The latest `user.message` ids: a send's event can come before its id. */
 	private readonly _recorded: string[] = [];
 	private _taken: { readonly id: string; readonly steer: boolean } | undefined;
@@ -277,7 +279,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (this._snapshot.suggestions.length) {
 			this._kept = [];
 		}
-		this._onDidChange.fire(this.snapshot());
+		const change = this.snapshot();
+		change.suggestions.forEach(s => setBounded(this._texts, s.id, s.text));
+		this._onDidChange.fire(change);
 	}
 
 	snapshot(): IAgentNextActionPredictionChange {
@@ -358,7 +362,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	private _reportInteraction(request: NextActionPredictionReportInteractionRequest): Promise<unknown> {
-		return this._rpc.nextActionPrediction.reportInteraction(request)
+		const suggestedText = request.action === 'applied' ? this._texts.get(request.suggestionId) : undefined;
+		return this._rpc.nextActionPrediction.reportInteraction(suggestedText !== undefined ? { ...request, suggestedText } : request)
 			.catch(error => this._logService.trace(`[NAP] report ${request.action} dropped`, error));
 	}
 
