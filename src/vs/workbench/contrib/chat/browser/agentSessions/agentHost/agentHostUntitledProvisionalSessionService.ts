@@ -80,7 +80,7 @@ import { IWorkspaceTrustManagementService } from '../../../../../../platform/wor
 import { localize } from '../../../../../../nls.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ILifecycleService, WillShutdownJoinerOrder } from '../../../../../services/lifecycle/common/lifecycle.js';
-import { getAgentHostApprovalDefault, getAgentHostProviderPermissionDefaults, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { getAgentHostApprovalDefault, getAgentHostProviderPermissionDefaults, getAgentHostProviderPermissionDefaultSettingId, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatMode } from '../../../common/chatModes.js';
@@ -745,7 +745,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			return undefined;
 		}
 		const entry = this._entries.get(sessionResource);
-		const config = entry ? entry.config : this._getInitialConfig(sessionResource);
+		const config = entry && !this._canRefreshInitialPermissions(entry) ? entry.config : this._getInitialConfig(sessionResource);
 		const workingDirectory = entry ? entry.workingDirectory : this._newSessionFolderService.resolveNewSessionPrimary(sessionResource);
 		if (!equals(prepared.config, config) || !isEqual(prepared.workingDirectory, workingDirectory)
 			|| !this._isCurrentConfigConnection(sessionResource, prepared.resolution)) {
@@ -809,6 +809,9 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	private _ensureEntry(sessionResource: URI, provider: string, workingDirectory: URI | undefined): IEntry | undefined {
 		const existing = this._entries.get(sessionResource);
 		if (existing) {
+			if (this._canRefreshInitialPermissions(existing)) {
+				existing.config = this._getInitialConfig(sessionResource) ?? {};
+			}
 			return existing;
 		}
 		if (this._retired.has(sessionResource)) {
@@ -817,6 +820,10 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		const entry = this._createEntry(provider, { ...(this._getInitialConfig(sessionResource) ?? {}) }, 0, workingDirectory);
 		this._entries.set(sessionResource, entry);
 		return entry;
+	}
+
+	private _canRefreshInitialPermissions(entry: IEntry): boolean {
+		return !entry.generation && entry.configVersion === 0 && getAgentHostProviderPermissionDefaultSettingId(entry.provider) !== undefined;
 	}
 
 	private _createEntry(provider: string, config: Record<string, unknown>, configVersion: number, workingDirectory: URI | undefined, resolvedConfig?: ResolveSessionConfigResult): IEntry {

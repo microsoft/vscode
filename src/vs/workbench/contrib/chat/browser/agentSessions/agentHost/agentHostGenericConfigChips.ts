@@ -27,6 +27,7 @@ import { AgentHostInitialSessionConfig, retrySessionConfigSubscriptionOnCreation
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { affectsAgentHostProviderPreference, IAgentHostService, isLocalAgentHostProviderDisabledByPolicy } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { getAgentHostProviderPermissionDefaultSettingId } from '../../../common/agentHostConfigPolicy.js';
 
 /**
  * Direct-render chip lane for agent-host session-config properties that are
@@ -75,6 +76,11 @@ export class AgentHostGenericConfigChips extends Disposable {
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
 			if (affectsAgentHostProviderPreference(event, true)) {
 				this._reattach();
+			}
+			const sessionResource = this._widget.viewModel?.sessionResource;
+			const permissionDefault = sessionResource && getAgentHostProviderPermissionDefaultSettingId(getLocalAgentHostSessionProvider(sessionResource));
+			if (sessionResource && permissionDefault && event.affectsConfiguration(permissionDefault) && !this._provisional.get(sessionResource)) {
+				this._invalidateInitialResolve();
 			}
 		}));
 		this._register(agentHostService.onAgentHostExit(() => {

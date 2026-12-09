@@ -2018,6 +2018,24 @@ suite('AgentHostUntitledProvisionalSessionService', () => {
 		});
 	}
 
+	test('refreshes a changed permission default after untouched provisional creation fails', async () => {
+		const ui = URI.parse('agent-host-codex:/untitled-permission-retry');
+		const property = 'codex.permissionsPreset';
+		await configurationService.setUserConfiguration(AgentHostCodexDefaultPermissionsPresetSettingId, 'full-access');
+		agentHost.resolveQueue = [{ schema: makeSchema(true), values: { isolation: 'folder', [property]: 'full-access' } }];
+		await provisional.prepareSessionConfig(ui);
+		agentHost.failNextCreate = true;
+		await provisional.getOrCreate(ui, 'codex', undefined);
+
+		await configurationService.setUserConfiguration(AgentHostCodexDefaultPermissionsPresetSettingId, 'auto-review');
+		const prepared = provisional.getPreparedSessionConfig(ui);
+		await provisional.getOrCreate(ui, 'codex', undefined);
+		assert.deepStrictEqual({ prepared, attempts: agentHost.createCalls.map(call => call.config?.[property]) }, {
+			prepared: undefined,
+			attempts: ['full-access', 'auto-review'],
+		});
+	});
+
 	for (const selectedFolder of [false, true]) {
 		test(`preparation defers untrusted ${selectedFolder ? 'selected folders in a trusted workspace' : 'workspaces without a folder'} until trust is granted`, async () => {
 			const ui = untitledChatUri('untrusted-config');

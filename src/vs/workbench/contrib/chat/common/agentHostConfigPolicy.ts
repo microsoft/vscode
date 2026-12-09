@@ -31,15 +31,28 @@ export function getAgentHostApprovalDefault(configurationService: IConfiguration
 	return getChatPermissionLevelFromDefaultConfiguration(configured?.approvals);
 }
 
+export function getAgentHostProviderPermissionDefaultSettingId(provider: string | undefined): string | undefined {
+	switch (provider) {
+		case CLAUDE_AGENT_PROVIDER_ID: return AgentHostClaudeDefaultPermissionModeSettingId;
+		case CODEX_AGENT_PROVIDER_ID: return AgentHostCodexDefaultPermissionsPresetSettingId;
+		default: return undefined;
+	}
+}
+
 /** Startup defaults for providers with their own permission configuration. */
 export function getAgentHostProviderPermissionDefaults(configurationService: IConfigurationService, provider: string | undefined): Record<string, string> | undefined {
+	const setting = getAgentHostProviderPermissionDefaultSettingId(provider);
+	if (!setting) {
+		return undefined;
+	}
+	const configured = configurationService.getValue(setting);
 	if (provider === CLAUDE_AGENT_PROVIDER_ID) {
-		const mode = narrowClaudePermissionMode(configurationService.getValue(AgentHostClaudeDefaultPermissionModeSettingId));
+		const mode = narrowClaudePermissionMode(configured);
 		if (mode && mode !== 'default' && (mode === 'plan' || !isAutoApprovePolicyRestricted(configurationService))) {
 			return { [ClaudeSessionConfigKey.PermissionMode]: mode };
 		}
 	} else if (provider === CODEX_AGENT_PROVIDER_ID) {
-		const preset = narrowCodexPermissionsPreset(configurationService.getValue(AgentHostCodexDefaultPermissionsPresetSettingId));
+		const preset = narrowCodexPermissionsPreset(configured);
 		if (preset && preset !== CODEX_DEFAULT_PERMISSIONS_PRESET && !isAutoApprovePolicyRestricted(configurationService)) {
 			return { [CodexSessionConfigKey.PermissionsPreset]: preset };
 		}

@@ -56,7 +56,7 @@ import { IWorkspaceTrustManagementService } from '../../../../../../platform/wor
 import type { IChatWidget } from '../../chat.js';
 import { ChatConfiguration, ChatPermissionLevel, isChatPermissionLevel } from '../../../common/constants.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
-import { disableGlobalAutoApproveForPermissionSelection, getOrganizationDefaultApprovalLevel, isApprovalLevelDisabledByKnownPolicy, isAutoApprovePolicyRestricted, isAutoApproveValuePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
+import { disableGlobalAutoApproveForPermissionSelection, getAgentHostProviderPermissionDefaultSettingId, getOrganizationDefaultApprovalLevel, isApprovalLevelDisabledByKnownPolicy, isAutoApprovePolicyRestricted, isAutoApproveValuePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
 import { maybeConfirmElevatedPermissionLevel } from '../../../common/chatPermissionWarnings.js';
 import { getChatSessionType, isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { withChatInputPickerMotion } from '../../widget/input/chatInputPickerActionItem.js';
@@ -540,7 +540,12 @@ export class AgentHostChatInputPicker extends Disposable {
 			}
 		}));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (isCloudSandboxDraft(this._widget.viewModel?.sessionResource)
+			const sessionResource = this._widget.viewModel?.sessionResource;
+			const permissionDefault = sessionResource && getAgentHostProviderPermissionDefaultSettingId(getLocalAgentHostSessionProvider(sessionResource));
+			if (sessionResource && permissionDefault && e.affectsConfiguration(permissionDefault) && !this._provisional.get(sessionResource)) {
+				this._invalidateInitialResolve();
+			}
+			if (isCloudSandboxDraft(sessionResource)
 				&& (e.affectsConfiguration(ChatConfiguration.DefaultConfiguration) || e.affectsConfiguration(ChatConfiguration.GlobalAutoApprove))) {
 				this._hidePicker();
 				this._refreshTrigger();
