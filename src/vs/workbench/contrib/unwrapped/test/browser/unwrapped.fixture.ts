@@ -11,6 +11,7 @@ import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/c
 import { ChatPetColor } from '../../../../../workbench/contrib/chat/browser/chatPetColors.js';
 import { IChatPetWidgetService } from '../../../../../workbench/contrib/chat/browser/widget/chatPetWidgetService.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
+import { configureChatPetFixtureFileRoot } from '../../../../test/browser/componentFixtures/chat/chatPetFixtureUtils.js';
 import { IUnwrappedHistoryService } from '../../browser/unwrappedHistory.js';
 import { UnwrappedView } from '../../browser/unwrappedView.js';
 import { aggregateUnwrapped, IUnwrappedTurn } from '../../common/unwrapped.js';
@@ -27,6 +28,7 @@ const turns: readonly IUnwrappedTurn[] = Array.from({ length: 42 }, (_, index) =
 
 async function renderUnwrapped(context: ComponentFixtureContext, options: { empty?: boolean; partial?: boolean; summary?: boolean; model?: boolean; narrow?: boolean; focus?: boolean; focusRestored?: boolean }): Promise<void> {
 	const { container, disposableStore, theme } = context;
+	configureChatPetFixtureFileRoot(disposableStore);
 	container.style.width = options.narrow ? '340px' : '1000px';
 	container.classList.add('monaco-workbench');
 	const snapshot = aggregateUnwrapped(options.empty ? [] : options.partial ? turns.slice(0, 1).map(turn => ({ ...turn, tokens: undefined, endedAt: undefined, duration: undefined, skills: undefined, mcpServers: undefined })) : turns, 2026, asOf);
