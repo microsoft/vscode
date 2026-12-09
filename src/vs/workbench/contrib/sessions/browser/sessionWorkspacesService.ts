@@ -814,6 +814,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			this._movedUris.set(previousKey, workspace.uri);
 			this._movedUris.delete(extUri.getComparisonKey(workspace.uri));
 		}
+		this._moveLastUsed(previousUri, workspace.uri);
 		this._persist(capUnownedWorkspaces(workspaces));
 	}
 
@@ -853,6 +854,21 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		lastUsed.delete(key);
 		const entries = [[key, Date.now()] as const, ...[...lastUsed].sort((a, b) => b[1] - a[1])].slice(0, MAX_LAST_USED_WORKSPACES);
 		this.storageService.store(STORAGE_KEY_WORKSPACES_LAST_USED, JSON.stringify(Object.fromEntries(entries)), StorageScope.APPLICATION, StorageTarget.MACHINE);
+	}
+
+	/** Keeps when a workspace was last used as its URI changes, such as a renamed file or a folder that got a file. */
+	private _moveLastUsed(previousUri: URI, uri: URI): void {
+		const extUri = this.uriIdentityService.extUri;
+		const previousKey = extUri.getComparisonKey(previousUri);
+		const key = extUri.getComparisonKey(uri);
+		const lastUsed = this._readLastUsed();
+		const previous = lastUsed.get(previousKey);
+		if (previousKey === key || previous === undefined) {
+			return;
+		}
+		lastUsed.delete(previousKey);
+		lastUsed.set(key, Math.max(previous, lastUsed.get(key) ?? 0));
+		this.storageService.store(STORAGE_KEY_WORKSPACES_LAST_USED, JSON.stringify(Object.fromEntries(lastUsed)), StorageScope.APPLICATION, StorageTarget.MACHINE);
 	}
 
 	private _readLastUsed(): Map<string, number> {

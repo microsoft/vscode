@@ -349,6 +349,31 @@ suite('SessionWorkspacesService', () => {
 		});
 	});
 
+	test('keeps when a workspace was last used as renaming or a new file changes its URI', async () => {
+		const storage = disposables.add(new TestStorageService());
+		storeLegacyFolderWorkspaces(storage, [{ name: 'Folder', folder: docs }]);
+		const { service } = await createService({ storage });
+		const older = await service.createWorkspace('Older', [vscode, docs]);
+		const owned = await service.createWorkspace('Agents', [vscode, chat]);
+		// At times the test can tell apart, in the catalogue's order: Agents, Older, then the folder
+		storage.store('sessions.workspacesLastUsed', JSON.stringify({ [extUri.getComparisonKey(owned.uri)]: 5000, [extUri.getComparisonKey(older.uri)]: 1000, [extUri.getComparisonKey(docs)]: 500 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+
+		const renamed = await service.updateWorkspace(owned.uri, { name: 'Platform' });
+		const grown = await service.updateWorkspace(docs, { folders: [docs, chat] });
+
+		assert.deepStrictEqual({
+			renamed: { moved: !extUri.isEqual(renamed.uri, owned.uri), recency: service.getRecency(renamed.uri) },
+			grown: { moved: !extUri.isEqual(grown.uri, docs), recency: service.getRecency(grown.uri) },
+			older: service.getRecency(older.uri),
+			stored: (Object.values(JSON.parse(storage.get('sessions.workspacesLastUsed', StorageScope.APPLICATION)!)) as number[]).sort((a, b) => a - b),
+		}, {
+			renamed: { moved: true, recency: { lastUsed: 5000 } },
+			grown: { moved: true, recency: { lastUsed: 500 } },
+			older: { lastUsed: 1000 },
+			stored: [500, 1000, 5000],
+		});
+	});
+
 	test('keeps workspaces most recently used first across restarts, and removing one keeps its file unless asked to delete it', async () => {
 		const fileService = await createFileService();
 		const storage = disposables.add(new TestStorageService());
