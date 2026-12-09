@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -13,7 +13,7 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { NullAgentHostService } from '../../../../../platform/agentHost/browser/nullAgentHostService.js';
 import { IAgentHostEnablementService } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
-import { CopilotCliVSCodeAssignmentContextKey } from '../../../../../platform/agentHost/common/copilotCliConfig.js';
+import { CopilotCliRuntimeExpParametersKey, CopilotCliVSCodeAssignmentContextKey } from '../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ROOT_STATE_URI } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -116,6 +116,7 @@ class TestAgentHostService extends NullAgentHostService {
 class TestWorkbenchAssignmentService extends NullWorkbenchAssignmentService {
 	override readonly onDidRefetchAssignments: Event<void>;
 	experiments: string[] | undefined = ['experiment:1'];
+	runtimeExpParameters: Record<string, string | number | boolean> = { copilot_cli_flag: true };
 
 	constructor(private readonly _onDidRefetchAssignments: Emitter<void>) {
 		super();
@@ -126,8 +127,13 @@ class TestWorkbenchAssignmentService extends NullWorkbenchAssignmentService {
 		return this.experiments;
 	}
 
-	setExperiments(experiments: string[] | undefined): void {
+	override async getScopedTreatments(scope: string): Promise<Record<string, string | number | boolean>> {
+		return scope === 'default' ? this.runtimeExpParameters : {};
+	}
+
+	setExperiments(experiments: string[] | undefined, runtimeExpParameters: Record<string, string | number | boolean> = this.runtimeExpParameters): void {
 		this.experiments = experiments;
+		this.runtimeExpParameters = runtimeExpParameters;
 		this._onDidRefetchAssignments.fire();
 	}
 }
@@ -153,6 +159,10 @@ class TestAgentHostEnablementService extends Disposable implements IAgentHostEna
 
 suite('AgentHostPrewarmContribution', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function flushPrewarmer(): Promise<void> {
+		return timeout(0);
+	}
 
 	function createContribution(enabled: boolean, remoteAuthority?: string): {
 		readonly contribution: AgentHostPrewarmContribution;
@@ -217,41 +227,42 @@ suite('AgentHostPrewarmContribution', () => {
 		assert.strictEqual(agentHostService.startCount, 1);
 	});
 
-	test('forwards assignment context and clears it when unavailable', async () => {
+	test('forwards assignment context and runtime ExP values, and clears them when unavailable', async () => {
 		const { agentHostService, assignmentService } = createContribution(true);
-		await Promise.resolve();
+		await flushPrewarmer();
 
-		assignmentService.setExperiments(undefined);
-		await Promise.resolve();
+		assignmentService.setExperiments(undefined, {});
+		await flushPrewarmer();
 
 		assert.deepStrictEqual(agentHostService.dispatches, [
 			[ROOT_STATE_URI, {
 				type: ActionType.RootConfigChanged,
-				config: { [CopilotCliVSCodeAssignmentContextKey]: 'experiment:1' },
+				config: { [CopilotCliVSCodeAssignmentContextKey]: 'experiment:1', [CopilotCliRuntimeExpParametersKey]: { copilot_cli_flag: true } },
 			}],
 			[ROOT_STATE_URI, {
 				type: ActionType.RootConfigChanged,
-				config: { [CopilotCliVSCodeAssignmentContextKey]: '' },
+				config: { [CopilotCliVSCodeAssignmentContextKey]: '', [CopilotCliRuntimeExpParametersKey]: {} },
 			}],
 		]);
 	});
 
-	test('refreshes assignment context when the agent host starts', async () => {
+	test('refreshes assignment context and runtime ExP values when the agent host starts', async () => {
 		const { agentHostService, assignmentService } = createContribution(true);
-		await Promise.resolve();
+		await flushPrewarmer();
 
 		assignmentService.experiments = ['experiment:2'];
+		assignmentService.runtimeExpParameters = { copilot_cli_flag: false };
 		agentHostService.fireAgentHostStart();
-		await Promise.resolve();
+		await flushPrewarmer();
 
 		assert.deepStrictEqual(agentHostService.dispatches, [
 			[ROOT_STATE_URI, {
 				type: ActionType.RootConfigChanged,
-				config: { [CopilotCliVSCodeAssignmentContextKey]: 'experiment:1' },
+				config: { [CopilotCliVSCodeAssignmentContextKey]: 'experiment:1', [CopilotCliRuntimeExpParametersKey]: { copilot_cli_flag: true } },
 			}],
 			[ROOT_STATE_URI, {
 				type: ActionType.RootConfigChanged,
-				config: { [CopilotCliVSCodeAssignmentContextKey]: 'experiment:2' },
+				config: { [CopilotCliVSCodeAssignmentContextKey]: 'experiment:2', [CopilotCliRuntimeExpParametersKey]: { copilot_cli_flag: false } },
 			}],
 		]);
 	});

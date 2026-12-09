@@ -94,6 +94,11 @@ export interface IWorkbenchAssignmentService extends IAssignmentService {
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void;
 	/** Resolves the effective value without delaying developer overrides; assignment metadata always comes from TAS. */
 	getTreatmentWithAssignment<T extends string | number | boolean>(name: string): Promise<ITreatmentWithAssignment<T>>;
+	/**
+	 * Feature variables from the latest assignments, keyed by their `/<scope>/` name without the scope. Reads are not logged as treatment queries.
+	 * VS Code's own `/vscode/` treatments are stored without their scope and are read with {@link getTreatment}.
+	 */
+	getScopedTreatments(scope: string): Promise<Record<string, string | number | boolean>>;
 }
 
 export interface ITreatmentWithAssignment<T extends string | number | boolean> {
@@ -108,6 +113,16 @@ export async function resolveTreatmentWithAssignment<T extends string | number |
 	}
 	const value = await readAssignment();
 	return { value, hasAssignment: Promise.resolve(value !== undefined) };
+}
+
+/** The config parameters of the feature data tas-client persists after each fetch. */
+function readAssignmentParameters(featureData: unknown): Record<string, unknown>[] {
+	if (!isObject(featureData) || !Array.isArray((featureData as { configs?: unknown }).configs)) {
+		return [];
+	}
+	return ((featureData as { configs: unknown[] }).configs)
+		.map(config => isObject(config) ? (config as { Parameters?: unknown }).Parameters : undefined)
+		.filter((parameters): parameters is Record<string, unknown> => isObject(parameters));
 }
 
 class MementoKeyValueStorage implements IKeyValueStorage {
@@ -744,6 +759,25 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 		await this.tasClient;
 
 		return this.telemetry.assignmentContext;
+	}
+
+	async getScopedTreatments(scope: string): Promise<Record<string, string | number | boolean>> {
+		const treatments: Record<string, string | number | boolean> = {};
+		if (!this.tasClient || !this.experimentsEnabled) {
+			return treatments;
+		}
+
+		await this.tasClient;
+
+		const prefix = `/${scope}/`;
+		for (const parameters of readAssignmentParameters(await this.keyValueStorage.getValue<unknown>(ASSIGNMENT_STORAGE_KEY))) {
+			for (const [key, value] of Object.entries(parameters)) {
+				if (key.startsWith(prefix) && key.length > prefix.length && (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')) {
+					treatments[key.substring(prefix.length)] = value;
+				}
+			}
+		}
+		return treatments;
 	}
 
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void {

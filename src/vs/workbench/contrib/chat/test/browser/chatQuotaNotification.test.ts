@@ -186,6 +186,7 @@ function createMockAssignmentService(
 		onDidRefetchAssignments: Event.None,
 		getCurrentExperiments: async () => [],
 		getTreatmentWithAssignment: async () => ({ value: undefined, hasAssignment: Promise.resolve(false) }),
+		getScopedTreatments: async () => ({}),
 		addTelemetryAssignmentFilter(_filter: IAssignmentFilter): void { },
 		getTreatment<T extends string | number | boolean>(name: string): Promise<T | undefined> {
 			getTreatmentCalls.push(name);

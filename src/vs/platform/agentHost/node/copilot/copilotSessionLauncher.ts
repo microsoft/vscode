@@ -35,7 +35,7 @@ import { isWorktreeUnderRepository } from '../../common/worktreePaths.js';
 import { getCopilotApprovalPolicy, isManagedWorkspaceRetrievalWithheld, isWithheldClientTool, MANAGED_WORKSPACE_RETRIEVAL_CLIENT_TOOLS } from './copilotApprovalPolicy.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, type CopilotManagedSettingsActivityReporter, type CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
 import { omitCopilotManagedModelDefaults, type CopilotManagedModelPolicy } from './copilotManagedModelConfiguration.js';
-import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, normalizeModelFamilyAlias, resolveModelCapabilityOverrideField } from '../../common/copilotCliConfig.js';
+import { CopilotCliConfigKey, CopilotCliRuntimeExpParametersKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, normalizeModelFamilyAlias, resolveModelCapabilityOverrideField } from '../../common/copilotCliConfig.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { reasoningEffortLevels, type ReasoningEffortLevel } from '../../common/reasoningEffort.js';
 import { projectCopilotSandboxPolicy } from './copilotSandboxPolicy.js';
@@ -167,10 +167,6 @@ export function toSdkReasoningEffort(effort: AgentHostReasoningEffort | undefine
 	return effort as NonNullable<CreateSessionOptions['inference']>['reasoningEffort'];
 }
 
-/**
- * Builds the SDK `expAssignments` that carries only VS Code's ExP assignment context, since VS Code resolves its own treatments.
- * `expAssignments` is `@internal` in the SDK, so it is absent from the published config types.
- */
 /** The runtime's ExP flag that selects its adaptive Anthropic prompt-cache policy. */
 const ADAPTIVE_PROMPT_CACHE_EXP_FLAG = 'copilot_cli_anthropic_adaptive_prompt_cache_ttl';
 /** The arm that picks a cache lifetime per request and keeps the cache warm while idle. */
@@ -178,15 +174,31 @@ const ADAPTIVE_PROMPT_CACHE_ENABLED_ARM = 'ttl_select_refresh_keepalive';
 
 /**
  * The ExP assignment VS Code supplies for a session. The runtime skips its own
- * ExP fetch when a host supplies one, so host-owned runtime experiments, such
- * as the adaptive prompt cache, must be carried here.
+ * ExP fetch when a host supplies one, so its experiment values come from VS
+ * Code's assignments, and host-owned runtime experiments, such as the adaptive
+ * prompt cache, must be carried here.
+ * `expAssignments` is `@internal` in the SDK, so it is absent from the published config types.
  */
-function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean): { assignments?: CopilotExpAssignmentResponse } {
+function toSdkExpAssignments(rootConfig: Readonly<Record<string, unknown>>, adaptivePromptCache: boolean): { assignments?: CopilotExpAssignmentResponse } {
+	const assignmentContext = rootConfig[CopilotCliVSCodeAssignmentContextKey];
+	const runtimeExpParameters = rootConfig[CopilotCliRuntimeExpParametersKey];
 	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
-	if (!context && !adaptivePromptCache) {
+	const parameters: Record<string, string | number | boolean> = {};
+	if (runtimeExpParameters && typeof runtimeExpParameters === 'object' && !Array.isArray(runtimeExpParameters)) {
+		for (const [name, value] of Object.entries(runtimeExpParameters)) {
+			if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+				parameters[name] = value;
+			}
+		}
+	}
+	if (adaptivePromptCache) {
+		parameters[ADAPTIVE_PROMPT_CACHE_EXP_FLAG] = ADAPTIVE_PROMPT_CACHE_ENABLED_ARM;
+	}
+	const hasParameters = Object.keys(parameters).length > 0;
+	if (!context && !hasParameters) {
 		return {};
 	}
-	const configs = adaptivePromptCache ? [{ Id: 'default', Parameters: { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } }] : [];
+	const configs = hasParameters ? [{ Id: 'default', Parameters: parameters }] : [];
 	return { assignments: { Features: [], Flights: {}, Configs: configs, AssignmentContext: context } };
 }
 
@@ -1990,7 +2002,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				enableExperimentalMode: true,
 				flags: featureFlags,
 				...toSdkExpAssignments(
-					this._configurationService.getRootConfigValues?.()[CopilotCliVSCodeAssignmentContextKey],
+					this._configurationService.getRootConfigValues?.() ?? {},
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCache) === true,
 				),
 			},

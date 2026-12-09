@@ -23,5 +23,9 @@ export class NullWorkbenchAssignmentService implements IWorkbenchAssignmentServi
 		return { value: await this.getTreatment<T>(name), hasAssignment: Promise.resolve(false) };
 	}
 
+	async getScopedTreatments(scope: string): Promise<Record<string, string | number | boolean>> {
+		return {};
+	}
+
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void { }
 }

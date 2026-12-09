@@ -108,6 +108,8 @@ export const enum CopilotCliConfigKey {
 }
 
 export const CopilotCliVSCodeAssignmentContextKey = 'copilotCliVSCodeAssignmentContext';
+/** Copilot runtime ExP values from VS Code's assignments (the `/default/` feature variables), keyed by ExP flag name. */
+export const CopilotCliRuntimeExpParametersKey = 'copilotCliRuntimeExpParameters';
 
 // Client setting IDs forwarded into the matching provider-owned root-config keys.
 

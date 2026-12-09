@@ -845,6 +845,55 @@ suite('WorkbenchAssignmentService polling', () => {
 		}
 	}));
 
+	test('returns the latest scoped feature variables without their scope', () => runWithFakedTimers({}, async () => {
+		const { service, ready, setResponse } = createService();
+		let featureVariables: Record<string, string> = {
+			'/default/copilot_cli_flag': 'true',
+			'/default/copilot_cli_arm': 'treatment',
+			'/default/copilot_cli_limit': '5',
+			[`/vscode/${treatmentName}`]: 'initial',
+			'/other/copilot_cli_flag': 'false',
+		};
+		setResponse(async () => response(200, JSON.stringify({ featureVariables, assignmentContext: 'context' })));
+		try {
+			await ready();
+			const publicLog = sinon.spy(NullTelemetryService, 'publicLog');
+			const publicLog2 = sinon.spy(NullTelemetryService, 'publicLog2');
+			let initial: Record<string, string | number | boolean> | undefined;
+			let scopedReadEvents = -1;
+			let treatmentReadEvents = -1;
+			try {
+				initial = await service.getScopedTreatments('default');
+				scopedReadEvents = publicLog.callCount + publicLog2.callCount;
+				await service.getTreatment(treatmentName);
+				treatmentReadEvents = publicLog.callCount + publicLog2.callCount - scopedReadEvents;
+			} finally {
+				publicLog.restore();
+				publicLog2.restore();
+			}
+			featureVariables = { '/default/copilot_cli_flag': 'false' };
+			await timeout(ASSIGNMENT_REFETCH_INTERVAL);
+			await service['refetchPromise'];
+			assert.deepStrictEqual({ initial, scopedReadEvents, loggedTreatmentRead: treatmentReadEvents > 0, refreshed: await service.getScopedTreatments('default') }, {
+				initial: { copilot_cli_flag: true, copilot_cli_arm: 'treatment', copilot_cli_limit: 5 },
+				scopedReadEvents: 0,
+				loggedTreatmentRead: true,
+				refreshed: { copilot_cli_flag: false },
+			});
+		} finally {
+			service.dispose();
+		}
+	}));
+
+	test('returns no scoped feature variables when experiments are disabled', async () => {
+		const { service } = createService(false, 'signedOut');
+		try {
+			assert.deepStrictEqual(await service.getScopedTreatments('default'), {});
+		} finally {
+			service.dispose();
+		}
+	});
+
 	test('does not start a client or polling when experiments are disabled', () => runWithFakedTimers({}, async () => {
 		const { service, ready, requests } = createService(false, 'signedOut');
 		try {

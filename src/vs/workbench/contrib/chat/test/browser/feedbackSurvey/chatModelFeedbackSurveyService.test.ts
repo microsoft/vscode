@@ -82,6 +82,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 			onDidRefetchAssignments: options.onDidRefetchAssignments ?? Event.None,
 			getCurrentExperiments: async () => [],
 			getTreatmentWithAssignment: async () => ({ value: undefined, hasAssignment: Promise.resolve(false) }),
+			getScopedTreatments: async () => ({}),
 			addTelemetryAssignmentFilter(_filter: IAssignmentFilter): void { },
 			getTreatment: async <T extends string | number | boolean>() => (options.getTreatment
 				? options.getTreatment()

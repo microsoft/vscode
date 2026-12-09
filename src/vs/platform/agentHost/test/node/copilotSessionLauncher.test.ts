@@ -42,7 +42,7 @@ import { toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPlugin
 import { withAgentToolFullReferenceName, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
 import { readChatSandboxState, readSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
-import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
+import { CopilotCliConfigKey, CopilotCliRuntimeExpParametersKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 import { reasoningEffortLevels } from '../../common/reasoningEffort.js';
 import { autoModeTiers, isAutoAdvertisedAsFusion, setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
@@ -3411,6 +3411,32 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
 				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
 			],
+		});
+	});
+
+	test('forwards VS Code\'s runtime ExP values on create and resume, with the adaptive prompt cache setting taking precedence', async () => {
+		const runtimeExpParameters = { copilot_cli_flag: true, copilot_cli_limit: 5, copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'control', copilot_cli_invalid: { nested: true } };
+		const forwarded = { Id: 'default', Parameters: { copilot_cli_flag: true, copilot_cli_limit: 5, copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'control' } };
+		const withAdaptivePromptCache = { Id: 'default', Parameters: { ...forwarded.Parameters, copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive' } };
+		assert.deepStrictEqual({
+			values: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: runtimeExpParameters, [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+			adaptivePromptCache: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: runtimeExpParameters, [CopilotCliConfigKey.AdaptivePromptCache]: true }),
+			empty: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: {}, [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+			none: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: {} }),
+		}, {
+			values: [
+				{ Features: [], Flights: {}, Configs: [forwarded], AssignmentContext: 'vscode-flight-a:1;' },
+				{ Features: [], Flights: {}, Configs: [forwarded], AssignmentContext: 'vscode-flight-a:1;' },
+			],
+			adaptivePromptCache: [
+				{ Features: [], Flights: {}, Configs: [withAdaptivePromptCache], AssignmentContext: '' },
+				{ Features: [], Flights: {}, Configs: [withAdaptivePromptCache], AssignmentContext: '' },
+			],
+			empty: [
+				{ Features: [], Flights: {}, Configs: [], AssignmentContext: 'vscode-flight-a:1;' },
+				{ Features: [], Flights: {}, Configs: [], AssignmentContext: 'vscode-flight-a:1;' },
+			],
+			none: [undefined, undefined],
 		});
 	});
 });
