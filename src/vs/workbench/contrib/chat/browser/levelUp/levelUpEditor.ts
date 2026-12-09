@@ -61,6 +61,8 @@ export class LevelUpEditor extends EditorPane {
 	private scrollable!: DomScrollableElement;
 	private text!: HTMLElement;
 	private footer!: HTMLElement;
+	/** The title of the selected topic. */
+	private title: HTMLElement | undefined;
 	/** The buttons and links of the selected topic, if it has any. */
 	private topicActions: HTMLElement | undefined;
 	private webview!: IWebviewElement;
@@ -268,6 +270,12 @@ export class LevelUpEditor extends EditorPane {
 		}
 	}
 
+	/** Selects a topic with the Previous or Next button, which goes away with the topic it is in, so focus moves to the new topic's title. */
+	private selectTopicFromFooter(id: string, navigation: LevelUpTopicNavigation): void {
+		this.selectTopic(id, navigation);
+		this.title?.focus();
+	}
+
 	private selectedTopic(): ILevelUpTopic | undefined {
 		return this.topics.find(topic => topic.id === this.selectedTopicId);
 	}
@@ -377,6 +385,7 @@ export class LevelUpEditor extends EditorPane {
 		this.connectorIcons.clear();
 		this.connectorIconDisposables.clear();
 		clearNode(this.text);
+		this.title = undefined;
 		clearNode(this.footer);
 
 		const index = this.topics.findIndex(topic => topic.id === this.selectedTopicId);
@@ -389,7 +398,9 @@ export class LevelUpEditor extends EditorPane {
 		const eyebrow = append(this.text, $('.level-up-eyebrow'));
 		append(eyebrow, levelPips(topic.level));
 		append(eyebrow, $('span')).textContent = getLevelUpLevelLabel(topic.level);
-		append(this.text, $('h1.level-up-title')).textContent = topic.title;
+		// The title can take focus, for when the control that had it goes away with the previous topic
+		this.title = append(this.text, $('h1.level-up-title', { tabindex: '-1' }));
+		this.title.textContent = topic.title;
 		append(this.text, $('p.level-up-summary')).textContent = topic.summary;
 
 		append(this.text, $('h2.level-up-steps-title')).textContent = topic.stepsTitle ?? localize('levelUp.howTo', "How to use it");
@@ -443,13 +454,13 @@ export class LevelUpEditor extends EditorPane {
 		if (previous) {
 			const button = this.topicDisposables.add(new Button(this.footer, { ...defaultButtonStyles, secondary: true }));
 			button.label = localize('levelUp.previous', "Previous: {0}", previous.keyword);
-			this.topicDisposables.add(button.onDidClick(() => this.selectTopic(previous.id, LevelUpTopicNavigation.Previous)));
+			this.topicDisposables.add(button.onDidClick(() => this.selectTopicFromFooter(previous.id, LevelUpTopicNavigation.Previous)));
 		}
 		if (next) {
 			const button = this.topicDisposables.add(new Button(this.footer, { ...defaultButtonStyles, secondary: true }));
 			button.element.classList.add('level-up-next');
 			button.label = localize('levelUp.next', "Next: {0}", next.keyword);
-			this.topicDisposables.add(button.onDidClick(() => this.selectTopic(next.id, LevelUpTopicNavigation.Next)));
+			this.topicDisposables.add(button.onDidClick(() => this.selectTopicFromFooter(next.id, LevelUpTopicNavigation.Next)));
 		}
 
 		if (!refresh) {

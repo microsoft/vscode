@@ -218,6 +218,10 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
+.level-up-editor .level-up-title:focus:not(:focus-visible) {
+	outline: none;
+}
+
 .level-up-editor .level-up-title {
 	margin: var(--vscode-spacing-size80) 0 var(--vscode-spacing-size120);
 	font-size: var(--vscode-fontSize-heading1);

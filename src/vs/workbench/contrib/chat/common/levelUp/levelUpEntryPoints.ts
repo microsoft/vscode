@@ -24,7 +24,7 @@ export const enum LevelUpOpenSource {
 	StatusDashboard = 'statusDashboard',
 	/** A request to open the Copilot walkthrough, such as the link in the help of chat, which opens Level Up instead. */
 	CopilotWalkthrough = 'copilotWalkthrough',
-	/** The Command Palette, the Help menu, or a caller that doesn't say. */
+	/** A caller that doesn't say, such as a keybinding. */
 	Other = 'other',
 }
 

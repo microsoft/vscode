@@ -5116,7 +5116,7 @@
       "commandPalette": [
         {
           "command": "github.copilot.open.walkthrough",
-          "when": "!isSessionsWindow && !config.chat.levelUp.enabled"
+          "when": "!isSessionsWindow"
         },
         {
           "command": "github.copilot.report",

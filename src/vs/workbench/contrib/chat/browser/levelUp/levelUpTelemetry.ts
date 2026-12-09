@@ -77,7 +77,7 @@ type LevelUpOpenedEvent = {
 type LevelUpOpenedClassification = {
 	owner: 'benibenj';
 	comment: 'Tracks how users open Level Up with Copilot, a guide to techniques for working with agents.';
-	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where Level Up was opened from: walkthrough (the Welcome page or Open Walkthrough), statusDashboard, copilotWalkthrough (a request to open the Copilot walkthrough, such as the link in the help of chat) or other (the Command Palette, the Help menu or another caller).' };
+	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where Level Up was opened from: walkthrough (the Welcome page or Open Walkthrough), statusDashboard, copilotWalkthrough (a request to open the Copilot walkthrough, such as Chat: Open Walkthrough or the link in the help of chat) or other (a caller that does not say, such as a keybinding).' };
 };
 
 export function logLevelUpOpened(telemetryService: ITelemetryService, source: LevelUpOpenSource): void {

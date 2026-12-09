@@ -7,7 +7,7 @@ import { getActiveElement, isHTMLElement } from '../../../../../base/browser/dom
 import { localize, localize2 } from '../../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
-import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
@@ -16,7 +16,7 @@ import product from '../../../../../platform/product/common/product.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../browser/editor.js';
-import { ActiveEditorContext } from '../../../../common/contextkeys.js';
+import { ActiveEditorContext, EditorAreaFocusContext } from '../../../../common/contextkeys.js';
 import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -71,14 +71,11 @@ registerAction2(class OpenLevelUpAction extends Action2 {
 			id: OPEN_LEVEL_UP_COMMAND_ID,
 			title: localize2('levelUp.open', "Level Up with Copilot"),
 			category: CHAT_CATEGORY,
-			f1: true,
+			// While an experiment decides whether Level Up is enabled, the Command Palette and Help menu stay the same in
+			// every arm, since nothing logs the experiment trigger when they show. Chat: Open Walkthrough, which the Copilot
+			// extension contributes in every arm, opens Level Up when it is enabled.
+			f1: false,
 			precondition: levelUpEnabled,
-			menu: {
-				id: MenuId.MenubarHelpMenu,
-				group: '1_welcome',
-				order: 2,
-				when: levelUpEnabled,
-			},
 			metadata: {
 				description: localize2('levelUp.open.description', "Opens a guide to techniques for working with agents, from beginner to advanced."),
 			},
@@ -96,7 +93,8 @@ AccessibleViewRegistry.register({
 	name: 'chatLevelUp',
 	type: AccessibleViewType.Help,
 	priority: 100,
-	when: ActiveEditorContext.isEqualTo(LevelUpEditor.ID),
+	// The active editor stays Level Up while a view outside the editor area has focus, and that view's help applies there
+	when: ContextKeyExpr.and(EditorAreaFocusContext, ActiveEditorContext.isEqualTo(LevelUpEditor.ID)),
 	getProvider: () => {
 		const previouslyFocused = getActiveElement();
 		return new AccessibleContentProvider(

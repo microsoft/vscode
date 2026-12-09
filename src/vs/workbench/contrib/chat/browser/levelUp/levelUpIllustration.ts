@@ -150,9 +150,10 @@ export function renderIllustration(illustration: ILevelUpIllustration, altText: 
 								}
 							}, () => { });
 						};
-						// Starts once most of the illustration is visible, so that it doesn't play where no one sees it.
+						// Starts once most of the illustration is visible, so that it doesn't play where no one sees it. The first
+						// notification comes however little is visible, so the visible part is checked too.
 						const observer = new IntersectionObserver(entries => {
-							if (entries.some(entry => entry.isIntersecting)) {
+							if (entries.some(entry => entry.isIntersecting && entry.intersectionRatio >= 0.5)) {
 								play();
 							}
 						}, { threshold: 0.5 });

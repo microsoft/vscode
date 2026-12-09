@@ -309,6 +309,24 @@ suite('Level Up editor', () => {
 		]);
 	});
 
+	test('moving to the previous or next topic moves focus to its title, because the button that had it goes away', async () => {
+		const { click } = await createEditor(1000);
+		const focused = () => {
+			const element = mainWindow.document.activeElement;
+			return element?.tagName === 'H1' ? `H1: ${element.textContent}` : element?.tagName;
+		};
+
+		click('.level-up-topic-button', 'Instructions');
+		click('.level-up-next');
+		const afterNext = focused();
+		click('.level-up-footer .monaco-button', 'Previous: Instructions');
+
+		assert.deepStrictEqual({ afterNext, afterPrevious: focused() }, {
+			afterNext: 'H1: Turn repeated requests into skills',
+			afterPrevious: 'H1: Teach the agent your project\'s rules',
+		});
+	});
+
 	test('logs only the known sources of the command that opens it, because any caller can pass anything', () => {
 		assert.deepStrictEqual(
 			[{ source: 'statusDashboard' }, { source: 'walkthrough' }, { source: '/Users/me/project' }, 'statusDashboard', undefined].map(getLevelUpOpenSource),
