@@ -4137,8 +4137,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const managedPolicy = await this._resolveManagedSettings('plugin marketplace inventory');
 		const managedSettings = managedPolicy?.settings;
 		const managedSources = liveSession ? undefined : getManagedMarketplaceSources(managedSettings);
-		// Like the auto-update pass, treat undetermined (fail-closed) policy as turning auto-update off.
-		const autoUpdateOffByPolicy = managedPolicy?.failClosed === true || isPluginAutoUpdateOffByPolicy(managedSettings);
+		// Like the auto-update pass, treat unresolved or fail-closed policy as turning auto-update off.
+		const autoUpdateOffByPolicy = !managedPolicy || managedPolicy.failClosed || isPluginAutoUpdateOffByPolicy(managedSettings);
 		const autoUpdating = autoUpdateOffByPolicy ? new Set<string>() : getAutoUpdatingMarketplaces(marketplaces, userSettings?.settings, managedSettings);
 		return marketplaces.map(marketplace => {
 			// Built-in marketplaces win same-name collisions with managed extraKnownMarketplaces.
@@ -4150,11 +4150,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 				if (marketplace.team === true || !userSettings) {
 					return {};
 				}
+				// Report the effective value, so plugins that don't auto-update, such as when the user turns it off globally, stay manually updatable.
+				const autoUpdate = autoUpdating.has(marketplace.name);
 				// The admin decides for managed marketplaces, and for every marketplace when policy turns auto-update off.
 				if ((managed && managedSettings !== undefined) || (autoUpdateOffByPolicy && (marketplace.isDefault || isJsonObject(userEntry)))) {
-					return { autoUpdate: autoUpdating.has(marketplace.name), autoUpdateManaged: true };
+					return { autoUpdate, autoUpdateManaged: true };
 				}
-				return isJsonObject(userEntry) ? { autoUpdate: userEntry.autoUpdate === true } : {};
+				return marketplace.isDefault || isJsonObject(userEntry) ? { autoUpdate } : {};
 			};
 			return {
 				name: marketplace.name,
@@ -4279,35 +4281,33 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// when the requested one has not started yet.
 		const requested = this._findPluginOperationSession(session, chat);
 		let liveSession: CopilotAgentSession | undefined;
-		let installed: Awaited<ReturnType<CopilotAgentSession['listInstalledPlugins']>>;
 		for (const candidate of [...(requested ? [requested] : []), ...this._allLiveSessions().filter(candidate => candidate !== requested)]) {
-			installed = await candidate.listInstalledPlugins();
-			if (installed) {
+			if (await candidate.listInstalledPlugins()) {
 				liveSession = candidate;
 				break;
 			}
 		}
-		if (!liveSession || !installed) {
+		if (!liveSession) {
 			throw new Error(localize('copilot.checkPluginUpdates.noActiveChat', "Checking for plugin updates requires an active Copilot chat. Send a message in a chat, then try again."));
 		}
-		const updatable = new Set((await this._classifyPluginUpdateOwnership()).updatable);
-		// A chat that missed the post-update reload still reports its old versions; the user inventory is current.
-		const { plugins: userPlugins } = await this._retryAfterClosedConnection('listPluginInstallations', client => client.rpc.plugins.list());
-		return Promise.all(installed.filter(plugin => plugin.marketplace && updatable.has(`${plugin.name}@${plugin.marketplace}`)).map(async (plugin): Promise<IAgentPluginUpdateCheck> => {
+		// The user inventory includes disabled plugins, which a chat omits, and stays current when a chat missed the post-update reload.
+		const { plugins, updatable } = await this._classifyPluginUpdateOwnership();
+		const updatableSpecs = new Set(updatable);
+		const candidates = plugins.flatMap(plugin => plugin.marketplace && updatableSpecs.has(`${plugin.name}@${plugin.marketplace}`) ? [{ name: plugin.name, marketplace: plugin.marketplace, version: plugin.version }] : []);
+		return Promise.all(candidates.map(async ({ name, marketplace, version }): Promise<IAgentPluginUpdateCheck> => {
 			try {
-				const result = await liveSession.checkPluginUpdate(plugin.name, plugin.marketplace);
-				const userVersion = userPlugins.find(candidate => candidate.name === plugin.name && candidate.marketplace === plugin.marketplace)?.version;
-				const current = userVersion !== undefined && userVersion === result.latestVersion;
+				const result = await liveSession.checkPluginUpdate(name, marketplace);
+				const current = version !== undefined && version === result.latestVersion;
 				return {
-					name: plugin.name,
-					marketplace: plugin.marketplace,
+					name,
+					marketplace,
 					updateAvailable: !result.error && result.updateAvailable && !current,
-					installedVersion: userVersion ?? result.installedVersion ?? plugin.version ?? undefined,
+					installedVersion: version ?? result.installedVersion ?? undefined,
 					latestVersion: result.latestVersion ?? undefined,
 					...(result.error ? { error: result.error } : result.notFetched ? { error: localize('copilot.checkPluginUpdates.notFetched', "The marketplace catalog has not been fetched yet.") } : {}),
 				};
 			} catch (error) {
-				return { name: plugin.name, marketplace: plugin.marketplace, updateAvailable: false, installedVersion: plugin.version, error: getErrorMessage(error) };
+				return { name, marketplace, updateAvailable: false, installedVersion: version, error: getErrorMessage(error) };
 			}
 		}));
 	}
@@ -4330,16 +4330,17 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/**
 	 * Splits installed plugins into those this machine updates and those owned elsewhere. Enterprise-managed plugins
-	 * follow their policy, and plugins from marketplaces the user's runtime doesn't persist, such as GitHub Team
-	 * marketplaces, are updated by their owner. `plugins.updateAll` can't exclude them, so updating them here would
-	 * fail or override the organization.
+	 * follow their policy, and Team-provided plugins, or plugins from marketplaces the user's runtime doesn't persist,
+	 * such as GitHub Team marketplaces, are updated by their owner. `plugins.updateAll` can't exclude them, so updating
+	 * them here would fail or override the organization. Also returns the user-level inventory, which includes disabled plugins.
 	 */
-	private async _classifyPluginUpdateOwnership(): Promise<{ readonly updatable: readonly string[]; readonly organizationOwned: ReadonlySet<string> }> {
-		const [{ plugins }, { marketplaces }] = await Promise.all([
+	private async _classifyPluginUpdateOwnership(session = this._allLiveSessions()[0]) {
+		const [{ plugins }, { marketplaces }, effective] = await Promise.all([
 			this._retryAfterClosedConnection('listPluginInstallations', client => client.rpc.plugins.list()),
 			this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.plugins.marketplaces.list()),
+			// The session's view is optional: without it, ownership falls back to the user inventory.
+			(async () => session?.listInstalledPlugins())().catch(() => undefined),
 		]);
-		const effective = await this._allLiveSessions()[0]?.listInstalledPlugins().catch(() => undefined);
 		const localMarketplaces = new Set(marketplaces.filter(marketplace => marketplace.team !== true).map(marketplace => marketplace.name));
 		const updatable = new Set<string>();
 		const organizationOwned = new Set<string>();
@@ -4348,15 +4349,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 				continue;
 			}
 			const spec = plugin.marketplace ? `${plugin.name}@${plugin.marketplace}` : plugin.name;
-			const managed = plugin.managed === true || effective?.some(candidate => candidate.name === plugin.name && candidate.marketplace === plugin.marketplace && candidate.managed === true);
-			if (managed || (plugin.marketplace && !localMarketplaces.has(plugin.marketplace))) {
-				this._logService.debug(`[CopilotPlugins] Excluding '${spec}' from local updates: ${managed ? 'managed by your organization' : `marketplace '${plugin.marketplace}' is not registered locally`}`);
+			const effectivePlugin = effective?.find(candidate => candidate.name === plugin.name && candidate.marketplace === plugin.marketplace);
+			// Like listPluginInstallations, the session's Team assignment is authoritative.
+			const reason = plugin.managed === true || effectivePlugin?.managed === true ? 'managed by your organization'
+				: (effectivePlugin?.team ?? plugin.team) === true ? 'provided by your team'
+					: plugin.marketplace && !localMarketplaces.has(plugin.marketplace) ? `marketplace '${plugin.marketplace}' is not registered locally`
+						: undefined;
+			if (reason) {
+				this._logService.debug(`[CopilotPlugins] Excluding '${spec}' from local updates: ${reason}`);
 				organizationOwned.add(spec);
 				continue;
 			}
 			updatable.add(spec);
 		}
-		return { updatable: [...updatable], organizationOwned };
+		return { plugins, updatable: [...updatable], organizationOwned: organizationOwned as ReadonlySet<string> };
 	}
 
 	private async _updatePlugins(plugins?: readonly string[]): Promise<readonly IAgentPluginUpdateResult[]> {
@@ -4400,22 +4406,29 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	async setPluginMarketplaceAutoUpdate(name: string, enabled: boolean): Promise<void> {
 		const managedPolicy = await this._resolveManagedSettings('marketplace auto-update preference');
-		if (managedPolicy?.failClosed || isPluginAutoUpdateOffByPolicy(managedPolicy?.settings) || getManagedMarketplaceEntries(managedPolicy?.settings)?.[name] !== undefined) {
+		if (!managedPolicy) {
+			throw new Error(localize('copilot.marketplaceAutoUpdate.policyUnresolved', "Could not determine whether your admin manages auto-update. Try again later."));
+		}
+		if (managedPolicy.failClosed || isPluginAutoUpdateOffByPolicy(managedPolicy.settings) || getManagedMarketplaceEntries(managedPolicy.settings)?.[name] !== undefined) {
 			throw new Error(localize('copilot.marketplaceAutoUpdate.managed', "Auto-update for this marketplace is managed by your admin."));
 		}
-		await this._retryAfterClosedConnection('setPluginMarketplaceAutoUpdate', async client => {
+		// Queued with the other plugin mutations so concurrent toggles don't overwrite each other's settings snapshot.
+		await this._retryAfterClosedConnection('setPluginMarketplaceAutoUpdate', client => this._pluginMutations.queue(`set auto-update for marketplace ${name}`, async () => {
 			const { settings } = await client.rpc.user.settings.get();
 			const marketplaces = getUserMarketplaceEntries(settings);
 			const entry = marketplaces?.[name];
 			if (!marketplaces || !isJsonObject(entry)) {
 				throw new Error(localize('copilot.marketplaceAutoUpdate.notUserMarketplace', "Auto-update can only be changed for marketplaces you added."));
 			}
+			if (enabled && settings.autoUpdate?.value === false) {
+				throw new Error(localize('copilot.marketplaceAutoUpdate.globallyOff', "Auto-update is turned off in your Copilot settings."));
+			}
 			const { autoUpdate: _previous, ...rest } = entry;
 			// The runtime replaces the whole top-level key, so write back every other marketplace unchanged.
 			await client.rpc.user.settings.set({
 				settings: { extraKnownMarketplaces: { ...marketplaces, [name]: enabled ? { ...rest, autoUpdate: true } : rest } },
 			});
-		});
+		}));
 	}
 
 	/**
@@ -4434,8 +4447,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private async _autoUpdatePlugins(session: CopilotAgentSession): Promise<void> {
-		const [installed, marketplaces, userSettings, managedPolicy] = await Promise.all([
-			session.listInstalledPlugins(),
+		const [ownership, marketplaces, userSettings, managedPolicy] = await Promise.all([
+			this._classifyPluginUpdateOwnership(session),
 			session.listPluginMarketplaces(),
 			this._retryAfterClosedConnection('autoUpdatePlugins', client => client.rpc.user.settings.get()),
 			this._resolveManagedSettings('plugin auto-update'),
@@ -4445,7 +4458,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return;
 		}
 		const eligible = getAutoUpdatingMarketplaces(marketplaces.filter(marketplace => marketplace.available !== false), userSettings.settings, managedPolicy.settings);
-		const candidates = installed?.filter(plugin => plugin.marketplace && eligible.has(plugin.marketplace)) ?? [];
+		// The user inventory includes disabled plugins, which the chat omits.
+		const updatable = new Set(ownership.updatable);
+		const candidates = ownership.plugins.flatMap(plugin => plugin.marketplace && eligible.has(plugin.marketplace) && updatable.has(`${plugin.name}@${plugin.marketplace}`) ? [{ name: plugin.name, marketplace: plugin.marketplace }] : []);
 		if (!candidates.length) {
 			return;
 		}

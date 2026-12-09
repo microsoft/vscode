@@ -4115,9 +4115,11 @@ suite('CopilotAgent', () => {
 		await agent.setPluginMarketplaceAutoUpdate('manual', true);
 		await agent.setPluginMarketplaceAutoUpdate('auto', false);
 		const builtin = await agent.setPluginMarketplaceAutoUpdate('builtin', true).then(() => 'resolved', (error: Error) => error.message);
+		client.userSettings = { settings: { ...client.userSettings.settings, autoUpdate: { value: false, default: true, isDefault: false } } };
+		const globallyOff = { listed: (await agent.listPluginMarketplaces()).map(marketplace => [marketplace.name, marketplace.autoUpdate]), enable: await agent.setPluginMarketplaceAutoUpdate('manual', true).then(() => 'resolved', (error: Error) => error.message) };
 
-		assert.deepStrictEqual({ autoUpdate: listed.map(marketplace => [marketplace.name, marketplace.autoUpdate]), writes: client.userSettingsSetRequests, builtin }, {
-			autoUpdate: [['auto', true], ['manual', false], ['builtin', undefined]],
+		assert.deepStrictEqual({ autoUpdate: listed.map(marketplace => [marketplace.name, marketplace.autoUpdate]), writes: client.userSettingsSetRequests, builtin, globallyOff }, {
+			autoUpdate: [['auto', true], ['manual', false], ['builtin', false]],
 			writes: [
 				{
 					settings: {
@@ -4137,6 +4139,7 @@ suite('CopilotAgent', () => {
 				},
 			],
 			builtin: 'Auto-update can only be changed for marketplaces you added.',
+			globallyOff: { listed: [['auto', false], ['manual', false], ['builtin', false]], enable: 'Auto-update is turned off in your Copilot settings.' },
 		});
 	});
 
@@ -4174,7 +4177,7 @@ suite('CopilotAgent', () => {
 		const managedMessage = 'Auto-update for this marketplace is managed by your admin.';
 		assert.deepStrictEqual({ perMarketplace, policyOff, failClosed, writes: client.userSettingsSetRequests.length }, {
 			perMarketplace: {
-				listed: [['managed-on', true, true], ['managed-default', false, true], ['mine', true, undefined], ['builtin', undefined, undefined], ['team', undefined, undefined]],
+				listed: [['managed-on', true, true], ['managed-default', false, true], ['mine', true, undefined], ['builtin', false, undefined], ['team', undefined, undefined]],
 				managed: managedMessage,
 				mine: 'written',
 			},
@@ -4235,15 +4238,19 @@ suite('CopilotAgent', () => {
 		let refreshing = 0;
 		let maxRefreshing = 0;
 		const reloads: string[] = [];
+		// The user inventory includes disabled plugins; Team-provided plugins update through the team.
+		client.pluginInstallations = [
+			{ name: 'feed', marketplace: 'awesome-copilot', enabled: true },
+			{ name: 'current', marketplace: 'auto', enabled: true },
+			{ name: 'stale', marketplace: 'auto', enabled: false },
+			{ name: 'team-stale', marketplace: 'auto', enabled: true, team: true },
+			{ name: 'manual-stale', marketplace: 'manual', enabled: true },
+			{ name: 'direct', marketplace: '', enabled: true },
+		];
+		client.pluginMarketplaces = [{ name: 'awesome-copilot', source: 'GitHub: github/awesome-copilot', isDefault: true }, { name: 'auto', source: 'GitHub: owner/auto' }, { name: 'manual', source: 'GitHub: owner/manual' }];
 		const liveSession = {
 			sessionId: 'live-auto-update',
-			listInstalledPlugins: async () => [
-				{ name: 'feed', marketplace: 'awesome-copilot' },
-				{ name: 'current', marketplace: 'auto' },
-				{ name: 'stale', marketplace: 'auto' },
-				{ name: 'manual-stale', marketplace: 'manual' },
-				{ name: 'direct', marketplace: '' },
-			],
+			listInstalledPlugins: async () => client.pluginInstallations,
 			listPluginMarketplaces: async () => [
 				{ name: 'awesome-copilot', isDefault: true },
 				{ name: 'auto' },

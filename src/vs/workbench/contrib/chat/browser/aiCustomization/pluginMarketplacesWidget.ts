@@ -293,7 +293,8 @@ export class PluginMarketplacesWidget extends Disposable {
 			store.add(this.hoverService.setupDelayedHoverAtMouse(container, { content: this.getManagedAutoUpdateLabel(entry) }));
 			return;
 		}
-		if (entry.managed || entry.autoUpdate === undefined || !provider.setAutoUpdate) {
+		// Only marketplaces the user added, which are the removable ones, get a switch.
+		if (!entry.removable || entry.autoUpdate === undefined || !provider.setAutoUpdate) {
 			return;
 		}
 		DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', { 'aria-hidden': 'true' }, localize('marketplaces.autoUpdate', "Auto Update")));

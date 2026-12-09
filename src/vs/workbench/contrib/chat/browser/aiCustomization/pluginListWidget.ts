@@ -1337,7 +1337,8 @@ export class PluginListWidget extends Disposable {
 			this.notificationService.error(localize('pluginsUpdateFailed', "Failed to update plugins: {0}", getErrorMessage(error)));
 		} finally {
 			this.updateCommandRunning.set(false, undefined);
-			button.enabled = true;
+			// The command can return while SDK updates continue in the background, so don't re-enable over the service's busy state.
+			button.enabled = !this.pluginUpdatesService.updating.get() && !this.pluginUpdatesService.state.get().loading;
 		}
 	}
 

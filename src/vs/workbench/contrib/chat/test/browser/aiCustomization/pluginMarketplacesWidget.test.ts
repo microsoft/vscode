@@ -339,7 +339,7 @@ suite('PluginMarketplacesWidget', () => {
 				marketplace('enterprise', { managed: true }),
 				marketplace('admin-on', { managed: true, autoUpdate: true, autoUpdateManaged: true }),
 				marketplace('admin-off', { autoUpdate: false, autoUpdateManaged: true }),
-				marketplace('default', { isDefault: true }),
+				marketplace('default', { isDefault: true, autoUpdate: true }),
 			],
 			provider: { setAutoUpdate: async (name, enabled) => { toggled.complete([name, enabled]); } },
 		});

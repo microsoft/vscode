@@ -124,22 +124,31 @@ suite('pluginListWidget', () => {
 		assert.deepStrictEqual(calls, ['update', 'add']);
 	});
 
-	test('the bulk icon runs the Update Plugins command', async () => {
+	test('the bulk icon runs the Update Plugins command and stays disabled while timed-out work continues', async () => {
 		const provider = new class extends mock<NonNullable<IPluginUpdatesState['provider']>>() { }();
-		const command = new DeferredPromise<void>();
 		const calls: string[] = [];
+		const updating = observableValue('updating', false);
 		const widget = Object.assign(Object.create(PluginListWidget.prototype), {
 			harnessService: { ...harnessService, getDescriptorForSession: () => ({ pluginUpdateProvider: provider }) },
 			updateCommandRunning: observableValue('commandRunning', false),
-			commandService: { executeCommand: (id: string) => { calls.push(id); return command.p; } },
+			pluginUpdatesService: { updating, state: constObservable({ loading: false }) },
+			commandService: { executeCommand: async (id: string) => { calls.push(id); } },
 		});
-		const button = { enabled: true };
-		const update = widget.runUpdatePluginsAction(button);
-		const wasRunning = widget.updateCommandRunning.get();
-		command.complete();
-		await update;
-		assert.deepStrictEqual({ calls, wasRunning, running: widget.updateCommandRunning.get(), enabled: button.enabled }, {
-			calls: [UpdateAgentPluginsCommandId], wasRunning: true, running: false, enabled: true,
+		const run = async () => {
+			const button = { enabled: true };
+			const update = widget.runUpdatePluginsAction(button);
+			const wasRunning = widget.updateCommandRunning.get();
+			await update;
+			return { wasRunning, running: widget.updateCommandRunning.get(), enabled: button.enabled };
+		};
+		const completed = await run();
+		// The command returns after its foreground timeout while the SDK update continues.
+		updating.set(true, undefined);
+		const timedOut = await run();
+		assert.deepStrictEqual({ calls, completed, timedOut }, {
+			calls: [UpdateAgentPluginsCommandId, UpdateAgentPluginsCommandId],
+			completed: { wasRunning: true, running: false, enabled: true },
+			timedOut: { wasRunning: true, running: false, enabled: false },
 		});
 	});
 
