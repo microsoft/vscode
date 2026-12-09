@@ -805,10 +805,10 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		if (resourceOrOptions?.isDiffEditor) {
 			editors = editors.filter(editor => !!editor.editorFactoryObject.createDiffEditorInput);
 		}
-		if (resourceOrOptions?.isUntitled) {
-			const untitledResource = URI.from({ scheme: Schemas.untitled });
+		if (resourceOrOptions?.untitledResource) {
+			const untitledResource = resourceOrOptions.untitledResource;
 			editors = editors.filter(editor =>
-				!!editor.editorFactoryObject.createUntitledEditorInput
+				(resourceOrOptions.isDiffEditor || !!editor.editorFactoryObject.createUntitledEditorInput)
 				&& isGlobPatternApplicableToUntitled(editor.globPattern)
 				&& (!editor.options?.canSupportResource || editor.options.canSupportResource(untitledResource))
 			);
