@@ -65,3 +65,10 @@ export const enum ArtifactIntegrationServerToolName {
 	SetArtifactAutomation = 'set_artifact_automation',
 	DisableArtifactAutomation = 'disable_artifact_automation',
 }
+
+/** Names of the tools that let a model discover, open and act on the canvases the host serves. */
+export const enum CanvasServerToolName {
+	ListCanvasCapabilities = 'list_canvas_capabilities',
+	OpenCanvas = 'open_canvas',
+	InvokeCanvasAction = 'invoke_canvas_action',
+}

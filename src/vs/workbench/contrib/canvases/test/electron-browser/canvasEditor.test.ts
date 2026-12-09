@@ -24,9 +24,11 @@ import { IOpenerService, OpenOptions } from '../../../../../platform/opener/comm
 import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { IChatWidgetService } from '../../../chat/browser/chat.js';
+import { IChatService } from '../../../chat/common/chatService/chatService.js';
 import { IBrowserViewModel } from '../../../browserView/common/browserView.js';
 import { WebContentsViewHost } from '../../../browserView/electron-browser/webContentsViewHost.js';
-import { CanvasInput, ICanvasService } from '../../common/canvas.js';
+import { CanvasInput, ICanvasContextService, ICanvasService } from '../../common/canvas.js';
 import { CanvasEditor } from '../../electron-browser/canvasEditor.js';
 
 suite('CanvasEditor', () => {
@@ -63,6 +65,9 @@ suite('CanvasEditor', () => {
 			get error() { return modelError; },
 			screenshot: harnessOptions?.screenshot,
 			onDidChangeFocus: Event.None,
+			elementSelectionState: { active: false, options: {} },
+			onDidSelectElement: Event.None,
+			onDidChangeElementSelectionState: Event.None,
 			onDidChangeLoadingState: loadingState.event,
 			onDidNavigate: Event.None,
 			onDidRequestOpenExternal: openExternal.event,
@@ -90,6 +95,9 @@ suite('CanvasEditor', () => {
 		});
 		instantiationService.stub(IAccessibilityService, { isScreenReaderOptimized: () => false });
 		instantiationService.stub(IAccessibleViewService, {});
+		instantiationService.stub(IChatService, upcastPartial<IChatService>({ onDidSubmitRequest: Event.None }));
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({}));
+		instantiationService.stub(ICanvasContextService, upcastPartial<ICanvasContextService>({}));
 		instantiationService.stub(IOpenerService, {
 			open: async (resource, openOptions) => {
 				opened.push({ resource: resource.toString(), options: openOptions });

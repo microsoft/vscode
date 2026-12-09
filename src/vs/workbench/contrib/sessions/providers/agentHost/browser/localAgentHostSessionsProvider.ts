@@ -48,7 +48,6 @@ import { IFocusedSessionHostService, ISessionHostService } from '../../../../../
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { IGitHubService } from '../../../browser/github/githubService.js';
-import { CopilotCLISessionType } from './baseAgentHostSessionsProvider.js';
 import { DevContainerAgentHostSessionsProvider } from './devContainerAgentHostSessionsProvider.js';
 import { ReconnectableAgentHostAutomationStore } from './reconnectableAgentHostAutomationStore.js';
 
@@ -388,7 +387,7 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 	protected _adapterOptions(agentProvider: string) {
 		return {
 			readOnly: observableFromEvent(this, this._configurationService.onDidChangeConfiguration, () => this._isAgentDisabledByPolicy(agentProvider)),
-			supportsCanvasPresentation: (agentProvider: string) => agentProvider === CopilotCLISessionType.id,
+			supportsCanvasPresentation: () => true,
 			buildWorkspace: (project: IAgentSessionMetadata['project'], workingDirectories: readonly URI[] | undefined, gitHubInfo: IObservable<IGitHubInfo | undefined>, gitState: ISessionGitState | undefined) => {
 				const primary = workingDirectories?.[0];
 				const uriForDescription = project?.uri ?? primary;

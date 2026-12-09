@@ -7,6 +7,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { constObservable } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewType } from '../../../../platform/accessibility/browser/accessibleView.js';
+import { IBrowserElementSelectionOptions } from '../../../../platform/browserView/common/browserView.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
@@ -17,6 +18,7 @@ import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { CanvasInput, canPresentCanvasInGroup, ICanvasContextService } from '../common/canvas.js';
+import { CanvasElementChat } from './canvasElementChat.js';
 import { CanvasView } from './canvasView.js';
 
 export class CanvasEditor extends EditorPane {
@@ -24,6 +26,7 @@ export class CanvasEditor extends EditorPane {
 	static readonly ID = CanvasInput.EDITOR_ID;
 
 	private view!: CanvasView;
+	private elementChat!: CanvasElementChat;
 
 	constructor(
 		group: IEditorGroup,
@@ -45,6 +48,7 @@ export class CanvasEditor extends EditorPane {
 			getHelpContent: () => this.getHelpContent(),
 		}));
 		this._register(this.view.onDidFocus(() => this._onDidFocus?.fire()));
+		this.elementChat = this._register(this.instantiationService.createInstance(CanvasElementChat, this.view));
 	}
 
 	override async setInput(input: CanvasInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
@@ -80,6 +84,21 @@ export class CanvasEditor extends EditorPane {
 		super.dispose();
 	}
 
+	/** Starts selecting an element of the canvas page to add to the chat, or stops it when it is already selecting. */
+	toggleAddElement(options?: IBrowserElementSelectionOptions): void {
+		this.elementChat.toggleAddElement(options);
+	}
+
+	/** Starts commenting on the elements of the canvas page, or stops it when it is already commenting. */
+	toggleElementComments(options?: IBrowserElementSelectionOptions): void {
+		this.elementChat.toggleComments(options);
+	}
+
+	/** Stops selecting elements of the canvas page. */
+	stopElementSelection(): void {
+		this.elementChat.stopSelection();
+	}
+
 	createAccessibleProvider(type: AccessibleViewType): AccessibleContentProvider {
 		return this.view.createAccessibleProvider(type);
 	}
@@ -88,6 +107,7 @@ export class CanvasEditor extends EditorPane {
 		return [
 			localize('canvas.help.overview', "This canvas is a private page owned by its conversation. Its content is available while that conversation is shown."),
 			localize('canvas.help.navigation', "Tab moves through page controls. Use <keybinding:workbench.action.focusNextPart> to leave the page."),
+			localize('canvas.help.commentOnElements', "Use Add Element to Chat in the editor toolbar to add an element of the canvas to the chat input of the conversation that owns this canvas, or Comment on Elements in the Add to Chat menu next to it to comment on elements. Press Enter to select the focused element. In the comment input, press Enter to add the comment or Escape to cancel it. Press Escape outside the comment input to stop selecting elements."),
 			localize('canvas.help.externalLinks', "User-initiated HTTP and HTTPS links that request a new tab or window open outside the canvas."),
 			// Only the Agents window offers an Add Tab menu.
 			this.environmentService.isSessionsWindow

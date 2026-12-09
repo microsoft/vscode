@@ -1427,7 +1427,7 @@ function createContribution(disposables: DisposableStore, opts?: { backendSessio
 		retainConsumedSteeringMessages: opts?.retainConsumedSteeringMessages,
 		useSessionTitleForDefaultChat: opts?.useSessionTitleForDefaultChat,
 		mirrorsPermissionGrants: opts?.mirrorsPermissionGrants,
-		supportsCanvasPresentation: opts?.provider === 'copilotcli' ? opts.canvasPresentationAvailable ?? constObservable(true) : undefined,
+		supportsCanvasPresentation: opts?.canvasPresentationAvailable ?? (opts?.provider === 'copilotcli' ? constObservable(true) : undefined),
 		supportsComputerUseSetup: opts?.supportsComputerUseSetup,
 		isNewSession: sessionResource => listController.isNewSession(sessionResource),
 		onSessionMaterialized: sessionResource => listController.notifySessionMaterialized(sessionResource),
@@ -1895,7 +1895,14 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(contexts.map(context => context?.owner.session.toString()), [undefined, AgentSession.uri('copilotcli', 'gated-canvases').toString(), undefined]);
 		});
 
-		test('does not expose a context for an unsupported provider', async () => {
+		test('exposes a context for any provider the contribution enables presentation for', async () => {
+			const { sessionHandler } = createContribution(disposables, { provider: 'claude', canvasPresentationAvailable: constObservable(true) });
+			const provided = await sessionHandler.provideChatSessionContent(URI.parse('agent-host-copilot:/claude-canvases'), CancellationToken.None);
+			disposables.add(provided);
+			assert.strictEqual(provided.canvasContext?.get()?.owner.session.toString(), AgentSession.uri('claude', 'claude-canvases').toString());
+		});
+
+		test('does not expose a context when the contribution does not enable presentation', async () => {
 			const { sessionHandler } = createContribution(disposables);
 			const provided = await sessionHandler.provideChatSessionContent(URI.parse('agent-host-copilot:/no-canvases'), CancellationToken.None);
 			disposables.add(provided);

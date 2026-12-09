@@ -285,12 +285,14 @@ suite('SessionCanvasService', () => {
 
 		assert.deepStrictEqual({
 			frontendSessionResource: harness.contextService.getFrontendSessionResource(context.owner)?.toString(),
+			frontendChatResource: harness.contextService.getFrontendChatResource(context.owner)?.toString(),
 			definitions,
 			definitionOpens: harness.definitionOpens,
 			definitionListOptions: harness.definitionListOptions,
 			definitionsChanged: changeCount > beforeChange,
 		}, {
 			frontendSessionResource: harness.session.resource.toString(),
+			frontendChatResource: context.owner.chat.toString(),
 			definitions: [harness.definition],
 			definitionOpens: [{ canvas: harness.definition, instanceId: 'preview-instance', options: { retryDeniedConsent: true } }],
 			definitionListOptions: [{ retry: true }],

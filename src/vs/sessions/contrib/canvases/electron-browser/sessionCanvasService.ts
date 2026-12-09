@@ -216,6 +216,11 @@ export class SessionCanvasContextService extends Disposable implements ICanvasCo
 		return session && ownsSession(owner, session) ? session.resource : undefined;
 	}
 
+	getFrontendChatResource(owner: ICanvasOwner): URI | undefined {
+		// The chats of the Agents window are shown under their own resources.
+		return owner.chat;
+	}
+
 	getEditorGroup(owner: ICanvasOwner, input: CanvasInput, restore: boolean): IEditorGroup | undefined {
 		const mainPart = this.editorGroupsService.mainPart;
 		// The window that shows the owner's chat, whichever window has focus: a chat window keeps its canvases in its own

@@ -122,6 +122,9 @@ export class CanvasView extends Disposable {
 	private readonly _presentationVisible = observableValue(this, false);
 	/** Whether the native view is shown at applied, visible bounds. */
 	readonly presentationVisible: IObservable<boolean> = this._presentationVisible;
+	private readonly _livePage = observableValue<IBrowserViewModel | undefined>(this, undefined);
+	/** The page of the attached canvas while it can be used, which it cannot while it failed to load or its provider reconnects. */
+	readonly livePage: IObservable<IBrowserViewModel | undefined> = this._livePage;
 	private readonly semanticChanged = this._register(new Emitter<void>());
 	private readonly _onDidFocus = this._register(new Emitter<void>());
 	/** Fires when the native page gains focus. */
@@ -279,6 +282,10 @@ export class CanvasView extends Disposable {
 		void this._load(input, getLoadKey(canvas.resource, canvas.source), true);
 	}
 
+	private _updateLivePage(): void {
+		this._livePage.set(this.model && !this.model.error && !this.reconnecting ? this.model : undefined, undefined);
+	}
+
 	private _updateReloadButton(): void {
 		const available = !!this.model?.error && this.loadingKey === undefined && !this.reconnecting;
 		// Moving focus to the container while loading can focus the native page before it is ready.
@@ -414,6 +421,7 @@ export class CanvasView extends Disposable {
 			this.host.setVisible(false);
 		}
 		this.host.setModel(model);
+		this._updateLivePage();
 		this.invalidateSemanticContent();
 		this.helpAnnounced = false;
 		if (!model) {
@@ -438,6 +446,7 @@ export class CanvasView extends Disposable {
 			if (this.reconnecting) {
 				return;
 			}
+			this._updateLivePage();
 			this.message.textContent = event.error
 				? localize('canvas.pageFailed', "The canvas page failed to load.")
 				: event.loading ? localize('canvas.pageLoading', "Loading canvas page…") : '';
@@ -453,6 +462,7 @@ export class CanvasView extends Disposable {
 			}
 			this.model = undefined;
 			this._updateReloadButton();
+			this._updateLivePage();
 			this.modelCanvas = undefined;
 			this.loadedKey = undefined;
 			this.host.setModel(undefined);
@@ -519,6 +529,7 @@ export class CanvasView extends Disposable {
 		}
 		this.reconnecting = reconnecting;
 		this._updateReloadButton();
+		this._updateLivePage();
 		this.element.classList.toggle('provider-reconnecting', reconnecting);
 		if (reconnecting) {
 			// A copy, because the host clears its own screenshot when the retained page fails to load.

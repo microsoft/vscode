@@ -1357,7 +1357,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
-	test('enables canvas presentation only for Copilot sessions', () => {
+	test('enables canvas presentation for sessions of every agent', () => {
 		agentHost.setAgents([
 			{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: {} },
 			{ provider: CODEX_AGENT_PROVIDER_ID, displayName: 'Codex', description: '', models: [], capabilities: {} },
@@ -1373,7 +1373,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			supportsCanvases: session.capabilities.get().supportsCanvases,
 		})), [
 			{ sessionType: 'copilotcli', supportsCanvases: true },
-			{ sessionType: CODEX_AGENT_PROVIDER_ID, supportsCanvases: false },
+			{ sessionType: CODEX_AGENT_PROVIDER_ID, supportsCanvases: true },
 		]);
 	});
 

@@ -42,7 +42,7 @@ import { readAgentPermissionResponseMeta } from '../common/meta/agentPermissionR
 import { readMcpServerSource, type McpServerSource } from '../common/meta/mcpCustomizationMeta.js';
 
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
-import { AgentHostOverlapProviderPreparationConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
+import { AgentHostCanvasesEnabledConfigKey, AgentHostOverlapProviderPreparationConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { AgentHostOverlapProviderPreparationSettingId } from '../common/agentService.js';
 import { AgentHostSettingExperimentTrigger } from './agentHostSettingExperimentTrigger.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
@@ -122,6 +122,11 @@ export interface IAgentSideEffectsOptions {
 	readonly getAgent: (session: ProtocolURI, chat?: ProtocolURI) => IAgent | undefined;
 	/** Observable set of registered agents. Triggers `root/agentsChanged` when it changes. */
 	readonly agents: IObservable<readonly IAgent[]>;
+	/**
+	 * Whether the host has canvas sources registered. While canvases are enabled and this holds, every agent advertises
+	 * the canvas capability, because the host serves canvases for chats of any provider.
+	 */
+	readonly hasHostCanvasSources?: IObservable<boolean>;
 	/** Session data service for cleaning up per-session data on disposal. */
 	readonly sessionDataService: ISessionDataService;
 	/** Registry that persists host-injected `/rename` and `!command` turns. */
@@ -442,6 +447,9 @@ export class AgentSideEffects extends Disposable {
 			this._publishPendingCustomizationEnablementRefreshes();
 		}));
 
+		// The canvas capability follows the root `canvasesEnabled` setting for agents that do not implement canvases themselves.
+		this._register(this._agentConfigService.onDidRootConfigChange(() => this._publishAgentInfos(this._options.agents.get())));
+
 		// Owners recorded for teardown follow a chat whose owner changed, so cleaning up a session reaches the chats it owns now.
 		this._register(this._chatOwnership.onDidChangeChatOwner(({ chat, current }) => {
 			if (this._recordedChatOwners.has(chat)) {
@@ -627,11 +635,15 @@ export class AgentSideEffects extends Disposable {
 	 * Publishes agent descriptors using the last known model lists.
 	 */
 	private _publishAgentInfos(agents: readonly IAgent[], reader?: IReader): void {
+		const hasHostCanvasSources = reader ? this._options.hasHostCanvasSources?.read(reader) : this._options.hasHostCanvasSources?.get();
+		// An agent that implements canvases natively declares the capability itself; for every other agent the host serves them.
+		const hostServesCanvases = hasHostCanvasSources === true && this._agentConfigService.getRootValue(platformRootSchema, AgentHostCanvasesEnabledConfigKey) === true;
 		const infos: AgentInfo[] = agents.map(a => {
 			const d = a.getDescriptor();
 			const protectedResources = a.getProtectedResources(reader);
 			const models = reader ? a.models.read(reader) : a.models.get();
 			const customizations = a.getCustomizations?.();
+			const capabilities = hostServesCanvases && d.capabilities?.canvases === undefined ? { ...d.capabilities, canvases: {} } : d.capabilities;
 			return {
 				provider: d.provider, displayName: d.displayName, description: d.description, models: models.map(m => ({
 					id: m.id,
@@ -647,7 +659,7 @@ export class AgentSideEffects extends Disposable {
 				})),
 				customizations: customizations?.length ? [...customizations] : undefined,
 				protectedResources: protectedResources.length > 0 ? protectedResources : undefined,
-				capabilities: d.capabilities ? { ...d.capabilities } : undefined,
+				capabilities: capabilities ? { ...capabilities } : undefined,
 			};
 		});
 		if (equals(this._lastAgentInfos, infos)) {
