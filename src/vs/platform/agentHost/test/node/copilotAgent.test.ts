@@ -4226,20 +4226,29 @@ suite('CopilotAgent', () => {
 		});
 	});
 
-	test('sandbox override survives config resolution but is not inherited by forks; sandboxSource is inherited by independent sessions', async () => {
+	test('sandbox override survives config resolution but is not inherited by forks', async () => {
 		const agent = createTestAgent(disposables);
 		afterTest(() => disposeAgent(agent));
 		const fresh = await agent.resolveChatConfig({});
-		const restored = await agent.resolveChatConfig({ config: { sandboxEnabled: 'off', sandboxSource: 'src-parent', autoApprove: 'default' } });
-		const inherited = agent.getInheritedChatConfig(restored.values);
+		const restored = await agent.resolveChatConfig({ config: { sandboxEnabled: 'off', autoApprove: 'default' } });
 		assert.deepStrictEqual({
 			fresh: fresh.values.sandboxEnabled,
 			restored: restored.values.sandboxEnabled,
-			restoredSource: restored.values.sandboxSource,
-			forkEnabled: inherited?.sandboxEnabled,
-			inheritedSource: inherited?.sandboxSource,
+			fork: agent.getInheritedChatConfig(restored.values)?.sandboxEnabled,
 			mutable: restored.schema.properties.sandboxEnabled.sessionMutable,
-		}, { fresh: undefined, restored: 'off', restoredSource: 'src-parent', forkEnabled: undefined, inheritedSource: 'src-parent', mutable: true });
+		}, { fresh: undefined, restored: 'off', fork: undefined, mutable: true });
+	});
+
+	test('sandboxSource survives config resolution and is inherited by independent sessions', async () => {
+		const agent = createTestAgent(disposables);
+		afterTest(() => disposeAgent(agent));
+		const resolved = await agent.resolveChatConfig({ config: { sandboxSource: 'src-parent', sandboxEnabled: 'off', autoApprove: 'default' } });
+		const inherited = agent.getInheritedChatConfig(resolved.values);
+		assert.deepStrictEqual({
+			resolvedSource: resolved.values.sandboxSource,
+			inheritedSource: inherited?.sandboxSource,
+			inheritedEnabled: inherited?.sandboxEnabled,
+		}, { resolvedSource: 'src-parent', inheritedSource: 'src-parent', inheritedEnabled: undefined });
 	});
 
 	test('sandbox session labels use restored backings and follow actual peer and descendant transfers', async () => {
