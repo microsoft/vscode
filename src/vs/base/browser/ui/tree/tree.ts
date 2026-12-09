@@ -249,14 +249,34 @@ export class TreeError extends Error {
  * that deeply nested trees don't overflow the call stack.
  */
 export function forEachNodeInSubtree<TNode extends { readonly children: readonly TNode[] }>(node: TNode, fn: (node: TNode) => void): void {
-	const stack = [node];
+	fn(node);
 
-	while (stack.length > 0) {
-		const current = stack.pop()!;
-		fn(current);
+	if (node.children.length === 0) {
+		return;
+	}
 
-		for (let i = current.children.length - 1; i >= 0; i--) {
-			stack.push(current.children[i]);
+	// Only nodes with children are put on the stack, so that visiting leaves, which most nodes are, doesn't allocate
+	const parents: TNode[] = [];
+	const indexes: number[] = [];
+	let parent = node;
+	let index = 0;
+
+	while (true) {
+		if (index < parent.children.length) {
+			const child = parent.children[index++];
+			fn(child);
+
+			if (child.children.length > 0) {
+				parents.push(parent);
+				indexes.push(index);
+				parent = child;
+				index = 0;
+			}
+		} else if (parents.length > 0) {
+			parent = parents.pop()!;
+			index = indexes.pop()!;
+		} else {
+			return;
 		}
 	}
 }

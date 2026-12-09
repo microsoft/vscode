@@ -426,17 +426,38 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 	}
 
 	private _setNodeCollapseState(node: IIndexTreeNode<T, TFilterData>, update: CollapseStateUpdate, deep: boolean): boolean {
+		let result = this._setSingleNodeCollapseState(node, update, deep);
+
 		if (isCollapsibleStateUpdate(update) || !update.recursive) {
-			return this._setSingleNodeCollapseState(node, update, deep);
+			return result;
 		}
 
-		let result = false;
+		// Iterative pre-order traversal, so that deeply nested trees don't overflow the call stack. Only the nodes whose
+		// children are being visited are on the stack, so that visiting leaves, which most nodes are, doesn't allocate.
+		// Unlike `forEachNodeInSubtree`, it doesn't call a callback for each node, which is measurably slower.
+		const parents: IIndexTreeNode<T, TFilterData>[] = [];
+		const indexes: number[] = [];
+		let parent = node;
+		let index = 0;
 
-		forEachNodeInSubtree(node, descendant => {
-			result = this._setSingleNodeCollapseState(descendant, update, descendant === node ? deep : true) || result;
-		});
+		while (true) {
+			if (index < parent.children.length) {
+				const child = parent.children[index++];
+				result = this._setSingleNodeCollapseState(child, update, true) || result;
 
-		return result;
+				if (child.children.length > 0) {
+					parents.push(parent);
+					indexes.push(index);
+					parent = child;
+					index = 0;
+				}
+			} else if (parents.length > 0) {
+				parent = parents.pop()!;
+				index = indexes.pop()!;
+			} else {
+				return result;
+			}
+		}
 	}
 
 	private _setSingleNodeCollapseState(node: IIndexTreeNode<T, TFilterData>, update: CollapseStateUpdate, deep: boolean): boolean {
@@ -493,9 +514,32 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 		treeListElements: ITreeNode<T, TFilterData>[],
 		onDidCreateNode?: (node: ITreeNode<T, TFilterData>) => void
 	): IIndexTreeNode<T, TFilterData> {
+		const node = this._createSingleTreeNode(treeElement, parent, parentVisibility, revealed, treeListElements);
+		const children = treeElement.children?.[Symbol.iterator]();
+		const next = children?.next();
+
+		if (children && next && !next.done) {
+			this._createTreeNodeDescendants(node, revealed, children, next.value, treeListElements, onDidCreateNode);
+		} else {
+			this._finishCreatedTreeNode(node, revealed, 1, 0, treeListElements, onDidCreateNode);
+		}
+
+		return node;
+	}
+
+	/**
+	 * Creates the descendants of `node`, whose `children` iterator has already returned `firstChild`, and then finishes `node`.
+	 */
+	private _createTreeNodeDescendants(
+		node: IIndexTreeNode<T, TFilterData>,
+		revealed: boolean,
+		children: Iterator<ITreeElement<T>>,
+		firstChild: ITreeElement<T>,
+		treeListElements: ITreeNode<T, TFilterData>[],
+		onDidCreateNode?: (node: ITreeNode<T, TFilterData>) => void
+	): void {
 		interface ICreateTreeNodeFrame {
 			readonly node: IIndexTreeNode<T, TFilterData>;
-			readonly visibility: TreeVisibility;
 			readonly revealed: boolean;
 			readonly childRevealed: boolean;
 			readonly children: Iterator<ITreeElement<T>>;
@@ -503,87 +547,57 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 			visibleChildrenCount: number;
 		}
 
-		const enter = (treeElement: ITreeElement<T>, parent: IIndexTreeNode<T, TFilterData>, parentVisibility: TreeVisibility, revealed: boolean): ICreateTreeNodeFrame => {
-			const node: IIndexTreeNode<T, TFilterData> = {
-				parent,
-				element: treeElement.element,
-				children: [],
-				depth: parent.depth + 1,
-				visibleChildrenCount: 0,
-				visibleChildIndex: -1,
-				collapsible: typeof treeElement.collapsible === 'boolean' ? treeElement.collapsible : (typeof treeElement.collapsed !== 'undefined'),
-				collapsed: typeof treeElement.collapsed === 'undefined' ? this.collapseByDefault : treeElement.collapsed,
-				renderNodeCount: 1,
-				visibility: TreeVisibility.Visible,
-				visible: true,
-				filterData: undefined
-			};
-
-			const visibility = this._filterNode(node, parentVisibility);
-			node.visibility = visibility;
-
-			if (revealed) {
-				treeListElements.push(node);
-			}
-
-			const childElements = treeElement.children || Iterable.empty();
-			const childRevealed = revealed && visibility !== TreeVisibility.Hidden && !node.collapsed;
-
-			return { node, visibility, revealed, childRevealed, children: childElements[Symbol.iterator](), renderNodeCount: 1, visibleChildrenCount: 0 };
-		};
-
-		const leave = ({ node, visibility, revealed, renderNodeCount, visibleChildrenCount }: ICreateTreeNodeFrame): void => {
-			if (!this.allowNonCollapsibleParents) {
-				node.collapsible = node.collapsible || node.children.length > 0;
-			}
-
-			node.visibleChildrenCount = visibleChildrenCount;
-			node.visible = visibility === TreeVisibility.Recurse ? visibleChildrenCount > 0 : (visibility === TreeVisibility.Visible);
-
-			if (!node.visible) {
-				node.renderNodeCount = 0;
-
-				if (revealed) {
-					treeListElements.pop();
-				}
-			} else if (!node.collapsed) {
-				node.renderNodeCount = renderNodeCount;
-			}
-
-			onDidCreateNode?.(node);
-		};
-
-		// Iterative depth-first traversal, so that deeply nested trees don't overflow the call stack
-		const stack: ICreateTreeNodeFrame[] = [enter(treeElement, parent, parentVisibility, revealed)];
+		// Iterative depth-first traversal, so that deeply nested trees don't overflow the call stack. Only the nodes whose
+		// children are being created have a frame, so that creating leaves, which most nodes are, doesn't allocate one.
+		// Each iteration creates `treeElement` as a child of the node of the frame on top of the stack.
+		const stack: ICreateTreeNodeFrame[] = [{ node, revealed, childRevealed: revealed && node.visibility !== TreeVisibility.Hidden && !node.collapsed, children, renderNodeCount: 1, visibleChildrenCount: 0 }];
+		let treeElement = firstChild;
 		let failedIterator: Iterator<ITreeElement<T>> | undefined;
 
 		try {
 			while (true) {
-				const frame = stack[stack.length - 1];
-				failedIterator = frame.children;
-				const next = frame.children.next();
-				failedIterator = undefined;
+				const parentFrame = stack[stack.length - 1];
+				const childRevealed = parentFrame.childRevealed;
+				let child = this._createSingleTreeNode(treeElement, parentFrame.node, parentFrame.node.visibility, childRevealed, treeListElements);
+				const grandchildren = treeElement.children?.[Symbol.iterator]();
+				let next = grandchildren?.next();
 
-				if (!next.done) {
-					stack.push(enter(next.value, frame.node, frame.visibility, frame.childRevealed));
+				if (grandchildren && next && !next.done) {
+					const grandchildRevealed = childRevealed && child.visibility !== TreeVisibility.Hidden && !child.collapsed;
+					stack.push({ node: child, revealed: childRevealed, childRevealed: grandchildRevealed, children: grandchildren, renderNodeCount: 1, visibleChildrenCount: 0 });
+					treeElement = next.value;
 					continue;
 				}
 
-				stack.pop();
-				leave(frame);
+				// `child` has no children. Finish it, and then each ancestor that it, or a finished ancestor, was the last child of.
+				this._finishCreatedTreeNode(child, childRevealed, 1, 0, treeListElements, onDidCreateNode);
 
-				const parentFrame = stack[stack.length - 1];
+				while (true) {
+					const frame = stack[stack.length - 1];
+					frame.node.children.push(child);
+					frame.renderNodeCount += child.renderNodeCount;
 
-				if (!parentFrame) {
-					return frame.node;
-				}
+					if (child.visible) {
+						child.visibleChildIndex = frame.visibleChildrenCount++;
+					}
 
-				const child = frame.node;
-				parentFrame.node.children.push(child);
-				parentFrame.renderNodeCount += child.renderNodeCount;
+					failedIterator = frame.children;
+					next = frame.children.next();
+					failedIterator = undefined;
 
-				if (child.visible) {
-					child.visibleChildIndex = parentFrame.visibleChildrenCount++;
+					if (!next.done) {
+						treeElement = next.value;
+						break;
+					}
+
+					stack.pop();
+					this._finishCreatedTreeNode(frame.node, frame.revealed, frame.renderNodeCount, frame.visibleChildrenCount, treeListElements, onDidCreateNode);
+
+					if (stack.length === 0) {
+						return;
+					}
+
+					child = frame.node;
 				}
 			}
 		} catch (error) {
@@ -605,6 +619,68 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 		}
 	}
 
+	/**
+	 * Creates the node for `treeElement`, without its children, and filters it.
+	 */
+	private _createSingleTreeNode(
+		treeElement: ITreeElement<T>,
+		parent: IIndexTreeNode<T, TFilterData>,
+		parentVisibility: TreeVisibility,
+		revealed: boolean,
+		treeListElements: ITreeNode<T, TFilterData>[]
+	): IIndexTreeNode<T, TFilterData> {
+		const node: IIndexTreeNode<T, TFilterData> = {
+			parent,
+			element: treeElement.element,
+			children: [],
+			depth: parent.depth + 1,
+			visibleChildrenCount: 0,
+			visibleChildIndex: -1,
+			collapsible: typeof treeElement.collapsible === 'boolean' ? treeElement.collapsible : (typeof treeElement.collapsed !== 'undefined'),
+			collapsed: typeof treeElement.collapsed === 'undefined' ? this.collapseByDefault : treeElement.collapsed,
+			renderNodeCount: 1,
+			visibility: TreeVisibility.Visible,
+			visible: true,
+			filterData: undefined
+		};
+
+		node.visibility = this._filterNode(node, parentVisibility);
+
+		if (revealed) {
+			treeListElements.push(node);
+		}
+
+		return node;
+	}
+
+	private _finishCreatedTreeNode(
+		node: IIndexTreeNode<T, TFilterData>,
+		revealed: boolean,
+		renderNodeCount: number,
+		visibleChildrenCount: number,
+		treeListElements: ITreeNode<T, TFilterData>[],
+		onDidCreateNode?: (node: ITreeNode<T, TFilterData>) => void
+	): void {
+		if (!this.allowNonCollapsibleParents) {
+			node.collapsible = node.collapsible || node.children.length > 0;
+		}
+
+		node.visibleChildrenCount = visibleChildrenCount;
+		node.visible = node.visibility === TreeVisibility.Recurse ? visibleChildrenCount > 0 : (node.visibility === TreeVisibility.Visible);
+
+		if (!node.visible) {
+			node.renderNodeCount = 0;
+
+			if (revealed) {
+				treeListElements.pop();
+			}
+		} else if (!node.collapsed) {
+			node.renderNodeCount = renderNodeCount;
+		}
+
+		onDidCreateNode?.(node);
+	}
+
 	private updateNodeAfterCollapseChange(node: IIndexTreeNode<T, TFilterData>): ITreeNode<T, TFilterData>[] {
 		const previousRenderNodeCount = node.renderNodeCount;
 		const result: ITreeNode<T, TFilterData>[] = [];
@@ -623,19 +699,31 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 		result.push(node);
 		node.renderNodeCount = 1;
 
-		// Iterative depth-first traversal, so that deeply nested trees don't overflow the call stack
+		if (node.collapsed || node.children.length === 0) {
+			this._onDidChangeRenderNodeCount.fire(node);
+			return 1;
+		}
+
+		// Iterative depth-first traversal, so that deeply nested trees don't overflow the call stack. Only the nodes whose
+		// children are being visited have a frame, so that visiting leaves, which most nodes are, doesn't allocate one.
 		const stack: { node: IIndexTreeNode<T, TFilterData>; index: number }[] = [{ node, index: 0 }];
 
 		while (stack.length > 0) {
 			const frame = stack[stack.length - 1];
 
-			if (!frame.node.collapsed && frame.index < frame.node.children.length) {
+			if (frame.index < frame.node.children.length) {
 				const child = frame.node.children[frame.index++];
 
 				if (child.visible !== false) {
 					result.push(child);
 					child.renderNodeCount = 1;
-					stack.push({ node: child, index: 0 });
+
+					if (!child.collapsed && child.children.length > 0) {
+						stack.push({ node: child, index: 0 });
+					} else {
+						this._onDidChangeRenderNodeCount.fire(child);
+						frame.node.renderNodeCount++;
+					}
 				}
 
 				continue;
@@ -670,103 +758,96 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 			readonly visibility: TreeVisibility | undefined;
 			readonly revealed: boolean;
 			readonly resultStartLength: number;
-			readonly visitChildren: boolean;
 			index: number;
-			visibleChildIndex: number;
-			hasVisibleDescendants: boolean;
+			visibleChildrenCount: number;
 		}
 
-		const enter = (node: IIndexTreeNode<T, TFilterData>, parentVisibility: TreeVisibility | undefined, revealed: boolean): IFilterChangeFrame | undefined => {
-			let visibility: TreeVisibility | undefined;
+		let visibility: TreeVisibility | undefined;
 
-			if (node !== this.root) {
-				visibility = this._filterNode(node, parentVisibility!);
+		if (node !== this.root) {
+			visibility = this._filterNode(node, parentVisibility);
 
-				if (visibility === TreeVisibility.Hidden) {
-					node.visible = false;
-					node.renderNodeCount = 0;
-					return undefined;
-				}
-
-				if (revealed) {
-					result.push(node);
-				}
-			}
-
-			const resultStartLength = result.length;
-			node.renderNodeCount = node === this.root ? 0 : 1;
-
-			const visitChildren = !node.collapsed || visibility !== TreeVisibility.Hidden;
-			return { node, visibility, revealed, resultStartLength, visitChildren, index: 0, visibleChildIndex: 0, hasVisibleDescendants: false };
-		};
-
-		const leave = ({ node, visibility, revealed, resultStartLength, visitChildren, visibleChildIndex, hasVisibleDescendants }: IFilterChangeFrame): boolean => {
-			node.visibleChildrenCount = visitChildren ? visibleChildIndex : 0;
-
-			if (node !== this.root) {
-				node.visible = visibility === TreeVisibility.Recurse ? hasVisibleDescendants : (visibility === TreeVisibility.Visible);
-				node.visibility = visibility!;
-			}
-
-			if (!node.visible) {
+			if (visibility === TreeVisibility.Hidden) {
+				node.visible = false;
 				node.renderNodeCount = 0;
-
-				if (revealed) {
-					result.pop();
-				}
-			} else if (!node.collapsed) {
-				node.renderNodeCount += result.length - resultStartLength;
+				return false;
 			}
 
-			this._onDidChangeRenderNodeCount.fire(node);
-			return node.visible;
-		};
-
-		const onChildVisited = (parentFrame: IFilterChangeFrame, child: IIndexTreeNode<T, TFilterData>, childVisible: boolean): void => {
-			parentFrame.hasVisibleDescendants = childVisible || parentFrame.hasVisibleDescendants;
-
-			if (child.visible) {
-				child.visibleChildIndex = parentFrame.visibleChildIndex++;
+			if (revealed) {
+				result.push(node);
 			}
-		};
-
-		const rootFrame = enter(node, parentVisibility, revealed);
-
-		if (!rootFrame) {
-			return false;
 		}
 
-		// Iterative depth-first traversal, so that deeply nested trees don't overflow the call stack
-		const stack: IFilterChangeFrame[] = [rootFrame];
+		node.renderNodeCount = node === this.root ? 0 : 1;
+
+		// Iterative depth-first traversal, so that deeply nested trees don't overflow the call stack. Only the nodes whose
+		// children are being visited have a frame, so that visiting leaves, which most nodes are, doesn't allocate one.
+		const stack: IFilterChangeFrame[] = [{ node, visibility, revealed, resultStartLength: result.length, index: 0, visibleChildrenCount: 0 }];
 		let visible = false;
 
 		while (stack.length > 0) {
 			const frame = stack[stack.length - 1];
 
-			if (frame.visitChildren && frame.index < frame.node.children.length) {
+			if (frame.index < frame.node.children.length) {
 				const child = frame.node.children[frame.index++];
-				const childFrame = enter(child, frame.visibility, frame.revealed && !frame.node.collapsed);
+				const childVisibility = this._filterNode(child, frame.visibility!);
 
-				if (childFrame) {
-					stack.push(childFrame);
-				} else {
-					onChildVisited(frame, child, false);
+				if (childVisibility === TreeVisibility.Hidden) {
+					child.visible = false;
+					child.renderNodeCount = 0;
+					continue;
+				}
+
+				const childRevealed = frame.revealed && !frame.node.collapsed;
+
+				if (childRevealed) {
+					result.push(child);
+				}
+
+				child.renderNodeCount = 1;
+
+				if (child.children.length > 0) {
+					stack.push({ node: child, visibility: childVisibility, revealed: childRevealed, resultStartLength: result.length, index: 0, visibleChildrenCount: 0 });
+				} else if (this._finishNodeAfterFilterChange(child, childVisibility, childRevealed, 0, result.length, result)) {
+					child.visibleChildIndex = frame.visibleChildrenCount++;
 				}
 
 				continue;
 			}
 
 			stack.pop();
-			visible = leave(frame);
+			visible = this._finishNodeAfterFilterChange(frame.node, frame.visibility, frame.revealed, frame.visibleChildrenCount, frame.resultStartLength, result);
 
 			const parentFrame = stack[stack.length - 1];
 
-			if (parentFrame) {
-				onChildVisited(parentFrame, frame.node, visible);
+			if (parentFrame && visible) {
+				frame.node.visibleChildIndex = parentFrame.visibleChildrenCount++;
 			}
 		}
 
 		return visible;
+	}
+
+	private _finishNodeAfterFilterChange(node: IIndexTreeNode<T, TFilterData>, visibility: TreeVisibility | undefined, revealed: boolean, visibleChildrenCount: number, resultStartLength: number, result: ITreeNode<T, TFilterData>[]): boolean {
+		node.visibleChildrenCount = visibleChildrenCount;
+
+		if (node !== this.root) {
+			node.visible = visibility === TreeVisibility.Recurse ? visibleChildrenCount > 0 : (visibility === TreeVisibility.Visible);
+			node.visibility = visibility!;
+		}
+
+		if (!node.visible) {
+			node.renderNodeCount = 0;
+
+			if (revealed) {
+				result.pop();
+			}
+		} else if (!node.collapsed) {
+			node.renderNodeCount += result.length - resultStartLength;
+		}
+
+		this._onDidChangeRenderNodeCount.fire(node);
+		return node.visible;
 	}
 
 	private _updateAncestorsRenderNodeCount(node: IIndexTreeNode<T, TFilterData> | undefined, diff: number): void {
