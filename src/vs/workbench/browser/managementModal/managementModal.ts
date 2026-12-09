@@ -188,13 +188,17 @@ export interface IManagementModalViewState {
 export interface IManagementModalForm {
 	readonly container: HTMLElement;
 	readonly contextKeyService: IContextKeyService;
+	/**
+	 * Cancelled when the widget closes the form without saving: Escape, the form's Close button, choosing a destination,
+	 * another form replacing it or the widget going away. The widget closes the form itself; stop any work it started.
+	 */
 	readonly token: CancellationToken;
-	/** Closes the form; `saved` says whether it committed. */
+	/** Closes the form; `saved` says whether it committed. Does nothing once the form has closed. */
 	done(saved: boolean): void;
 }
 
 export interface IManagementModalFormOptions {
-	/** Called once the form closes, before focus moves. */
+	/** Called once the form closes, through `done` or the widget, before focus moves. Not called once the widget is gone. */
 	didClose?(saved: boolean): void;
 	/** Moves focus after the form closes; return false to let the widget decide. */
 	restoreFocus?(saved: boolean, opener: Element | null): boolean;
@@ -251,6 +255,8 @@ export interface IManagementModalFilterChange {
 interface IOpenForm {
 	readonly cancellation: CancellationTokenSource;
 	readonly options: IManagementModalFormOptions | undefined;
+	/** What had focus when the form opened, which gets it back when the form closes without saving. */
+	readonly opener: Element | null;
 }
 
 interface ISortHeader {
@@ -430,7 +436,11 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.coverStyle = createStyleSheet(this.domNode);
 		liveWidgets.add(this);
 		this._register(toDisposable(() => liveWidgets.delete(this)));
-		this._register(toDisposable(() => this.form?.cancellation.cancel()));
+		this._register(toDisposable(() => {
+			if (this.form) {
+				this.discardForm(this.form);
+			}
+		}));
 		// Focused buttons swallow Escape, so take the close-panel keybinding before they see it, as the modal part does for its own.
 		this._register(dom.addDisposableListener(this.domNode, dom.EventType.KEY_DOWN, event => {
 			const keyboardEvent = new StandardKeyboardEvent(event);
@@ -753,13 +763,13 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 
 	/** Someone chose a destination: a form protecting a draft is asked first. */
 	private chooseNavigation(id: string): void {
-		const form = this.form;
-		if (!form?.options?.canClose) {
+		if (!this.form?.options?.canClose) {
 			this.selectNavigation(id);
 			return;
 		}
+		// A form opened while the previous one closed keeps the current destination.
 		void this.closeForm().then(closed => {
-			if (closed && !this._store.isDisposed && (!this.form || this.form === form)) {
+			if (closed && !this._store.isDisposed && !this.form) {
 				this.selectNavigation(id);
 			}
 		});
@@ -767,7 +777,9 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 
 	private showNavigation(announce: boolean): void {
 		this.selected = undefined;
-		this.form?.cancellation.cancel();
+		if (this.form) {
+			this.discardForm(this.form);
+		}
 		this.updateNavigation();
 		const item = this.navigationItem;
 		if (item?.kind === 'page') {
@@ -1373,16 +1385,22 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 
 	/**
 	 * Opens a draft form over the details, closing any form already open without asking it; call {@link closeForm}
-	 * first when that form may protect a draft. Returns undefined once the widget is gone.
+	 * first when that form may protect a draft. Returns undefined once the widget is gone, or when another form opened
+	 * as that one closed, which stays open.
 	 */
 	openForm(title: string, options?: IManagementModalFormOptions): IManagementModalForm | undefined {
 		if (this._store.isDisposed || !this.domNode.isConnected) {
 			return undefined;
 		}
-		this.form?.cancellation.cancel();
+		if (this.form) {
+			this.discardForm(this.form);
+			// Discarding once keeps replacement bounded, even when each closing form opens another.
+			if (this.form || this._store.isDisposed) {
+				return undefined;
+			}
+		}
 		this.pendingFocus.clear();
-		const opener = dom.getActiveElement();
-		const form: IOpenForm = { cancellation: new CancellationTokenSource(), options };
+		const form: IOpenForm = { cancellation: new CancellationTokenSource(), options, opener: dom.getActiveElement() };
 		this.form = form;
 		this.formTitle.textContent = title;
 		dom.clearNode(this.formHost);
@@ -1392,40 +1410,63 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			contextKeyService: this.scopedContextKeyService,
 			token: form.cancellation.token,
 			done: (saved: boolean) => {
-				form.cancellation.dispose();
-				if (this.form !== form || this._store.isDisposed) {
-					return;
+				// From a cancellation listener, disposing would skip the listeners after it; discardForm disposes it once they've run.
+				if (!form.cancellation.token.isCancellationRequested) {
+					form.cancellation.dispose();
 				}
-				// Focus comes back only when the form had it, or lost it as it closed; choosing a destination, for one,
-				// has already moved it.
-				const active = dom.getActiveElement();
-				const restoreFocus = dom.isAncestorOfActiveElement(this.formLayer) || !active || active === active.ownerDocument.body;
-				this.form = undefined;
-				this.updatePanel();
-				options?.didClose?.(saved);
-				if (!restoreFocus) {
-					return;
-				}
-				// The form finishes disposing after it reports done, which drops focus; return it to
-				// whatever opened the form, or to the table, or on a page to its navigation item.
-				this.pendingFocus.value = disposableTimeout(() => {
-					if (options?.restoreFocus?.(saved, opener)) {
-						return;
-					}
-					if (dom.isHTMLElement(opener) && opener.isConnected && this.domNode.contains(opener) && !saved) {
-						opener.focus();
-						if (dom.getActiveElement() === opener) {
-							return;
-						}
-					}
-					if (this.showsCollection) {
-						this.table.domFocus();
-					} else {
-						this.focus();
-					}
-				}, 0);
+				this.finishForm(form, saved);
 			},
 		};
+	}
+
+	/** Discards the form: cancels its token, so its consumer can stop, and closes it as `done(false)` does. */
+	private discardForm(form: IOpenForm): void {
+		// A form already being discarded, such as one replaced from its own cancellation listener, only needs closing.
+		if (!form.cancellation.token.isCancellationRequested) {
+			form.cancellation.cancel();
+			form.cancellation.dispose();
+		}
+		this.finishForm(form, false);
+	}
+
+	/** Closes the form once, whether its consumer reports done or the widget discards it. */
+	private finishForm(form: IOpenForm, saved: boolean): void {
+		if (this.form !== form) {
+			return;
+		}
+		this.form = undefined;
+		if (this._store.isDisposed) {
+			return;
+		}
+		// Focus comes back only when the form had it, or lost it as it closed; choosing a destination, for one,
+		// has already moved it.
+		const active = dom.getActiveElement();
+		const restoreFocus = dom.isAncestorOfActiveElement(this.formLayer) || !active || active === active.ownerDocument.body;
+		this.updatePanel();
+		form.options?.didClose?.(saved);
+		// A form opened as this one closed keeps focus.
+		if (!restoreFocus || this.form || this._store.isDisposed) {
+			return;
+		}
+		// The form finishes disposing after it closes, which drops focus; return it to
+		// whatever opened the form, or to the table, or on a page to its navigation item.
+		const { options, opener } = form;
+		this.pendingFocus.value = disposableTimeout(() => {
+			if (options?.restoreFocus?.(saved, opener)) {
+				return;
+			}
+			if (dom.isHTMLElement(opener) && opener.isConnected && this.domNode.contains(opener) && !saved) {
+				opener.focus();
+				if (dom.getActiveElement() === opener) {
+					return;
+				}
+			}
+			if (this.showsCollection) {
+				this.table.domFocus();
+			} else {
+				this.focus();
+			}
+		}, 0);
 	}
 
 	get hasForm(): boolean {
@@ -1445,9 +1486,9 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			return false;
 		}
 		if (this.form === form) {
-			form.cancellation.cancel();
+			this.discardForm(form);
 		}
-		return !this.form || this.form === form;
+		return !this.form;
 	}
 
 	/** Escape closes the form on top first, then the details. */

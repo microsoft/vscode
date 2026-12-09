@@ -6,6 +6,14 @@
 import { expect, test } from '@playwright/test';
 import { openFixture } from './utils.js';
 
+test('cancelling a form closes it without a cancellation listener', async ({ page }) => {
+	await openFixture(page, 'managementModal/DraftForm/Dark', '.management-modal-panel-layer.form');
+	const form = page.locator('.management-modal-panel-layer.form');
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await expect(form).toBeHidden();
+	await expect(page.getByRole('button', { name: 'Close Details' })).toBeVisible();
+});
+
 test('focus returns to uncovered search when the selected details disappear', async ({ page }) => {
 	await openFixture(page, 'managementModal/DetailsOpen/Dark', '.management-modal-detail');
 	const search = page.getByRole('textbox', { name: 'Search skills', includeHidden: true });

@@ -649,6 +649,89 @@ suite('ManagementModalWidget', () => {
 		});
 	});
 
+	test('Escape, Close and choosing a destination close a form that ignores its token', async () => {
+		const { container, widget } = create();
+		const opener = container.querySelector<HTMLElement>('.management-modal-nav-item')!;
+		const layer = container.querySelector<HTMLElement>('.management-modal-panel-layer.form')!;
+		const closed: string[] = [];
+		const open = (name: string) => {
+			opener.focus();
+			const form = widget.openForm(name, { didClose: saved => closed.push(`${name}: ${saved}`) })!;
+			dom.append(form.container, dom.$<HTMLInputElement>('input')).focus();
+			return form;
+		};
+		const state = (form: ReturnType<typeof open>) => ({ open: widget.hasForm, layerHidden: layer.hidden, cancelled: form.token.isCancellationRequested });
+		const escaped = open('escape');
+		widget.closeTopLayer();
+		const afterEscape = state(escaped);
+		await timeout(0);
+		const focusReturned = dom.getActiveElement() === opener;
+		// Reporting done once the widget closed the form changes nothing.
+		escaped.done(false);
+		const dismissed = open('close');
+		container.querySelector<HTMLElement>('.management-modal-panel-layer.form .monaco-button')!.click();
+		const afterClose = state(dismissed);
+		const navigated = open('navigate');
+		widget.getNavigationElement('a')!.click();
+		assert.deepStrictEqual({ afterEscape, focusReturned, afterClose, afterNavigation: { ...state(navigated), navigation: widget.navigationId }, closed }, {
+			afterEscape: { open: false, layerHidden: true, cancelled: true },
+			focusReturned: true,
+			afterClose: { open: false, layerHidden: true, cancelled: true },
+			afterNavigation: { open: false, layerHidden: true, cancelled: true, navigation: 'a' },
+			closed: ['escape: false', 'close: false', 'navigate: false'],
+		});
+	});
+
+	test('a form reporting done from its cancellation closes once, its other listeners still hear it, and a form its close opens keeps focus', async () => {
+		const { container, widget } = create();
+		const heard: string[] = [];
+		const closed: boolean[] = [];
+		let next: HTMLInputElement | undefined;
+		container.querySelector<HTMLElement>('.management-modal-nav-item')!.focus();
+		const form = widget.openForm('Edit', {
+			didClose: saved => {
+				closed.push(saved);
+				next = dom.append(widget.openForm('Next')!.container, dom.$<HTMLInputElement>('input'));
+				next.focus();
+			},
+		})!;
+		store.add(form.token.onCancellationRequested(() => form.done(false)));
+		store.add(form.token.onCancellationRequested(() => heard.push('listener')));
+		dom.append(form.container, dom.$<HTMLInputElement>('input')).focus();
+		widget.closeTopLayer();
+		await timeout(0);
+		assert.deepStrictEqual({ closed, heard, open: widget.hasForm, focusedNext: !!next && dom.getActiveElement() === next }, {
+			closed: [false], heard: ['listener'], open: true, focusedNext: true,
+		});
+	});
+
+	test('replacing a form cancels it once, keeping a form opened as it closes until the widget goes away', () => {
+		const { widget } = create();
+		const forms: NonNullable<ReturnType<typeof widget.openForm>>[] = [];
+		const closed: number[] = [];
+		// Each form opens another as it's cancelled, up to a limit that unbounded replacement would reach.
+		const open = () => {
+			const index = forms.length;
+			const form = widget.openForm(`Form ${index}`, { didClose: () => closed.push(index) });
+			if (form) {
+				forms.push(form);
+				store.add(form.token.onCancellationRequested(() => {
+					if (forms.length < 5) {
+						open();
+					}
+				}));
+			}
+		};
+		open();
+		const replacement = widget.openForm('Replacement');
+		const replaced = { replacement: !!replacement, forms: forms.length, closed: [...closed], cancelled: forms.map(form => form.token.isCancellationRequested) };
+		widget.dispose();
+		assert.deepStrictEqual({ replaced, disposed: { forms: forms.length, closed, cancelled: forms.map(form => form.token.isCancellationRequested), open: widget.hasForm } }, {
+			replaced: { replacement: false, forms: 2, closed: [0], cancelled: [true, false] },
+			disposed: { forms: 2, closed: [0], cancelled: [true, true], open: false },
+		});
+	});
+
 	test('choosing another destination cancels the form and clears the details', () => {
 		const { widget, log } = create();
 		widget.openDetails('one');
