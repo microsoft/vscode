@@ -11,7 +11,7 @@ import { Disposable, DisposableMap, DisposableStore } from '../../../../base/com
 import { autorun, derived, IObservable, observableValue } from '../../../../base/common/observable.js';
 import { basename, dirname, joinPath } from '../../../../base/common/resources.js';
 import { isObject } from '../../../../base/common/types.js';
-import { URI, UriComponents } from '../../../../base/common/uri.js';
+import { isUriComponents, URI, UriComponents } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -858,7 +858,8 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const workspaces = (Array.isArray(stored) ? stored : []).flatMap((entry): IRecentSessionWorkspace[] => {
 			try {
 				const { uri: storedUri, name, folders, owned, icon, color, local, previousUris } = entry as IStoredWorkspace;
-				if (typeof name !== 'string' || !Array.isArray(folders)) {
+				// Folders that are not all URIs would change the default folder; former files that are not URIs are skipped
+				if (typeof name !== 'string' || !Array.isArray(folders) || !folders.every(isUriComponents)) {
 					return [];
 				}
 				const uri = URI.revive(storedUri);
@@ -867,7 +868,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 				if (localValue) {
 					localAppearance.set(key, localValue);
 				}
-				const revivedPrevious = Array.isArray(previousUris) ? previousUris.map(previous => URI.revive(previous)) : [];
+				const revivedPrevious = Array.isArray(previousUris) ? previousUris.filter(isUriComponents).map(previous => URI.revive(previous)) : [];
 				return [this._withAppearance({
 					uri,
 					name,

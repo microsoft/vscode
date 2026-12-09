@@ -1359,4 +1359,25 @@ suite('SessionWorkspacesService', () => {
 			insider: [{ contextKey: true, service: true }, { contextKey: true, service: true }, { contextKey: false, service: false }],
 		});
 	});
+
+	test('drops a stored workspace whose folders are not all URIs and skips former files that are not, so the catalogue can be written again', async () => {
+		const storage = disposables.add(new TestStorageService());
+		const file = (name: string) => localFile(`/work/${name}.code-workspace`).toJSON();
+		storage.store('sessions.workspaces', JSON.stringify([
+			{ uri: file('null-folder'), name: 'Null Folder', folders: [vscode.toJSON(), null] },
+			{ uri: file('empty-folder'), name: 'Empty Folder', folders: [{}, chat.toJSON()] },
+			{ uri: file('agents'), name: 'Agents', folders: [vscode.toJSON(), chat.toJSON()], previousUris: [null, file('before'), {}, 'before'] },
+		]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const { service } = await createService({ storage });
+		const loaded = service.managedWorkspaces.get().map(workspace => ({ name: workspace.name, folders: workspace.folders.map(pathOf), previousUris: workspace.previousUris?.map(pathOf) }));
+
+		const created = await refusal(service.createWorkspace('Docs', [docs]));
+		const stored: { name: string; previousUris?: unknown[] }[] = JSON.parse(storage.get('sessions.workspaces', StorageScope.APPLICATION)!);
+
+		assert.deepStrictEqual({ loaded, created, stored: stored.map(({ name, previousUris }) => ({ name, previousUris: previousUris?.length })) }, {
+			loaded: [{ name: 'Agents', folders: ['/work/vscode', '/work/vscode-copilot-chat'], previousUris: ['/work/before.code-workspace'] }],
+			created: undefined,
+			stored: [{ name: 'Docs', previousUris: undefined }, { name: 'Agents', previousUris: 1 }],
+		});
+	});
 });
