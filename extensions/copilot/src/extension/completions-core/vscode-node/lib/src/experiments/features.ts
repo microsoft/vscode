@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ILogService } from '../../../../../../platform/log/common/logService';
-import { IExperimentationService } from '../../../../../../platform/telemetry/common/nullExperimentationService';
+import { IExperimentationService, isExposureReportingExperimentationService } from '../../../../../../platform/telemetry/common/nullExperimentationService';
 import { IInstantiationService } from '../../../../../../util/vs/platform/instantiation/common/instantiation';
 import {
 	DEFAULT_MAX_COMPLETION_LENGTH,
@@ -101,9 +101,12 @@ export class Features implements ICompletionsFeaturesService {
 
 	private createExpConfigAndFilters(token: CopilotToken) {
 
+		const experimentationService = this.experimentationService;
+		const reportingService = isExposureReportingExperimentationService(experimentationService) ? experimentationService : undefined;
+		const reportExposure = reportingService?.createExposureReporter();
 		const exp2: Partial<Record<ExpTreatmentVariables, ExpTreatmentVariableValue>> = {};
 		for (const varName of Object.values<ExpTreatmentVariables>(ExpTreatmentVariables)) {
-			const value = this.experimentationService.peekTreatmentVariable<ExpTreatmentVariableValue>(varName);
+			const value = reportingService ? reportingService.peekTreatmentVariable(varName) : experimentationService.getTreatmentVariable(varName);
 			if (value !== undefined) {
 				exp2[varName] = value;
 			}
@@ -113,7 +116,7 @@ export class Features implements ICompletionsFeaturesService {
 			// Based on what tas-client does in https://github.com/microsoft/tas-client/blob/2bd24c976273b671892aad99139af2c7c7dc3b26/tas-client/src/tas-client/FeatureProvider/TasApiFeatureProvider.ts#L59
 			return name + (value ? '' : 'cf');
 		});
-		const exp = new ExpConfig(exp2, features.join(';'), (name, value) => this.experimentationService.recordTreatmentExposure(name, value));
+		const exp = new ExpConfig(exp2, features.join(';'), reportExposure);
 		const filterMap = this.instantiationService.invokeFunction(createCompletionsFilters, token);
 		const filterRecord: Partial<Record<Filter, string>> = {};
 		for (const [key, value] of filterMap.entries()) {
@@ -133,7 +136,7 @@ export class Features implements ICompletionsFeaturesService {
 	/** Override for BlockMode to send in the request. */
 	overrideBlockMode(telemetryWithExp: TelemetryWithExp): BlockMode | undefined {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.OverrideBlockMode] as BlockMode) ||
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.OverrideBlockMode) as BlockMode) ||
 			undefined
 		);
 	}
@@ -142,18 +145,18 @@ export class Features implements ICompletionsFeaturesService {
 
 	/** @returns the string for copilotcustomengine, or "" if none is set. */
 	customEngine(telemetryWithExp: TelemetryWithExp): string {
-		return (telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.CustomEngine] as string) ?? '';
+		return (telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.CustomEngine) as string) ?? '';
 	}
 
 	/** @returns the string for copilotcustomenginetargetengine, or undefined if none is set. */
 	customEngineTargetEngine(telemetryWithExp: TelemetryWithExp): string | undefined {
-		return telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.CustomEngineTargetEngine] as string;
+		return telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.CustomEngineTargetEngine) as string;
 	}
 
 	/** @returns the percent of prompt tokens to be allocated to the suffix */
 	suffixPercent(telemetryWithExp: TelemetryWithExp): number {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.SuffixPercent] as number) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.SuffixPercent) as number) ??
 			DEFAULT_PROMPT_ALLOCATION_PERCENT.suffix
 		);
 	}
@@ -161,7 +164,7 @@ export class Features implements ICompletionsFeaturesService {
 	/** @returns the percentage match threshold for using the cached suffix */
 	suffixMatchThreshold(telemetryWithExp: TelemetryWithExp): number {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.SuffixMatchThreshold] as number) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.SuffixMatchThreshold) as number) ??
 			DEFAULT_SUFFIX_MATCH_THRESHOLD
 		);
 	}
@@ -169,7 +172,7 @@ export class Features implements ICompletionsFeaturesService {
 	/** @returns whether to enable the inclusion of C++ headers as neighbor files. */
 	cppHeadersEnableSwitch(telemetryWithExp: TelemetryWithExp): boolean {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.CppHeadersEnableSwitch] as boolean) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.CppHeadersEnableSwitch) as boolean) ??
 			false
 		);
 	}
@@ -177,7 +180,7 @@ export class Features implements ICompletionsFeaturesService {
 	/** @returns whether to use included related files as neighbor files for C# (vscode experiment). */
 	relatedFilesVSCodeCSharp(telemetryWithExp: TelemetryWithExp): boolean {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.RelatedFilesVSCodeCSharp] as boolean) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.RelatedFilesVSCodeCSharp) as boolean) ??
 			false
 		);
 	}
@@ -185,22 +188,22 @@ export class Features implements ICompletionsFeaturesService {
 	/** @returns whether to use included related files as neighbor files for TS/JS (vscode experiment). */
 	relatedFilesVSCodeTypeScript(telemetryWithExp: TelemetryWithExp): boolean {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[
+			(telemetryWithExp.filtersAndExp.exp.getVariable(
 				ExpTreatmentVariables.RelatedFilesVSCodeTypeScript
-			] as boolean) ?? false
+			) as boolean) ?? false
 		);
 	}
 
 	/** @returns whether to use included related files as neighbor files (vscode experiment). */
 	relatedFilesVSCode(telemetryWithExp: TelemetryWithExp): boolean {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.RelatedFilesVSCode] as boolean) ?? false
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.RelatedFilesVSCode) as boolean) ?? false
 		);
 	}
 
 	/** @returns the list of context providers IDs to enable. The special value `*` enables all context providers. */
 	contextProviders(telemetryWithExp: TelemetryWithExp): string[] {
-		const providers = (telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.ContextProviders] ??
+		const providers = (telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.ContextProviders) ??
 			'') as string;
 		if (!providers) {
 			return [];
@@ -210,7 +213,7 @@ export class Features implements ICompletionsFeaturesService {
 
 	contextProviderTimeBudget(languageId: string, telemetryWithExp: TelemetryWithExp): number {
 		const client = (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.ContextProviderTimeBudget] as number) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.ContextProviderTimeBudget) as number) ??
 			150
 		);
 		if (client) {
@@ -226,7 +229,7 @@ export class Features implements ICompletionsFeaturesService {
 
 	includeNeighboringFiles(languageId: string, telemetryWithExp: TelemetryWithExp): boolean {
 		const client = (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.IncludeNeighboringFiles] as boolean) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.IncludeNeighboringFiles) as boolean) ??
 			false
 		);
 		if (client) {
@@ -238,7 +241,7 @@ export class Features implements ICompletionsFeaturesService {
 
 	excludeRelatedFiles(languageId: string, telemetryWithExp: TelemetryWithExp): boolean {
 		const client = (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.ExcludeRelatedFiles] as boolean) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.ExcludeRelatedFiles) as boolean) ??
 			false
 		);
 		if (client) {
@@ -287,80 +290,80 @@ export class Features implements ICompletionsFeaturesService {
 	/** @returns the maximal number of tokens of prompt AND completion */
 	maxPromptCompletionTokens(telemetryWithExp: TelemetryWithExp): number {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.MaxPromptCompletionTokens] as number) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.MaxPromptCompletionTokens) as number) ??
 			DEFAULT_MAX_PROMPT_LENGTH + DEFAULT_MAX_COMPLETION_LENGTH
 		);
 	}
 
 	/** Custom parameters for language specific Context Providers. */
 	cppContextProviderParams(telemetryWithExp: TelemetryWithExp): string | undefined {
-		const cppContextProviderParams = telemetryWithExp.filtersAndExp.exp.variables[
+		const cppContextProviderParams = telemetryWithExp.filtersAndExp.exp.getVariable(
 			ExpTreatmentVariables.CppContextProviderParams
-		] as string;
+		) as string;
 		return cppContextProviderParams;
 	}
 
 	csharpContextProviderParams(telemetryWithExp: TelemetryWithExp): string | undefined {
-		const csharpContextProviderParams = telemetryWithExp.filtersAndExp.exp.variables[
+		const csharpContextProviderParams = telemetryWithExp.filtersAndExp.exp.getVariable(
 			ExpTreatmentVariables.CSharpContextProviderParams
-		] as string;
+		) as string;
 		return csharpContextProviderParams;
 	}
 
 	multiLanguageContextProviderParams(telemetryWithExp: TelemetryWithExp): string | undefined {
-		const multiLanguageContextProviderParams = telemetryWithExp.filtersAndExp.exp.variables[
+		const multiLanguageContextProviderParams = telemetryWithExp.filtersAndExp.exp.getVariable(
 			ExpTreatmentVariables.MultiLanguageContextProviderParams
-		] as string;
+		) as string;
 		return multiLanguageContextProviderParams;
 	}
 
 	tsContextProviderParams(telemetryWithExp: TelemetryWithExp): string | undefined {
-		const tsContextProviderParams = telemetryWithExp.filtersAndExp.exp.variables[
+		const tsContextProviderParams = telemetryWithExp.filtersAndExp.exp.getVariable(
 			ExpTreatmentVariables.TsContextProviderParams
-		] as string;
+		) as string;
 		return tsContextProviderParams;
 	}
 
 	completionsDebounce(telemetryWithExp: TelemetryWithExp): number | undefined {
-		return telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.CompletionsDebounce] as
+		return telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.CompletionsDebounce) as
 			| number
 			| undefined;
 	}
 
 	asyncCompletionsTimeout(telemetryWithExp: TelemetryWithExp): number {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.AsyncCompletionsTimeout] as number) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.AsyncCompletionsTimeout) as number) ??
 			200
 		);
 	}
 
 	enableProgressiveReveal(telemetryWithExp: TelemetryWithExp): boolean {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.ProgressiveReveal] as boolean) ?? false
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.ProgressiveReveal) as boolean) ?? false
 		);
 	}
 
 	modelAlwaysTerminatesSingleline(telemetryWithExp: TelemetryWithExp): boolean {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[
+			(telemetryWithExp.filtersAndExp.exp.getVariable(
 				ExpTreatmentVariables.ModelAlwaysTerminatesSingleline
-			] as boolean) ?? true
+			) as boolean) ?? true
 		);
 	}
 
 	longLookaheadSize(telemetryWithExp: TelemetryWithExp): number {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[
+			(telemetryWithExp.filtersAndExp.exp.getVariable(
 				ExpTreatmentVariables.ProgressiveRevealLongLookaheadSize
-			] as number) ?? 9
+			) as number) ?? 9
 		);
 	}
 
 	shortLookaheadSize(telemetryWithExp: TelemetryWithExp): number {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[
+			(telemetryWithExp.filtersAndExp.exp.getVariable(
 				ExpTreatmentVariables.ProgressiveRevealShortLookaheadSize
-			] as number) ?? 3
+			) as number) ?? 3
 		);
 	}
 
@@ -369,24 +372,24 @@ export class Features implements ICompletionsFeaturesService {
 		// average token length is around 4 characters
 		// the below value has quite a bit of buffer while bringing the limit in significantly from 500
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.MaxMultilineTokens] as number) ?? 200
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.MaxMultilineTokens) as number) ?? 200
 		);
 	}
 
 	multilineAfterAcceptLines(telemetryWithExp: TelemetryWithExp): number {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.MultilineAfterAcceptLines] as number) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.MultilineAfterAcceptLines) as number) ??
 			1
 		);
 	}
 
 	completionsDelay(telemetryWithExp: TelemetryWithExp): number {
-		return (telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.CompletionsDelay] as number) ?? 200;
+		return (telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.CompletionsDelay) as number) ?? 200;
 	}
 
 	singleLineUnlessAccepted(telemetryWithExp: TelemetryWithExp): boolean {
 		return (
-			(telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.SingleLineUnlessAccepted] as boolean) ??
+			(telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.SingleLineUnlessAccepted) as boolean) ??
 			false
 		);
 	}

@@ -6,15 +6,18 @@
 import { afterEach, beforeEach, expect, Mock, suite, test, vi } from 'vitest';
 import type { TelemetryLogger } from 'vscode';
 import * as zlib from 'zlib';
+import { mock } from '../../../../util/common/test/simpleMock';
 import { CopilotToken, createTestExtendedTokenInfo } from '../../../authentication/common/copilotToken';
 import { CopilotTokenStore } from '../../../authentication/common/copilotTokenStore';
 import { IConfigurationService } from '../../../configuration/common/configurationService';
+import { ICAPIClientService } from '../../../endpoint/common/capiClient';
 import { IDomainService } from '../../../endpoint/common/domainService';
 import { IEnvService } from '../../../env/common/envService';
 import { createPlatformServices, ITestingServicesAccessor } from '../../../test/node/services';
+import { BaseTelemetryService } from '../../common/baseTelemetryService';
 import { BaseGHTelemetrySender } from '../../common/ghTelemetrySender';
 import { BaseMsftTelemetrySender, ITelemetryReporter } from '../../common/msftTelemetrySender';
-import { ITelemetryUserConfig, multiplexProperties, TelemetryTrustedValue } from '../../common/telemetry';
+import { ITelemetryUserConfig, multiplexProperties, TelemetryEventProperties, TelemetryTrustedValue } from '../../common/telemetry';
 
 const gzipBase64 = async (value: string): Promise<string> => zlib.gzipSync(Buffer.from(value, 'utf8')).toString('base64');
 const gunzipFromBase64 = (value: string): string => zlib.gunzipSync(Buffer.from(value, 'base64')).toString('utf8');
@@ -300,6 +303,13 @@ suite('GitHub Telemetry Sender', function () {
 		);
 	});
 
+	test('should keep empty trusted values', () => {
+		sender.sendTelemetryEvent('testEvent', { empty: new TelemetryTrustedValue(''), 'abexp.assignmentcontext': new TelemetryTrustedValue('ctx;') });
+
+		const properties = (mockLogger.logUsage as Mock).mock.lastCall![1].properties;
+		expect([properties.empty, properties['abexp.assignmentcontext']]).toEqual([new TelemetryTrustedValue(''), new TelemetryTrustedValue('ctx;')]);
+	});
+
 	test('should send telemetry error event', () => {
 		sender.sendTelemetryErrorEvent('testErrorEvent', { stack: 'testStack' }, { statusCode: 502 });
 		expect(mockLogger.logError).toHaveBeenCalledOnce();
@@ -476,6 +486,24 @@ suite('GitHub Telemetry Sender', function () {
 		sender.dispose();
 		expect(mockLogger.dispose).toHaveBeenCalledOnce();
 		expect(mockEnhancedLogger.dispose).toHaveBeenCalledOnce();
+	});
+});
+
+suite('BaseTelemetryService', function () {
+	test('an event property overrides a shared property', () => {
+		const tokenStore = new CopilotTokenStore();
+		const sent: [string, unknown][] = [];
+		const record = (eventName: string, properties?: TelemetryEventProperties) => { sent.push([eventName, properties?.['abexp.assignmentcontext']]); };
+		const msft = new class extends mock<BaseMsftTelemetrySender>() { override sendTelemetryEvent = record; }();
+		const gh = new class extends mock<BaseGHTelemetrySender>() { override sendTelemetryEvent = record; }();
+		const service = new BaseTelemetryService(tokenStore, new (mock<ICAPIClientService>())(), msft, gh);
+		service.setSharedProperty('abexp.assignmentcontext', 'current;');
+
+		service.sendTelemetryEvent('shared', { github: false, microsoft: true });
+		service.sendTelemetryEvent('own', { github: false, microsoft: true }, { 'abexp.assignmentcontext': 'read;' });
+
+		expect(sent).toEqual([['shared', new TelemetryTrustedValue('current;')], ['own', 'read;']]);
+		tokenStore.dispose();
 	});
 });
 

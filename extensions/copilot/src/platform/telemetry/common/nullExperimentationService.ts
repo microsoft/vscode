@@ -48,17 +48,6 @@ export interface IExperimentationService {
 	getTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined;
 
 	/**
-	 * Like {@link getTreatmentVariable}, but doesn't record an experiment exposure. Use it to collect
-	 * assignments in bulk; call {@link recordTreatmentExposure} where the value controls behavior.
-	 */
-	peekTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined;
-
-	/**
-	 * Records an experiment exposure for a value read earlier with {@link peekTreatmentVariable}.
-	 */
-	recordTreatmentExposure(name: string, value: boolean | number | string): void;
-
-	/**
 	 * Sets the filters for the completions experiments.
 	 * @param filters Map of filter names to their values.
 	 * @deprecated This will be removed once we have fully migrated to the new completions implementation.
@@ -67,6 +56,26 @@ export interface IExperimentationService {
 }
 
 export const IExperimentationService = createServiceIdentifier<IExperimentationService>('IExperimentationService');
+
+/**
+ * Reports that behavior depended on a treatment variable. Deduped against the update that was current when
+ * the reporter was created.
+ */
+export type TreatmentExposureReporter = (name: string, value: boolean | number | string | undefined) => void;
+
+/**
+ * An experimentation service that reports an exposure when behavior depends on a treatment variable.
+ * `getTreatmentVariable` reports, so a snapshot that copies variables must read them with
+ * `peekTreatmentVariable` and report through a reporter from `createExposureReporter`, created with the snapshot.
+ */
+export interface IExposureReportingExperimentationService extends IExperimentationService {
+	peekTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined;
+	createExposureReporter(): TreatmentExposureReporter;
+}
+
+export function isExposureReportingExperimentationService(service: IExperimentationService): service is IExposureReportingExperimentationService {
+	return 'peekTreatmentVariable' in service && 'createExposureReporter' in service;
+}
 
 
 export class NullExperimentationService implements IExperimentationService {
@@ -79,12 +88,6 @@ export class NullExperimentationService implements IExperimentationService {
 	getTreatmentVariable<T extends boolean | number | string>(_name: string): T | undefined {
 		return undefined;
 	}
-
-	peekTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
-		return this.getTreatmentVariable<T>(name);
-	}
-
-	recordTreatmentExposure(_name: string, _value: boolean | number | string): void { }
 
 	async setCompletionsFilters(filters: Map<string, string>): Promise<void> { }
 }

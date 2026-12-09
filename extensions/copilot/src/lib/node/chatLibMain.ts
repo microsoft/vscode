@@ -81,6 +81,7 @@ import { CAPIClientImpl } from '../../platform/endpoint/node/capiClientImpl';
 import { DomainService } from '../../platform/endpoint/node/domainServiceImpl';
 import { IEnvService, NameAndVersion, OperatingSystem } from '../../platform/env/common/envService';
 import { NullEnvService } from '../../platform/env/common/nullEnvService';
+import { packageJson } from '../../platform/env/common/packagejson';
 import { IGitExtensionService } from '../../platform/git/common/gitExtensionService';
 import { NullGitExtensionService } from '../../platform/git/common/nullGitExtensionService';
 import { IIgnoreService, NullIgnoreService } from '../../platform/ignore/common/ignoreService';
@@ -114,8 +115,8 @@ import { IRequestLogger } from '../../platform/requestLogger/common/requestLogge
 import { NullRequestLogger } from '../../platform/requestLogger/node/nullRequestLogger';
 import { ISimulationTestContext, NulSimulationTestContext } from '../../platform/simulationTestContext/common/simulationTestContext';
 import { ISnippyService, NullSnippyService } from '../../platform/snippy/common/snippyService';
-import { ExperimentExposureTracker, exposureSurfaceForEditor, sendExperimentExposureGHTelemetry } from '../../platform/telemetry/common/experimentExposure';
-import { IExperimentationService, TreatmentsChangeEvent } from '../../platform/telemetry/common/nullExperimentationService';
+import { ExposureEventName, ExposureGate, isExposureGate, NullExposureGate, toExposureValue, UnsetExposure } from '../../platform/telemetry/common/experimentExposure';
+import { IExperimentationService, IExposureReportingExperimentationService, TreatmentExposureReporter, TreatmentsChangeEvent } from '../../platform/telemetry/common/nullExperimentationService';
 import { ITelemetryService, TelemetryDestination, TelemetryEventMeasurements, TelemetryEventProperties } from '../../platform/telemetry/common/telemetry';
 import { eventPropertiesToSimpleObject } from '../../platform/telemetry/common/telemetryData';
 import { unwrapEventNameFromPrefix } from '../../platform/telemetry/node/azureInsightsReporter';
@@ -728,7 +729,12 @@ class NullEndpointProvider implements IEndpointProvider {
 	async getEmbeddingsEndpoint(): Promise<never> { throw new Error('not implemented'); }
 }
 
-export class SimpleExperimentationService extends Disposable implements IExperimentationService {
+interface IExposureGeneration {
+	readonly includeUnset: boolean;
+	readonly reported: Set<string>;
+}
+
+export class SimpleExperimentationService extends Disposable implements IExposureReportingExperimentationService {
 
 	declare readonly _serviceBrand: undefined;
 
@@ -738,14 +744,14 @@ export class SimpleExperimentationService extends Disposable implements IExperim
 
 	private readonly waitFor: Promise<void>;
 	private readonly resolveWaitFor: () => void;
-	private readonly _exposureTracker: ExperimentExposureTracker | undefined;
+
+	private _exposures: IExposureGeneration | undefined;
 
 	constructor(
 		waitForTreatmentVariables: boolean | undefined,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
-		@ITelemetryService telemetryService?: ITelemetryService,
-		@IEnvService envService?: IEnvService,
-		@IInstantiationService instantiationService?: IInstantiationService,
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		if (waitForTreatmentVariables) {
@@ -758,22 +764,6 @@ export class SimpleExperimentationService extends Disposable implements IExperim
 			this.waitFor = Promise.resolve();
 			this.resolveWaitFor = () => { };
 		}
-
-		const surface = envService ? exposureSurfaceForEditor(envService.getEditorInfo().name) : undefined;
-		if (surface && telemetryService) {
-			this._exposureTracker = new ExperimentExposureTracker(
-				surface,
-				gate => this.variables[gate],
-				() => {
-					// Resolved lazily: the authentication service may depend on this service.
-					const trackingId = instantiationService?.invokeFunction(accessor => accessor.get(IAuthenticationService).copilotToken?.getTokenValue('tid'));
-					// Exposures go to GitHub telemetry only, so they need the tracking ID; reads
-					// before the token arrives (or while signed out) are exposed once it does.
-					return trackingId ? { trackingId } : undefined;
-				},
-				exposure => sendExperimentExposureGHTelemetry(telemetryService, exposure),
-			);
-		}
 	}
 
 	async hasTreatments(): Promise<void> {
@@ -781,17 +771,44 @@ export class SimpleExperimentationService extends Disposable implements IExperim
 	}
 
 	getTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
-		const value = this.variables[name];
-		this._exposureTracker?.onRead(name, value);
-		return value as T | undefined;
+		const value = this.peekTreatmentVariable<T>(name);
+		this._reportExposure(this._exposures, name, value);
+		return value;
 	}
 
 	peekTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
 		return this.variables[name] as T | undefined;
 	}
 
-	recordTreatmentExposure(name: string, value: boolean | number | string): void {
-		this._exposureTracker?.onRead(name, value);
+	createExposureReporter(): TreatmentExposureReporter {
+		const exposures = this._exposures;
+		return (name, value) => this._reportExposure(exposures, name, value);
+	}
+
+	private _reportExposure(exposures: IExposureGeneration | undefined, name: string, value: boolean | number | string | undefined): void {
+		if (!exposures || isExposureGate(name) || exposures.reported.has(name)) {
+			return;
+		}
+		exposures.reported.add(name);
+		try {
+			const exposure = value === undefined || value === null ? (exposures.includeUnset ? UnsetExposure : undefined) : toExposureValue(value);
+			if (!exposure) {
+				if (value !== undefined && value !== null) {
+					this._logService.debug(`Skipped ${ExposureEventName} for "${name}": its value cannot be stringified`);
+				}
+				return;
+			}
+			this._telemetryService.sendGHTelemetryEvent(ExposureEventName, {
+				flag: name,
+				value: exposure.value,
+				value_type: exposure.valueType,
+				trigger: 'automatic',
+				sdk: 'chat-lib',
+				sdk_version: packageJson.version,
+			});
+		} catch (error) {
+			this._logService.error(error, `Failed to report ${ExposureEventName} for "${name}"`);
+		}
 	}
 
 	async setCompletionsFilters(_filters: Map<string, string>): Promise<void> { }
@@ -811,13 +828,13 @@ export class SimpleExperimentationService extends Disposable implements IExperim
 				changedVariables.push(key);
 			}
 		}
+		this._exposures = variables[ExposureGate] === true
+			? { includeUnset: variables[NullExposureGate] === true, reported: new Set() }
+			: undefined;
 		if (changedVariables.length > 0) {
 			this._onDidTreatmentsChange.fire({ affectedTreatmentVariables: changedVariables });
 			this._configurationService.updateExperimentBasedConfiguration(changedVariables);
 		}
-		// Hosts update the variables before each request, after fetching the Copilot token, so
-		// reads made before the token arrived can be exposed now.
-		this._exposureTracker?.exposePendingReads();
 		this.resolveWaitFor();
 	}
 }

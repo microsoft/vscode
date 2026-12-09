@@ -20,7 +20,7 @@ import { IVSCodeExtensionContext } from '../../extContext/common/extensionContex
 import { ILogService } from '../../log/common/logService';
 import { IFetcherService } from '../../networking/common/fetcherService';
 import { FetcherService } from '../../networking/vscode-node/fetcherServiceImpl';
-import { sendExperimentExposureTelemetry } from '../common/experimentExposure';
+import { ExperimentExposureLogger } from '../common/experimentExposure';
 import { IExperimentationTelemetry, ITelemetryService } from '../common/telemetry';
 import { BaseExperimentationService, RevocationGate, UserInfoStore } from '../node/baseExperimentationService';
 import { createSignedOutAssignmentsFetch, createTasFetch, SIGNED_OUT_ASSIGNMENTS_ENDPOINTS } from './tasFetch';
@@ -314,11 +314,14 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 		};
 		let assignments = getAssignments();
 		let self: MicrosoftExperimentationService | undefined = undefined;
+		let assignmentContext = '';
+		let exposureLogger: ExperimentExposureLogger | undefined;
 		const delegateFn = (memento: vscode.Memento, userInfoStore: UserInfoStore, gate: RevocationGate) => {
 			const state = copilotTokenStore.authenticationState;
 			const identity = state === 'signedOut' ? 'signedOut' : state === 'signedIn' ? copilotTokenStore.copilotToken?.getTokenValue('tid') : undefined;
 			const wrappedMemento = new ExpMementoWrapper(memento, identity, envService);
 			const snapshot = assignments;
+			assignmentContext = '';
 			// Route both the legacy (GET) and assignments (POST) requests through the extension's
 			// fetcher service so they get proxy handling, retries/fallback, and the standard user-agent.
 			const tasFetch = createTasFetch(fetcherService);
@@ -328,7 +331,10 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 				targetPopulation,
 				// Wrapped per generation so a superseded delegate's in-flight fetch cannot write
 				// telemetry (e.g. overwrite `abexp.assignmentcontext`) after being replaced.
-				telemetry: new RevocableExpTelemetry(telemetryService, gate),
+				telemetry: new RevocableExpTelemetry(telemetryService, gate, context => {
+					assignmentContext = context;
+					exposureLogger?.flushPending();
+				}),
 				memento: wrappedMemento,
 				filterProviders: [
 					new GitHubAccountFilterProvider(userInfoStore, logService),
@@ -356,15 +362,15 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 
 		self = this; // This is now fully initialized.
 
-		this.enableExposureEvents(() => {
+		const logger = exposureLogger = new ExperimentExposureLogger(telemetryService, logService, () => {
 			const state = copilotTokenStore.authenticationState;
-			const trackingId = state === 'signedIn' ? copilotTokenStore.copilotToken?.getTokenValue('tid') : undefined;
-			// Until sign-in settles, a read can't be attributed to the right unit.
-			if (state === 'unknown' || (state === 'signedIn' && !trackingId)) {
-				return undefined;
+			if (state === 'signedOut') {
+				return { signedIn: false };
 			}
-			return { trackingId };
-		}, exposure => sendExperimentExposureTelemetry(telemetryService, exposure));
+			const trackingId = state === 'signedIn' ? copilotTokenStore.copilotToken?.getTokenValue('tid') : undefined;
+			return trackingId ? { signedIn: true, trackingId } : undefined;
+		}, () => assignmentContext);
+		this.enableExposureEvents(logger);
 
 		const legacyAccountFilterProvider = new GitHubAccountFilterProvider(this._userInfoStore, logService);
 		let legacyAccountFilters = legacyAccountFilterProvider.getFilters();
@@ -382,10 +388,9 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 		this._register(copilotTokenStore.onDidChangeAuthenticationState(updateAssignments));
 		this._register(copilotTokenStore.onDidChangeGitHubEnterpriseUri(updateAssignments));
 		this._register(runOnChange(configurationService.getConfigObservable(ConfigKey.Shared.AuthProvider), updateAssignments));
-		// Once sign-in settles, expose the reads made before it. Registered after `updateAssignments`,
-		// so a replaced delegate's reads wait for its assignment (its initial fetch exposes them).
-		this._register(copilotTokenStore.onDidChangeTokenData(() => this.exposePendingReads()));
-		this._register(copilotTokenStore.onDidChangeAuthenticationState(() => this.exposePendingReads()));
+		// After `updateAssignments`, so a replaced delegate's reads wait for its own assignment context.
+		this._register(copilotTokenStore.onDidChangeTokenData(() => logger.flushPending()));
+		this._register(copilotTokenStore.onDidChangeAuthenticationState(() => logger.flushPending()));
 
 		if (fetcherService instanceof FetcherService) {
 			fetcherService.setExperimentationService(this);
@@ -402,6 +407,7 @@ class RevocableExpTelemetry implements IExperimentationTelemetry {
 	constructor(
 		private readonly _actual: IExperimentationTelemetry,
 		private readonly _gate: RevocationGate,
+		private readonly _onAssignmentContext: (assignmentContext: string) => void,
 	) { }
 
 	setSharedProperty(name: string, value: string): void {
@@ -409,6 +415,9 @@ class RevocableExpTelemetry implements IExperimentationTelemetry {
 			return;
 		}
 		this._actual.setSharedProperty(name, value);
+		if (name === 'abexp.assignmentcontext') {
+			this._onAssignmentContext(value);
+		}
 	}
 
 	postEvent(eventName: string, props: Map<string, string>): void {
@@ -421,12 +430,9 @@ class RevocableExpTelemetry implements IExperimentationTelemetry {
 
 class ExpMementoWrapper implements vscode.Memento {
 
-	/**
-	 * @param _identity Who this delegate fetches for: the tracking ID, `signedOut`, or undefined
-	 * before sign-in settles. Assignments cached for someone else aren't loaded.
-	 */
 	constructor(
 		private readonly _actual: vscode.Memento,
+		// The tracking ID or `signedOut`; undefined before sign-in settles. Assignments cached for another identity aren't loaded.
 		private readonly _identity: string | undefined,
 		@IEnvService private readonly _envService: IEnvService
 	) {
@@ -480,7 +486,6 @@ interface IWrappedExpValue {
 	$$$isWrappedExpValue: true;
 	savedDateTime: string;
 	extensionVersion: string;
-	/** Who the value was fetched for (see `ExpMementoWrapper`); unset when unknown. */
 	identity?: string;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	value: any;

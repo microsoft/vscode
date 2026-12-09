@@ -19,7 +19,6 @@ import { IVSCodeExtensionContext } from '../../../extContext/common/extensionCon
 import { ILogService } from '../../../log/common/logService';
 import { IFetcherService, Response } from '../../../networking/common/fetcherService';
 import { MockExtensionContext } from '../../../test/node/extensionContext';
-import { EXPOSURE_GATE_TREATMENTS } from '../../common/experimentExposure';
 import { ITelemetryService, TelemetryDestination, TelemetryEventProperties, TelemetryTrustedValue } from '../../common/telemetry';
 import { UserInfoStore } from '../../node/baseExperimentationService';
 import { MicrosoftExperimentationService } from '../microsoftExperimentationService';
@@ -442,39 +441,14 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		expect(fetcher.fetch.mock.calls.map(([url]) => url)).toEqual([endpoints[0], endpoints[2]]);
 	});
 
-	it('re-exposes after sign-out to Microsoft only, without the previous account\'s tracking ID', async () => {
-		treatments.set(`/vscode/${EXPOSURE_GATE_TREATMENTS.vscode}`, true);
-		treatments.set('/vscode/copilotchat.a', 'treatment');
-		const sendTelemetryEvent = vi.fn<(eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) => void>();
-		const telemetry = new class extends mock<ITelemetryService>() {
-			override sendTelemetryEvent = sendTelemetryEvent;
-		}();
-		const token = new CopilotToken(createTestExtendedTokenInfo({ token: 'tid=user', endpoints: { exp: 'https://exp.individual.githubcopilot.com' } }));
-		const { service, tokens } = createService(token, 'signedIn', AuthProviderId.GitHub, new ExperimentationExtensionContext(), telemetry);
-
-		service.getTreatmentVariable('copilotchat.a');
-		service.getTreatmentVariable('copilotchat.a');
-		tokens.authenticationState = 'unknown';
-		tokens.copilotToken = undefined;
-		tokens.authenticationState = 'signedOut';
-		service.getTreatmentVariable('copilotchat.a');
-
-		expect(sendTelemetryEvent.mock.calls.map(([eventName, destination, properties]) => ({
-			eventName,
-			destination,
-			tid: properties?.['common.tid'],
-		}))).toEqual([
-			{ eventName: 'exp_exposure', destination: { github: true, microsoft: true }, tid: undefined },
-			{ eventName: 'exp_exposure', destination: { github: false, microsoft: true }, tid: '' },
-		]);
-	});
-
-
 	function exposingService(token: CopilotToken | undefined, state: ICopilotTokenStore['authenticationState']) {
-		treatments.set(`/vscode/${EXPOSURE_GATE_TREATMENTS.vscode}`, true);
-		const sendTelemetryEvent = vi.fn<(eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) => void>();
+		treatments.set('/vscode/copilotexpexposureevents', true);
+		const sent: { destination: TelemetryDestination; properties: Record<string, string> }[] = [];
 		const telemetry = new class extends mock<ITelemetryService>() {
-			override sendTelemetryEvent = sendTelemetryEvent;
+			override sendTelemetryEvent(_eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) {
+				sent.push({ destination, properties: Object.fromEntries(Object.entries(properties ?? {}).map(([key, value]) => [key, value instanceof TelemetryTrustedValue ? value.value : value])) });
+			}
+			override setSharedProperty() { }
 		}();
 		const created = createService(token, state, AuthProviderId.GitHub, new ExperimentationExtensionContext(), telemetry);
 		const config = () => vi.mocked(getExperimentationServiceFromConfig).mock.calls.at(-1)![0];
@@ -482,32 +456,52 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 			treatments.set(`/vscode/${flag}`, value);
 			created.service.getTreatmentVariable(flag);
 		};
-		const exposures = () => sendTelemetryEvent.mock.calls.map(([, , properties]) => (properties?.['ABExp.queriedFeature'] as TelemetryTrustedValue<string>).value);
+		const exposures = () => sent.map(e => [e.properties.flag, e.properties['abexp.assignmentcontext'], e.destination.github ? 'github' : 'microsoft', e.properties['common.tid']]);
 		return { ...created, config, read, exposures };
 	}
 
 	const userToken = (tid: string) => new CopilotToken(createTestExtendedTokenInfo({ token: `tid=${tid}`, endpoints: { exp: 'https://exp.individual.githubcopilot.com' } }));
 
-	it('does not expose reads until sign-in settles', () => {
-		const { tokens, read, exposures } = exposingService(undefined, 'unknown');
+	it('reports exposures with the current delegate\'s assignment context, again for another account, and to Microsoft only when signed out', () => {
+		const { tokens, config, read, exposures } = exposingService(userToken('a'), 'signedIn');
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+		read('copilotchat.a', 'treatment');
+		read('copilotchat.a', 'treatment');
 
-		read('copilotchat.a', 'a');
-		tokens.copilotToken = userToken('user');
-		tokens.authenticationState = 'signedIn';
-		read('copilotchat.a', 'a');
+		const superseded = config();
+		tokens.copilotToken = userToken('b');
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-b;');
+		superseded.telemetry.setSharedProperty('abexp.assignmentcontext', 'stale;');
+		read('copilotchat.a', 'treatment');
 
-		expect(exposures()).toEqual(['vscode.copilotchat.a']);
+		tokens.copilotToken = undefined;
+		tokens.authenticationState = 'signedOut';
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-out;');
+		read('copilotchat.a', 'treatment');
+
+		expect(exposures()).toEqual([
+			['copilotchat.a', 'ctx-a;', 'github', undefined],
+			['copilotchat.a', 'ctx-a;', 'microsoft', undefined],
+			['copilotchat.a', 'ctx-b;', 'github', undefined],
+			['copilotchat.a', 'ctx-b;', 'microsoft', undefined],
+			['copilotchat.a', 'ctx-out;', 'microsoft', ''],
+		]);
 	});
 
-	it('exposes a read made before sign-in settled once it does, without another read', () => {
-		const { tokens, read, exposures } = exposingService(undefined, 'unknown');
+	it('sends a read made before sign-in settled once the account\'s own assignment loads', () => {
+		const { tokens, config, read, exposures } = exposingService(undefined, 'unknown');
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+		read('copilotchat.a', 'treatment');
 
-		read('copilotchat.a', 'a');
-		expect(exposures()).toEqual([]);
-		tokens.copilotToken = userToken('user');
+		tokens.copilotToken = userToken('a');
 		tokens.authenticationState = 'signedIn';
+		expect(exposures()).toEqual([]);
 
-		expect(exposures()).toEqual(['vscode.copilotchat.a']);
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+		expect(exposures()).toEqual([
+			['copilotchat.a', 'ctx-a;', 'github', undefined],
+			['copilotchat.a', 'ctx-a;', 'microsoft', undefined],
+		]);
 	});
 
 	it('does not load assignments cached for another account', () => {

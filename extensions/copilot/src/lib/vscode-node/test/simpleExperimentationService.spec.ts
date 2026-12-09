@@ -4,17 +4,42 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it } from 'vitest';
-import { IAuthenticationService } from '../../../platform/authentication/common/authentication';
 import { DefaultsOnlyConfigurationService } from '../../../platform/configuration/common/defaultsOnlyConfigurationService';
-import { IEnvService, NameAndVersion } from '../../../platform/env/common/envService';
-import { EXP_EXPOSURE_EVENT, EXPOSURE_GATE_TREATMENTS } from '../../../platform/telemetry/common/experimentExposure';
-import { ITelemetryService, TelemetryEventProperties, TelemetryTrustedValue } from '../../../platform/telemetry/common/telemetry';
-import { IInstantiationService, ServicesAccessor } from '../../../util/vs/platform/instantiation/common/instantiation';
+import { packageJson } from '../../../platform/env/common/packagejson';
+import { ILogService } from '../../../platform/log/common/logService';
+import { NullTelemetryService } from '../../../platform/telemetry/common/nullTelemetryService';
+import { ITelemetryService, TelemetryEventProperties } from '../../../platform/telemetry/common/telemetry';
+import { TestLogService } from '../../../platform/testing/common/testLogService';
 import { SimpleExperimentationService } from '../../node/chatLibMain';
+
+class RecordingTelemetryService extends NullTelemetryService {
+	readonly events: { eventName: string; properties: TelemetryEventProperties | undefined }[] = [];
+
+	override sendGHTelemetryEvent(eventName: string, properties?: TelemetryEventProperties): void {
+		this.events.push({ eventName, properties });
+	}
+}
+
+class RecordingLogService extends TestLogService {
+	readonly debugMessages: string[] = [];
+	readonly errors: { error: string | Error; message: string | undefined }[] = [];
+
+	override debug(message: string): void {
+		this.debugMessages.push(message);
+	}
+
+	override error(error: string | Error, message?: string): void {
+		this.errors.push({ error, message });
+	}
+}
+
+function createService(waitForTreatmentVariables = false, telemetryService: ITelemetryService = new NullTelemetryService(), logService: ILogService = new TestLogService()) {
+	return new SimpleExperimentationService(waitForTreatmentVariables, new DefaultsOnlyConfigurationService(), telemetryService, logService);
+}
 
 describe('SimpleExperimentationService', () => {
 	it('should initialize with no treatment variables', async () => {
-		const service = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService());
+		const service = createService();
 		await service.hasTreatments();
 
 		expect(service.getTreatmentVariable('nonexistent')).toBeUndefined();
@@ -23,7 +48,7 @@ describe('SimpleExperimentationService', () => {
 	});
 
 	it('should update multiple treatment variables at once', () => {
-		const service = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService());
+		const service = createService();
 		const variables: Record<string, boolean | number | string> = {
 			'feature-a': true,
 			'feature-b': false,
@@ -42,7 +67,7 @@ describe('SimpleExperimentationService', () => {
 	});
 
 	it('should fire onDidTreatmentsChange event with all changed variables', () => {
-		const service = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService());
+		const service = createService();
 		const events: string[][] = [];
 
 		service.onDidTreatmentsChange((event) => {
@@ -66,7 +91,7 @@ describe('SimpleExperimentationService', () => {
 	});
 
 	it('should not fire onDidTreatmentsChange event when no variables change', () => {
-		const service = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService());
+		const service = createService();
 		const events: string[][] = [];
 
 		// Set initial value
@@ -91,7 +116,7 @@ describe('SimpleExperimentationService', () => {
 	});
 
 	it('should fire onDidTreatmentsChange event only for changed variables', () => {
-		const service = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService());
+		const service = createService();
 
 		// Set initial values
 		const variables1: Record<string, boolean | number | string> = {
@@ -119,7 +144,7 @@ describe('SimpleExperimentationService', () => {
 	});
 
 	it('should overwrite existing treatment variables', () => {
-		const service = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService());
+		const service = createService();
 
 		const variables1: Record<string, boolean | number | string> = {
 			'feature-flag': true
@@ -139,7 +164,7 @@ describe('SimpleExperimentationService', () => {
 	});
 
 	it('should wait for treatment variables when waitForTreatmentVariables = true', async () => {
-		const service = new SimpleExperimentationService(true, new DefaultsOnlyConfigurationService());
+		const service = createService(true);
 
 		// hasTreatments() should not resolve until updateTreatmentVariables() is called
 		let hasTreatmentsResolved = false;
@@ -166,7 +191,7 @@ describe('SimpleExperimentationService', () => {
 	});
 
 	it('should remove treatment variable when omitted from update', () => {
-		const service = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService());
+		const service = createService();
 
 		// Set initial variables
 		const variables1: Record<string, boolean | number | string> = {
@@ -202,104 +227,191 @@ describe('SimpleExperimentationService', () => {
 		service.dispose();
 	});
 
-	describe('exposure', () => {
-		function createHostedService(editorName: string, trackingId: string | null = 'tid-1') {
-			const sent: { eventName: string; properties?: TelemetryEventProperties }[] = [];
-			const telemetryService = {
-				sendGHTelemetryEvent: (eventName: string, properties?: TelemetryEventProperties) => {
-					sent.push({ eventName, properties });
-				},
-			} as unknown as ITelemetryService;
-			const envService = {
-				getEditorInfo: () => new NameAndVersion(editorName, '1.0.0'),
-			} as unknown as IEnvService;
-			const token = (tid: string) => ({ getTokenValue: (key: string) => key === 'tid' ? tid : undefined });
-			const authService: { copilotToken: ReturnType<typeof token> | undefined } = { copilotToken: trackingId ? token(trackingId) : undefined };
-			const instantiationService = {
-				invokeFunction: <R>(fn: (accessor: ServicesAccessor) => R) => fn({ get: (id: unknown) => id === IAuthenticationService ? authService : undefined } as unknown as ServicesAccessor),
-			} as unknown as IInstantiationService;
-			const service = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService(), telemetryService, envService, instantiationService);
-			const metadata = () => sent.map(e => Object.fromEntries(Object.entries(e.properties ?? {}).map(([k, v]) => [k, v instanceof TelemetryTrustedValue ? v.value : v])));
-			return { service, sent, metadata, signIn: (tid: string) => authService.copilotToken = token(tid) };
+	describe('exp_exposure telemetry', () => {
+		const enabled = { copilotexpexposureevents: true };
+
+		function setup(variables: Record<string, boolean | number | string> = {}) {
+			const telemetry = new RecordingTelemetryService();
+			const service = createService(false, telemetry);
+			service.updateTreatmentVariables({ ...enabled, ...variables });
+			return { telemetry, service };
 		}
 
-		it('sends exp_exposure with the query-expfeature properties for a JetBrains host when its gate is on', () => {
-			const { service, sent, metadata } = createHostedService('JetBrains-IC');
-			service.updateTreatmentVariables({ [EXPOSURE_GATE_TREATMENTS.jetbrains]: true, 'feature-a': 'treatment' });
+		it('should not emit before the first update', () => {
+			const telemetry = new RecordingTelemetryService();
+			const service = createService(false, telemetry);
 
-			expect(service.getTreatmentVariable(EXPOSURE_GATE_TREATMENTS.jetbrains)).toBe(true);
-			expect(service.getTreatmentVariable('feature-a')).toBe('treatment');
-			expect(service.getTreatmentVariable('feature-a')).toBe('treatment');
-			expect(service.getTreatmentVariable('missing')).toBeUndefined();
+			service.getTreatmentVariable('feature-a');
 
-			expect(sent.map(e => e.eventName)).toEqual([EXP_EXPOSURE_EVENT]);
-			expect(metadata()).toEqual([{ 'ABExp.queriedFeature': 'vscode.feature-a' }]);
+			expect(telemetry.events).toEqual([]);
 			service.dispose();
 		});
 
-		it('waits for the tracking ID before exposing, and exposes again for a different account', () => {
-			const { service, metadata, signIn } = createHostedService('JetBrains-IC', null);
-			service.updateTreatmentVariables({ [EXPOSURE_GATE_TREATMENTS.jetbrains]: true, 'feature-a': true });
+		it('should not emit when the exposure gate is off or unset', () => {
+			const telemetry = new RecordingTelemetryService();
+			const service = createService(false, telemetry);
 
+			service.updateTreatmentVariables({ 'feature-a': true, copilotexpnullexposureevents: true });
 			service.getTreatmentVariable('feature-a');
-			expect(metadata()).toHaveLength(0);
-			signIn('tid-1');
-			service.getTreatmentVariable('feature-a');
-			service.getTreatmentVariable('feature-a');
-			expect(metadata()).toHaveLength(1);
-			signIn('tid-2');
+			service.getTreatmentVariable('missing');
+			service.updateTreatmentVariables({ 'feature-a': true, copilotexpexposureevents: false });
 			service.getTreatmentVariable('feature-a');
 
-			expect(metadata()).toHaveLength(2);
+			expect(telemetry.events).toEqual([]);
 			service.dispose();
 		});
 
-		it('exposes a read made before the token arrived when the host next updates the variables', () => {
-			const { service, metadata, signIn } = createHostedService('VisualStudio', null);
-			const variables = { [EXPOSURE_GATE_TREATMENTS.visualstudio]: true, 'feature-a': 'treatment' };
-			service.updateTreatmentVariables(variables);
+		it('should emit the exposure contract for each value type', () => {
+			const { telemetry, service } = setup({
+				'bool-true': true,
+				'bool-false': false,
+				'int': 100,
+				'float': 1.5,
+				'str': 'abc',
+				'empty': '',
+				'obj': { a: 1, b: [true, 'x'] } as unknown as string,
+				'arr': [1, 2] as unknown as string,
+			});
 
-			service.getTreatmentVariable('feature-a');
-			expect(metadata()).toHaveLength(0);
+			for (const name of ['bool-true', 'bool-false', 'int', 'float', 'str', 'empty', 'obj', 'arr']) {
+				service.getTreatmentVariable(name);
+			}
 
-			signIn('tid-1');
-			service.updateTreatmentVariables(variables);
-
-			expect(metadata()).toEqual([{ 'ABExp.queriedFeature': 'vscode.feature-a' }]);
+			const common = { trigger: 'automatic', sdk: 'chat-lib', sdk_version: packageJson.version };
+			expect(telemetry.events).toEqual([
+				{ eventName: 'exp_exposure', properties: { flag: 'bool-true', value: 'true', value_type: 'bool', ...common } },
+				{ eventName: 'exp_exposure', properties: { flag: 'bool-false', value: 'false', value_type: 'bool', ...common } },
+				{ eventName: 'exp_exposure', properties: { flag: 'int', value: '100', value_type: 'number', ...common } },
+				{ eventName: 'exp_exposure', properties: { flag: 'float', value: '1.5', value_type: 'number', ...common } },
+				{ eventName: 'exp_exposure', properties: { flag: 'str', value: 'abc', value_type: 'string', ...common } },
+				{ eventName: 'exp_exposure', properties: { flag: 'empty', value: '', value_type: 'string', ...common } },
+				{ eventName: 'exp_exposure', properties: { flag: 'obj', value: '{"a":1,"b":[true,"x"]}', value_type: 'json', ...common } },
+				{ eventName: 'exp_exposure', properties: { flag: 'arr', value: '[1,2]', value_type: 'json', ...common } },
+			]);
 			service.dispose();
 		});
 
-		it('does not expose for a JetBrains host while its gate is off', () => {
-			const { service, sent } = createHostedService('JetBrains-IU');
+		it('should emit once per flag per update and re-arm on every update', () => {
+			const { telemetry, service } = setup({ 'feature-a': true, 'feature-b': 5 });
+
+			service.getTreatmentVariable('feature-a');
+			service.getTreatmentVariable('feature-a');
+			service.getTreatmentVariable('feature-b');
+			expect(telemetry.events.map(e => e.properties?.flag)).toEqual(['feature-a', 'feature-b']);
+
+			service.updateTreatmentVariables({ ...enabled, 'feature-a': true, 'feature-b': 5 });
+			service.getTreatmentVariable('feature-a');
+			service.getTreatmentVariable('feature-a');
+			expect(telemetry.events.map(e => e.properties?.flag)).toEqual(['feature-a', 'feature-b', 'feature-a']);
+
+			service.updateTreatmentVariables({ ...enabled, 'feature-a': false });
+			service.getTreatmentVariable('feature-a');
+			expect(telemetry.events.map(e => e.properties?.value)).toEqual(['true', '5', 'true', 'false']);
+			service.dispose();
+		});
+
+		it('should stop emitting when a later update drops the gate', () => {
+			const { telemetry, service } = setup({ 'feature-a': true });
+
 			service.updateTreatmentVariables({ 'feature-a': true });
-
 			service.getTreatmentVariable('feature-a');
 
-			expect(sent).toHaveLength(0);
+			expect(telemetry.events).toEqual([]);
 			service.dispose();
 		});
 
-		it('uses the Visual Studio gate for a Visual Studio host', () => {
-			const { service, metadata } = createHostedService('VisualStudio');
-			service.updateTreatmentVariables({ [EXPOSURE_GATE_TREATMENTS.jetbrains]: true, 'feature-a': 1 });
+		it('should never emit for the gates themselves', () => {
+			const { telemetry, service } = setup({ copilotexpnullexposureevents: true });
 
-			service.getTreatmentVariable('feature-a');
-			expect(metadata()).toHaveLength(0);
+			expect(service.getTreatmentVariable<boolean>('copilotexpexposureevents')).toBe(true);
+			expect(service.getTreatmentVariable<boolean>('copilotexpnullexposureevents')).toBe(true);
 
-			service.updateTreatmentVariables({ [EXPOSURE_GATE_TREATMENTS.visualstudio]: true, 'feature-a': 1 });
-			service.getTreatmentVariable('feature-a');
-
-			expect(metadata()).toEqual([{ 'ABExp.queriedFeature': 'vscode.feature-a' }]);
+			expect(telemetry.events).toEqual([]);
 			service.dispose();
 		});
 
-		it('does not expose for hosts without an exposure surface', () => {
-			const { service, sent } = createHostedService('Xcode');
-			service.updateTreatmentVariables({ [EXPOSURE_GATE_TREATMENTS.jetbrains]: true, 'feature-a': true });
+		it('should emit unset reads as null only when the null gate is on', () => {
+			const { telemetry, service } = setup();
 
+			expect(service.getTreatmentVariable('missing')).toBeUndefined();
+			expect(telemetry.events).toEqual([]);
+
+			service.updateTreatmentVariables({ ...enabled, copilotexpnullexposureevents: true });
+			expect(service.getTreatmentVariable('missing')).toBeUndefined();
+			service.getTreatmentVariable('missing');
+
+			expect(telemetry.events.map(e => e.properties)).toEqual([
+				{ flag: 'missing', value: 'null', value_type: 'null', trigger: 'automatic', sdk: 'chat-lib', sdk_version: packageJson.version },
+			]);
+			service.dispose();
+		});
+
+		it('should skip values that cannot be stringified and log why', () => {
+			const logService = new RecordingLogService();
+			const telemetry = new RecordingTelemetryService();
+			const service = createService(false, telemetry, logService);
+			const circular: Record<string, unknown> = {};
+			circular.self = circular;
+			service.updateTreatmentVariables({
+				...enabled,
+				'circular': circular as unknown as string,
+				'bigint': BigInt(1) as unknown as number,
+				'nan': NaN,
+				'infinity': Infinity,
+				'ok': 'fine',
+			});
+
+			expect(service.getTreatmentVariable('circular')).toBe(circular);
+			service.getTreatmentVariable('bigint');
+			service.getTreatmentVariable('nan');
+			service.getTreatmentVariable('infinity');
+			service.getTreatmentVariable('ok');
+
+			expect(telemetry.events.map(e => e.properties?.flag)).toEqual(['ok']);
+			expect(logService.errors.map(e => ({ isError: e.error instanceof Error, message: e.message }))).toEqual([
+				{ isError: true, message: 'Failed to report exp_exposure for "circular"' },
+			]);
+			expect(logService.debugMessages).toEqual([
+				'Skipped exp_exposure for "bigint": its value cannot be stringified',
+				'Skipped exp_exposure for "nan": its value cannot be stringified',
+				'Skipped exp_exposure for "infinity": its value cannot be stringified',
+			]);
+			service.dispose();
+		});
+
+		it('should return the value and log when the telemetry sender throws', () => {
+			const logService = new RecordingLogService();
+			const failure = new Error('sender failed');
+			const telemetry = new class extends NullTelemetryService {
+				override sendGHTelemetryEvent(): void {
+					throw failure;
+				}
+			};
+			const service = createService(false, telemetry, logService);
+			service.updateTreatmentVariables({ ...enabled, 'feature-a': 42 });
+
+			expect(service.getTreatmentVariable<number>('feature-a')).toBe(42);
+			expect(logService.errors).toEqual([{ error: failure, message: 'Failed to report exp_exposure for "feature-a"' }]);
+			service.dispose();
+		});
+
+		it('should not emit when peeking, and report through a reporter bound to its update', () => {
+			const { telemetry, service } = setup({ 'feature-a': 1 });
+
+			expect(service.peekTreatmentVariable<number>('feature-a')).toBe(1);
+			expect(service.peekTreatmentVariable('missing')).toBeUndefined();
+			expect(telemetry.events).toEqual([]);
+
+			const reportA = service.createExposureReporter();
+			service.updateTreatmentVariables({ ...enabled, 'feature-a': 2 });
+			const reportB = service.createExposureReporter();
+			reportB('feature-a', 2);
+			reportB('feature-a', 2);
 			service.getTreatmentVariable('feature-a');
+			reportA('feature-a', 1);
+			reportA('feature-a', 1);
 
-			expect(sent).toHaveLength(0);
+			expect(telemetry.events.map(e => [e.properties?.flag, e.properties?.value])).toEqual([['feature-a', '2'], ['feature-a', '1']]);
 			service.dispose();
 		});
 	});

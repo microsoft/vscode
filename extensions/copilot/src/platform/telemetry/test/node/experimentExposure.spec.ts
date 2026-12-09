@@ -3,328 +3,248 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { IExperimentationService as ITASExperimentationService } from 'vscode-tas-client';
+import { DisposableStore } from '../../../../util/vs/base/common/lifecycle';
 import { IInstantiationService } from '../../../../util/vs/platform/instantiation/common/instantiation';
 import { ICopilotTokenStore } from '../../../authentication/common/copilotTokenStore';
 import { IConfigurationService } from '../../../configuration/common/configurationService';
+import { packageJson } from '../../../env/common/packagejson';
 import { IVSCodeExtensionContext } from '../../../extContext/common/extensionContext';
 import { ILogService } from '../../../log/common/logService';
+import { TestLogService } from '../../../testing/common/testLogService';
 import { createPlatformServices } from '../../../test/node/services';
-import { EXP_EXPOSURE_EVENT, EXPOSURE_GATE_TREATMENTS, ExperimentExposureTracker, exposureSurfaceForEditor, IExperimentExposure, IExposureContext, sendExperimentExposureTelemetry, TreatmentValue } from '../../common/experimentExposure';
-import { TelemetryDestination, TelemetryEventMeasurements, TelemetryEventProperties, TelemetryTrustedValue } from '../../common/telemetry';
-import { BaseExperimentationService, TASClientDelegateFn } from '../../node/baseExperimentationService';
+import { ExperimentExposureLogger, ExposureAccount } from '../../common/experimentExposure';
+import { isExposureReportingExperimentationService } from '../../common/nullExperimentationService';
+import { ITelemetryService, TelemetryDestination, TelemetryEventProperties, TelemetryTrustedValue } from '../../common/telemetry';
+import { BaseExperimentationService } from '../../node/baseExperimentationService';
 
-const VSCODE_GATE = EXPOSURE_GATE_TREATMENTS.vscode;
-
-const CONTEXT: IExposureContext = {
-	trackingId: 'tid-1',
-};
-
-function createTracker(treatments: Record<string, TreatmentValue>) {
-	const exposures: IExperimentExposure[] = [];
-	const tracker = new ExperimentExposureTracker('vscode', name => treatments[name], () => CONTEXT, exposure => exposures.push(exposure));
-	return { tracker, exposures };
-}
-
-describe('ExperimentExposureTracker', () => {
-	it('reports the first read of each flag and the next read after its value changes', () => {
-		const { tracker, exposures } = createTracker({ [VSCODE_GATE]: true });
-
-		tracker.onRead('copilotchat.a', 'treatment');
-		tracker.onRead('copilotchat.a', 'treatment');
-		tracker.onRead('copilotchat.b', false);
-		tracker.onRead('copilotchat.a', 'control');
-
-		expect(exposures.map(e => [e.flag, e.value])).toEqual([
-			['copilotchat.a', 'treatment'],
-			['copilotchat.b', false],
-			['copilotchat.a', 'control'],
-		]);
-		expect(exposures[0]).toEqual({ ...CONTEXT, flag: 'copilotchat.a', value: 'treatment', surface: 'vscode' });
-	});
-
-	it('does not report while the gate is off, and reports the first read once it is on', () => {
-		const treatments: Record<string, TreatmentValue> = { [VSCODE_GATE]: false };
-		const { tracker, exposures } = createTracker(treatments);
-
-		tracker.onRead('copilotchat.a', true);
-		expect(exposures).toHaveLength(0);
-
-		treatments[VSCODE_GATE] = true;
-		tracker.onRead('copilotchat.a', true);
-		expect(exposures).toHaveLength(1);
-	});
-
-	it('reports an exposed flag again after a reset', () => {
-		const { tracker, exposures } = createTracker({ [VSCODE_GATE]: true });
-
-		tracker.onRead('copilotchat.a', true);
-		tracker.reset();
-		tracker.onRead('copilotchat.a', true);
-
-		expect(exposures).toHaveLength(2);
-	});
-
-	it('treats a non-boolean gate value as off', () => {
-		const { tracker, exposures } = createTracker({ [VSCODE_GATE]: 'true' });
-
-		tracker.onRead('copilotchat.a', true);
-
-		expect(exposures).toHaveLength(0);
-	});
-
-	it('never reports unassigned reads or reads of a gate', () => {
-		const { tracker, exposures } = createTracker({ [VSCODE_GATE]: true });
-
-		tracker.onRead('copilotchat.missing', undefined);
-		tracker.onRead(VSCODE_GATE, true);
-
-		expect(exposures).toHaveLength(0);
-	});
-
-	it('does not throw when building the context or reporting fails', () => {
-		const failingContext = new ExperimentExposureTracker('vscode', () => true, () => { throw new Error('boom'); }, () => { });
-		const failingReport = new ExperimentExposureTracker('vscode', () => true, () => CONTEXT, () => { throw new Error('boom'); });
-
-		expect(() => failingContext.onRead('copilotchat.a', 1)).not.toThrow();
-		expect(() => failingReport.onRead('copilotchat.a', 1)).not.toThrow();
-	});
-
-	it('does not report a flag again when reporting reads it', () => {
-		const exposures: IExperimentExposure[] = [];
-		const tracker: ExperimentExposureTracker = new ExperimentExposureTracker('vscode', () => true, () => CONTEXT, exposure => {
-			exposures.push(exposure);
-			tracker.onRead('copilotchat.a', 1);
-		});
-
-		tracker.onRead('copilotchat.a', 1);
-
-		expect(exposures).toHaveLength(1);
-	});
-
-	it('reports a flag again when it is reassigned after being unassigned', () => {
-		const { tracker, exposures } = createTracker({ [VSCODE_GATE]: true });
-
-		tracker.onRead('copilotchat.a', 'treatment');
-		tracker.onRead('copilotchat.a', undefined);
-		tracker.onRead('copilotchat.a', 'treatment');
-
-		expect(exposures).toHaveLength(2);
-	});
-
-	it('skips reads while the unit is unknown and reports the first read once it is known', () => {
-		let context: IExposureContext | undefined = undefined;
-		const exposures: IExperimentExposure[] = [];
-		const tracker = new ExperimentExposureTracker('vscode', () => true, () => context, exposure => exposures.push(exposure));
-
-		tracker.onRead('copilotchat.a', true);
-		context = CONTEXT;
-		tracker.onRead('copilotchat.a', true);
-
-		expect(exposures.map(e => e.trackingId)).toEqual([CONTEXT.trackingId]);
-	});
-
-	it('reports exposed flags again for a different account', () => {
-		let context: IExposureContext = CONTEXT;
-		const exposures: IExperimentExposure[] = [];
-		const tracker = new ExperimentExposureTracker('vscode', () => true, () => context, exposure => exposures.push(exposure));
-
-		tracker.onRead('copilotchat.a', true);
-		context = { ...CONTEXT, trackingId: 'tid-2' };
-		tracker.onRead('copilotchat.a', true);
-		tracker.onRead('copilotchat.a', true);
-
-		expect(exposures.map(e => e.trackingId)).toEqual(['tid-1', 'tid-2']);
-	});
-
-	describe('reads made before the unit is known', () => {
-		function createPendingTracker(treatments: Record<string, TreatmentValue | undefined>) {
-			let context: IExposureContext | undefined;
-			const exposures: IExperimentExposure[] = [];
-			const tracker = new ExperimentExposureTracker('vscode', name => treatments[name], () => context, exposure => exposures.push(exposure));
-			return { tracker, exposures, signIn: () => context = CONTEXT };
-		}
-
-		it('exposes them once the unit is known, without another read', () => {
-			const { tracker, exposures, signIn } = createPendingTracker({ [VSCODE_GATE]: true, 'copilotchat.a': 'treatment' });
-
-			tracker.onRead('copilotchat.a', 'treatment');
-			tracker.exposePendingReads();
-			expect(exposures).toHaveLength(0);
-
-			signIn();
-			tracker.exposePendingReads();
-			tracker.exposePendingReads();
-
-			expect(exposures.map(e => [e.flag, e.value, e.trackingId])).toEqual([['copilotchat.a', 'treatment', CONTEXT.trackingId]]);
-		});
-
-		it('exposes them on the next read of any flag', () => {
-			const { tracker, exposures, signIn } = createPendingTracker({ [VSCODE_GATE]: true, 'copilotchat.a': 1, 'copilotchat.b': 2 });
-
-			tracker.onRead('copilotchat.a', 1);
-			signIn();
-			tracker.onRead('copilotchat.b', 2);
-
-			expect(exposures.map(e => e.flag)).toEqual(['copilotchat.a', 'copilotchat.b']);
-		});
-
-		it('does not expose a value that changed before the unit was known', () => {
-			const treatments: Record<string, TreatmentValue | undefined> = { [VSCODE_GATE]: true, 'copilotchat.a': 'control' };
-			const { tracker, exposures, signIn } = createPendingTracker(treatments);
-
-			tracker.onRead('copilotchat.a', 'control');
-			treatments['copilotchat.a'] = 'treatment';
-			signIn();
-			tracker.exposePendingReads();
-
-			expect(exposures).toHaveLength(0);
-		});
-
-		it('keeps them until the assignment is loaded', () => {
-			const treatments: Record<string, TreatmentValue | undefined> = { [VSCODE_GATE]: true, 'copilotchat.a': true };
-			const { tracker, exposures, signIn } = createPendingTracker(treatments);
-
-			tracker.onRead('copilotchat.a', true);
-			treatments['copilotchat.a'] = undefined;
-			signIn();
-			tracker.exposePendingReads();
-			expect(exposures).toHaveLength(0);
-
-			treatments['copilotchat.a'] = true;
-			tracker.exposePendingReads();
-			expect(exposures.map(e => e.flag)).toEqual(['copilotchat.a']);
-		});
-
-		it('forgets them when the flag is later read as unassigned', () => {
-			const { tracker, exposures, signIn } = createPendingTracker({ [VSCODE_GATE]: true, 'copilotchat.a': true });
-
-			tracker.onRead('copilotchat.a', true);
-			tracker.onRead('copilotchat.a', undefined);
-			signIn();
-			tracker.exposePendingReads();
-
-			expect(exposures).toHaveLength(0);
-		});
-	});
-});
-
-describe('exposureSurfaceForEditor', () => {
-	it('maps JetBrains and Visual Studio editor names and ignores other hosts', () => {
-		expect(exposureSurfaceForEditor('JetBrains-IC')).toBe('jetbrains');
-		expect(exposureSurfaceForEditor('jetbrains-iu')).toBe('jetbrains');
-		expect(exposureSurfaceForEditor('VisualStudio')).toBe('visualstudio');
-		expect(exposureSurfaceForEditor('vscode')).toBeUndefined();
-		expect(exposureSurfaceForEditor('Xcode')).toBeUndefined();
-	});
-});
-
-describe('sendExperimentExposureTelemetry', () => {
-	function send(exposure: IExperimentExposure) {
-		const sent: { eventName: string; destination: TelemetryDestination; properties?: TelemetryEventProperties; measurements?: TelemetryEventMeasurements }[] = [];
-		sendExperimentExposureTelemetry({
-			sendTelemetryEvent: (eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties, measurements?: TelemetryEventMeasurements) => {
-				sent.push({ eventName, destination, properties, measurements });
-			}
-		}, exposure);
-		return sent;
-	}
-
-	const properties = { 'ABExp.queriedFeature': new TelemetryTrustedValue('vscode.copilotchat.a') };
-
-	it('sends exp_exposure to GitHub and Microsoft telemetry with the query-expfeature properties', () => {
-		const exposure: IExperimentExposure = { ...CONTEXT, flag: 'copilotchat.a', value: 'treatment', surface: 'vscode' };
-
-		expect(send(exposure)).toEqual([{ eventName: EXP_EXPOSURE_EVENT, destination: { github: true, microsoft: true }, properties, measurements: undefined }]);
-	});
-
-	it('sends a signed-out exposure to Microsoft telemetry only, without a cached tracking ID', () => {
-		const exposure: IExperimentExposure = { ...CONTEXT, trackingId: undefined, flag: 'copilotchat.a', value: 'treatment', surface: 'vscode' };
-
-		expect(send(exposure)).toEqual([{ eventName: EXP_EXPOSURE_EVENT, destination: { github: false, microsoft: true }, properties: { ...properties, 'common.tid': '' }, measurements: undefined }]);
-	});
-});
+type Treatment = boolean | number | string;
 
 class MapTASService implements ITASExperimentationService {
 	readonly initializePromise = Promise.resolve();
 	readonly initialFetch = Promise.resolve();
 
-	constructor(readonly treatments: Map<string, TreatmentValue>) { }
+	constructor(private readonly _treatments: Map<string, Treatment>) { }
 
 	isFlightEnabled(): boolean { return false; }
 	isCachedFlightEnabled(): Promise<boolean> { return Promise.resolve(false); }
 	isFlightEnabledAsync(): Promise<boolean> { return Promise.resolve(false); }
-	getTreatmentVariable<T extends boolean | number | string>(_configId: string, name: string): T | undefined {
-		return this.treatments.get(name) as T | undefined;
+	getTreatmentVariable<T extends Treatment>(_configId: string, name: string): T | undefined {
+		return this._treatments.get(name) as T | undefined;
 	}
-	getTreatmentVariableAsync<T extends boolean | number | string>(configId: string, name: string): Promise<T | undefined> {
+	getTreatmentVariableAsync<T extends Treatment>(configId: string, name: string): Promise<T | undefined> {
 		return Promise.resolve(this.getTreatmentVariable<T>(configId, name));
 	}
 	dispose(): void { }
 }
 
 class ExposingExperimentationService extends BaseExperimentationService {
-	readonly exposures: IExperimentExposure[] = [];
-
 	constructor(
-		treatments: Map<string, TreatmentValue>,
+		treatments: Map<string, Treatment>,
+		logger: ExperimentExposureLogger,
 		@IVSCodeExtensionContext extensionContext: IVSCodeExtensionContext,
 		@ICopilotTokenStore tokenStore: ICopilotTokenStore,
 		@IConfigurationService configurationService: IConfigurationService,
 		@ILogService logService: ILogService
 	) {
-		const delegateFn: TASClientDelegateFn = () => new MapTASService(treatments);
-		super(delegateFn, extensionContext, tokenStore, configurationService, logService);
-		this.enableExposureEvents(() => CONTEXT, exposure => this.exposures.push(exposure));
+		super(() => new MapTASService(treatments), extensionContext, tokenStore, configurationService, logService);
+		this.enableExposureEvents(logger);
 	}
 }
 
-describe('BaseExperimentationService exposure', () => {
-	function createService(treatments: Map<string, TreatmentValue>) {
-		const accessor = createPlatformServices().createTestingAccessor();
-		return accessor.get(IInstantiationService).createInstance(ExposingExperimentationService, treatments);
+class RecordingLogService extends TestLogService {
+	readonly messages: string[] = [];
+
+	override debug(message: string): void {
+		this.messages.push(`debug: ${message}`);
 	}
 
-	it('exposes assigned reads, including scoped keys, when the VS Code gate is on', () => {
-		const service = createService(new Map<string, TreatmentValue>([
-			[`/vscode/${VSCODE_GATE}`, true],
-			['/vscode/copilotchat.scoped', 'treatment'],
-			['copilotchat.legacy', false],
-		]));
+	override error(error: string | Error, message?: string): void {
+		this.messages.push(`error: ${message}`);
+	}
+}
 
-		expect(service.getTreatmentVariable('copilotchat.scoped')).toBe('treatment');
-		expect(service.getTreatmentVariable('copilotchat.legacy')).toBe(false);
-		expect(service.getTreatmentVariable('copilotchat.missing')).toBeUndefined();
-		expect(service.getTreatmentVariable(VSCODE_GATE)).toBe(true);
+const ContextA = 'exp-a:1;';
+const ContextB = 'exp-b:2;';
+const SignedIn: ExposureAccount = { signedIn: true, trackingId: 'tid-1' };
 
-		expect(service.exposures.map(e => [e.flag, e.value])).toEqual([
-			['copilotchat.scoped', 'treatment'],
-			['copilotchat.legacy', false],
+describe('BaseExperimentationService exp_exposure', () => {
+	const store = new DisposableStore();
+
+	afterEach(() => store.clear());
+
+	function setup(treatments: Record<string, Treatment>, sendTelemetryEvent?: ITelemetryService['sendTelemetryEvent']) {
+		const sent: { eventName: string; destination: TelemetryDestination; properties: Record<string, string> }[] = [];
+		const state: { account: ExposureAccount | undefined; assignmentContext: string } = { account: SignedIn, assignmentContext: ContextA };
+		const logService = new RecordingLogService();
+		const logger = new ExperimentExposureLogger({
+			sendTelemetryEvent: sendTelemetryEvent ?? ((eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) => {
+				sent.push({ eventName, destination, properties: Object.fromEntries(Object.entries(properties ?? {}).map(([key, value]) => [key, value instanceof TelemetryTrustedValue ? value.value : value])) });
+			}),
+		}, logService, () => state.account, () => state.assignmentContext);
+		const variables = new Map(Object.entries(treatments).map(([name, value]) => [`/vscode/${name}`, value]));
+		const accessor = store.add(createPlatformServices().createTestingAccessor());
+		const service = store.add(accessor.get(IInstantiationService).createInstance(ExposingExperimentationService, variables, logger));
+		const set = (name: string, value: Treatment | undefined) => value === undefined ? variables.delete(`/vscode/${name}`) : variables.set(`/vscode/${name}`, value);
+		const exposures = () => sent.filter(e => e.destination.microsoft).map(e => [e.properties.flag, e.properties.flag_value, e.properties.value_type]);
+		return { service, logger, state, set, sent, exposures, logService };
+	}
+
+	it('sends the exposure schema to GitHub, and to Microsoft with value renamed, when signed in', () => {
+		const { service, sent, exposures } = setup({
+			copilotexpexposureevents: true,
+			'bool': false,
+			'int': 100,
+			'float': 1.5,
+			'str': 'treatment',
+			'empty': '',
+			'json': { a: [1, 'x'] } as unknown as string,
+		});
+
+		for (const name of ['bool', 'int', 'float', 'str', 'empty', 'json']) {
+			service.getTreatmentVariable(name);
+		}
+
+		const properties = {
+			flag: 'bool',
+			value_type: 'bool',
+			trigger: 'automatic',
+			sdk: 'copilot-chat',
+			sdk_version: packageJson.version,
+			surface: 'vscode',
+			'abexp.assignmentcontext': ContextA,
+		};
+		expect(sent.slice(0, 2)).toEqual([
+			{ eventName: 'exp_exposure', destination: { github: true, microsoft: false }, properties: { ...properties, value: 'false' } },
+			{ eventName: 'exp_exposure', destination: { github: false, microsoft: true }, properties: { ...properties, flag_value: 'false' } },
 		]);
-		service.dispose();
+		expect(exposures()).toEqual([
+			['bool', 'false', 'bool'],
+			['int', '100', 'number'],
+			['float', '1.5', 'number'],
+			['str', 'treatment', 'string'],
+			['empty', '', 'string'],
+			['json', '{"a":[1,"x"]}', 'json'],
+		]);
 	});
 
-	it('does not expose when the VS Code gate is not assigned', () => {
-		const service = createService(new Map<string, TreatmentValue>([['copilotchat.legacy', true]]));
+	it('sends signed-out exposures to Microsoft only, without the cached tracking ID', () => {
+		const { service, state, sent } = setup({ copilotexpexposureevents: true, 'a': true });
+		state.account = { signedIn: false };
 
-		expect(service.getTreatmentVariable('copilotchat.legacy')).toBe(true);
+		service.getTreatmentVariable('a');
 
-		expect(service.exposures).toHaveLength(0);
-		service.dispose();
+		expect(sent.map(e => [e.destination, e.properties.flag_value, e.properties['common.tid']])).toEqual([[{ github: false, microsoft: true }, 'true', '']]);
 	});
 
-	it('does not expose peeked values until their exposure is recorded', () => {
-		const service = createService(new Map<string, TreatmentValue>([
-			[`/vscode/${VSCODE_GATE}`, true],
-			['/vscode/copilotchat.a', 'treatment'],
-		]));
+	it('does not send unless the gate is exactly true, and never for the gates', () => {
+		const { service, set, sent } = setup({ 'a': true, copilotexpnullexposureevents: true });
 
-		const value = service.peekTreatmentVariable<string>('copilotchat.a');
-		expect(service.exposures).toHaveLength(0);
+		service.getTreatmentVariable('a');
+		service.getTreatmentVariable('missing');
+		set('copilotexpexposureevents', 'true');
+		service.getTreatmentVariable('a');
+		set('copilotexpexposureevents', true);
+		service.getTreatmentVariable('copilotexpexposureevents');
+		service.getTreatmentVariable('copilotexpnullexposureevents');
 
-		service.recordTreatmentExposure('copilotchat.a', value!);
-		expect(service.exposures.map(e => [e.flag, e.value])).toEqual([['copilotchat.a', 'treatment']]);
-		service.dispose();
+		expect(sent).toEqual([]);
+	});
+
+	it('sends unset reads as null only when the null gate is on', () => {
+		const { service, set, exposures } = setup({ copilotexpexposureevents: true });
+
+		service.getTreatmentVariable('missing');
+		set('copilotexpnullexposureevents', true);
+		service.getTreatmentVariable('missing');
+		service.getTreatmentVariable('missing');
+
+		expect(exposures()).toEqual([['missing', 'null', 'null']]);
+	});
+
+	it('sends once per assignment context, flag and value, and again when the context, value or account changes', () => {
+		const { service, state, set, sent } = setup({ copilotexpexposureevents: true, 'a': 'control' });
+		const read = () => service.getTreatmentVariable('a');
+
+		read();
+		read();
+		set('a', 'treatment');
+		read();
+		state.assignmentContext = ContextB;
+		read();
+		read();
+		state.account = { signedIn: true, trackingId: 'tid-2' };
+		read();
+		state.account = SignedIn;
+		read();
+		state.account = { signedIn: false };
+		read();
+		read();
+
+		expect(sent.map(e => [e.destination.github ? 'github' : 'microsoft', e.properties.value ?? e.properties.flag_value, e.properties['abexp.assignmentcontext'], e.properties['common.tid']])).toEqual([
+			['github', 'control', ContextA, undefined],
+			['microsoft', 'control', ContextA, undefined],
+			['github', 'treatment', ContextA, undefined],
+			['microsoft', 'treatment', ContextA, undefined],
+			['github', 'treatment', ContextB, undefined],
+			['microsoft', 'treatment', ContextB, undefined],
+			['github', 'treatment', ContextB, undefined],
+			['microsoft', 'treatment', ContextB, undefined],
+			['github', 'treatment', ContextB, undefined],
+			['microsoft', 'treatment', ContextB, undefined],
+			['microsoft', 'treatment', ContextB, ''],
+		]);
+	});
+
+	it('does not expose a peeked value, and reports a snapshot with the gates and assignment context it was taken with', () => {
+		const { service, state, set, sent } = setup({ copilotexpexposureevents: true, 'a': 1 });
+		expect(isExposureReportingExperimentationService(service)).toBe(true);
+
+		expect(service.peekTreatmentVariable('a')).toBe(1);
+		const report = service.createExposureReporter();
+		set('copilotexpexposureevents', false);
+		const reportWhileOff = service.createExposureReporter();
+		state.assignmentContext = ContextB;
+		expect(sent).toEqual([]);
+
+		reportWhileOff('a', 1);
+		report('a', 1);
+		report('a', 1);
+
+		expect(sent.filter(e => e.destination.microsoft).map(e => [e.properties.flag, e.properties.flag_value, e.properties['abexp.assignmentcontext']])).toEqual([['a', '1', ContextA]]);
+	});
+
+	it('keeps reads made before sign-in settles until the account\'s assignment context is known', () => {
+		const { service, logger, state, exposures } = setup({ copilotexpexposureevents: true, 'a': true, 'b': 2 });
+		state.account = undefined;
+
+		service.getTreatmentVariable('a');
+		state.assignmentContext = ContextB;
+		service.getTreatmentVariable('b');
+		logger.flushPending();
+		expect(exposures()).toEqual([]);
+
+		state.account = SignedIn;
+		state.assignmentContext = '';
+		logger.flushPending();
+		expect(exposures()).toEqual([]);
+
+		state.assignmentContext = ContextB;
+		logger.flushPending();
+		logger.flushPending();
+		expect(exposures()).toEqual([['b', '2', 'number']]);
+	});
+
+	it('returns the value and logs when an exposure cannot be sent', () => {
+		const { service, logService } = setup({ copilotexpexposureevents: true, 'a': 42, 'nan': NaN }, () => { throw new Error('sender failed'); });
+
+		expect(service.getTreatmentVariable('a')).toBe(42);
+		expect(service.getTreatmentVariable('nan')).toBeNaN();
+
+		expect(logService.messages).toEqual([
+			'error: Failed to report exp_exposure for "a"',
+			'debug: Skipped exp_exposure for "nan": its value cannot be stringified',
+		]);
 	});
 });

@@ -3,216 +3,195 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { LRUCache } from '../../../util/vs/base/common/map';
+import { packageJson } from '../../env/common/packagejson';
+import { ILogService } from '../../log/common/logService';
 import { ITelemetryService, TelemetryEventProperties, TelemetryTrustedValue } from './telemetry';
 
-/**
- * `exp_exposure` is sent the first time a session reads an assigned treatment variable, and
- * again when a later read sees a different value. Triggered experiment scorecards use it as the
- * exposure event. Its properties are the same as `query-expfeature`'s, which tas-client sends when
- * Copilot in VS Code queries a treatment variable, so a trigger on `ABExp.queriedFeature` carries
- * over to `exp_exposure` on every surface.
- *
- * A triggered scorecard is only valid when its trigger fires in every arm under the same
- * conditions. Exposures don't guarantee that on their own:
- * - Only assigned values are exposed. A flag whose control arm doesn't set it (and falls back to
- *   the code's default) is never exposed in control, so every arm, including control, must set it.
- * - Only values from Copilot's own ExP client are exposed. For settings tagged `onExp`, VS Code
- *   core can apply its own assignment as the setting's default; `getExperimentBasedConfig` falls
- *   back to that default without a treatment read, so such values aren't exposed.
- * - A flag is only exposed where code reads it. A flag read only when another flag is on (e.g.
- *   a tuning value behind a treatment-only feature flag) is exposed in that arm only, so trigger
- *   on the outer flag, which every arm reads.
- */
-export const EXP_EXPOSURE_EVENT = 'exp_exposure';
+export const ExposureEventName = 'exp_exposure';
+export const ExposureGate = 'copilotexpexposureevents';
+export const NullExposureGate = 'copilotexpnullexposureevents';
 
-/** The config ID tas-client prefixes to a treatment variable in `ABExp.queriedFeature`. */
-const QUERIED_FEATURE_CONFIG_ID = 'vscode';
-
-export type ExposureSurface = 'vscode' | 'jetbrains' | 'visualstudio';
-
-/**
- * Each surface has its own ExP gate, so exposure logging can be rolled out and turned off per
- * surface without a release. A gate is off unless its treatment variable is `true`.
- */
-export const EXPOSURE_GATE_TREATMENTS: Readonly<Record<ExposureSurface, string>> = {
-	vscode: 'copilotchat.expExposureEvents.vscode',
-	jetbrains: 'copilotchat.expExposureEvents.jetbrains',
-	visualstudio: 'copilotchat.expExposureEvents.visualstudio',
-};
-
-/**
- * The exposure surface of a chat-lib host, from its editor name (for example `JetBrains-IC` or
- * `VisualStudio`). Hosts without a surface don't log exposures.
- */
-export function exposureSurfaceForEditor(editorName: string): ExposureSurface | undefined {
-	const name = editorName.toLowerCase();
-	if (name.includes('jetbrains')) {
-		return 'jetbrains';
-	}
-	if (name.includes('visualstudio')) {
-		return 'visualstudio';
-	}
-	return undefined;
+export interface IExposureValue {
+	readonly value: string;
+	readonly valueType: 'bool' | 'number' | 'string' | 'json' | 'null';
 }
 
-const GATE_TREATMENT_NAMES: ReadonlySet<string> = new Set(Object.values(EXPOSURE_GATE_TREATMENTS));
+export const UnsetExposure: IExposureValue = { value: 'null', valueType: 'null' };
 
-export type TreatmentValue = boolean | number | string;
-
-/** What the surface knows about the assignment when a flag is read. */
-export interface IExposureContext {
-	/** The `copilottrackingid` ExP unit; unset when signed out. */
-	readonly trackingId: string | undefined;
+export function isExposureGate(name: string): boolean {
+	return name === ExposureGate || name === NullExposureGate;
 }
 
-export interface IExperimentExposure extends IExposureContext {
+export function toExposureValue(value: unknown): IExposureValue | undefined {
+	switch (typeof value) {
+		case 'boolean':
+			return { value: String(value), valueType: 'bool' };
+		case 'number':
+			return Number.isFinite(value) ? { value: String(value), valueType: 'number' } : undefined;
+		case 'string':
+			return { value, valueType: 'string' };
+		case 'object': {
+			const json = JSON.stringify(value);
+			return json === undefined ? undefined : { value: json, valueType: 'json' };
+		}
+		default:
+			return undefined;
+	}
+}
+
+/** The exposure gates and assignment context of a read, or of a snapshot that is read later. */
+export interface IExposureScope {
+	readonly assignmentContext: string;
+	readonly includeUnset: boolean;
+}
+
+export type ExposureAccount = { readonly signedIn: true; readonly trackingId: string } | { readonly signedIn: false };
+
+export interface IExperimentExposure {
 	readonly flag: string;
-	readonly value: TreatmentValue;
-	readonly surface: ExposureSurface;
+	readonly exposure: IExposureValue;
+	readonly assignmentContext: string;
+	readonly account: ExposureAccount;
 }
 
-export class ExperimentExposureTracker {
-	private readonly _exposed = new Map<string, TreatmentValue>();
-	/** Reads made while the unit wasn't known, with the value they saw. */
-	private readonly _pending = new Map<string, TreatmentValue>();
-	private _trackingId: string | undefined;
+const MaxAssignmentContexts = 8;
+const MaxExposuresPerAssignmentContext = 4096;
+const MaxPendingExposures = 1024;
+
+/**
+ * Sends `exp_exposure` once per account, assignment context, flag and value.
+ */
+export class ExperimentExposureLogger {
+	private readonly _reported = new LRUCache<string, Set<string>>(MaxAssignmentContexts);
+	private readonly _pending = new Map<string, Omit<IExperimentExposure, 'account'>>();
+	private _account: string | undefined;
 
 	/**
-	 * @param _readTreatment Reads a treatment variable without exposing it.
-	 * @param _getContext Returns undefined while the assignment's unit isn't known yet (e.g. while
-	 * signing in). Reads made then are remembered and exposed once it's known, if the value is
-	 * still the same (see {@link exposePendingReads}).
+	 * @param _getAccount Returns undefined until sign-in settles.
+	 * @param _getAssignmentContext The current TAS assignment context; empty until it loads.
 	 */
 	constructor(
-		private readonly _surface: ExposureSurface,
-		private readonly _readTreatment: (name: string) => TreatmentValue | undefined,
-		private readonly _getContext: () => IExposureContext | undefined,
-		private readonly _report: (exposure: IExperimentExposure) => void,
+		private readonly _telemetryService: Pick<ITelemetryService, 'sendTelemetryEvent'>,
+		private readonly _logService: ILogService,
+		private readonly _getAccount: () => ExposureAccount | undefined,
+		private readonly _getAssignmentContext: () => string,
 	) { }
 
-	/**
-	 * Records a read of `flag`. Unassigned reads and gate reads never expose. A read never
-	 * throws because of exposure reporting.
-	 */
-	onRead(flag: string, value: TreatmentValue | undefined): void {
-		if (GATE_TREATMENT_NAMES.has(flag)) {
-			return;
-		}
-		if (value === undefined) {
-			this._exposed.delete(flag);
-			this._pending.delete(flag);
-			return;
-		}
-		const context = this._tryGetContext();
-		if (!context) {
-			// Code often reads a flag only once (observables and caches keep the value, and only
-			// changed treatments are re-read), so a read now may be the only one.
-			this._pending.set(flag, value);
-			return;
-		}
-		this._pending.delete(flag);
-		this._exposePending(context);
-		this._expose(flag, value, context);
+	get assignmentContext(): string {
+		return this._getAssignmentContext();
 	}
 
-	/**
-	 * Exposes reads made while the unit wasn't known, now that it may be. Call it when the unit
-	 * or the assignment may have changed; any later read also does it.
-	 */
-	exposePendingReads(): void {
+	report(scope: IExposureScope | undefined, flag: string, value: boolean | number | string | undefined): void {
+		if (!scope || isExposureGate(flag)) {
+			return;
+		}
+		try {
+			const exposure = value === undefined || value === null ? (scope.includeUnset ? UnsetExposure : undefined) : toExposureValue(value);
+			if (!exposure) {
+				if (value !== undefined && value !== null) {
+					this._logService.debug(`Skipped ${ExposureEventName} for "${flag}": its value cannot be stringified`);
+				}
+				return;
+			}
+			const account = this._getAccount();
+			if (!account) {
+				// Flags are often read only once, before sign-in settles, so keep the read until it does.
+				if (this._pending.size < MaxPendingExposures) {
+					this._pending.set(`${flag}\0${exposure.valueType}:${exposure.value}`, { flag, exposure, assignmentContext: scope.assignmentContext });
+				}
+				return;
+			}
+			this._flushPending(account);
+			this._send({ flag, exposure, assignmentContext: scope.assignmentContext, account });
+		} catch (error) {
+			this._logService.error(error, `Failed to report ${ExposureEventName} for "${flag}"`);
+		}
+	}
+
+	/** Sends reads made before sign-in settled, once it has and its assignment has loaded. */
+	flushPending(): void {
 		if (this._pending.size === 0) {
 			return;
 		}
-		const context = this._tryGetContext();
-		if (context) {
-			this._exposePending(context);
-		}
-	}
-
-	/** Forgets past exposures, so that the next read of each flag exposes it under a new assignment. */
-	reset(): void {
-		this._exposed.clear();
-	}
-
-	private _tryGetContext(): IExposureContext | undefined {
 		try {
-			return this._getContext();
-		} catch {
-			return undefined;
+			const account = this._getAccount();
+			if (account) {
+				this._flushPending(account);
+			}
+		} catch (error) {
+			this._logService.error(error, `Failed to report pending ${ExposureEventName} events`);
 		}
 	}
 
-	private _exposePending(context: IExposureContext): void {
-		for (const [flag, value] of [...this._pending]) {
-			let current: TreatmentValue | undefined;
-			try {
-				current = this._readTreatment(flag);
-			} catch {
-				current = undefined;
-			}
-			if (current === undefined) {
-				// The assignment may still be loading (e.g. a new account's); try again later.
-				continue;
-			}
-			this._pending.delete(flag);
-			// A changed value isn't what the code used; the read that picks up the new value exposes it.
-			if (current === value) {
-				this._expose(flag, value, context);
-			}
-		}
-	}
-
-	private _expose(flag: string, value: TreatmentValue, context: IExposureContext): void {
-		if (context.trackingId !== this._trackingId) {
-			// A different account has its own assignment, so its reads expose again.
-			this._trackingId = context.trackingId;
-			this._exposed.clear();
-		}
-		if (this._exposed.get(flag) === value || this._readTreatment(EXPOSURE_GATE_TREATMENTS[this._surface]) !== true) {
+	private _flushPending(account: ExposureAccount): void {
+		const assignmentContext = this._getAssignmentContext();
+		if (this._pending.size === 0 || !assignmentContext) {
 			return;
 		}
-
-		// Mark the flag before reporting: reporting can read flags (e.g. the telemetry sender
-		// resolving an experiment-based setting), and that read must not report it again.
-		this._exposed.set(flag, value);
-		try {
-			this._report({ ...context, flag, value, surface: this._surface });
-		} catch {
-			// Exposure logging must never break a flag read.
+		const pending = [...this._pending.values()];
+		this._pending.clear();
+		for (const read of pending) {
+			// A read from another assignment (e.g. one cached for another account) can't be attributed to this account.
+			if (read.assignmentContext === assignmentContext) {
+				this._send({ ...read, account });
+			}
 		}
+	}
+
+	private _send(exposure: IExperimentExposure): void {
+		const account = exposure.account.signedIn ? `tid:${exposure.account.trackingId}` : 'signedOut';
+		if (account !== this._account) {
+			this._account = account;
+			this._reported.clear();
+		}
+		let reported = this._reported.get(exposure.assignmentContext);
+		if (!reported) {
+			reported = new Set();
+			this._reported.set(exposure.assignmentContext, reported);
+		}
+		const key = `${exposure.flag}\0${exposure.exposure.valueType}:${exposure.exposure.value}`;
+		if (reported.has(key)) {
+			return;
+		}
+		if (reported.size >= MaxExposuresPerAssignmentContext) {
+			reported.clear();
+		}
+		// Marked before sending: sending can read flags, and must not report this one again.
+		reported.add(key);
+		sendExperimentExposureTelemetry(this._telemetryService, exposure);
 	}
 }
 
-/** The event's properties: the same as `query-expfeature`'s. */
-export function exposureTelemetryProperties(exposure: IExperimentExposure): TelemetryEventProperties {
-	return { 'ABExp.queriedFeature': new TelemetryTrustedValue(`${QUERIED_FEATURE_CONFIG_ID}.${exposure.flag}`) };
-}
-
-/**
- * Sends `exposure` to Microsoft telemetry, and to GitHub telemetry when it has a tracking ID.
- * Both carry the shared `abexp.assignmentcontext` property. Without a tracking ID (signed out),
- * the Microsoft event also omits the senders' cached `common.tid`.
- */
 export function sendExperimentExposureTelemetry(telemetryService: Pick<ITelemetryService, 'sendTelemetryEvent'>, exposure: IExperimentExposure): void {
 	/* __GDPR__
 		"exp_exposure" : {
 			"owner": "siddharth-ramesh",
-			"comment": "Sent the first time a session reads an assigned ExP treatment variable, and again when a later read sees a different value. Used as the exposure event of triggered experiment scorecards. Has the same properties as query-expfeature.",
-			"ABExp.queriedFeature": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The treatment variable that was read, prefixed with the vscode config ID as in query-expfeature." }
+			"comment": "Sent when an ExP treatment variable controls Copilot's behavior, once per account, assignment context, flag and value. The exposure event of triggered experiment scorecards.",
+			"flag": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The treatment variable that was read." },
+			"flag_value": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The value that was read, as a string, or null when it is unset. Named value in the GitHub copy." },
+			"value_type": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The type of the value: bool, number, string, json or null." },
+			"trigger": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "How the exposure was logged. Always automatic." },
+			"sdk": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The component that logged the exposure." },
+			"sdk_version": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The version of the component that logged the exposure." },
+			"surface": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The client the exposure happened in." },
+			"abexp.assignmentcontext": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The ExP assignment context the value came from." }
 		}
 	*/
-	const properties = exposureTelemetryProperties(exposure);
-	if (exposure.trackingId) {
-		telemetryService.sendTelemetryEvent(EXP_EXPOSURE_EVENT, { github: true, microsoft: true }, properties);
-	} else {
-		telemetryService.sendTelemetryEvent(EXP_EXPOSURE_EVENT, { github: false, microsoft: true }, { ...properties, 'common.tid': '' });
+	const properties: TelemetryEventProperties = {
+		flag: new TelemetryTrustedValue(exposure.flag),
+		value_type: exposure.exposure.valueType,
+		trigger: 'automatic',
+		sdk: 'copilot-chat',
+		sdk_version: packageJson.version,
+		surface: 'vscode',
+		'abexp.assignmentcontext': new TelemetryTrustedValue(exposure.assignmentContext),
+	};
+	const value = new TelemetryTrustedValue(exposure.exposure.value);
+	if (exposure.account.signedIn) {
+		telemetryService.sendTelemetryEvent(ExposureEventName, { github: true, microsoft: false }, { ...properties, value });
 	}
-}
-
-/**
- * Sends `exposure` through the host's GitHub telemetry sender. chat-lib hosts (the Copilot
- * language server) only forward GitHub telemetry.
- */
-export function sendExperimentExposureGHTelemetry(telemetryService: Pick<ITelemetryService, 'sendGHTelemetryEvent'>, exposure: IExperimentExposure): void {
-	telemetryService.sendGHTelemetryEvent(EXP_EXPOSURE_EVENT, exposureTelemetryProperties(exposure));
+	// 1DS collapses a property bag that has a `value` key into that one value, so the Microsoft copy renames it.
+	// When signed out, the Microsoft sender would otherwise add the tracking ID cached from the last signed-in account.
+	telemetryService.sendTelemetryEvent(ExposureEventName, { github: false, microsoft: true }, { ...properties, flag_value: value, ...(exposure.account.signedIn ? {} : { 'common.tid': '' }) });
 }

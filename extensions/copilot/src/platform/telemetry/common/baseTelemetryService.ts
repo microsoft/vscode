@@ -113,7 +113,8 @@ export class BaseTelemetryService implements ITelemetryService {
 	}
 
 	sendTelemetryEvent(eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties | undefined, measurements?: TelemetryEventMeasurements | undefined): void {
-		properties = { ...properties, ...this._sharedProperties };
+		// An event's own property wins, e.g. the assignment context that `exp_exposure` read its value from.
+		properties = { ...this._sharedProperties, ...properties };
 		if (destination.github) {
 			this._ghTelemetrySender.sendTelemetryEvent(this._getEventName(eventName, destination.github), properties, measurements);
 		}

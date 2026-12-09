@@ -13,8 +13,8 @@ import { ICopilotTokenStore } from '../../authentication/common/copilotTokenStor
 import { IConfigurationService } from '../../configuration/common/configurationService';
 import { IVSCodeExtensionContext } from '../../extContext/common/extensionContext';
 import { ILogService } from '../../log/common/logService';
-import { ExperimentExposureTracker, IExperimentExposure, IExposureContext } from '../common/experimentExposure';
-import { IExperimentationService, TreatmentsChangeEvent } from '../common/nullExperimentationService';
+import { ExperimentExposureLogger, ExposureGate, IExposureScope, isExposureGate, NullExposureGate } from '../common/experimentExposure';
+import { IExposureReportingExperimentationService, TreatmentExposureReporter, TreatmentsChangeEvent } from '../common/nullExperimentationService';
 
 /**
  * Scope prefix that the new TAS assignments endpoint (`/api/v1/assignments`) prepends to the
@@ -183,7 +183,7 @@ class RevocableMemento implements vscode.Memento {
 
 export type TASClientDelegateFn = (memento: vscode.Memento, userInfoStore: UserInfoStore, gate: RevocationGate) => ITASExperimentationService;
 
-export class BaseExperimentationService extends Disposable implements IExperimentationService {
+export class BaseExperimentationService extends Disposable implements IExposureReportingExperimentationService {
 
 	declare _serviceBrand: undefined;
 	private readonly _refreshTimer = this._register(new IntervalTimer());
@@ -199,7 +199,7 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 	private readonly _delegateFn: TASClientDelegateFn;
 	private readonly _globalState: vscode.Memento;
 	private _delegateGeneration = 0;
-	private _exposureTracker: ExperimentExposureTracker | undefined;
+	private _exposureLogger: ExperimentExposureLogger | undefined;
 
 	protected _onDidTreatmentsChange = this._register(new Emitter<TreatmentsChangeEvent>());
 	readonly onDidTreatmentsChange = this._onDidTreatmentsChange.event;
@@ -267,15 +267,10 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 	 */
 	protected recreateDelegate(): void {
 		this._delegate = this._createDelegate();
-		this._exposureTracker?.reset();
 	}
 
-	/**
-	 * Reports `exp_exposure` for reads of assigned treatment variables while the VS Code
-	 * exposure gate (`copilotchat.expExposureEvents.vscode`) is on.
-	 */
-	protected enableExposureEvents(getContext: () => IExposureContext | undefined, report: (exposure: IExperimentExposure) => void): void {
-		this._exposureTracker = new ExperimentExposureTracker('vscode', gate => this._readTreatmentVariable(gate), getContext, report);
+	protected enableExposureEvents(logger: ExperimentExposureLogger): void {
+		this._exposureLogger = logger;
 	}
 
 	private _signalTreatmentsChangeEvent = () => {
@@ -296,14 +291,7 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 
 			this._configurationService.updateExperimentBasedConfiguration(affectedTreatmentVariables);
 		}
-
-		this.exposePendingReads();
 	};
-
-	/** Exposes reads made before the unit was known, once it is (see {@link ExperimentExposureTracker}). */
-	protected exposePendingReads(): void {
-		this._exposureTracker?.exposePendingReads();
-	}
 
 	async hasTreatments(): Promise<void> {
 		await this._delegate.initializePromise;
@@ -312,7 +300,9 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 
 	getTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
 		const result = this.peekTreatmentVariable<T>(name);
-		this._exposureTracker?.onRead(name, result);
+		if (this._exposureLogger && !isExposureGate(name)) {
+			this._exposureLogger.report(this._getExposureScope(), name, result);
+		}
 		return result;
 	}
 
@@ -322,8 +312,19 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 		return result;
 	}
 
-	recordTreatmentExposure(name: string, value: boolean | number | string): void {
-		this._exposureTracker?.onRead(name, value);
+	createExposureReporter(): TreatmentExposureReporter {
+		const scope = this._getExposureScope();
+		return (name, value) => this._exposureLogger?.report(scope, name, value);
+	}
+
+	private _getExposureScope(): IExposureScope | undefined {
+		if (!this._exposureLogger || this._readTreatmentVariable(ExposureGate) !== true) {
+			return undefined;
+		}
+		return {
+			assignmentContext: this._exposureLogger.assignmentContext,
+			includeUnset: this._readTreatmentVariable(NullExposureGate) === true,
+		};
 	}
 
 	/**
