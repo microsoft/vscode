@@ -9,8 +9,9 @@ import 'mocha';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { InMemoryDocument } from '../client/inMemoryDocument';
 import { MdDocumentRenderer } from '../preview/documentRenderer';
-import { DynamicMarkdownPreview } from '../preview/preview';
+import { DynamicMarkdownPreview, PreviewDocumentVersion } from '../preview/preview';
 import { MarkdownPreviewConfigurationManager } from '../preview/previewConfig';
 import { ContentSecurityPolicyArbiter, MarkdownPreviewSecurityLevel } from '../preview/security';
 import { TopmostLineMonitor } from '../preview/topmostLineMonitor';
@@ -162,5 +163,20 @@ suite('Markdown preview webview html', () => {
 		panel.reveal(vscode.ViewColumn.One);
 		assert.ok(await waitFor(() => panel.visible, 5_000), 'panel revealed');
 		assert.ok(await waitFor(() => panel.webview.html.includes('marker-three'), 5_000), 'the scheduled refresh dropped the forced reload');
+	});
+});
+
+suite('Markdown preview document version', () => {
+	const uri = vscode.Uri.file('test.md');
+
+	test('A file opened again at the same version is a new version', () => {
+		const before = new PreviewDocumentVersion(new InMemoryDocument(uri, '# old', 1));
+		const after = new PreviewDocumentVersion(new InMemoryDocument(uri, '# new', 1));
+		assert.strictEqual(before.equals(after), false);
+	});
+
+	test('The same document at the same version is the same version', () => {
+		const doc = new InMemoryDocument(uri, '# hello', 1);
+		assert.strictEqual(new PreviewDocumentVersion(doc).equals(new PreviewDocumentVersion(doc)), true);
 	});
 });
