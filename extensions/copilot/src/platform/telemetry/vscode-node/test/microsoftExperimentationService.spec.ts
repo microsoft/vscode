@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Extension } from 'vscode';
-import { getExperimentationServiceFromConfig, IExperimentationService } from 'vscode-tas-client';
+import { ExperimentationConfig, getExperimentationServiceFromConfig, IExperimentationService } from 'vscode-tas-client';
 import { mock } from '../../../../util/common/test/simpleMock';
 import { DisposableStore } from '../../../../util/vs/base/common/lifecycle';
 import { CopilotToken, createTestExtendedTokenInfo } from '../../../authentication/common/copilotToken';
@@ -45,6 +45,52 @@ class MockTASClient extends mock<IExperimentationService>() {
 	}
 	override readonly getTreatmentVariableAsync = vi.fn(async () => undefined);
 	override readonly dispose = vi.fn();
+}
+
+interface TASFeatures {
+	configs: { Id: string; Parameters: Record<string, boolean | string> }[];
+	assignmentContext: string;
+}
+
+/** Models tas-client 0.4.6: it loads its cache on construction, and a fetch replaces the assignments in memory only if none have been read. */
+class ConsumingTASClient extends mock<IExperimentationService>() {
+	private static readonly _storageKey = 'VSCode.ABExp.FeatureData';
+	private _features: TASFeatures | undefined;
+	private _consumed = false;
+	private _resolveFetch!: () => void;
+	override readonly initialFetch = new Promise<void>(resolve => this._resolveFetch = resolve);
+	override readonly initializePromise: Promise<void>;
+	override readonly getTreatmentVariableAsync = vi.fn(async () => undefined);
+	override readonly dispose = vi.fn();
+
+	constructor(private readonly _config: ExperimentationConfig) {
+		super();
+		const cached = _config.memento.get<TASFeatures>(ConsumingTASClient._storageKey);
+		this.initializePromise = Promise.resolve().then(() => {
+			if (!this._features && cached) {
+				this._setFeatures(cached);
+			}
+		});
+	}
+
+	fetched(parameters: Record<string, boolean | string>, assignmentContext: string): void {
+		const features = { configs: [{ Id: 'vscode', Parameters: parameters }], assignmentContext };
+		if (!this._consumed) {
+			this._setFeatures(features);
+		}
+		this._config.memento.update(ConsumingTASClient._storageKey, features);
+		this._resolveFetch();
+	}
+
+	override getTreatmentVariable<T extends boolean | number | string>(configId: string, name: string): T | undefined {
+		this._consumed = true;
+		return this._features?.configs.find(config => config.Id === configId)?.Parameters[name] as T | undefined;
+	}
+
+	private _setFeatures(features: TASFeatures): void {
+		this._features = features;
+		this._config.telemetry.setSharedProperty('abexp.assignmentcontext', features.assignmentContext);
+	}
 }
 
 class ExperimentationExtensionContext extends mock<IVSCodeExtensionContext>() {
@@ -580,5 +626,54 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		tokens.authenticationState = 'signedIn';
 		expect(config().memento).not.toBe(startupCache);
 		expect(config().memento.get('features')).toBeUndefined();
+	});
+
+	function consumingService(token: CopilotToken, context = new ExperimentationExtensionContext()) {
+		const clients: ConsumingTASClient[] = [];
+		vi.mocked(getExperimentationServiceFromConfig).mockImplementation(config => {
+			const client = new ConsumingTASClient(config);
+			clients.push(client);
+			return client;
+		});
+		return { ...exposingService(token, 'signedIn', context), clients };
+	}
+
+	it('adopts the first assignments fetched without usable cached assignments, even if read before they arrive', async () => {
+		const { service, tokens, clients, exposures } = consumingService(userToken('a'));
+		const values = [service.getTreatmentVariable('copilotchat.a')];
+		clients[0].fetched({ '/vscode/copilotexpexposureevents': true, '/vscode/copilotchat.a': 'a' }, 'ctx-a;');
+		await service.hasTreatments();
+		values.push(service.getTreatmentVariable('copilotchat.a'));
+
+		tokens.copilotToken = userToken('b');
+		values.push(service.getTreatmentVariable('copilotchat.a'));
+		clients[1].fetched({ '/vscode/copilotexpexposureevents': true, '/vscode/copilotchat.a': 'b' }, 'ctx-b;');
+		await service.hasTreatments();
+		values.push(service.getTreatmentVariable('copilotchat.a'));
+
+		expect({ values, exposures: exposures() }).toEqual({
+			values: [undefined, 'a', undefined, 'b'],
+			exposures: [
+				['copilotchat.a', 'ctx-a;', 'github', undefined],
+				['copilotchat.a', 'ctx-a;', 'microsoft', undefined],
+				['copilotchat.a', 'ctx-b;', 'github', undefined],
+				['copilotchat.a', 'ctx-b;', 'microsoft', undefined],
+			],
+		});
+	});
+
+	it('keeps cached assignments read before the first fetch, like tas-client', async () => {
+		const context = new ExperimentationExtensionContext();
+		const previous = consumingService(userToken('a'), context);
+		previous.clients[0].fetched({ '/vscode/copilotchat.a': 'cached' }, 'ctx;');
+		await previous.service.hasTreatments();
+
+		const { service, clients } = consumingService(userToken('a'), context);
+		const values = [service.getTreatmentVariable('copilotchat.a')];
+		clients[0].fetched({ '/vscode/copilotchat.a': 'fetched' }, 'ctx;');
+		await service.hasTreatments();
+		values.push(service.getTreatmentVariable('copilotchat.a'));
+
+		expect(values).toEqual([undefined, 'cached']);
 	});
 });

@@ -5,7 +5,7 @@
 
 import path from 'path';
 import * as vscode from 'vscode';
-import { getExperimentationServiceFromConfig, IExperimentationFilterProvider, TargetPopulation } from 'vscode-tas-client';
+import { getExperimentationServiceFromConfig, IExperimentationFilterProvider, IExperimentationService, TargetPopulation } from 'vscode-tas-client';
 import { platform, PlatformToString } from '../../../util/vs/base/common/platform';
 import { isObject } from '../../../util/vs/base/common/types';
 import { CancellationError } from '../../../util/vs/base/common/errors';
@@ -325,7 +325,7 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 			// Route both the legacy (GET) and assignments (POST) requests through the extension's
 			// fetcher service so they get proxy handling, retries/fallback, and the standard user-agent.
 			const tasFetch = createTasFetch(fetcherService);
-			return getExperimentationServiceFromConfig({
+			const delegate = getExperimentationServiceFromConfig({
 				extensionName: id,
 				extensionVersion: version,
 				targetPopulation,
@@ -356,6 +356,7 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 				assignmentsFetch: snapshot.signedOut ? (_url, init) => signedOutFetch(init, () => gate.isRevoked) : undefined,
 				assignmentsFilterProviders: snapshot.endpoint ? [{ getFilters: () => snapshot.filters }] : undefined,
 			});
+			return new FirstFetchExperimentationService(delegate, () => wrappedMemento.missedCachedValue);
 		};
 
 		super(delegateFn, context, copilotTokenStore, configurationService, logService);
@@ -433,7 +434,58 @@ class RevocableExpTelemetry implements IExperimentationTelemetry {
 	}
 }
 
+/**
+ * tas-client stops adopting fetched assignments once any has been read, so without cached
+ * assignments, reads wait for the first fetch rather than keeping the empty assignments.
+ */
+class FirstFetchExperimentationService implements IExperimentationService {
+	private _fetched = false;
+	readonly initialFetch: Promise<void>;
+
+	constructor(
+		private readonly _actual: IExperimentationService,
+		private readonly _missedCachedValue: () => boolean,
+	) {
+		this.initialFetch = _actual.initialFetch.then(() => { this._fetched = true; });
+	}
+
+	get initializePromise(): Promise<void> {
+		return this._actual.initializePromise;
+	}
+
+	private get _readable(): boolean {
+		return this._fetched || !this._missedCachedValue();
+	}
+
+	isFlightEnabled(flight: string): boolean {
+		return this._readable && this._actual.isFlightEnabled(flight);
+	}
+
+	async isCachedFlightEnabled(flight: string): Promise<boolean> {
+		await this._actual.initializePromise;
+		return this._readable && this._actual.isCachedFlightEnabled(flight);
+	}
+
+	isFlightEnabledAsync(flight: string): Promise<boolean> {
+		return this._actual.isFlightEnabledAsync(flight);
+	}
+
+	getTreatmentVariable<T extends boolean | number | string>(configId: string, name: string): T | undefined {
+		return this._readable ? this._actual.getTreatmentVariable<T>(configId, name) : undefined;
+	}
+
+	getTreatmentVariableAsync<T extends boolean | number | string>(configId: string, name: string, checkCache?: boolean): Promise<T | undefined> {
+		return this._actual.getTreatmentVariableAsync<T>(configId, name, checkCache);
+	}
+
+	dispose(): void {
+		this._actual.dispose();
+	}
+}
+
 class ExpMementoWrapper implements vscode.Memento {
+
+	private _missedCachedValue = false;
 
 	constructor(
 		private readonly _actual: vscode.Memento,
@@ -443,6 +495,10 @@ class ExpMementoWrapper implements vscode.Memento {
 	) {
 	}
 
+	get missedCachedValue(): boolean {
+		return this._missedCachedValue;
+	}
+
 	keys(): readonly string[] {
 		return this._actual.keys();
 	}
@@ -450,22 +506,28 @@ class ExpMementoWrapper implements vscode.Memento {
 	get<T>(key: string): T | undefined;
 	get<T>(key: string, defaultValue: T): T;
 	get<T>(key: string, defaultValue?: T): T | undefined {
-		const value = this._actual.get(key, defaultValue);
+		const value = this._getCachedValue<T>(key);
+		this._missedCachedValue = value === undefined;
+		return value ?? defaultValue;
+	}
+
+	private _getCachedValue<T>(key: string): T | undefined {
+		const value = this._actual.get(key);
 		if (!isWrappedExpValue(value)) {
-			return defaultValue;
+			return undefined;
 		}
 		if (value.extensionVersion !== this._envService.getVersion()) {
 			// The extension has been updated since this value was stored, so ignore it.
-			return defaultValue;
+			return undefined;
 		}
 		if (this._identity && value.identity !== this._identity) {
-			return defaultValue;
+			return undefined;
 		}
 		const age = (new Date()).getTime() - (new Date(value.savedDateTime)).getTime();
 		const maxAge = 1000 * 60 * 60 * 24 * 3; // 3 days
 		if (age > maxAge) {
 			// The value is too old, so ignore it.
-			return defaultValue;
+			return undefined;
 		}
 		return value.value as T;
 	}
