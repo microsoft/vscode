@@ -3183,8 +3183,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// The list may not have rendered the workspace yet, such as one just created
 		this.update();
 		const extUri = this.uriIdentityService.extUri;
+		const workspace = this.workspacesService.getWorkspace(uri);
+		// While groups and workspaces are not separate, a workspace lists under its label, which a section of sessions can
+		// already have, such as a folder of the same name's: that section neither lists the workspace nor is it
+		const labelSectionId = workspace && `workspace:${this.getListedWorkspaceLabel(workspace)}`;
 		const row = this.findTreeElement((element): element is ISessionSection => isSessionSection(element)
-			&& (!!element.workspace && extUri.isEqual(element.workspace.uri, uri) || !!element.listedWorkspaces?.some(listed => extUri.isEqual(listed, uri))));
+			&& (!!element.workspace && extUri.isEqual(element.workspace.uri, uri) || !!element.listedWorkspaces?.some(listed => extUri.isEqual(listed, uri))))
+			?? this.findTreeElement((element): element is ISessionSection => isSessionSection(element) && element.id === labelSectionId);
 		if (!row) {
 			return false;
 		}
