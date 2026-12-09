@@ -1148,9 +1148,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 		// Hide tree container only when there is a message and tree is empty and not refreshing
 		if (this._messageValue && isTreeEmpty && !this.refreshing && this.treeContainer) {
 			// If there's a dnd controller then hiding the tree prevents it from being dragged into.
-			if (!this.dragAndDropController) {
-				this.treeContainer.classList.add('hide');
-			}
+			this.treeContainer.classList.toggle('hide', !this.dragAndDropController);
 			this.domNode.setAttribute('tabindex', '0');
 		} else if (this.treeContainer) {
 			this.treeContainer.classList.remove('hide');
