@@ -75,8 +75,6 @@ const chatPresenceValidator = vObj({
 	inputFocused: vBoolean(),
 	focusedAnswer: vOptionalProp(vObj({ requestId: vString(), question: vNumber() })),
 	shareClientData: vOptionalProp(vBoolean()),
-	/** The window's unsent composer text, sent when it (re)subscribes: the host dropped its input when it disconnected. */
-	draft: vOptionalProp(vString()),
 });
 
 /** What a window shows of one chat. */

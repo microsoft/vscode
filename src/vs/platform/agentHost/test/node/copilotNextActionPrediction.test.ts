@@ -156,7 +156,8 @@ suite('CopilotNextActionPrediction', () => {
 		hub.updateInput(CHAT, 'w', { kind: 'composer', text: 'half a thought' });
 		hub.clientDisconnected('w');
 		assert.deepStrictEqual(session.inputs.at(-1)?.length, 0);
-		hub.updatePresence('w', [{ ...presence, draft: 'half a thought' }]);
+		hub.updatePresence('w', [presence]);
+		hub.updateInput(CHAT, 'w', { kind: 'composer', text: 'half a thought' });
 		const [typed, dropped, resent] = session.inputs.filter(i => i.inputId === 'ahp-draft:w');
 		assert.deepStrictEqual([typed.length, dropped.length, resent.length, resent.text, resent.focused], [14, 0, 14, 'half a thought', true]);
 		assert.ok(resent.version > dropped.version);
@@ -686,12 +687,29 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.reports.slice(2).map(r => [r.suggestionId, r.action]), [['s2', 'accepted'], ['s3', 'accepted'], ['s3', 'dismissed']]);
 	});
 
+	test('a window\'s presence never sends composer text, so another chat\'s presence or closing never overwrites a live draft', () => {
+		const hub = disposables.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		disposables.add(hub.register(createBridge(session, { chat: URI.parse('ahp-chat:/c') }).bridge));
+		const channels = new NextActionPredictionChannelProvider({ onDidChange: Event.None, snapshots: () => [], report: () => { }, updatePresence: (clientId, presence) => hub.updatePresence(clientId, presence), clientDisconnected: clientId => hub.clientDisconnected(clientId) });
+		const presence = { clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
+		const c = channels.open(nextActionPredictionChannel('ahp-chat:/c'), 'w');
+		// An older window also sends its composer text with its presence.
+		c.dispatch({ type: NextActionPredictionActionType.PresenceChanged, presence: { ...presence, draft: 'stale' } });
+		hub.updateInput(URI.parse('ahp-chat:/c'), 'w', { kind: 'composer', text: 'live' });
+		const d = channels.open(nextActionPredictionChannel('ahp-chat:/d'), 'w');
+		d.dispatch({ type: NextActionPredictionActionType.PresenceChanged, presence });
+		d.dispose();
+		c.dispose();
+		assert.deepStrictEqual(session.inputs.map(i => i.text), ['live', undefined]);
+	});
+
 	test('a window without its own grant cannot forward ordinary chat drafts or a reconnect draft', () => {
 		const session = new FakeSession();
 		const hub = disposables.add(new CopilotNextActionPredictionHub());
 		disposables.add(hub.register(createBridge(session).bridge));
 		hub.updatePresence('opted-in', [sharingPresence]);
-		hub.updatePresence('other', [{ ...sharingPresence, shareClientData: undefined, draft: 'private' }]);
+		hub.updatePresence('other', [{ ...sharingPresence, shareClientData: undefined }]);
 		hub.updateInput(CHAT, 'other', { kind: 'composer', text: 'private' });
 		hub.updateInput(CHAT, 'opted-in', { kind: 'composer', text: 'shared' });
 		hub.updatePresence('opted-in', []);
@@ -726,7 +744,7 @@ suite('CopilotNextActionPrediction', () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
 		const chat = URI.parse('agent-host-chat:/4');
-		hub.updatePresence('w', [{ ...sharingPresence, chat: chat.toString(), draft: 'before the host opted in' }]);
+		hub.updatePresence('w', [{ ...sharingPresence, chat: chat.toString() }]);
 		const first = new FakeSession();
 		const registration = hub.register(createBridge(first, { chat }).bridge);
 		assert.deepStrictEqual(first.inputs, []);

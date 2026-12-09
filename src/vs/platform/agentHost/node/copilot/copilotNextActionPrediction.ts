@@ -604,8 +604,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	}
 
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void {
-		const presenceOnly = presence.map(({ draft: _draft, ...p }) => p);
-		this._presenceByClient.set(clientId, presenceOnly);
+		this._presenceByClient.set(clientId, presence);
 		for (const [chat, inputs] of this._inputs) {
 			if (!this._canShareClientData(chat, clientId) && inputs.delete(clientId) && !inputs.size) {
 				this._inputs.delete(chat);
@@ -615,13 +614,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 			this._focusedAt.set(clientId, Date.now());
 		}
 		for (const [chat, bridge] of this._bridges) {
-			bridge.updatePresence(clientId, presenceOnly.find(p => p.chat === chat.toString()));
-		}
-		// A window that (re)connects sends its drafts with its presence: the host dropped them when it disconnected.
-		for (const p of presence) {
-			if (p.draft) {
-				this.updateInput(URI.parse(p.chat), clientId, { kind: 'composer', text: p.draft });
-			}
+			bridge.updatePresence(clientId, presence.find(p => p.chat === chat.toString()));
 		}
 	}
 
