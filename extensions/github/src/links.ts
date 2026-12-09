@@ -19,10 +19,15 @@ const SUPPORTED_LINK_SCHEMES: ReadonlySet<string> = new Set(['file', 'vscode-rem
 /**
  * The file in a repository that a resource shows, or `undefined` when the resource is not a file in a repository.
  * A `git:` resource, such as the HEAD side of a diff, carries the path of its file in its query: its own path can have a suffix, such as `.git`.
+ * A notebook cell has its scheme whatever its notebook's, so it is a file in a repository only when its notebook is, which an untitled notebook is not.
  */
 function getLinkFileUri(uri: vscode.Uri): vscode.Uri | undefined {
 	if (!SUPPORTED_LINK_SCHEMES.has(uri.scheme)) {
 		return undefined;
+	}
+	if (uri.scheme === 'vscode-notebook-cell') {
+		const notebook = vscode.workspace.notebookDocuments.find(notebook => notebook.getCells().some(cell => cell.document.uri.toString() === uri.toString()));
+		return notebook && getLinkFileUri(notebook.uri) ? uri : undefined;
 	}
 	if (uri.scheme !== 'git') {
 		return uri;
@@ -110,9 +115,10 @@ function getFileAndPosition(context: LinkContext): IFilePosition | INotebookPosi
 		}
 	}
 
-	if (vscode.window.activeNotebookEditor) {
+	const notebookEditor = vscode.window.activeNotebookEditor;
+	if (notebookEditor && isSupportedLinkResource(notebookEditor.notebook.uri)) {
 		// if the active editor is a notebook editor but the focus is not inside any cell text editor, generate deep link for the cell selection in the notebook document.
-		return { type: LinkType.Notebook, uri: vscode.window.activeNotebookEditor.notebook.uri, cellIndex: vscode.window.activeNotebookEditor.selection.start, range: undefined };
+		return { type: LinkType.Notebook, uri: notebookEditor.notebook.uri, cellIndex: notebookEditor.selection.start, range: undefined };
 	}
 
 	return undefined;
@@ -174,12 +180,12 @@ export async function getLink(gitAPI: GitAPI, useSelection: boolean, shouldEnsur
 	}
 
 	const fileAndPosition = getFileAndPosition(context);
-	if (!fileAndPosition && !repositoryFallback && vscode.window.activeTextEditor) {
+	if (!fileAndPosition && !repositoryFallback && (vscode.window.activeTextEditor || vscode.window.activeNotebookEditor)) {
 		// The active editor shows a resource that is not a file in a repository.
 		return undefined;
 	}
 	const fileUri = fileAndPosition?.uri;
-	const linkFileUri = fileUri && (getLinkFileUri(fileUri) ?? fileUri);
+	const linkFileUri = fileUri && getLinkFileUri(fileUri);
 
 	// Use the first repo if we cannot determine a repo from the uri.
 	const githubRepository = gitAPI.repositories.find(repo => repositoryHasGitHubRemote(repo));

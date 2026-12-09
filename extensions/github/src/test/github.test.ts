@@ -7,7 +7,7 @@ import 'mocha';
 import * as assert from 'assert';
 import * as os from 'os';
 import * as path from 'path';
-import { workspace, extensions, Uri, commands, window, env } from 'vscode';
+import { workspace, extensions, Uri, commands, window, env, NotebookData, NotebookCellData, NotebookCellKind } from 'vscode';
 import { findPullRequestTemplates, pickPullRequestTemplate } from '../pushErrorHandler.js';
 import { getLink, getVscodeDevHost } from '../links.js';
 import { copyVscodeDevLink } from '../commands.js';
@@ -83,9 +83,8 @@ suite('github smoke test', function () {
 	});
 
 	suite('getLink', function () {
-		function createGitAPI(): { gitAPI: API; statusCalls: Uri[] } {
+		function createGitAPI(rootUri = Uri.file('/repo')): { gitAPI: API; statusCalls: Uri[] } {
 			const statusCalls: Uri[] = [];
-			const rootUri = Uri.file('/repo');
 			const repository = {
 				rootUri,
 				state: {
@@ -159,6 +158,40 @@ suite('github smoke test', function () {
 				assert.deepStrictEqual(copied, [`${getVscodeDevHost()}/microsoft/vscode/blob/main`, 'unchanged']);
 			} finally {
 				await commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+			}
+		});
+
+		test('returns no link for an untitled notebook or its cells', async () => {
+			const { gitAPI, statusCalls } = createGitAPI();
+			const notebook = await workspace.openNotebookDocument('jupyter-notebook', new NotebookData([new NotebookCellData(NotebookCellKind.Code, '', 'python')]));
+			await window.showNotebookDocument(notebook);
+			try {
+				const cellLink = await getLink(gitAPI, true, true, 'https://vscode.dev/github', 'headlink', notebook.cellAt(0).document.uri);
+				const activeLink = await getLink(gitAPI, true, true, 'https://vscode.dev/github', 'headlink');
+				const repositoryLink = await getLink(gitAPI, true, true, 'https://vscode.dev/github', 'headlink', undefined, undefined, true);
+
+				assert.deepStrictEqual(
+					{ cellLink, activeLink, repositoryLink, statusCalls: statusCalls.length },
+					{ cellLink: undefined, activeLink: undefined, repositoryLink: 'https://vscode.dev/github/microsoft/vscode/blob/main', statusCalls: 0 }
+				);
+			} finally {
+				await commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+			}
+		});
+
+		test('returns a link for a cell of a notebook in a repository', async () => {
+			const root = Uri.file(path.join(os.tmpdir(), `vscode-github-test-${Date.now()}`));
+			const { gitAPI } = createGitAPI(root);
+			const notebookUri = Uri.joinPath(root, 'a.ipynb');
+			await workspace.fs.writeFile(notebookUri, new TextEncoder().encode(JSON.stringify({ cells: [{ cell_type: 'code', execution_count: null, metadata: {}, outputs: [], source: [] }], metadata: {}, nbformat: 4, nbformat_minor: 5 })));
+			try {
+				const notebook = await workspace.openNotebookDocument(notebookUri);
+
+				const link = await getLink(gitAPI, true, true, 'https://vscode.dev/github', 'headlink', notebook.cellAt(0).document.uri);
+
+				assert.strictEqual(link, 'https://vscode.dev/github/microsoft/vscode/blob/main/a.ipynb');
+			} finally {
+				await workspace.fs.delete(root, { recursive: true });
 			}
 		});
 	});
