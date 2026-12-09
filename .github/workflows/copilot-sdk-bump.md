@@ -264,7 +264,9 @@ steps:
       env:
           GITHUB_TOKEN: ${{ github.token }}
 # The firewall's API proxy saves the models that the Copilot token can use, and the firewall logs are
-# uploaded in public artifacts. Only the token usage that gh-aw reports is kept.
+# uploaded in public artifacts. Only the token usage that gh-aw reports is kept. gh-aw generates those uploads
+# with its own conditions, so this step can't gate them: it removes the files as the runner user or with sudo,
+# then checks that none are left, and fails the job loudly if any are.
 post-steps:
     - name: Remove the Copilot model list from the firewall logs
       if: always()
@@ -273,7 +275,14 @@ post-steps:
           for dir in /tmp/gh-aw/sandbox /tmp/gh-aw/threat-detection/sandbox; do
               [ -d "$dir" ] || continue
               find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl -print -delete \
-                  || sudo -n find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl -print -delete
+                  || sudo -n find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl -print -delete \
+                  || true
+              left="$(sudo -n find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl 2>/dev/null \
+                  || find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl)"
+              if [ -n "$left" ]; then
+                  echo "::error::The Copilot model list is still in the firewall logs: $left"
+                  exit 1
+              fi
           done
 tools:
     bash: true
@@ -316,7 +325,14 @@ safe-outputs:
                   for dir in /tmp/gh-aw/sandbox /tmp/gh-aw/threat-detection/sandbox; do
                       [ -d "$dir" ] || continue
                       find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl -print -delete \
-                          || sudo -n find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl -print -delete
+                          || sudo -n find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl -print -delete \
+                          || true
+                      left="$(sudo -n find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl 2>/dev/null \
+                          || find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl)"
+                      if [ -n "$left" ]; then
+                          echo "::error::The Copilot model list is still in the firewall logs: $left"
+                          exit 1
+                      fi
                   done
     # Only to the draft pull request of this run, and only under src/ and test/. Package manifests,
     # lockfiles and .github/ stay protected, so only the prepare job changes the SDK pins. No extra
