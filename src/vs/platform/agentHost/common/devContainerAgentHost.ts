@@ -184,7 +184,7 @@ export function isDevContainerConnectFailureCause(value: unknown): value is DevC
 const devContainerFolderContainersFailureCauses = [
 	// Classified on the host as for connection attempts, see `DevContainerConnectFailureCause`: recognized in the container
 	// engine's output, the engine could not be found, a process could not be spawned, another system call failed, or every
-	// engine stalled. Other causes are `other`.
+	// engine stalled. `daemon` is also a WSLc whose `ps` fails. Other causes are `other`.
 	'daemon', 'network', 'engineUnavailable', 'spawn', 'system', 'timeout',
 	// Only the client reports these: the request to the SSH, Tunnel or WSL host failed, or the host predates failure causes.
 	'hostConnection', 'hostOutdated',
