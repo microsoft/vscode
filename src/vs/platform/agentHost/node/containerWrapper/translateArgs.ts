@@ -177,8 +177,8 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 				args.push('--volume', toAppleVolume(value!));
 				break;
 			case '--tmpfs':
-				// Apple's CLI takes only the path, not Docker's mount options after it.
-				args.push('--tmpfs', value!.split(':')[0]);
+				// Apple's CLI takes Docker's mount options after the path, e.g. `ro,noexec,size=64m`.
+				args.push('--tmpfs', value!);
 				break;
 			case '--cpus':
 				// Each container is a VM with a whole number of CPUs.
