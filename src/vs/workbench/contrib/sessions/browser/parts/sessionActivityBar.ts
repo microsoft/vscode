@@ -143,6 +143,7 @@ export class SessionActivityBar extends Disposable {
 			let useUndimmedInactiveForeground = false;
 			let useToolbarActiveForeground = false;
 			let useToolbarActiveBackground = false;
+			let needsActiveOutline = false;
 			const toolbarForeground = theme.getColor(iconForeground);
 			const shell = theme.getColor(agentsBackground);
 			const railFill = theme.getColor(agentsActivityBarBackground);
@@ -151,30 +152,36 @@ export class SessionActivityBar extends Disposable {
 			if (theme.type === ColorScheme.LIGHT && toolbarForeground) {
 				const meetsContrast = (foreground: Color | undefined, background: Color) => foreground !== undefined
 					&& foreground.makeOpaque(background).getContrastRatio(background) >= 3;
-				const isActiveColorOverridden = (...ids: string[]) => {
-					for (const id of ids) {
-						if (isOverridden(id)) {
+				const usesBundledLightPalette = theme instanceof ColorThemeData
+					&& theme.extensionData?.extensionIsBuiltin && theme.extensionData.extensionId === 'vscode.theme-defaults'
+					&& (theme.settingsId === 'Visual Studio Light' || theme.settingsId === 'Light+');
+				const isActiveColorOverridden = (id: string, ...aliases: string[]) => {
+					for (const candidate of [id, ...aliases]) {
+						if (isOverridden(candidate)) {
 							return true;
 						}
-						if (theme.defines(id)) {
-							return false;
+						if (theme.defines(candidate)) {
+							return candidate !== id || !usesBundledLightPalette;
 						}
 					}
 					return false;
 				};
 
+				const inactiveForeground = theme.getColor(ACTIVITY_BAR_INACTIVE_FOREGROUND);
+				const undimmedForeground = theme.getColor(ACTIVITY_BAR_FOREGROUND);
 				if (rail && !theme.defines(ACTIVITY_BAR_INACTIVE_FOREGROUND) && !isOverridden(ACTIVITY_BAR_FOREGROUND)
-					&& !meetsContrast(theme.getColor(ACTIVITY_BAR_INACTIVE_FOREGROUND), rail)) {
+					&& !meetsContrast(inactiveForeground, rail)) {
 					useToolbarInactiveForeground = meetsContrast(toolbarForeground, rail);
-					useUndimmedInactiveForeground = !useToolbarInactiveForeground && meetsContrast(theme.getColor(ACTIVITY_BAR_FOREGROUND), rail);
+					useUndimmedInactiveForeground = !useToolbarInactiveForeground && meetsContrast(undimmedForeground, rail);
 				}
 
 				const classicActiveBackground = theme.getColor(ACTIVITY_BAR_ACTIVE_BACKGROUND);
 				const activeFill = classicActiveBackground ?? theme.getColor(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND) ?? Color.transparent;
 				const activeBackground = rail ? activeFill.makeOpaque(rail) : activeFill.isOpaque() ? activeFill : undefined;
+				const activeForeground = theme.getColor(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND);
 				if (activeBackground
 					&& !isActiveColorOverridden(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, 'modernActivityBar.activeForeground', MODERN_TAB_ACTIVE_FOREGROUND, listInactiveSelectionForeground, foreground)
-					&& !meetsContrast(theme.getColor(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND), activeBackground)) {
+					&& !meetsContrast(activeForeground, activeBackground)) {
 					const toolbarBackground = rail && theme.getColor(toolbarActiveBackground)?.makeOpaque(rail);
 					useToolbarActiveBackground = !classicActiveBackground && !!rail && !!toolbarBackground
 						&& !isActiveColorOverridden(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, 'modernActivityBar.activeBackground', MODERN_TAB_ACTIVE_BACKGROUND, listInactiveSelectionBackground)
@@ -182,11 +189,18 @@ export class SessionActivityBar extends Disposable {
 						&& meetsContrast(toolbarForeground, toolbarBackground);
 					useToolbarActiveForeground = useToolbarActiveBackground || meetsContrast(toolbarForeground, activeBackground);
 				}
+				if (rail && !useToolbarActiveBackground && Color.equals(activeBackground ?? null, rail)
+					&& (useToolbarInactiveForeground || useUndimmedInactiveForeground || useToolbarActiveForeground)) {
+					const resting = useToolbarInactiveForeground ? toolbarForeground : useUndimmedInactiveForeground ? undimmedForeground : inactiveForeground;
+					const checked = useToolbarActiveForeground ? toolbarForeground : activeForeground;
+					needsActiveOutline = !!resting && !!checked && Color.equals(resting.makeOpaque(rail), checked.makeOpaque(rail));
+				}
 			}
 			this.element.classList.toggle('use-toolbar-inactive-foreground', useToolbarInactiveForeground);
 			this.element.classList.toggle('use-undimmed-inactive-foreground', useUndimmedInactiveForeground);
 			this.element.classList.toggle('use-toolbar-active-foreground', useToolbarActiveForeground);
 			this.element.classList.toggle('use-toolbar-active-background', useToolbarActiveBackground);
+			this.element.classList.toggle('needs-active-outline', needsActiveOutline);
 		};
 		updateColors();
 		this._register(themeService.onDidColorThemeChange(updateColors));

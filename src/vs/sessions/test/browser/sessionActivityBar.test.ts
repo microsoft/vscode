@@ -66,6 +66,7 @@ import { IsSessionsWindowContext, LayoutModeContext, NotificationsCenterVisibleC
 import { IWindowCommandContext } from '../../../workbench/common/windowCommandContext.js';
 import { stubSessionsHostLayout } from './sessionsHostLayoutTestUtils.js';
 import { ColorThemeData } from '../../../workbench/services/themes/common/colorThemeData.js';
+import { ExtensionData } from '../../../workbench/services/themes/common/workbenchThemeService.js';
 import { agentsActivityBarBackground, agentsBackground } from '../../../workbench/common/agentsColors.js';
 import { ACTIVITY_BAR_ACTIVE_BACKGROUND, ACTIVITY_BAR_FOREGROUND, ACTIVITY_BAR_INACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_TAB_ACTIVE_BACKGROUND, MODERN_TAB_ACTIVE_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND } from '../../../workbench/common/theme.js';
 import { getNotificationsActivityBarFocusRestorer, NotificationsActivityBarContribution, NotificationsActivityBarStatus } from '../../browser/notificationsActivityBar.contribution.js';
@@ -305,6 +306,8 @@ suite('Sessions - Session Activity Bar', () => {
 			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND]: '#ffffff',
 			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#e4e6f122',
 		});
+		theme.settingsId = 'Visual Studio Light';
+		theme.extensionData = ExtensionData.fromName('vscode', 'theme-defaults', true);
 		const themeService = new TestThemeService(theme);
 		const { root, activityBar } = createActivityBar(store, [changes, { ...browser, checked: true }], { themeService });
 		root.classList.add('vs');
@@ -335,6 +338,7 @@ suite('Sessions - Session Activity Bar', () => {
 				colors: [restingColor.toString(), checkedColor.toString(), selectedFill.toString()],
 				contrast: [restingColor.makeOpaque(rail).getContrastRatio(rail) >= 3, checkedColor.makeOpaque(selectedBackground).getContrastRatio(selectedBackground) >= 3],
 				hasHighlight: parseFloat(selectedStyle.width) > 0 && parseFloat(selectedStyle.height) > 0,
+				hasSelectionOutline: selectedStyle.outlineStyle === 'solid' && parseFloat(selectedStyle.outlineWidth) > 0,
 			};
 		};
 		const customize = (colors: Parameters<ColorThemeData['setCustomColors']>[0]) => {
@@ -345,6 +349,7 @@ suite('Sessions - Session Activity Bar', () => {
 		const initial = palette();
 		const darkRail = customize({ [agentsActivityBarBackground]: '#000000f0' });
 		const midtoneRail = customize({ [agentsActivityBarBackground]: '#666666' });
+		const transparentSelection = customize({ [agentsActivityBarBackground]: '#666666', [ACTIVITY_BAR_ACTIVE_BACKGROUND]: '#00000000' });
 		const fillOnly = customize({ [ACTIVITY_BAR_ACTIVE_BACKGROUND]: '#e4e6f1' });
 		const activeForegroundOnly = customize({ [MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND]: '#223344' });
 		const inheritedInactive = customize({ [ACTIVITY_BAR_FOREGROUND]: '#00ff00' });
@@ -359,6 +364,7 @@ suite('Sessions - Session Activity Bar', () => {
 			initial,
 			darkRail: [darkRail.colors.slice(0, 2), darkRail.contrast],
 			midtoneRail: [midtoneRail.colors[0], midtoneRail.contrast[0]],
+			transparentSelection: [transparentSelection.colors, transparentSelection.contrast, transparentSelection.hasSelectionOutline],
 			fillOnly: [fillOnly.colors, fillOnly.contrast],
 			activeForegroundOnly: activeForegroundOnly.colors[1],
 			inheritedInactive: inheritedInactive.colors[0],
@@ -366,9 +372,10 @@ suite('Sessions - Session Activity Bar', () => {
 			inheritedListFill: [inheritedListFill.colors.slice(1), inheritedListFill.contrast[1]],
 			restored,
 		}, {
-			initial: { colors: ['#424242', '#424242', theme.getColor(toolbarActiveBackground)!.toString()], contrast: [true, true], hasHighlight: true },
+			initial: { colors: ['#424242', '#424242', theme.getColor(toolbarActiveBackground)!.toString()], contrast: [true, true], hasHighlight: true, hasSelectionOutline: false },
 			darkRail: [['rgba(255, 255, 255, 0.4)', '#ffffff'], [true, true]],
 			midtoneRail: ['#ffffff', true],
+			transparentSelection: [['#ffffff', '#ffffff', Color.transparent.toString()], [true, true], true],
 			fillOnly: [['#424242', '#424242', '#e4e6f1'], [true, true]],
 			activeForegroundOnly: '#223344',
 			inheritedInactive: 'rgba(0, 255, 0, 0.4)',
@@ -386,9 +393,27 @@ suite('Sessions - Session Activity Bar', () => {
 		assert.deepStrictEqual(palette().colors.slice(1), ['#ffffff', '#e4e6f1']);
 
 		const inheritedFillTheme = ColorThemeData.createUnloadedTheme('vs', { [MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND]: '#ffffff' });
+		inheritedFillTheme.settingsId = 'Light+';
+		inheritedFillTheme.extensionData = theme.extensionData;
 		inheritedFillTheme.setCustomColors({ [MODERN_TAB_ACTIVE_BACKGROUND]: '#e4e6f1' });
 		themeService.setTheme(inheritedFillTheme);
 		assert.deepStrictEqual(palette().colors.slice(1), ['#424242', '#e4e6f1']);
+
+		const extensionTheme = ColorThemeData.createUnloadedTheme('vs', {
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND]: '#ffffff',
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#e4e6f122',
+		});
+		extensionTheme.settingsId = 'Light+';
+		extensionTheme.extensionData = ExtensionData.fromName('example', 'theme-defaults');
+		themeService.setTheme(extensionTheme);
+		assert.deepStrictEqual(palette().colors.slice(1), ['#ffffff', Color.fromHex('#e4e6f122').toString()]);
+
+		const extensionFillTheme = ColorThemeData.createUnloadedTheme('vs', {
+			[agentsActivityBarBackground]: '#acacac',
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#acacac',
+		});
+		themeService.setTheme(extensionFillTheme);
+		assert.deepStrictEqual(palette().colors.slice(1), ['#424242', '#acacac']);
 
 		const chatWindow = append(root, $('.agents-chat-window'));
 		chatWindow.style.backgroundColor = root.style.backgroundColor;

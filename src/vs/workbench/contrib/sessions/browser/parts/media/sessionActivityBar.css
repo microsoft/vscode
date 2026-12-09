@@ -49,6 +49,11 @@
 	--menu-activity-bar-active-background: var(--vscode-toolbar-activeBackground);
 }
 
+.monaco-workbench .menu-activity-bar.session-activity-bar.needs-active-outline:not(.floating) .monaco-action-bar.vertical .action-label:is(.checked, .submenu-open):not(.disabled, .codicon-agent-secondary-sidebar-toggle-open)::after {
+	outline: var(--vscode-strokeThickness) solid currentColor;
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
 .monaco-workbench .menu-activity-bar.session-activity-bar.custom-hover-colors:not(.floating) {
 	--menu-activity-bar-hover-foreground: var(--vscode-modernActivityBarItem-hoverForeground);
 	--menu-activity-bar-hover-background: var(--vscode-modernActivityBarItem-hoverBackground);
