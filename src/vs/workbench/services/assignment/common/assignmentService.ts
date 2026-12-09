@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../nls.js';
-import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IInstantiationService, refineServiceDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import type { IKeyValueStorage, IExperimentationTelemetry, IExperimentationFilterProvider, ExperimentationService as TASClient } from 'tas-client';
 import { Memento } from '../../../common/memento.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -46,7 +46,7 @@ export interface IAssignmentFilter {
 	onDidChange: Event<void>;
 }
 
-export const IWorkbenchAssignmentService = createDecorator<IWorkbenchAssignmentService>('assignmentService');
+export const IWorkbenchAssignmentService = refineServiceDecorator<IAssignmentService, IWorkbenchAssignmentService>(IAssignmentService);
 
 /**
  * Scope prefix that the new TAS assignments endpoint (`/api/v1/assignments`) prepends to the
@@ -91,7 +91,6 @@ export function toExperimentTelemetryData(props: Map<string, string>): ITelemetr
 }
 
 export interface IWorkbenchAssignmentService extends IAssignmentService {
-	getCurrentExperiments(): Promise<string[] | undefined>;
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void;
 	/** Resolves the effective value without delaying developer overrides; assignment metadata always comes from TAS. */
 	getTreatmentWithAssignment<T extends string | number | boolean>(name: string): Promise<ITreatmentWithAssignment<T>>;
@@ -442,10 +441,6 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 		}
 	}
 
-	/**
-	 * Transport for the new assignments endpoint, backed by the main-process request service
-	 * (avoids renderer CORS). Shape matches tas-client's injectable `assignmentsFetch`.
-	 */
 	private readonly assignmentsFetch = async (url: string, init: { method: 'POST'; headers: Record<string, string>; body: string }, token = CancellationToken.None): Promise<{ status: number; json(): Promise<unknown> }> => {
 		const context = await this.requestService.request({
 			type: init.method,
@@ -655,8 +650,6 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 			extensionName: 'vscode-core',
 			assignmentsEndpoint,
 			assignmentsFilterProviders: assignmentsEndpoint ? assignmentsFilterProviders : undefined,
-			// Route the assignments request through the main-process request service so it is
-			// not subject to renderer CORS (parity with how core reaches api.github.com).
 			assignmentsFetch: (url, init) => {
 				if (revoked) {
 					throw new CancellationError();

@@ -7,6 +7,8 @@ import type { IExperimentationFilterProvider } from 'tas-client';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { mapsStrictEqualIgnoreOrder } from '../../../../base/common/map.js';
+import { isString } from '../../../../base/common/types.js';
+import type { ICopilotTokenInfo, IEntitlementsData } from '../../../../base/common/defaultAccount.js';
 import { getInternalOrg, isInternalAccount } from '../../../../platform/assignment/common/assignment.js';
 import { IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
@@ -56,6 +58,11 @@ export enum ExtensionsFilter {
 	 * Whether the `fcv1` flag is set to `'1'` in the copilot token.
 	 */
 	CopilotIsFcv1 = 'X-GitHub-Copilot-IsFcv1',
+
+	/**
+	 * Whether the account belongs to a Proxima deployment.
+	 */
+	CopilotIsProxima = 'X-GitHub-Copilot-IsProxima',
 }
 
 enum StorageVersionKeys {
@@ -67,6 +74,14 @@ enum StorageVersionKeys {
 	CopilotTrackingId = 'extensionsAssignmentFilterProvider.copilotTrackingId',
 	CopilotIsSn = 'extensionsAssignmentFilterProvider.copilotIsSn',
 	CopilotIsFcv1 = 'extensionsAssignmentFilterProvider.copilotIsFcv1',
+	CopilotIsProxima = 'extensionsAssignmentFilterProvider.copilotIsProxima',
+}
+
+/**
+ * Whether the Copilot token stamp identifies a Proxima (data-residency) deployment.
+ */
+function isProximaStamp(tokenInfo: ICopilotTokenInfo | null | undefined): boolean {
+	return !!tokenInfo?.st && tokenInfo.st !== 'dotcom';
 }
 
 export class CopilotAssignmentFilterProvider extends Disposable implements IExperimentationFilterProvider {
@@ -80,6 +95,7 @@ export class CopilotAssignmentFilterProvider extends Disposable implements IExpe
 	private copilotTrackingId: string | undefined;
 	private copilotIsSn: string | undefined;
 	private copilotIsFcv1: string | undefined;
+	private copilotIsProxima: string | undefined;
 
 	private readonly _onDidChangeFilters = this._register(new Emitter<void>());
 	readonly onDidChangeFilters = this._onDidChangeFilters.event;
@@ -101,6 +117,7 @@ export class CopilotAssignmentFilterProvider extends Disposable implements IExpe
 		this.copilotTrackingId = this._storageService.get(StorageVersionKeys.CopilotTrackingId, StorageScope.PROFILE);
 		this.copilotIsSn = this._storageService.get(StorageVersionKeys.CopilotIsSn, StorageScope.PROFILE);
 		this.copilotIsFcv1 = this._storageService.get(StorageVersionKeys.CopilotIsFcv1, StorageScope.PROFILE);
+		this.copilotIsProxima = this._storageService.get(StorageVersionKeys.CopilotIsProxima, StorageScope.PROFILE);
 
 		this.updateExtensionVersions();
 		this.updateCopilotEntitlementInfo();
@@ -182,16 +199,19 @@ export class CopilotAssignmentFilterProvider extends Disposable implements IExpe
 		const tokenInfo = this._defaultAccountService.copilotTokenInfo;
 		const newIsSn = tokenInfo?.sn === '1' ? '1' : '0';
 		const newIsFcv1 = tokenInfo?.fcv1 === '1' ? '1' : '0';
+		const newIsProxima = isProximaStamp(tokenInfo) ? '1' : '0';
 
-		if (this.copilotIsSn === newIsSn && this.copilotIsFcv1 === newIsFcv1) {
+		if (this.copilotIsSn === newIsSn && this.copilotIsFcv1 === newIsFcv1 && this.copilotIsProxima === newIsProxima) {
 			return;
 		}
 
 		this.copilotIsSn = newIsSn;
 		this.copilotIsFcv1 = newIsFcv1;
+		this.copilotIsProxima = newIsProxima;
 
 		this._storageService.store(StorageVersionKeys.CopilotIsSn, this.copilotIsSn, StorageScope.PROFILE, StorageTarget.MACHINE);
 		this._storageService.store(StorageVersionKeys.CopilotIsFcv1, this.copilotIsFcv1, StorageScope.PROFILE, StorageTarget.MACHINE);
+		this._storageService.store(StorageVersionKeys.CopilotIsProxima, this.copilotIsProxima, StorageScope.PROFILE, StorageTarget.MACHINE);
 
 		// Notify that the filters have changed.
 		this._onDidChangeFilters.fire();
@@ -229,6 +249,8 @@ export class CopilotAssignmentFilterProvider extends Disposable implements IExpe
 				return this.copilotIsSn ?? null;
 			case ExtensionsFilter.CopilotIsFcv1:
 				return this.copilotIsFcv1 ?? null;
+			case ExtensionsFilter.CopilotIsProxima:
+				return this.copilotIsProxima ?? null;
 			default:
 				return null;
 		}
@@ -253,6 +275,17 @@ export class CopilotAssignmentFilterProvider extends Disposable implements IExpe
 }
 
 /**
+ * Returns the universal key of who pays for the user's Copilot, or `undefined` unless the
+ * entitlements carry both the key and the account type as non-empty strings.
+ */
+function parseBillableOwner(entitlements: IEntitlementsData | undefined | null): string | undefined {
+	// The response is not validated, so check the shape here.
+	const universalKey: unknown = entitlements?.billable_owner?.universal_key;
+	const accountType: unknown = entitlements?.billable_owner?.account_type;
+	return isString(universalKey) && universalKey && isString(accountType) && accountType ? universalKey : undefined;
+}
+
+/**
  * userParam names for the new TAS assignments API (POST /api/v1/assignments) that carry
  * the GitHub account signals available in core. Hex org/business ids are not yet parsed
  * in core, so they are intentionally omitted here.
@@ -265,6 +298,10 @@ export enum GitHubAssignmentsFilter {
 	CopilotSku = 'github_core_copilotsku',
 	CopilotIsSn = 'github_core_issn',
 	CopilotIsFcv1 = 'github_core_isfcv1',
+	/** The universal key of who pays for the user's Copilot. */
+	CopilotBillableEntityId = 'github_core_copilotbillableentityid',
+	/** Whether the account belongs to a Proxima deployment. */
+	CopilotIsProxima = 'github_core_isproxima',
 }
 
 /**
@@ -313,6 +350,10 @@ export class GitHubCoreAssignmentsFilterProvider extends Disposable implements I
 				return tokenInfo?.sn === '1' ? '1' : '0';
 			case GitHubAssignmentsFilter.CopilotIsFcv1:
 				return tokenInfo?.fcv1 === '1' ? '1' : '0';
+			case GitHubAssignmentsFilter.CopilotBillableEntityId:
+				return parseBillableOwner(entitlements) ?? null;
+			case GitHubAssignmentsFilter.CopilotIsProxima:
+				return isProximaStamp(tokenInfo) ? '1' : '0';
 			default:
 				return null;
 		}

@@ -13,6 +13,150 @@
 	border-radius: var(--vscode-cornerRadius-large);
 }
 
+.sessions-list-control :is(.session-item, .session-chat-item) .session-scheduled-indicator {
+	display: none;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+	/* Match the adjacent action labels' icon width and horizontal padding. */
+	width: calc(var(--vscode-codiconFontSize) + var(--vscode-spacing-size60));
+	margin-right: var(--vscode-spacing-size40);
+	font-size: var(--vscode-codiconFontSize);
+	color: var(--vscode-descriptionForeground);
+
+	&.visible {
+		display: flex;
+		/* Keep the clock after the row's actions, even when they appear on hover. */
+		order: 1;
+		margin-left: auto;
+
+		+ .session-title-toolbar {
+			margin-left: 0;
+		}
+	}
+
+	/* A target in its own right: hovering or clicking it shows the session's scheduled messages. */
+	&.visible.actionable {
+		height: 20px;
+		border-radius: var(--vscode-cornerRadius-small);
+		cursor: pointer;
+
+		&:hover {
+			color: var(--vscode-foreground);
+			background-color: var(--vscode-toolbar-hoverBackground);
+			outline: var(--vscode-strokeThickness) dashed var(--vscode-toolbar-hoverOutline, transparent);
+			outline-offset: calc(-1 * var(--vscode-strokeThickness));
+		}
+
+		&:focus-visible {
+			outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+			outline-offset: calc(-1 * var(--vscode-strokeThickness));
+		}
+	}
+}
+
+/* The card a session's scheduled clock shows. */
+.monaco-hover.session-scheduled-card-hover .hover-contents {
+	padding: 0;
+}
+
+.session-scheduled-card {
+	display: flex;
+	flex-direction: column;
+	width: 480px;
+	max-width: 100%;
+	color: var(--vscode-editorHoverWidget-foreground);
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 18px;
+}
+
+.session-scheduled-card-header {
+	display: flex;
+	align-items: baseline;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+}
+
+.session-scheduled-card-title {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.session-scheduled-card-count {
+	margin-left: auto;
+	color: var(--vscode-descriptionForeground);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Rows share one grid, so every time and message lines up: icon, time, message, actions. */
+.session-scheduled-card-list {
+	display: grid;
+	grid-template-columns: auto max-content minmax(0, 1fr) auto;
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size40);
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-editorHoverWidget-border);
+}
+
+.session-scheduled-card-row {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+	align-items: center;
+	min-height: 22px;
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40) var(--vscode-spacing-size20) var(--vscode-spacing-size80);
+	border-radius: var(--vscode-cornerRadius-small);
+
+	&:hover,
+	&:focus-within {
+		background-color: var(--vscode-list-hoverBackground);
+	}
+}
+
+.monaco-hover .hover-contents .session-scheduled-card .session-scheduled-card-icon.codicon {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-codiconFontSize);
+	line-height: 18px;
+}
+
+.session-scheduled-card-time {
+	margin: 0 var(--vscode-spacing-size120) 0 var(--vscode-spacing-size60);
+	color: var(--vscode-descriptionForeground);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.session-scheduled-card-text {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+/* The actions keep their column (no reflow) and show on the row's hover and focus. */
+.session-scheduled-card-actions {
+	margin-left: var(--vscode-spacing-size80);
+	opacity: 0;
+	pointer-events: none;
+
+	.monaco-action-bar .actions-container {
+		gap: var(--vscode-spacing-size20);
+	}
+}
+
+.session-scheduled-card-row:is(:hover, :focus-within) .session-scheduled-card-actions {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+.monaco-hover .hover-contents .session-scheduled-card-actions .monaco-action-bar .action-item .action-label.codicon {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	font-size: var(--vscode-codiconFontSize);
+}
+
 .agent-sessions-navigation-container {
 	.monaco-list-row {
 		left: var(--vscode-spacing-size40);
@@ -46,6 +190,12 @@
 	/* A navigation row is its own section element, so its active state must outrank the list's focused-row background. */
 	.monaco-list .monaco-list-row.session-section.session-section-shortcut.active:not(:hover, .hovered) {
 		background-color: var(--vscode-list-inactiveSelectionBackground);
+	}
+
+	/* For the same reason, the row itself reveals its toolbar, such as the Canvases row's Open Canvas action. */
+	.monaco-list-row.session-section:is(:hover, .hovered, .dropdown-active) .session-section-toolbar,
+	&:not(.session-section-focus-from-pointer) .monaco-list:focus-within .monaco-list-row.session-section.focused .session-section-toolbar {
+		display: block;
 	}
 }
 
@@ -169,7 +319,8 @@
 		outline: 0 !important;
 	}
 
-	&.session-list-row-spacing .monaco-list .monaco-list-row.session-list-inset-row {
+	/* Also the headers with a gap above them, which clip their background to their content and outline it as these rows do */
+	&.session-list-row-spacing .monaco-list .monaco-list-row:is(.session-list-inset-row, .session-spaced-header:not(.monaco-tree-sticky-row)) {
 		&.selected > .monaco-tl-row {
 			outline: var(--vscode-strokeThickness) dotted var(--vscode-contrastActiveBorder, transparent);
 			outline-offset: calc(-1 * var(--vscode-strokeThickness));
@@ -190,19 +341,18 @@
 		}
 	}
 
-	&.session-list-row-spacing .monaco-list:focus .monaco-list-row.session-list-inset-row.focused > .monaco-tl-row,
-	.context-menu-visible &.session-list-row-spacing .monaco-list.last-focused .monaco-list-row.session-list-inset-row.focused > .monaco-tl-row {
+	&.session-list-row-spacing .monaco-list:focus .monaco-list-row:is(.session-list-inset-row, .session-spaced-header:not(.monaco-tree-sticky-row)).focused > .monaco-tl-row,
+	.context-menu-visible &.session-list-row-spacing .monaco-list.last-focused .monaco-list-row:is(.session-list-inset-row, .session-spaced-header:not(.monaco-tree-sticky-row)).focused > .monaco-tl-row {
 		outline: var(--vscode-strokeThickness) solid var(--vscode-list-focusOutline);
 		outline-offset: calc(-1 * var(--vscode-strokeThickness));
 	}
 
-	&.session-list-row-spacing .monaco-list:focus .monaco-list-row.session-list-inset-row.focused.selected > .monaco-tl-row {
+	&.session-list-row-spacing .monaco-list:focus .monaco-list-row:is(.session-list-inset-row, .session-spaced-header:not(.monaco-tree-sticky-row)).focused.selected > .monaco-tl-row {
 		outline-color: var(--vscode-list-focusAndSelectionOutline, var(--vscode-contrastActiveBorder, var(--vscode-list-focusOutline)));
 	}
 
 	/* Suppressed while selected so the selection highlight is not overpainted. */
-	.monaco-list-row:not(.selected):not(.focused):not(:hover, .hovered):has(.session-item.needs-input),
-	.monaco-list-row:not(.selected):not(.focused):not(:hover, .hovered) .session-chat-item.needs-input {
+	.monaco-list-row:not(.selected):not(.focused):not(:hover, .hovered):has(.session-item.needs-input, .session-chat-item.needs-input) {
 		background-color: color-mix(in srgb, var(--vscode-agentSessionNeedsInput-foreground) 8%, transparent);
 
 		:is(.hc-black, .hc-light) & {
@@ -261,6 +411,8 @@
 		visibility: hidden;
 	}
 
+	.monaco-list-row.selected .session-chat-item,
+	.monaco-list-row.selected .session-chat-folder-row,
 	.monaco-list-row.selected .session-details-row,
 	.monaco-list-row.selected .session-search-hint-title {
 		color: unset;
@@ -292,13 +444,20 @@
 	.monaco-list:focus .monaco-list-row.selected .session-icon > .codicon,
 	.monaco-list:focus .monaco-list-row.selected .session-icon > .monaco-pixel-spinner,
 	.monaco-list:focus .monaco-list-row.selected .session-chat-icon > .codicon,
-	.monaco-list:focus .monaco-list-row.selected .session-chat-icon > .monaco-pixel-spinner {
+	.monaco-list:focus .monaco-list-row.selected .session-chat-icon > .monaco-pixel-spinner,
+	.monaco-list:focus .monaco-list-row.selected .session-inline-status > .codicon,
+	.monaco-list:focus .monaco-list-row.selected .session-inline-status > .monaco-pixel-spinner {
 		color: var(--vscode-list-activeSelectionForeground) !important;
 	}
 
-	.monaco-list:not(:focus) .monaco-list-row.selected .session-details-row,
+	.monaco-list:not(:focus) .monaco-list-row.selected .session-item:not(.needs-input) .session-details-row,
+	.monaco-list:not(:focus) .monaco-list-row.selected .session-chat-item:not(.needs-input) .session-chat-folder-row,
 	.monaco-list:not(:focus) .monaco-list-row.selected .session-search-hint-title {
 		color: var(--vscode-descriptionForeground);
+	}
+
+	.monaco-list-row:not(.selected) .needs-input :is(.session-details-row, .session-chat-folder-row) {
+		color: var(--vscode-foreground);
 	}
 
 	.monaco-list-row .session-title-toolbar {
@@ -354,13 +513,27 @@
 	.monaco-list-row:is(:hover, .hovered):not(.external-application-badge-hovered),
 	.monaco-list-row.focused:not(.selected),
 	.monaco-list:focus-within .monaco-list-row.focused,
-	.session-item.archive-onboarding {
+	.session-item.archive-onboarding:not(.renaming) {
 		.session-title-toolbar {
 			display: block;
 		}
 
+		/* An inline rename gives the actions' width to the title input. */
+		.renaming .session-title-toolbar {
+			display: none;
+		}
+
 		.session-external-application-badge-title {
 			display: none;
+		}
+
+		/* The clock stays, with the row's actions to its left. */
+		.session-scheduled-indicator.visible {
+			margin-left: var(--vscode-spacing-size20);
+
+			+ .session-title-toolbar {
+				margin-left: auto;
+			}
 		}
 
 		.session-title,
@@ -382,10 +555,55 @@
 
 /* Session Item */
 
+.sessions-list-inbox-tabs:not([hidden]) {
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120) var(--vscode-spacing-size80);
+}
+
+.sessions-list-inbox-tabs .monaco-custom-radio.segmented > .monaco-button {
+	min-width: 0;
+}
+
+.sessions-list-inbox-tabs .monaco-custom-radio.segmented > .monaco-button > [data-label] {
+	position: absolute;
+	left: var(--vscode-spacing-size60);
+	right: var(--vscode-spacing-size60);
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.sessions-list-inbox-tabs:not(.icon-only) .monaco-button > .codicon {
+	display: none;
+}
+
+.sessions-list-inbox-tabs.icon-only .monaco-custom-radio.segmented > .monaco-button > [data-label] {
+	visibility: hidden;
+}
+
+.sessions-list-control.inbox-tabs-layout {
+	display: flex;
+	flex-direction: column;
+
+	> .sessions-list-inbox-tabs {
+		flex-shrink: 0;
+	}
+
+	> .sessions-list-primary {
+		flex: 1;
+		height: auto;
+	}
+}
+
 .sessions-list-primary {
 	height: 100%;
 	min-height: 0;
 	overflow: hidden;
+}
+
+.sessions-list-search-empty:not(:empty) {
+	padding: var(--vscode-spacing-size120) var(--vscode-spacing-size160);
+	color: var(--vscode-descriptionForeground);
 }
 
 .sessions-list-control.inbox-layout {
@@ -398,16 +616,41 @@
 		}
 	}
 
-	.session-section {
-		font-weight: var(--vscode-fontWeight-regular);
+	.session-section:not(.session-comparison-group) {
+		.session-section-label-container {
+			flex: 0 1 auto;
+		}
 
 		.session-section-count {
-			margin-left: auto;
 			font-variant-numeric: tabular-nums;
+		}
+
+		.session-section-count-label:not(:empty)::before {
+			content: '(';
+		}
+
+		.session-section-count-label:not(:empty)::after {
+			content: ')';
+		}
+
+		.session-section-toolbar {
+			margin-left: auto;
 		}
 
 		.session-section-toolbar.has-no-actions {
 			display: none;
+		}
+
+		&:not(.session-section-shortcut) {
+			.session-section-chevron {
+				display: flex;
+				align-items: center;
+				width: var(--vscode-spacing-size160);
+			}
+
+			.session-section-icon {
+				display: none;
+			}
 		}
 	}
 }
@@ -554,6 +797,12 @@
 		padding-bottom: 4px;
 	}
 
+	.session-high-priority {
+		order: 2;
+		flex-shrink: 0;
+		height: var(--vscode-spacing-size160);
+	}
+
 	.session-comparison-attempt-status {
 		display: none;
 		flex-shrink: 0;
@@ -595,7 +844,7 @@
 	}
 
 	.session-details-row {
-		gap: 4px;
+		gap: var(--vscode-spacing-size80);
 		font-size: var(--vscode-fontSize-label2, 11px);
 		line-height: 15px;
 		max-height: 15px;
@@ -701,7 +950,6 @@
 
 	&.renaming {
 		.session-title,
-		.session-title-toolbar,
 		.session-compact-hover-description,
 		.session-search-hint-title,
 		.session-pending-voice-indicator {
@@ -761,7 +1009,8 @@
 			pushes the content out of the clipped row. */
 		line-height: 18px;
 		border: var(--vscode-strokeThickness) solid var(--vscode-charts-orange);
-		border-radius: var(--vscode-cornerRadius-large);
+		/* A control-sized box inset from its row, so it takes the row's radius rather than a larger card radius. */
+		border-radius: var(--vscode-cornerRadius-small);
 		background-color: color-mix(in srgb, var(--vscode-charts-orange) 6%, var(--vscode-editor-background));
 		color: var(--vscode-editor-foreground);
 		align-items: center;
@@ -789,32 +1038,6 @@
 			}
 		}
 	}
-}
-
-.sessions-list-control .session-inline-actions {
-	display: flex;
-	align-items: center;
-	min-width: 0;
-	grid-column: 1 / -1;
-
-	.monaco-button {
-		width: auto;
-		min-width: 0;
-		max-width: 100%;
-		font-size: var(--vscode-fontSize-label1);
-		overflow: hidden;
-		white-space: nowrap;
-		text-overflow: ellipsis;
-	}
-
-	&[hidden] {
-		display: none;
-	}
-}
-
-.phone-layout .sessions-list-control .session-inline-actions .monaco-button {
-	min-height: 44px;
-	box-sizing: border-box;
 }
 
 .sessions-list-control.compact {
@@ -890,6 +1113,204 @@
 		top: calc(var(--vscode-spacing-size80) + var(--vscode-spacing-size120));
 	}
 
+}
+
+.sessions-list-control .session-item.nested-status-inline > .session-icon,
+.sessions-list-control .session-chat-item.nested-status-inline .session-chat-icon {
+	display: none;
+}
+
+.session-item.nested-status-inline .session-main {
+	padding-left: 0;
+}
+
+.monaco-list-row[aria-expanded] .session-item.nested-status-inline .session-main,
+.sessions-list-control.indent-items .session-item.nested-status-inline .session-main,
+.session-chat-item.nested-status-inline :is(.session-chat-title-row, .session-chat-folder-row) {
+	margin-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
+}
+
+.session-chat-item.nested-status-inline::after {
+	width: calc(var(--vscode-spacing-size120) + var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
+}
+
+.sessions-list-control.compact.nested-status-enabled .monaco-list-row :is(.session-section, .session-item, .session-chat-item) {
+	padding-inline-end: var(--vscode-spacing-size60);
+}
+
+/* Group and section names use the regular weight, so emphasis stays with sessions that need attention. */
+.sessions-list-control.nested-status-enabled :is(.session-section, .session-show-more.session-show-more-folders) {
+	font-weight: var(--vscode-fontWeight-regular);
+}
+
+.sessions-list-control.nested-status-enabled .monaco-list-row[aria-expanded] {
+	:is(.session-chat-twistie, .session-comparison-twistie, .session-comparison-attempt-twistie).collapsible {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	/* Title-only rows still have a leading status icon beside the disclosure. */
+	.session-item:not(.nested-status-inline) > .session-icon {
+		margin-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
+		visibility: visible;
+	}
+}
+
+/* In the details row, status uses the 12px glyph tier, so its label shares the folder label's text column. */
+.session-inline-status {
+	display: none;
+	flex: 0 0 auto;
+	align-items: center;
+	justify-content: center;
+	width: var(--vscode-codiconFontSize-compact);
+	height: var(--vscode-codiconFontSize-compact);
+
+	&.visible {
+		display: flex;
+	}
+
+	> .codicon[class*='codicon-'] {
+		font-size: var(--vscode-codiconFontSize-compact);
+	}
+
+	> .monaco-pixel-spinner {
+		width: var(--vscode-spacing-size120);
+		height: var(--vscode-spacing-size120);
+	}
+}
+
+/* Beside a title, status keeps the regular 16px glyph tier. */
+.session-status-edge {
+	order: 10;
+	width: var(--vscode-codiconFontSize);
+	height: var(--vscode-codiconFontSize);
+	margin-left: var(--vscode-spacing-size40);
+
+	> .codicon[class*='codicon-'] {
+		font-size: var(--vscode-codiconFontSize);
+	}
+}
+
+.session-section > .session-status-edge {
+	margin-inline-start: auto;
+}
+
+/*
+ * With nested status, a details row is a sequence of metadata units ordered by urgency: status, nested summary, and
+ * time lead; the workspace and remaining details follow. Each unit keeps its 12px glyph beside its own label, and a
+ * dot separates units. Proximity sets the spacing: size40 binds a glyph to its label, size60 separates units.
+ */
+.sessions-list-control .session-item.nested-status-inline .session-details-row,
+.sessions-list-control .session-chat-item.nested-status-inline .session-chat-folder-row {
+	gap: var(--vscode-spacing-size60);
+	overflow: clip;
+	/* Room for the nested summary's hover background, which bleeds past its unit. */
+	overflow-clip-margin: var(--vscode-spacing-size40);
+}
+
+.session-meta-item {
+	display: inline-flex;
+	/*
+	 * Low-priority units (workspace, triage, search hint) take only the width the units before them leave, up to their
+	 * own, so they truncate first without taking even a fraction of a pixel from status. They keep one glyph's width,
+	 * so a separator never trails an empty unit.
+	 */
+	flex: 1 1 0;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	min-width: var(--vscode-codiconFontSize-compact);
+	max-width: max-content;
+	overflow: hidden;
+	white-space: nowrap;
+
+	&:is(.session-own-status, .session-nested-summary) {
+		flex: 0 1 auto;
+		min-width: 0;
+		max-width: 100%;
+	}
+
+	&:is(.session-time, .session-diff, .session-chat-time, .session-chat-diff) {
+		flex: none;
+	}
+
+	> .session-details-icon {
+		display: flex;
+		flex: none;
+		align-items: center;
+
+		> .codicon {
+			font-size: var(--vscode-codiconFontSize-compact);
+		}
+	}
+
+	> :is(.session-badge, .session-chat-folder-label) {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+}
+
+.session-meta-separator {
+	flex: none;
+}
+
+.session-nested-summary {
+	display: inline-flex;
+	align-items: center;
+	min-width: 0;
+	max-width: 100%;
+	height: var(--vscode-spacing-size160);
+	gap: var(--vscode-spacing-size40);
+	/* The hover background bleeds equally past both ends, so the glyph and label stay on the unit rhythm. */
+	margin-inline: calc(-1 * var(--vscode-spacing-size40));
+	padding: 0 var(--vscode-spacing-size40);
+	border: 0;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: transparent;
+	/* Follow the details row, which changes color with selection and attention state. */
+	color: inherit;
+	font: inherit;
+	line-height: 15px;
+	cursor: pointer;
+
+	&:hover {
+		background: var(--vscode-list-hoverBackground);
+		color: var(--vscode-list-hoverForeground);
+		box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-contrastActiveBorder);
+	}
+
+	&:focus-visible {
+		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: calc(-1 * var(--vscode-strokeThickness));
+	}
+}
+
+.session-nested-summary-icon {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	justify-content: center;
+	width: var(--vscode-codiconFontSize-compact);
+	height: var(--vscode-codiconFontSize-compact);
+
+	> .codicon[class*='codicon-'] {
+		font-size: var(--vscode-codiconFontSize-compact);
+	}
+}
+
+.session-nested-summary-label,
+.session-own-status-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+
+	p {
+		margin: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
 }
 
 .session-input-needed-row {
@@ -987,7 +1408,8 @@
 	padding: 4px 4px 4px 6px;
 	box-sizing: border-box;
 	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, transparent));
-	border-radius: var(--vscode-cornerRadius-large);
+	/* Matches the CI box above. */
+	border-radius: var(--vscode-cornerRadius-small);
 	background-color: var(--vscode-editor-background);
 	color: var(--vscode-editor-foreground);
 	align-items: center;
@@ -1057,10 +1479,12 @@
 }
 
 /*
- * Hierarchy guides connect an expanded session to its nested chats. While the
- * pointer is anywhere over the Sessions pane, every hierarchy shows them, like
- * the Explorer's indent guides. Otherwise only the selected or keyboard-focused
- * hierarchy shows them (`.session-hierarchy-guides-visible`).
+ * Hierarchy guides connect an expanded session to its nested chats. They show
+ * like the Explorer's indent guides and the list's own, which follow
+ * `workbench.tree.renderIndentGuides`: while the pointer is anywhere over the
+ * Sessions pane (or always), every hierarchy shows them in the inactive
+ * stroke, and the selected or keyboard-focused hierarchy shows them in the
+ * active stroke (`.session-hierarchy-guides-visible`).
  */
 .monaco-list-row[aria-expanded="true"] .session-item::after {
 	content: '';
@@ -1068,13 +1492,27 @@
 	top: var(--vscode-spacing-size280);
 	bottom: calc(-1 * var(--vscode-spacing-size20));
 	left: var(--vscode-spacing-size200);
-	border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-indentGuidesStroke);
+	border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
 	opacity: 0;
 }
 
 .agent-sessions-viewpane:is(:hover, .hovered) .monaco-list-row[aria-expanded="true"] .session-item::after,
+.monaco-list.always .monaco-list-row[aria-expanded="true"] .session-item::after,
 .monaco-list-row[aria-expanded="true"] .session-item.session-hierarchy-guides-visible::after {
 	opacity: 1;
+}
+
+.monaco-list-row[aria-expanded="true"] .session-item.session-hierarchy-guides-visible::after {
+	border-left-color: var(--vscode-tree-indentGuidesStroke);
+}
+
+/* The list's indent guides also show while the pointer is over the Sessions pane, like the hierarchy guides. */
+.agent-sessions-viewpane:is(:hover, .hovered) .sessions-list-control .monaco-tl-indent > .indent-guide {
+	opacity: 1;
+
+	&:not(.active) {
+		border-color: var(--vscode-tree-inactiveIndentGuidesStroke);
+	}
 }
 
 .monaco-list-row[aria-expanded="true"] .session-item[data-session-group-connector]::after {
@@ -1117,7 +1555,7 @@
 		top: 0;
 		bottom: calc(-1 * var(--vscode-spacing-size20));
 		left: var(--vscode-spacing-size200);
-		border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-indentGuidesStroke);
+		border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
 		opacity: 0;
 	}
 
@@ -1129,13 +1567,14 @@
 		height: var(--vscode-spacing-size160);
 		left: var(--vscode-spacing-size200);
 		width: var(--vscode-spacing-size120);
-		border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-indentGuidesStroke);
-		border-bottom: var(--vscode-strokeThickness) solid var(--vscode-tree-indentGuidesStroke);
+		border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
+		border-bottom: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
 		border-bottom-left-radius: var(--vscode-cornerRadius-small);
 		opacity: 0;
 	}
 
 	.agent-sessions-viewpane:is(:hover, .hovered) &,
+	.monaco-list.always &,
 	&.session-hierarchy-guides-visible {
 		&::before,
 		&::after {
@@ -1143,10 +1582,26 @@
 		}
 	}
 
+	&.session-hierarchy-guides-visible {
+		&::before,
+		&::after {
+			border-color: var(--vscode-tree-indentGuidesStroke);
+		}
+	}
+
 	&.last-chat {
 		&::before {
 			display: none;
 		}
+	}
+
+	/*
+	 * `::before` already draws the vertical guide past a branching chat, so the
+	 * elbow clips its own vertical stroke. Otherwise the translucent inactive
+	 * stroke is painted twice where they overlap and looks more opaque.
+	 */
+	&:not(.last-chat)::after {
+		clip-path: inset(0 0 0 var(--vscode-strokeThickness));
 	}
 
 	/* A done chat listed in the Done section on its own row: aligned with session rows, without hierarchy guides. */
@@ -1280,10 +1735,6 @@
 		.session-chat-title-input {
 			display: block;
 		}
-
-		.session-title-toolbar {
-			display: none;
-		}
 	}
 
 	.session-approval-row {
@@ -1402,6 +1853,15 @@
 	}
 }
 
+.session-notification {
+	box-sizing: border-box;
+	height: auto;
+	min-width: 0;
+	padding: 0 var(--vscode-spacing-size80);
+	line-height: normal;
+	white-space: normal;
+}
+
 /* Folders show-more/show-less: align with workspace section headers. */
 .session-show-more.session-show-more-folders {
 	justify-content: flex-start;
@@ -1433,6 +1893,8 @@
 	font-weight: var(--vscode-fontWeight-semiBold, 600);
 	color: var(--vscode-descriptionForeground);
 	padding: 0 10px;
+	/* A tinted header's label color in the current state, which a tinted icon uses too. */
+	--session-group-label-foreground: var(--session-group-interaction-foreground, var(--session-group-foreground));
 
 	.session-section-label-container {
 		flex: 1 1 auto;
@@ -1447,6 +1909,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		color: var(--session-group-label-foreground, inherit);
 	}
 
 	.session-section-icon {
@@ -1511,6 +1974,10 @@
 .monaco-list-row.focused .session-section .session-section-toolbar,
 .monaco-list-row .session-section.dropdown-active .session-section-toolbar {
 	display: block;
+
+	&:not(.has-no-actions) + .session-status-edge {
+		margin-inline-start: var(--vscode-spacing-size40);
+	}
 }
 
 /* Shortcut sections only show toolbar on hover, not on focus */
@@ -1537,15 +2004,22 @@
 }
 
 .monaco-list-row:is(:hover, .hovered) .session-section:not(.session-comparison-group) .session-section-chevron.collapsible,
+.monaco-list-row.session-section:is(:hover, .hovered):not(.session-comparison-group) .session-section-chevron.collapsible,
 .sessions-list-control:not(.session-section-focus-from-pointer) .monaco-list:focus-within .monaco-list-row.focused .session-section:not(.session-comparison-group) .session-section-chevron.collapsible,
-.monaco-list-row .session-section.dropdown-active:not(.session-comparison-group) .session-section-chevron.collapsible {
+.agent-sessions-navigation-container:not(.session-section-focus-from-pointer) .monaco-list:focus-within .monaco-list-row.session-section.focused:not(.session-comparison-group) .session-section-chevron.collapsible,
+.monaco-list-row .session-section.dropdown-active:not(.session-comparison-group) .session-section-chevron.collapsible,
+.monaco-list-row.session-section.dropdown-active:not(.session-comparison-group) .session-section-chevron.collapsible {
 	display: flex;
 	align-items: center;
 }
 
-.monaco-list-row:is(:hover, .hovered) .session-section:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon,
-.sessions-list-control:not(.session-section-focus-from-pointer) .monaco-list:focus-within .monaco-list-row.focused .session-section:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon,
-.monaco-list-row .session-section.dropdown-active:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon {
+/* The twistie takes the icon's place, except on the top-level headers with groups and workspaces separate, where it follows the label */
+.monaco-list-row:is(:hover, .hovered) .session-section:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon:not(.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] *),
+.monaco-list-row.session-section:is(:hover, .hovered):not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon,
+.sessions-list-control:not(.session-section-focus-from-pointer) .monaco-list:focus-within .monaco-list-row.focused .session-section:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon:not(.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] *),
+.agent-sessions-navigation-container:not(.session-section-focus-from-pointer) .monaco-list:focus-within .monaco-list-row.session-section.focused:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon,
+.monaco-list-row .session-section.dropdown-active:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon:not(.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] *),
+.monaco-list-row.session-section.dropdown-active:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon {
 	display: none;
 }
 
@@ -1554,8 +2028,34 @@
 }
 
 .sessions-list-control {
+	.monaco-list-row:is(:hover, .hovered) .session-section,
+	.monaco-list-row.focused .session-section {
+		--session-group-label-foreground: var(--session-group-interaction-foreground, var(--session-group-hover-foreground));
+	}
+
 	.monaco-list-row:is(:hover, .hovered) .session-section .session-section-label,
-	.monaco-list-row.focused .session-section .session-section-label,
+	.monaco-list-row.focused .session-section .session-section-label {
+		color: var(--session-group-label-foreground, var(--vscode-strongForeground));
+	}
+
+	.monaco-list .monaco-list-row.focused .session-section {
+		--session-group-interaction-foreground: var(--session-group-inactive-focus-foreground);
+	}
+
+	.monaco-list .monaco-list-row.selected .session-section {
+		--session-group-interaction-foreground: var(--session-group-inactive-selection-foreground);
+	}
+
+	.monaco-list:focus .monaco-list-row.focused .session-section,
+	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.focused .session-section {
+		--session-group-interaction-foreground: var(--session-group-focus-foreground);
+	}
+
+	.monaco-list:focus .monaco-list-row.selected .session-section,
+	.monaco-list.sticky-scroll-focused .monaco-tree-sticky-row.selected .session-section {
+		--session-group-interaction-foreground: var(--session-group-selection-foreground);
+	}
+
 	.monaco-list-row:is(:hover, .hovered) .session-show-more-folders .session-show-more-label,
 	.monaco-list-row.focused .session-show-more-folders .session-show-more-label {
 		color: var(--vscode-strongForeground);
@@ -1576,7 +2076,7 @@
  * level is the header icon and its gap, so a subgroup's header starts where its
  * parent's label does; the group's sessions and rows line up with its header.
  */
-.sessions-list-control {
+:is(.sessions-list-control, .agent-sessions-navigation-container) {
 	--session-group-indent: calc(var(--vscode-codiconFontSize, 16px) + var(--vscode-spacing-size60));
 
 	/*
@@ -1594,11 +2094,12 @@
 .session-group,
 .session-section,
 .session-show-more,
-.session-placeholder {
+.session-placeholder,
+.session-notification {
 	margin-left: calc(var(--session-group-depth, 0) * var(--session-group-indent, 0px));
 }
 
-.sessions-list-control.indent-items :is(.session-item, .session-chat-item, .session-show-more:not(.session-show-more-folders), .session-placeholder) {
+.sessions-list-control.indent-items :is(.session-item, .session-chat-item, .session-show-more:not(.session-show-more-folders), .session-placeholder, .session-notification) {
 	margin-left: calc((var(--session-group-depth, 0) + 1) * var(--session-group-indent, 0px));
 }
 
@@ -1622,6 +2123,68 @@
 
 .sessions-list-control.indent-items .monaco-list-row :is(.session-comparison-twistie, .session-comparison-attempt-twistie) {
 	translate: calc(max(var(--session-group-depth, 0), 1) * var(--session-group-indent, 0px)) 0;
+}
+
+/*
+ * Indent guides follow `workbench.tree.renderIndentGuides`, like the Explorer's.
+ * The tree draws a guide for every ancestor, one nesting step apart, from the
+ * center of the top-level header icons. A row shows only the guides of the
+ * levels it steps in by (see `SessionsListIndentGuides`), so a header's guide
+ * runs beside the rows indented below it, while sessions and comparisons draw
+ * their own hierarchy guides to their nested rows.
+ */
+.sessions-list-control .monaco-list-row > .monaco-tl-row > .monaco-tl-indent {
+	display: flex;
+	left: calc(var(--vscode-spacing-size100) + var(--vscode-codiconFontSize, 16px) / 2);
+	width: calc(var(--session-indent-guides, 0) * var(--session-group-indent, 0px));
+	overflow: hidden;
+
+	> .indent-guide {
+		flex-shrink: 0;
+		/* Overrides the tree's own indent, which the list sets to 0 and draws with margins instead. */
+		width: var(--session-group-indent, 0px) !important;
+	}
+}
+
+.sessions-list-control.indent-items .monaco-list-row > .monaco-tl-row > .monaco-tl-indent {
+	width: calc(var(--session-indent-guides-indented, 0) * var(--session-group-indent, 0px));
+}
+
+/*
+ * A custom group with a color draws its guide in that color, like its header's
+ * icon (see `SessionsListIndentGuides`). The inactive guide is as translucent
+ * as `tree.inactiveIndentGuidesStroke` is by default.
+ */
+.sessions-list-control .monaco-list-row > .monaco-tl-row > .monaco-tl-indent > .indent-guide.session-indent-guide-colored {
+	&:not(.active) {
+		border-color: color-mix(in srgb, var(--session-indent-guide-color) 40%, transparent);
+	}
+
+	&.active {
+		border-color: var(--session-indent-guide-color);
+	}
+}
+
+/*
+ * Guides run through the gap below spaced rows, like the hierarchy guides, but
+ * only the guides that the next row draws too, so a group's guide ends at its
+ * last row.
+ */
+.sessions-list-control.session-list-row-spacing .monaco-list-row:is(.session-list-inset-row, .session-list-show-more-row, .session-list-show-more-folders-row) > .monaco-tl-row > .monaco-tl-indent {
+	--session-indent-guides-below-width: calc(var(--session-indent-guides-below, 0) * var(--session-group-indent, 0px));
+	height: calc(100% + var(--vscode-spacing-size20));
+	clip-path: polygon(
+		0 0,
+		100% 0,
+		100% calc(100% - var(--vscode-spacing-size20)),
+		var(--session-indent-guides-below-width) calc(100% - var(--vscode-spacing-size20)),
+		var(--session-indent-guides-below-width) 100%,
+		0 100%
+	);
+}
+
+.sessions-list-control.indent-items.session-list-row-spacing .monaco-list-row:is(.session-list-inset-row, .session-list-show-more-row, .session-list-show-more-folders-row) > .monaco-tl-row > .monaco-tl-indent {
+	--session-indent-guides-below-width: calc(var(--session-indent-guides-below-indented, 0) * var(--session-group-indent, 0px));
 }
 
 /* Session groups render like sections, with an inline name editor. */
@@ -1941,6 +2504,16 @@
 		height: auto;
 	}
 
+	.monaco-list-row .renaming .session-title-toolbar {
+		display: none;
+	}
+
+	/* Give the space reserved for the hidden actions to the rename input. */
+	.session-item.renaming .session-main,
+	.session-chat-item.renaming .session-chat-title-row {
+		padding-right: 0;
+	}
+
 	.monaco-list-row .session-external-application-badge-title {
 		display: none;
 	}
@@ -1953,4 +2526,89 @@
 		align-items: center;
 		justify-content: center;
 	}
+}
+
+/* With groups and workspaces separate: the top-level headers, such as Pinned, Chats, Groups and Workspaces, are muted labels; the rows keep their icons. */
+.sessions-list-control.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] .session-section .session-section-label {
+	color: var(--vscode-descriptionForeground);
+	font-weight: var(--vscode-fontWeight-regular, normal);
+}
+
+/* Chats is a label there, as Groups and Workspaces are. A collapsed section's status, such as unread, still takes the icon's place. */
+.sessions-list-control.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] .session-section[data-section-type="quickchats"] > .session-section-icon.codicon {
+	display: none;
+}
+
+/* With groups and workspaces separate: the top-level headers show their twistie after the label, in compact size. */
+.sessions-list-control.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] .session-section:not(.session-comparison-group) {
+	.session-section-chevron.collapsible {
+		display: flex;
+		align-items: center;
+		order: 1;
+		margin-inline-end: 0;
+		margin-inline-start: var(--vscode-spacing-size40);
+		font-size: var(--vscode-codiconFontSize-compact);
+	}
+
+	/* The label takes its own width, so that the twistie follows it, and the actions keep to the right */
+	.session-section-label-container {
+		flex: 0 1 auto;
+		min-width: 0;
+	}
+
+	:is(.session-section-count, .session-section-keybinding, .session-section-toolbar) {
+		order: 2;
+	}
+
+	.session-section-toolbar {
+		margin-inline-start: auto;
+	}
+}
+
+/*
+ * With groups and workspaces separate, the rows in a group or workspace step in so that their status lines up under the row's
+ * name: a step less the space a session row's status has ahead of a header's icon. Its placeholder steps in a full step.
+ */
+.sessions-list-control.separate-groups-and-workspaces .monaco-list-row:not([aria-level="1"], [aria-level="2"]) {
+	:is(.session-item, .session-chat-item, .session-comparison-group) {
+		margin-inline-start: max(0px, calc((var(--session-group-depth, 0) + 1) * var(--session-group-indent) - var(--vscode-spacing-size80)));
+	}
+
+	:is(.session-chat-twistie, .session-comparison-twistie, .session-comparison-attempt-twistie) {
+		translate: max(0px, calc((var(--session-group-depth, 0) + 1) * var(--session-group-indent) - var(--vscode-spacing-size80))) 0;
+	}
+
+	.session-placeholder {
+		margin-inline-start: calc((var(--session-group-depth, 0) + 1) * var(--session-group-indent));
+	}
+}
+
+/*
+ * The twistie of an expanded top-level header shows only while the header is hovered, focused or selected; a collapsed
+ * one always shows it. It keeps its space. Touch has no hover, so the phone layout always shows it.
+ */
+.sessions-list-control.separate-groups-and-workspaces:not(.phone-layout *) .monaco-list-row[aria-level="1"]:not(:hover, .hovered, .focused, .selected, [aria-expanded="false"]) .session-section:not(.session-comparison-group) .session-section-chevron.collapsible {
+	visibility: hidden;
+}
+
+/*
+ * A gap above each top-level header but the first, which its row's height includes (SESSION_HEADER_GAP), outside its
+ * highlight: the row clips its background to its content and outlines its content. Not while stuck at the top.
+ */
+.sessions-list-control.separate-groups-and-workspaces .monaco-list-row.session-spaced-header:not(.monaco-tree-sticky-row) {
+	padding-block-start: var(--vscode-spacing-size120);
+	background-clip: content-box;
+	/* Content-box clipping subtracts the top padding from the vertical corner radii. */
+	border-top-left-radius: var(--vscode-cornerRadius-small) calc(var(--vscode-cornerRadius-small) + var(--vscode-spacing-size120));
+	border-top-right-radius: var(--vscode-cornerRadius-small) calc(var(--vscode-cornerRadius-small) + var(--vscode-spacing-size120));
+	outline: 0 !important;
+
+	> .monaco-tl-row {
+		border-radius: var(--vscode-cornerRadius-small);
+	}
+}
+
+.sessions-list-control.session-section-focus-from-pointer .monaco-list-row.session-spaced-header:is(.focused, .selected) > .monaco-tl-row {
+	/* Like a section header, it keeps no focus ring that the pointer put there */
+	outline: none;
 }

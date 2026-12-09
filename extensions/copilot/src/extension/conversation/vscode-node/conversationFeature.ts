@@ -135,12 +135,20 @@ export class ConversationFeature implements IExtensionContribution {
 		// Always unblock activation when the identity settles; chat enablement is driven by `reevaluate` independently.
 		// Without this, BYOK-only sessions can deadlock (the BYOK query needs this extension fully activated,
 		// while activation waits for the BYOK query to set `hasByokModels`).
-		this._disposables.add(authenticationService.onDidAuthenticationChange(() => {
+		const unblockActivation = () => {
 			reevaluate();
 			if (!activationBlockerDeferred.isSettled) {
 				activationBlockerDeferred.complete();
 			}
-		}));
+		};
+		this._disposables.add(authenticationService.onDidAuthenticationChange(unblockActivation));
+
+		// A signed-out startup has no identity change, so also unblock once the first token request settles.
+		void authenticationService.getCopilotToken().then(undefined, () => { }).then(() => {
+			if (!this._disposables.isDisposed) {
+				unblockActivation();
+			}
+		});
 
 		reevaluate();
 	}

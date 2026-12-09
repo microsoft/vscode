@@ -42,10 +42,10 @@ export class ContextMenuHandler {
 		this.options = options;
 	}
 
-	showContextMenu(delegate: IContextMenuDelegate): void {
+	showContextMenu(delegate: IContextMenuDelegate): boolean {
 		const actions = delegate.getActions();
 		if (!actions.length) {
-			return; // Don't render an empty context menu
+			return false; // Don't render an empty context menu
 		}
 
 		this.focusToReturn = getActiveElement() as HTMLElement;
@@ -104,7 +104,12 @@ export class ContextMenuHandler {
 				menu.onDidCancel(() => this.contextViewService.hideContextView(true), null, menuDisposables);
 				menu.onDidBlur(() => this.contextViewService.hideContextView(true), null, menuDisposables);
 				const targetWindow = getWindow(container);
-				menuDisposables.add(addDisposableListener(targetWindow, EventType.BLUR, () => this.contextViewService.hideContextView(true)));
+				menuDisposables.add(addDisposableListener(targetWindow, EventType.BLUR, () => {
+					// Content such as a text field may keep the menu open while an operating system picker has focus
+					if (!menu?.retainOnWindowBlur()) {
+						this.contextViewService.hideContextView(true);
+					}
+				}));
 				menuDisposables.add(addDisposableListener(targetWindow, EventType.MOUSE_DOWN, (e: MouseEvent) => {
 					if (e.defaultPrevented) {
 						return;
@@ -162,6 +167,7 @@ export class ContextMenuHandler {
 				this.lastHostedAsPopover = false;
 			}
 		}, shadowRootElement, !!shadowRootElement, delegate.useWindowContainerForShadowRoot);
+		return true;
 	}
 
 	private onActionRun(e: IRunEvent, logTelemetry: boolean): void {

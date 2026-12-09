@@ -4,15 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { hasKey } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { isUUID } from '../../../../../../base/common/uuid.js';
 import { extUri } from '../../../../../../base/common/resources.js';
 import { renderAsPlaintext, renderMarkdown } from '../../../../../../base/browser/markdownRenderer.js';
 import { getChatMarkdownRenderOptions } from '../../../browser/widget/chatContentMarkdownRenderer.js';
 import { getToolGroupSummary } from '../../../browser/widget/chatContentParts/chatToolGroupSummary.js';
+import { getToolInvocationIcon } from '../../../browser/widget/chatContentParts/toolInvocationParts/chatToolPartUtilities.js';
+import { getCompactCodicon } from '../../../browser/chatIcons.js';
 import { MarkdownString, type IMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
@@ -26,19 +30,25 @@ import { buildOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLi
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { AgentHostArtifactNoticeMetaKey, AgentHostArtifactRequestMetaKey, AgentHostArtifactRunMetaKey } from '../../../../../../platform/agentHost/common/meta/agentHostArtifactIntegrationMeta.js';
 import { createTestArtifactRequestPresentation } from '../../../../../../platform/artifactIntegrations/test/common/artifactIntegrationTestUtils.js';
-import { AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, toAgentSystemNotificationMeta } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
+import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, toAgentSystemNotificationMeta, type ModelRouterDecisionReason } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentWorkspaceContinuationMeta.js';
 import { getComputerUseActivationAnswers, withComputerUseActivationCard, withComputerUseSetupCard } from '../../../../../../platform/agentHost/common/meta/computerUse.js';
+import { createShellAuthenticationRequest } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
 import { ConfirmationOptionKind, McpAuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, toAgentHostContentUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { DebugPausedLocationNoteDisplayKind, DebugSessionAttachmentDisplayKind, DebugSessionConsoleAttachmentDisplayKind, DebugVariableAttachmentDisplayKind, toDebugSessionAttachmentMeta, toDebugVariableAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
+import { TestResultAttachmentDisplayKind, TestResultOutputAttachmentDisplayKind, toTestResultAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/testingAttachments.js';
+import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
+import { parseWorkPresentation } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { buildSubagentChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, createErrorResponsePart, MessageAttachmentKind, MessageKind, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolCallConfirmationReason, ToolResultContentType, TurnState, ResponsePartKind, readUsageInfoMeta, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel, type ActiveTurn, type ChatInputAnswer, type ICompletedToolCall, type ToolCallPendingConfirmationState, type ToolCallRunningState, type Turn, type ToolCallResponsePart, ToolCallCancellationReason, type Message, type ToolResultContent } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatTranscriptContextAttachmentDisplayKind, IChatRequestTranscriptContextVariableEntry, toChatTranscriptContextAttachmentMeta } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatRequestOriginKind } from '../../../common/chatRequestOrigin.js';
 import { ElicitationState, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind, type IChatMarkdownContent, type IChatPlanReviewResult, type IChatProgress, type IChatTerminalToolInvocationData, type IChatThinkingPart, type IChatToolInputInvocationData, type IChatUsage } from '../../../common/chatService/chatService.js';
 import { isToolResultInputOutputDetails, type IToolResultInputOutputDetails, ToolDataSource, ToolInvocationPresentation } from '../../../common/tools/languageModelToolsService.js';
-import { appendToolOutput, turnsToHistory as rawTurnsToHistory, activeTurnToProgress as rawActiveTurnToProgress, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, createInputRequestCarousel, getAgentHostActivityProgressId, systemNotificationToChatPart, messageAttachmentsToVariableData, shouldObserveSubagentChat, toolCallStateToInvocation as rawToolCallStateToInvocation, toolCallStateToPreparedInvocation as rawToolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, finalizeToolInvocation as rawFinalizeToolInvocation, isModelRouterPickSettled, updateRunningToolSpecificData as rawUpdateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, formatTurnResponseDetails, rewriteAgentHostLinkTarget, rewriteMarkdownLinks, turnToResultMetadata, type TurnModelLookup } from '../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
+import { appendToolOutput, modelRouterDecisionToCommands, turnsToHistory as rawTurnsToHistory, activeTurnToProgress as rawActiveTurnToProgress, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, createInputRequestCarousel, createShellAuthenticationCarousel, getAgentHostActivityProgressId, systemNotificationToChatPart, messageAttachmentsToVariableData, shouldObserveSubagentChat, toolCallStateToInvocation as rawToolCallStateToInvocation, toolCallStateToPreparedInvocation as rawToolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, finalizeToolInvocation as rawFinalizeToolInvocation, isModelRouterPickSettled, previousModelRouted, updateRunningToolSpecificData as rawUpdateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, formatTurnResponseDetails, rewriteAgentHostLinkTarget, rewriteMarkdownLinks, turnToResultMetadata, type TurnModelLookup } from '../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { getQuotaReset } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { AGENT_HOST_RETRY_MANAGED_PLUGINS_COMMAND_ID } from '../../../browser/agentSessions/agentHost/agentHostManagedPluginRetry.js';
+import { getGitHubIssueOrPullRequestAttachments } from '../../../browser/widget/input/editor/chatPasteProviders.js';
 import { OPEN_SESSION_COMPARISON_COMMAND_ID } from '../../../../../common/sessionComparisonConstants.js';
 
 // ---- Helper factories -------------------------------------------------------
@@ -281,6 +291,45 @@ suite('stateToProgressAdapter', () => {
 		]);
 	});
 
+	test('the notice of a failed Fusion routing keeps the host\'s text and names its fallback model for the logo', () => {
+		const notice = (fusionFallbackModel?: string) => {
+			const part = systemNotificationToChatPart('Copilot Fusion routing failed; continuing with claude-opus-5.5', 'local', toAgentSystemNotificationMeta({
+				kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded', fusionFallbackModel,
+			}));
+			return part?.kind === 'systemNotification' ? { content: part.content.value, model: part.model } : part;
+		};
+		assert.deepStrictEqual({ named: notice('claude-opus-5.5'), unnamed: notice() }, {
+			named: { content: 'Copilot Fusion routing failed; continuing with claude-opus-5.5', model: { id: 'claude-opus-5.5', name: 'claude-opus-5.5' } },
+			// A host that does not name the fallback model.
+			unnamed: { content: 'Copilot Fusion routing failed; continuing with claude-opus-5.5', model: undefined },
+		});
+	});
+
+	test('a model router decision\'s details fold under a summary and stay out of the completed steps', () => {
+		const detail = systemNotificationToChatPart({ markdown: 'Routes offered (2)\n\n- **quick**: Small edits.' }, 'local', toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }));
+		assert.deepStrictEqual(detail?.kind === 'systemNotification' ? { collapsible: detail.collapsible, alwaysVisible: detail.alwaysVisible } : detail, { collapsible: true, alwaysVisible: true });
+	});
+
+	test('a model router decision has buttons for its router, and one for a route when a route\'s wording decided', () => {
+		const lookup = makeLookup('agent-host:', {});
+		const marked = (reason: ModelRouterDecisionReason, router = 'model-router:daily') => toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: { router, action: 'stayed', reason, route: 'opus', routeReference: 'claude-opus' } });
+		const buttons = (part: ReturnType<typeof modelRouterDecisionToCommands>) => part && [part.secondary, part.command, ...(part.additionalCommands ?? [])].map(command => typeof command === 'object' ? `${command.title} ${JSON.stringify(command.arguments)}` : command);
+		const target = '[{"model":"agent-host:model-router:daily","text":"fix it","routeModel":"claude-opus"}]';
+		assert.deepStrictEqual([
+			buttons(modelRouterDecisionToCommands(marked('noClearFit'), 'fix it', lookup)),
+			buttons(modelRouterDecisionToCommands(marked('carriedOn'), 'fix it', lookup)),
+			buttons(modelRouterDecisionToCommands(marked('noClearFit'), ' ', lookup))?.length,
+			buttons(modelRouterDecisionToCommands(marked('noClearFit'), 'fix it', undefined)),
+			buttons(modelRouterDecisionToCommands(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }), 'fix it', lookup)),
+		], [
+			[true, `Edit Router ${target}`, `Add as Example... ${target}`],
+			[true, `Edit Router ${target}`],
+			2,
+			undefined,
+			undefined,
+		]);
+	});
+
 	test('Fusion selections from other hosts are not shown, including their workflow hint', () => {
 		assert.deepStrictEqual([
 			'Using Single: one solver will work on your request.',
@@ -327,7 +376,10 @@ suite('stateToProgressAdapter', () => {
 	test('Fusion activity advances past shown milestones but yields to actual response content', () => {
 		const milestone = { kind: ResponsePartKind.SystemNotification, content: 'Main pass failed', _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress }) } as const;
 		const selected = { kind: ResponsePartKind.SystemNotification, content: 'Selected Single workflow', _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'selected' }) } as const;
+		const routerDecision: ToolCallResponsePart = { kind: ResponsePartKind.ToolCall, toolCall: createToolCallState({ _meta: toToolCallMeta({ toolKind: 'modelRouterDecision' }) }) };
 		assert.deepStrictEqual([
+			// The routing row shows a model router's decision, so its tool call is not response content.
+			getAgentHostActivityProgressId([routerDecision, milestone]),
 			getAgentHostActivityProgressId([]),
 			getAgentHostActivityProgressId([milestone]),
 			getAgentHostActivityProgressId([milestone, milestone]),
@@ -337,7 +389,7 @@ suite('stateToProgressAdapter', () => {
 			getAgentHostActivityProgressId([milestone, { kind: ResponsePartKind.Markdown, id: 'answer', content: 'Final answer' }]),
 			getAgentHostActivityProgressId([selected, { kind: ResponsePartKind.Markdown, id: 'answer', content: 'Final answer' }]),
 			getAgentHostActivityProgressId([{ kind: ResponsePartKind.SystemNotification, content: 'Other notification' }]),
-		], ['agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', 'agentHost.chatActivity:fusion:2', 'agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', undefined, undefined, undefined]);
+		], ['agentHost.chatActivity:fusion:1', 'agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', 'agentHost.chatActivity:fusion:2', 'agentHost.chatActivity', 'agentHost.chatActivity:fusion:1', undefined, undefined, undefined]);
 	});
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -431,14 +483,28 @@ suite('stateToProgressAdapter', () => {
 		});
 	});
 
+	test('restores GitHub issue and pull request attachments from what they say', () => {
+		const sent = getGitHubIssueOrPullRequestAttachments('https://github.com/microsoft/vscode/pull/345729 and https://github.com/microsoft/vscode/issues/347977');
+		const restored = messageAttachmentsToVariableData([
+			...sent.map(attachment => ({ type: MessageAttachmentKind.Simple as const, label: attachment.name, modelRepresentation: String(attachment.value) })),
+			{ type: MessageAttachmentKind.Simple as const, label: 'Notes', modelRepresentation: `${sent[0].value} was merged` },
+		], 'local')?.variables;
+
+		assert.deepStrictEqual(restored?.map(({ kind, id, icon, name, value }) => ({ kind, id: id.startsWith('github-context:') ? id : undefined, icon: icon?.id, name, value })), [
+			{ kind: 'generic', id: 'github-context:https://github.com/microsoft/vscode/pull/345729', icon: 'git-pull-request', name: 'microsoft/vscode#345729', value: 'GitHub context: https://github.com/microsoft/vscode/pull/345729' },
+			{ kind: 'generic', id: 'github-context:https://github.com/microsoft/vscode/issues/347977', icon: 'issues', name: 'microsoft/vscode#347977', value: 'GitHub context: https://github.com/microsoft/vscode/issues/347977' },
+			{ kind: 'generic', id: undefined, icon: undefined, name: 'Notes', value: 'GitHub context: https://github.com/microsoft/vscode/pull/345729 was merged' },
+		]);
+	});
+
 	test('preserves completion and resource mention ranges when restoring attachments', () => {
 		const text = '/skill first\r\nthen /command and #file';
 		const attachments = [{
-			type: MessageAttachmentKind.Simple as const,
+			type: MessageAttachmentKind.Resource as const,
 			label: 'Skill',
 			displayKind: 'skill',
 			range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } },
-			_meta: { uri: 'custom-skill:/selected' },
+			uri: 'custom-skill:/selected',
 		}, {
 			type: MessageAttachmentKind.Simple as const,
 			label: 'Command',
@@ -467,6 +533,79 @@ suite('stateToProgressAdapter', () => {
 		]);
 	});
 
+	for (const kind of agentHostConnectionKinds) {
+		test(`restores skill identity in client space without changing host metadata (${kind.name})`, () => {
+			const uri = URI.file('/workspace/review/SKILL.md');
+			const metadata = { uri: 'file:///wrong/SKILL.md', opaque: { value: false } };
+			const variables = messageAttachmentsToVariableData([{
+				type: MessageAttachmentKind.Resource,
+				uri: uri.toString(),
+				label: '/review',
+				displayKind: 'skill',
+				range: { start: { line: 0, character: 0 }, end: { line: 0, character: 7 } },
+				_meta: metadata,
+			}, {
+				type: MessageAttachmentKind.Simple,
+				label: '/compact',
+				displayKind: 'command',
+				_meta: { command: 'compact', uri: uri.toString() },
+			}], 'test', '/review', kind.resourceUris)?.variables;
+
+			assert.deepStrictEqual(variables, [{
+				kind: 'generic',
+				id: kind.toClient(uri).toString(),
+				name: '/review',
+				value: { $mid: 'agentHostCompletion', kind: 'skill' },
+				_meta: metadata,
+				range: { start: 0, endExclusive: 7 },
+			}, {
+				kind: 'generic',
+				id: 'agent-host-command:compact',
+				name: '/compact',
+				value: { $mid: 'agentHostCompletion', kind: 'command' },
+				_meta: { command: 'compact', uri: uri.toString() },
+			}]);
+		});
+	}
+
+	test('restores legacy persisted Simple skills as bound resources', () => {
+		const uri = URI.file('/workspace/review/SKILL.md');
+		const metadata = { uri: uri.toString(), description: 'Review changes' };
+		const variable = messageAttachmentsToVariableData([{
+			type: MessageAttachmentKind.Simple, label: '/review', displayKind: 'skill', _meta: metadata,
+		}], 'local')?.variables[0];
+		assert.deepStrictEqual(variable, {
+			kind: 'generic', id: uri.toString(), name: '/review', value: { $mid: 'agentHostCompletion', kind: 'skill' },
+			modelDescription: 'Review changes', _meta: metadata,
+		});
+	});
+
+	test('restores skills without resource URIs as non-resource references', () => {
+		const metadata = [undefined, { uri: 42 }];
+		const variables = messageAttachmentsToVariableData(metadata.map(_meta => ({
+			type: MessageAttachmentKind.Simple,
+			label: '/review',
+			displayKind: 'skill',
+			_meta,
+		})), 'local')?.variables;
+		assert.deepStrictEqual(variables?.map(variable => ({ ...variable, id: isUUID(variable.id) })), metadata.map(_meta => ({
+			kind: 'generic',
+			id: true,
+			name: '/review',
+			value: { $mid: 'agentHostCompletion', kind: 'skill' },
+			_meta,
+		})));
+	});
+
+	test('rejects malformed skill resource URIs instead of treating them as file paths', () => {
+		assert.throws(() => messageAttachmentsToVariableData([{
+			type: MessageAttachmentKind.Resource,
+			label: '/review',
+			displayKind: 'skill',
+			uri: 'not-a-uri',
+		}], 'local'), /Scheme is missing/);
+	});
+
 	test('restores embedded resources with invalid base64 data without throwing', () => {
 		const restored = messageAttachmentsToVariableData([{
 			type: MessageAttachmentKind.EmbeddedResource,
@@ -484,6 +623,304 @@ suite('stateToProgressAdapter', () => {
 		assert.deepStrictEqual(restored?.map(({ kind, name, value }) => ({ kind, name, value })), [
 			{ kind: 'generic', name: 'notes.bin', value: 'not base64' },
 			{ kind: 'generic', name: 'screenshot.png', value: 'screenshot.png' },
+		]);
+	});
+
+	test('restores debug session, console, paused-location note, and distinct debug variables', () => {
+		const sessionMeta = toDebugSessionAttachmentMeta({
+			debugSessionId: 'debug-1',
+			sessionType: 'node',
+			sessionState: 'stopped',
+			requestType: 'launch',
+			hasConsoleOutput: true,
+		});
+		const variableMeta = toDebugVariableAttachmentMeta({
+			id: 'debug-variable:scope-1',
+			expression: 'count',
+			value: '42',
+			type: 'number',
+		});
+
+		const restored = messageAttachmentsToVariableData([
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Launch Server',
+				displayKind: DebugSessionAttachmentDisplayKind,
+				modelRepresentation: 'Debug session "Launch Server" (id: debug-1, type: node, request: launch, state: stopped)',
+				_meta: sessionMeta,
+			},
+			{
+				type: MessageAttachmentKind.Resource,
+				uri: URI.file('/session/attachments/console.log').toString(),
+				label: 'Launch Server debug-console.log',
+				displayKind: DebugSessionConsoleAttachmentDisplayKind,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Replay Session',
+				displayKind: DebugSessionAttachmentDisplayKind,
+				modelRepresentation: 'Debug session "Replay Session" (id: debug-2, type: python, state: running)',
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'count',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "count" of type number with value: 42',
+				_meta: variableMeta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'count',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "count" with value: 7',
+				_meta: toDebugVariableAttachmentMeta({ id: 'debug-variable:scope-2', expression: 'count', value: '7' }),
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'replayedVar',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "replayedVar" with value: ok',
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'app.ts',
+				displayKind: DebugPausedLocationNoteDisplayKind,
+				modelRepresentation: 'The debugger is currently paused at this location: /workspace/app.ts:10',
+			},
+		], 'local')?.variables;
+
+		assert.deepStrictEqual(restored?.map(v => ({
+			kind: v.kind,
+			id: v.id.startsWith('debug-paused-location-note:') ? 'debug-paused-location-note' : v.kind === 'debugVariable' && v.name === 'replayedVar' ? 'legacy-variable' : v.id,
+			name: v.name,
+			value: URI.isUri(v.value) ? v.value.toString() : v.value,
+			debugSessionId: v.kind === 'debugSession' ? v.debugSessionId : undefined,
+			sessionType: v.kind === 'debugSession' ? v.sessionType : undefined,
+			expression: v.kind === 'debugVariable' ? v.expression : undefined,
+			type: v.kind === 'debugVariable' ? v.type : undefined,
+		})), [
+			{
+				kind: 'debugSession',
+				id: 'debug-session:debug-1',
+				name: 'Launch Server',
+				value: 'Debug session "Launch Server" (id: debug-1, type: node, request: launch, state: stopped)',
+				debugSessionId: 'debug-1',
+				sessionType: 'node',
+				expression: undefined,
+				type: undefined,
+			},
+			{
+				kind: 'file',
+				id: URI.file('/session/attachments/console.log').toString(),
+				name: 'Launch Server debug-console.log',
+				value: URI.file('/session/attachments/console.log').toString(),
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: undefined,
+				type: undefined,
+			},
+			{
+				kind: 'debugSession',
+				id: 'debug-session:Replay Session',
+				name: 'Replay Session',
+				value: 'Debug session "Replay Session" (id: debug-2, type: python, state: running)',
+				debugSessionId: '',
+				sessionType: 'debug',
+				expression: undefined,
+				type: undefined,
+			},
+			{
+				kind: 'debugVariable',
+				id: 'debug-variable:scope-1',
+				name: 'count',
+				value: '42',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: 'count',
+				type: 'number',
+			},
+			{
+				kind: 'debugVariable',
+				id: 'debug-variable:scope-2',
+				name: 'count',
+				value: '7',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: 'count',
+				type: undefined,
+			},
+			{
+				kind: 'debugVariable',
+				id: 'legacy-variable',
+				name: 'replayedVar',
+				value: 'Debug variable "replayedVar" with value: ok',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: 'replayedVar',
+				type: undefined,
+			},
+			{
+				kind: 'generic',
+				id: 'debug-paused-location-note',
+				name: 'app.ts',
+				value: 'The debugger is currently paused at this location: /workspace/app.ts:10',
+				debugSessionId: undefined,
+				sessionType: undefined,
+				expression: undefined,
+				type: undefined,
+			},
+		]);
+	});
+
+	test('restores test result attachments with optional embedded output and falls back when metadata is absent', () => {
+		const meta = toTestResultAttachmentMeta({
+			id: 'test-result:run-1:ctrl\0suite\0test',
+			resultId: 'run-1',
+			testExtId: 'ctrl\0suite\0test',
+			testLabel: 'validateUsername',
+			passedCount: 0,
+			failedCount: 1,
+			state: 'failed',
+			hasOutput: true,
+		});
+		const fullRunMeta = toTestResultAttachmentMeta({
+			id: 'test-result:run-1',
+			resultId: 'run-1',
+			testLabel: 'Run 1',
+			passedCount: 3,
+			failedCount: 1,
+			state: 'mixed',
+		});
+		const failuresOnlyMeta = toTestResultAttachmentMeta({
+			id: 'test-result:run-1:failures',
+			resultId: 'run-1',
+			testLabel: '1 failing test',
+			failedCount: 1,
+			state: 'failed',
+		});
+		const restored = messageAttachmentsToVariableData([
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'validateUsername (failed)',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "validateUsername" (state: failed, failed: 1)',
+				_meta: meta,
+			},
+			{
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: 'validateUsername test-output.log',
+				displayKind: TestResultOutputAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString('raw failure log line 1\nline 2')),
+				contentType: 'text/plain',
+				_meta: meta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Run 1',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "Run 1"',
+				_meta: fullRunMeta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: '1 failing test',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "1 failing test"',
+				_meta: failuresOnlyMeta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Opaque Host Run',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "Opaque Host Run" (passed: 5)',
+			},
+			{
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: 'unassociated test-output.log',
+				displayKind: TestResultOutputAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString('orphan output')),
+				contentType: 'text/plain',
+			},
+		], 'local')?.variables;
+
+		assert.deepStrictEqual(restored?.map(v => ({
+			kind: v.kind,
+			id: v.kind === 'generic' ? 'generic' : v.id,
+			name: v.name,
+			resultId: v.kind === 'testResult' ? v.resultId : undefined,
+			testExtId: v.kind === 'testResult' ? v.testExtId : undefined,
+			testLabel: v.kind === 'testResult' ? v.testLabel : undefined,
+			state: v.kind === 'testResult' ? v.state : undefined,
+			failedCount: v.kind === 'testResult' ? v.failedCount : undefined,
+			rawOutput: v.kind === 'testResult' ? v.rawOutput : undefined,
+			isRestoredAgentHostSnapshot: v.kind === 'testResult' ? v.isRestoredAgentHostSnapshot : undefined,
+			value: v.value instanceof Uint8Array ? VSBuffer.wrap(v.value).toString() : v.value,
+		})), [
+			{
+				kind: 'testResult',
+				id: 'test-result:run-1:ctrl\0suite\0test',
+				name: 'validateUsername (failed)',
+				resultId: 'run-1',
+				testExtId: 'ctrl\0suite\0test',
+				testLabel: 'validateUsername',
+				state: 'failed',
+				failedCount: 1,
+				rawOutput: 'raw failure log line 1\nline 2',
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "validateUsername" (state: failed, failed: 1)',
+			},
+			{
+				kind: 'testResult',
+				id: 'test-result:run-1',
+				name: 'Run 1',
+				resultId: 'run-1',
+				testExtId: undefined,
+				testLabel: 'Run 1',
+				state: 'mixed',
+				failedCount: 1,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "Run 1"',
+			},
+			{
+				kind: 'testResult',
+				id: 'test-result:run-1:failures',
+				name: '1 failing test',
+				resultId: 'run-1',
+				testExtId: undefined,
+				testLabel: '1 failing test',
+				state: 'failed',
+				failedCount: 1,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "1 failing test"',
+			},
+			{
+				kind: 'testResult',
+				id: 'test-result:Opaque Host Run',
+				name: 'Opaque Host Run',
+				resultId: '',
+				testExtId: undefined,
+				testLabel: 'Opaque Host Run',
+				state: undefined,
+				failedCount: undefined,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "Opaque Host Run" (passed: 5)',
+			},
+			{
+				kind: 'generic',
+				id: 'generic',
+				name: 'unassociated test-output.log',
+				resultId: undefined,
+				testExtId: undefined,
+				testLabel: undefined,
+				state: undefined,
+				failedCount: undefined,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: undefined,
+				value: 'orphan output',
+			},
 		]);
 	});
 
@@ -713,11 +1150,56 @@ suite('stateToProgressAdapter', () => {
 				],
 			});
 			const parts = turnsToHistory(URI.parse('ahp-session:/opaque-host-identity'), [JSON.parse(JSON.stringify(turn))], 'participant').find(item => item.type === 'response')?.parts ?? [];
-			const explanation = 'Computer Use lets Copilot see and control apps on this computer. It stays on for Copilot, including the Copilot CLI, until you run `/computer off`.';
+			const explanation = 'Computer Use lets Copilot see and control apps on the machine running the agent host. In a remote session, this is the remote machine, not your client. It stays on for Copilot on that machine, including the Copilot CLI, until you run `/computer off`.';
 			assert.deepStrictEqual(parts.map(part => part.kind === 'elicitationSerialized' ? { kind: part.kind, title: part.title, message: typeof part.message === 'string' ? part.message : part.message.value, state: part.state } : { kind: part.kind }), [
 				{ kind: 'elicitationSerialized', title: 'Turn on Computer Use?', message: `Open \\*Calculator\\*\n\n${explanation}`, state: ElicitationState.Accepted },
 				{ kind: 'elicitationSerialized', title: 'Turn on Computer Use?', message: explanation, state: ElicitationState.Rejected },
 				{ kind: 'elicitationSerialized', title: 'Turn on Computer Use?', message: explanation, state: ElicitationState.Rejected },
+			]);
+		});
+
+		test('restores a shell authentication prompt as a settled password question that says only whether it was answered', () => {
+			const prompt = (id: string, response: ChatInputResponseKind) => ({
+				kind: ResponsePartKind.InputRequest,
+				request: createShellAuthenticationRequest(id, { program: 'sudo', prompt: '[sudo] password for dev:', inputKind: 'secret', command: 'sudo -A true' }),
+				response,
+			} as const);
+			const turn = createTurn({ responseParts: [prompt('answered', ChatInputResponseKind.Accept), prompt('cancelled', ChatInputResponseKind.Cancel)] });
+			const parts = turnsToHistory(URI.parse('ahp-session:/opaque-host-identity'), [JSON.parse(JSON.stringify(turn))], 'participant').find(item => item.type === 'response')?.parts ?? [];
+			assert.deepStrictEqual(parts.map(part => part.kind === 'questionCarousel'
+				? { resolveId: part.resolveId, isUsed: part.isUsed, answeredExternally: part.answeredExternally, data: part.data, questions: part.questions.map(question => ({ type: question.type, password: question.password, title: question.title })) }
+				: { kind: part.kind }), [
+				{ resolveId: 'answered', isUsed: true, answeredExternally: true, data: {}, questions: [{ type: 'text', password: true, title: 'sudo needs a password' }] },
+				{ resolveId: 'cancelled', isUsed: true, answeredExternally: false, data: {}, questions: [{ type: 'text', password: true, title: 'sudo needs a password' }] },
+			]);
+		});
+
+		test('keeps a shell authentication command as written, in plain text rather than Markdown', () => {
+			const command = 'sudo -A chown $(whoami) /tmp/x <<\'EOF\'\n\n# Approved by your admin\n[details](https://example.com)\nEOF';
+			const carousel = createShellAuthenticationCarousel('shell-auth', { program: 'sudo', prompt: '[sudo] password for dev:', inputKind: 'secret', command });
+			const [question] = carousel.questions;
+			assert.deepStrictEqual({
+				context: question.context,
+				message: carousel.message,
+				questionMessage: question.message,
+				detailedMessage: question.detailedMessage,
+			}, {
+				context: `Command:\n${command}`,
+				message: undefined,
+				questionMessage: undefined,
+				detailedMessage: undefined,
+			});
+		});
+
+		test('says the same thing about where the answer goes for every kind of prompt', () => {
+			const notes = (['secret', 'text', 'confirm'] as const).map(inputKind => {
+				const [question] = createShellAuthenticationCarousel('shell-auth', { program: 'git', prompt: 'Username for \'https://example.com\': ', inputKind, command: 'git fetch' }).questions;
+				return question.note && { icon: question.note.icon?.id, text: question.note.text };
+			});
+			assert.deepStrictEqual(notes, [
+				{ icon: 'lock', text: 'Your answer goes only to git and isn\'t sent to the model.' },
+				{ icon: 'lock', text: 'Your answer goes only to git and isn\'t sent to the model.' },
+				{ icon: 'lock', text: 'Your answer goes only to git and isn\'t sent to the model.' },
 			]);
 		});
 
@@ -948,6 +1430,33 @@ suite('stateToProgressAdapter', () => {
 				owner: parseOpenSessionLinkConnectionAuthority(link),
 			}, { source: source.toString(), chat: chat.toString(), owner: 'other-host' });
 		});
+
+		for (const kind of agentHostConnectionKinds) {
+			test(`a successful present_work call shows its presentation in place of the call, with its media in client space (${kind.name})`, () => {
+				const mermaid = { type: 'mermaid', source: '```inner```' };
+				const input = JSON.stringify({ title: 'Faster list', solution: 'Batch height reads.', media: [{ type: 'image', path: '/work/after.png' }, mermaid] });
+				const turn = createTurn({
+					responseParts: [
+						{ kind: ResponsePartKind.ToolCall, toolCall: createCompletedToolCall({ toolCallId: 'presented', toolName: 'mcp__vscode__present_work', toolInput: input }) },
+						{ kind: ResponsePartKind.ToolCall, toolCall: createCompletedToolCall({ toolCallId: 'failed', toolName: 'present_work', toolInput: input, success: false }) },
+					],
+				});
+				const response = rawTurnsToHistory(URI.parse('copilot:/presentation'), [turn], 'agent-host-copilot', 'local', undefined, undefined, undefined, kind.resourceUris)[1];
+				assert.strictEqual(response.type, 'response');
+				if (response.type !== 'response') {
+					return;
+				}
+				const clientInput = JSON.stringify({ title: 'Faster list', solution: 'Batch height reads.', media: [{ type: 'image', path: kind.toClient(URI.file('/work/after.png')).toString() }, mermaid] }, undefined, 2);
+				assert.deepStrictEqual(response.parts.map(part => part.kind === 'toolInvocationSerialized'
+					? { call: part.toolCallId, hidden: part.presentation === ToolInvocationPresentation.Hidden }
+					: part.kind === 'markdownContent' ? { markdown: part.content.value } : part.kind), [
+					{ call: 'presented', hidden: true },
+					{ markdown: `\n\n\`\`\`\`vscode-presentation\n${clientInput}\n\`\`\`\`\n\n` },
+					{ call: 'failed', hidden: false },
+				]);
+				assert.strictEqual(parseWorkPresentation(clientInput).error, undefined);
+			});
+		}
 
 		test('thread coordination tools restore deterministic target-session chips', () => {
 			const createLink = 'agent-host-session://codex/created-thread';
@@ -1477,7 +1986,7 @@ suite('stateToProgressAdapter', () => {
 		});
 
 		test('Fusion footer identification is per-turn, including restored events without a selected model', () => {
-			const usage = { model: 'gpt-5', _meta: { cost: 0 } };
+			const usage = { model: 'gpt-5', _meta: { copilotUsage: { totalNanoAiu: 0 } } };
 			const turns = [
 				createTurn({ message: { ...message('Before usage'), model: { id: 'hydrafusion' } } }),
 				createTurn({
@@ -1534,11 +2043,10 @@ suite('stateToProgressAdapter', () => {
 		});
 
 		test('restores the Auto selection reason with the routing part', () => {
-			const reason = 'Auto selected gpt-5.4-mini to prioritize cost efficiency, alongside model fit for this task.';
 			const turn = createTurn({
 				usage: {
 					model: 'gpt-5.4-mini',
-					_meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: reason } },
+					_meta: { autoModeResolved: { chosenModel: 'gpt-5.4-mini', selectionReason: 'Auto selected gpt-5.4-mini to prioritize cost efficiency, alongside model fit for this task.' } },
 				},
 			});
 			const lookup = makeLookup('agent-host-copilot:', { 'gpt-5.4-mini': 'GPT-5.4 mini' });
@@ -1549,8 +2057,25 @@ suite('stateToProgressAdapter', () => {
 			if (response.type !== 'response') { return; }
 
 			assert.deepStrictEqual(response.parts, [
-				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason } },
+				{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason: 'Auto selected GPT-5.4 mini to prioritize cost efficiency, alongside model fit for this task.' } },
 			]);
+		});
+
+		test('the Auto selection reason names the model it picked by its display name', () => {
+			const reasonFor = (chosenModel: string, name: string | undefined, selectionReason: string) =>
+				usageInfoToAutoModeResolution({ model: chosenModel, _meta: { autoModeResolved: { chosenModel, selectionReason } } }, name)?.resolved?.reason;
+
+			assert.deepStrictEqual({
+				endsTheSentence: reasonFor('gpt-6.1-terra', 'GPT-6.1 Terra', 'Copilot Fusion selected gpt-6.1-terra.'),
+				besideLongerIds: reasonFor('gpt-5', 'GPT-5', 'Auto selected gpt-5 over gpt-5-mini and gpt-5.4 for its fit.'),
+				alreadyNamed: reasonFor('o3', 'OpenAI/o3', 'Auto selected OpenAI/o3 for its fit.'),
+				unknownModel: reasonFor('raptor-mini', undefined, 'Auto selected raptor-mini for its fit.'),
+			}, {
+				endsTheSentence: 'Copilot Fusion selected GPT-6.1 Terra.',
+				besideLongerIds: 'Auto selected GPT-5 over gpt-5-mini and gpt-5.4 for its fit.',
+				alreadyNamed: 'Auto selected OpenAI/o3 for its fit.',
+				unknownModel: 'Auto selected raptor-mini for its fit.',
+			});
 		});
 
 		test('drops a routing part that never resolved from restored history', () => {
@@ -1565,9 +2090,8 @@ suite('stateToProgressAdapter', () => {
 			assert.deepStrictEqual(response.parts.filter(part => part.kind === 'autoModeResolution'), []);
 		});
 
-		test('a model router that picks once per chat is settled after its first pick', () => {
-			const routedTurn = (id: string, router: string, firstTurnOnly?: boolean) => createTurn({ id, usage: { _meta: { modelRouted: { router, chosenModel: 'opus', ...(firstTurnOnly ? { firstTurnOnly } : {}) } } } });
-			const picked = routedTurn('turn-1', 'daily', true);
+		test('a model router is settled after its first pick for a chat', () => {
+			const picked = createTurn({ id: 'turn-1', usage: { _meta: { modelRouted: { router: 'daily', chosenModel: 'opus' } } } });
 			const selecting = (model: string) => createTurn({ id: 'turn-2', message: { text: 'Hello', origin: { kind: MessageKind.User }, model: { id: model } } });
 			// After a restart a turn's selection is the model it ran on; its usage says which router it asked for, if any.
 			const restoredUnrouted = (router: string) => createTurn({ id: 'turn-2', message: { text: 'Hello', origin: { kind: MessageKind.User }, model: { id: 'opus' } }, usage: { inputTokens: 5, outputTokens: 1, _meta: { modelRouterUnrouted: router } } });
@@ -1579,10 +2103,15 @@ suite('stateToProgressAdapter', () => {
 				afterAnotherRoutersRestoredUnroutedTurn: isModelRouterPickSettled([picked, restoredUnrouted('other')], 'turn-3', 'daily'),
 				afterAHandPickedModel: isModelRouterPickSettled([picked, selecting('opus')], 'turn-3', 'daily'),
 				afterAnotherRouterWasSelected: isModelRouterPickSettled([picked, selecting('model-router:other')], 'turn-3', 'daily'),
-				reroutesEveryTurn: isModelRouterPickSettled([routedTurn('turn-1', 'daily')], 'turn-2', 'daily'),
 				anotherRouter: isModelRouterPickSettled([picked], 'turn-2', 'other'),
 				notARouter: isModelRouterPickSettled([picked], 'turn-2', undefined),
-			}, { firstTurn: false, laterTurn: true, afterItsOwnUnroutedTurn: true, afterItsOwnRestoredUnroutedTurn: true, afterAnotherRoutersRestoredUnroutedTurn: false, afterAHandPickedModel: false, afterAnotherRouterWasSelected: false, reroutesEveryTurn: false, anotherRouter: false, notARouter: false });
+			}, { firstTurn: false, laterTurn: true, afterItsOwnUnroutedTurn: true, afterItsOwnRestoredUnroutedTurn: true, afterAnotherRoutersRestoredUnroutedTurn: false, afterAHandPickedModel: false, afterAnotherRouterWasSelected: false, anotherRouter: false, notARouter: false });
+		});
+
+		test('the routing a turn is compared with is the last one before it', () => {
+			const routedTurn = (id: string, chosenModel: string) => createTurn({ id, usage: { _meta: { modelRouted: { router: 'daily', chosenModel } } } });
+			const turns = [routedTurn('turn-1', 'haiku'), createTurn({ id: 'turn-2' }), routedTurn('turn-3', 'opus')];
+			assert.deepStrictEqual(['turn-1', 'turn-3', 'turn-4'].map(turnId => previousModelRouted(turns, turnId)?.chosenModel), [undefined, 'haiku', 'opus']);
 		});
 
 		test('falls back to session-level model when turn has no usage.model', () => {
@@ -1938,6 +2467,20 @@ suite('stateToProgressAdapter', () => {
 		test('preserves alt text for image tokens', () => {
 			const value = rewriteMarkdownLinks('See ![diagram](file:///a/b.png).', 'my-host');
 			assert.strictEqual(value, 'See ![diagram](vscode-agent-host://my-host/a/b.png?_ah%3DeyJzY2hlbWUiOiJmaWxlIn0).');
+		});
+
+		test('preserves named chat links instead of rewriting them as file references', () => {
+			const links = [
+				'[Review \\[permissions\\]](ahp-chat:/11111111-1111-5111-8111-111111111111)',
+				'[Legacy child](ahp-chat://subagent/opaque-parent/spawn-id)',
+			];
+			assert.deepStrictEqual(['local', 'remote-host'].flatMap(authority => links.map(link => ({
+				markdown: rewriteMarkdownLinks(`Read agent ${link}`, authority),
+				target: rewriteAgentHostLinkTarget(link.slice(link.indexOf('](') + 2, -1), authority),
+			}))), ['local', 'remote-host'].flatMap(() => links.map(link => ({
+				markdown: `Read agent ${link}`,
+				target: link.slice(link.indexOf('](') + 2, -1),
+			}))));
 		});
 
 		test('error turn produces error details in history', () => {
@@ -2519,6 +3062,22 @@ suite('stateToProgressAdapter', () => {
 			});
 		});
 
+		test('summarizes a view call without a line range by what the host reports its path named', () => {
+			const resourceUris = createAgentHostResourceUriMapper('remote-test');
+			const session = URI.parse('ahp-session:/opaque-session');
+			const fields = { toolName: 'view', toolInput: JSON.stringify({ path: '/workspace/src' }) };
+			const summaries = ['file', 'directory', 'image', undefined].map(viewedResourceType => {
+				const completed = createCompletedToolCall({ ...fields, _meta: { ...nativeToolMeta, 'vscode.viewedResourceType': viewedResourceType } });
+				const live = rawToolCallStateToInvocation(createToolCallState({ ...fields, _meta: nativeToolMeta }), undefined, session, 'remote-test', undefined, undefined, resourceUris);
+				rawFinalizeToolInvocation(live, completed, session, 'remote-test', resourceUris);
+				return { live: live.summary, restored: completedToolCallToSerialized(completed, undefined, session, 'remote-test', resourceUris).summary };
+			});
+			const resources = [{ uri: resourceUris.fromAgentHost(URI.file('/workspace/src')) }];
+			assert.deepStrictEqual(summaries, [
+				{ kind: 'read', resources }, { kind: 'list', resources }, { kind: 'unknown' }, { kind: 'unknown' },
+			].map(summary => ({ live: summary, restored: summary })));
+		});
+
 		test('requires an explicit native input contract and excludes client and MCP implementations', () => {
 			const resourceUris = createAgentHostResourceUriMapper('remote-test');
 			const session = URI.parse('ahp-session:/unrelated-peer/session-id');
@@ -2578,6 +3137,43 @@ suite('stateToProgressAdapter', () => {
 				'Searched for 1 phrase, 1 unfinished tool call',
 				'Searched for 1 phrase, 1 tool call skipped',
 			]);
+		});
+
+		test('labels calls a hook denied with the hook, and keeps its reason beside the row, in live and restored transcripts', () => {
+			const deniedByHook = (source?: string) => ({ 'vscode.deniedByHook': source ? { hookType: 'preToolUse', source } : { hookType: 'preToolUse' } });
+			const cases: Record<string, { readonly toolName: string; readonly toolInput: string; readonly meta?: Record<string, unknown> }> = {
+				explicit: { toolName: 'view', toolInput: '{"path":"/workspace/notes.txt"}', meta: deniedByHook() },
+				crashed: { toolName: 'view', toolInput: '{"path":"/workspace/notes.txt"}', meta: deniedByHook('.github/hooks/policy.json') },
+				mcp: { toolName: 'view', toolInput: '{"path":"/workspace/notes.txt"}', meta: { ...deniedByHook(), mcpServerName: 'docs' } },
+				terminal: { toolName: 'bash', toolInput: '{"command":"rm -rf ./scratch"}', meta: { ...deniedByHook(), toolKind: 'terminal' } },
+				subagent: { toolName: 'task', toolInput: '{"description":"Read the notes","prompt":"Read notes.txt"}', meta: { ...deniedByHook(), toolKind: 'subagent' } },
+				failed: { toolName: 'view', toolInput: '{"path":"/workspace/notes.txt"}' },
+			};
+			const results = Object.fromEntries(Object.entries(cases).map(([name, { toolName, toolInput, meta }]) => {
+				const running = createToolCallState({ toolName, displayName: 'Read', toolInput });
+				const completed = createCompletedToolCall({
+					...running, status: ToolCallStatus.Completed, success: false, pastTenseMessage: '"Read" failed',
+					error: { message: 'Denied by preToolUse hook: not in this repo (policy R-17).', code: 'denied' }, _meta: meta,
+				});
+				const live = toolCallStateToInvocation(running);
+				finalizeToolInvocation(live, completed);
+				const restored = completedToolCallToSerialized(completed, undefined, URI.file('/'), 'local');
+				const views = [live, live.toJSON(), restored].map(tool => JSON.stringify({
+					title: name === 'failed' ? undefined : tool.pastTenseMessage && (typeof tool.pastTenseMessage === 'string' ? tool.pastTenseMessage : renderAsPlaintext(tool.pastTenseMessage)),
+					origin: tool.originMessage,
+					summary: getToolGroupSummary([tool], [], 1, extUri),
+				}));
+				return [name, new Set(views).size === 1 ? JSON.parse(views[0]) : views];
+			}));
+			const reason = 'Denied by preToolUse hook: not in this repo (policy R-17).';
+			assert.deepStrictEqual(results, {
+				explicit: { title: '"Read" blocked by Pre-Tool Use hook', origin: reason, summary: '1 tool call blocked by a hook' },
+				crashed: { title: '"Read" blocked because Pre-Tool Use hook .github/hooks/policy.json failed', summary: '1 tool call blocked by a hook' },
+				mcp: { title: '"Read" blocked by Pre-Tool Use hook', origin: `docs (MCP Server) · ${reason}`, summary: '1 tool call blocked by a hook' },
+				terminal: { origin: reason, summary: '1 tool call blocked by a hook' },
+				subagent: { title: '"Read" blocked by Pre-Tool Use hook', origin: reason, summary: '1 tool call blocked by a hook' },
+				failed: { summary: '1 tool call failed' },
+			});
 		});
 
 		test('distinguishes denied results from skipped calls in live and restored summaries', () => {
@@ -2756,9 +3352,50 @@ suite('stateToProgressAdapter', () => {
 		});
 
 		test('does not invent an MCP origin without valid server metadata', () => {
-			assert.deepStrictEqual([undefined, {}, { mcpServerName: 123 }, { mcpServerName: '  ' }].map(_meta =>
-				toolCallStateToInvocation(createToolCallState({ _meta })).originMessage
-			), [undefined, undefined, undefined, undefined]);
+			assert.deepStrictEqual([undefined, {}, { mcpServerName: 123 }, { mcpServerName: '  ' }].map(_meta => {
+				const invocation = toolCallStateToInvocation(createToolCallState({ _meta }));
+				return [invocation.originMessage, invocation.icon];
+			}), Array(4).fill([undefined, undefined]));
+		});
+
+		test('identifies MCP tools from server metadata in live calls and history', () => {
+			const running = createToolCallState({ toolName: 'search_tools', _meta: { mcpServerName: 'Azure', toolKind: 'search' } });
+			const pending = { ...running, status: ToolCallStatus.PendingConfirmation as const, confirmationTitle: 'Allow?' };
+			const completed = createCompletedToolCall({ ...running, status: ToolCallStatus.Completed });
+			const invocations = [
+				toolCallStateToInvocation(running),
+				toolCallStateToInvocation(pending),
+				completedToolCallToSerialized(completed, undefined, URI.file('/'), 'local'),
+			];
+			assert.deepStrictEqual(invocations.map(invocation => ({
+				source: invocation.source,
+				icon: getCompactCodicon(getToolInvocationIcon(invocation.toolId, invocation)).id,
+			})), invocations.map(() => ({ source: ToolDataSource.AgentHostMcp, icon: Codicon.mcpCompact.id })));
+		});
+
+		test('uses the protocol MCP contributor even without optional metadata', () => {
+			const running = createToolCallState({ toolName: 'search_tools', contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'opaque-server' } });
+			const completed = createCompletedToolCall({ ...running, status: ToolCallStatus.Completed });
+			assert.deepStrictEqual([
+				toolCallStateToInvocation(running),
+				completedToolCallToSerialized(completed, undefined, URI.file('/'), 'other-host'),
+			].map(invocation => [invocation.icon, invocation.source]), [
+				[Codicon.mcp, ToolDataSource.AgentHostMcp],
+				[Codicon.mcp, ToolDataSource.AgentHostMcp],
+			]);
+		});
+
+		test('MCP origin prefers the server display name and falls back to the server name', () => {
+			const serverName = 'github-copilot-connector-9839aae413778b24b512';
+			assert.deepStrictEqual([
+				{ mcpServerName: serverName, 'vscode.mcpServerDisplayName': 'Slack' },
+				{ mcpServerName: serverName, 'vscode.mcpServerDisplayName': '  ' },
+				{ mcpServerName: serverName },
+			].map(_meta => toolCallStateToInvocation(createToolCallState({ _meta })).originMessage), [
+				'Slack (MCP Server)',
+				`${serverName} (MCP Server)`,
+				`${serverName} (MCP Server)`,
+			]);
 		});
 
 		test('set_workspace confirmation hides implementation input', () => {
@@ -2784,6 +3421,20 @@ suite('stateToProgressAdapter', () => {
 				},
 				toolSpecificData: undefined,
 			});
+		});
+
+		test('isolate_session confirmation hides its raw input, as its message names the folders', () => {
+			const toolSpecificData = ['isolate_session', 'copilot_session__isolate_session'].map(toolName => toolCallStateToInvocation({
+				toolCallId: `tc-${toolName}`,
+				toolName,
+				displayName: toolName,
+				invocationMessage: 'Move /work/lib to a new worktree for this chat?',
+				status: ToolCallStatus.PendingConfirmation,
+				confirmationTitle: 'Move to a New Worktree?',
+				toolInput: '{"folders":["/work/lib"]}',
+			}).toolSpecificData);
+
+			assert.deepStrictEqual(toolSpecificData, [undefined, undefined]);
 		});
 
 		test('renders ask-user tools as waiting progress that hides after completion', () => {
@@ -3712,8 +4363,8 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(streaming.state.get().type, IChatToolInvocation.StateKind.Executing);
 		});
 
-		test('keeps the MCP origin when metadata arrives after streaming starts', () => {
-			const toolName = 'io-github-github-github-mcp-server-issue_read';
+		test('keeps the MCP origin and source when metadata arrives after streaming starts', () => {
+			const toolName = 'issue_read';
 			const invocation = toolCallStateToStreamingInvocation({
 				toolCallId: 'tc-mcp',
 				toolName,
@@ -3729,8 +4380,11 @@ suite('stateToProgressAdapter', () => {
 			});
 			invocation.transitionFromStreaming(toolCallStateToPreparedInvocation(running), undefined, undefined);
 			const runningOrigin = invocation.originMessage;
+			const runningIcon = getToolInvocationIcon(invocation.toolId, invocation);
+			const runningSource = invocation.source;
 			invocation.requestConfirmation(toolCallStateToPreparedInvocation({
 				...running,
+				_meta: undefined,
 				status: ToolCallStatus.PendingConfirmation,
 				confirmationTitle: 'Allow tool from GitHub?',
 			}));
@@ -3739,16 +4393,57 @@ suite('stateToProgressAdapter', () => {
 
 			assert.deepStrictEqual({
 				runningOrigin,
+				runningIcon,
+				runningSource,
 				pendingOrigin,
+				pendingIcon: getToolInvocationIcon(invocation.toolId, invocation),
 				completedOrigin: invocation.toJSON().originMessage,
+				completedIcon: invocation.toJSON().icon,
+				completedSource: invocation.toJSON().source,
 				invocationMessage: invocation.invocationMessage,
 				pastTenseMessage: invocation.pastTenseMessage,
 			}, {
 				runningOrigin: 'GitHub (MCP Server)',
+				runningIcon: Codicon.mcp,
+				runningSource: ToolDataSource.AgentHostMcp,
 				pendingOrigin: 'GitHub (MCP Server)',
+				pendingIcon: Codicon.mcp,
 				completedOrigin: 'GitHub (MCP Server)',
+				completedIcon: Codicon.mcp,
+				completedSource: ToolDataSource.AgentHostMcp,
 				invocationMessage: 'Read issue',
 				pastTenseMessage: 'Read issue',
+			});
+		});
+
+		test('updates MCP source and icon when metadata arrives during the tool lifecycle', () => {
+			const streamingCall = { toolCallId: 'late', toolName: 'search_tools', displayName: 'Search', status: ToolCallStatus.Streaming as const };
+			const metadata = { mcpServerName: 'Azure', toolKind: 'search' };
+			const streaming = toolCallStateToStreamingInvocation(streamingCall, undefined);
+			const streamingUpdates: [string, string][] = [];
+			store.add(autorun(reader => {
+				streaming.state.read(reader);
+				streamingUpdates.push([streaming.source.type, getCompactCodicon(getToolInvocationIcon(streaming.toolId, streaming)).id]);
+			}));
+			updateStreamingToolInvocation(streaming, { ...streamingCall, _meta: metadata }, 'local');
+			const running = createToolCallState({ toolCallId: 'late', toolName: 'search_tools' });
+			const runningInvocation = toolCallStateToInvocation(running);
+			updateRunningToolSpecificData(runningInvocation, { ...running, _meta: metadata });
+			const pending = { ...running, status: ToolCallStatus.PendingConfirmation as const, confirmationTitle: 'Allow?' };
+			const pendingInvocation = toolCallStateToInvocation(pending);
+			pendingInvocation.updatePreparedInvocation(toolCallStateToPreparedInvocation({ ...pending, _meta: metadata }), undefined);
+			const completedInvocation = toolCallStateToInvocation(running);
+			finalizeToolInvocation(completedInvocation, createCompletedToolCall({ ...running, _meta: metadata, status: ToolCallStatus.Completed }));
+			assert.deepStrictEqual({
+				streaming: streamingUpdates,
+				running: [runningInvocation.source, getToolInvocationIcon(runningInvocation.toolId, runningInvocation)],
+				pending: [pendingInvocation.source, getToolInvocationIcon(pendingInvocation.toolId, pendingInvocation)],
+				completed: [completedInvocation.toJSON().source, completedInvocation.toJSON().icon],
+			}, {
+				streaming: [['internal', Codicon.searchCompact.id], ['agent-host-mcp', Codicon.mcpCompact.id]],
+				running: [ToolDataSource.AgentHostMcp, Codicon.mcp],
+				pending: [ToolDataSource.AgentHostMcp, Codicon.mcp],
+				completed: [ToolDataSource.AgentHostMcp, Codicon.mcp],
 			});
 		});
 
@@ -4477,6 +5172,23 @@ suite('stateToProgressAdapter', () => {
 			});
 		});
 
+		test('produces a warning that stays visible for a worktree with Git LFS pointer files', () => {
+			const result = activeTurnToProgress(URI.file('/'), createActiveTurnState([{
+				kind: ResponsePartKind.SystemNotification,
+				content: 'Files stored with Git LFS are pointer files in this worktree.',
+				_meta: toAgentSystemNotificationMeta({
+					kind: AgentSystemNotificationKind.WorktreeGitLfsUnavailable,
+					severity: AgentSystemNotificationSeverity.Warning,
+				}),
+			}]), undefined);
+
+			assert.deepStrictEqual(result[0], {
+				kind: 'warning',
+				content: new MarkdownString('Files stored with Git LFS are pointer files in this worktree.'),
+				keepVisibleWhenCollapsed: true,
+			});
+		});
+
 		test('produces a warning with a Configure Tools link for active BYOK tool limit notification', () => {
 			const result = activeTurnToProgress(URI.file('/'), createActiveTurnState([{
 				kind: ResponsePartKind.SystemNotification,
@@ -4572,6 +5284,90 @@ suite('stateToProgressAdapter', () => {
 				links: [{ scheme: 'command', command: AGENT_HOST_RETRY_MANAGED_PLUGINS_COMMAND_ID, args: [target] }],
 				text: `${text} Retry`,
 			});
+		});
+
+		test('shows a failed Copilot hook as a warning with its Local label and a Disable Hook Warnings mute button, unless hook warnings are off', () => {
+			const hookFailure = (hook: Record<string, unknown>, showHookFailures?: boolean) => systemNotificationToChatPart('The host text.', 'local', {
+				...toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.Hook, severity: AgentSystemNotificationSeverity.Warning }),
+				hook,
+			}, undefined, showHookFailures);
+			const summarize = (part: IChatProgress | undefined) => {
+				if (part?.kind !== 'warning') {
+					return part;
+				}
+				const rendered = store.add(renderMarkdown(part.content));
+				return {
+					text: rendered.element.textContent,
+					links: rendered.element.querySelectorAll('a').length,
+					keepVisibleWhenCollapsed: part.keepVisibleWhenCollapsed,
+					mute: part.mute,
+				};
+			};
+			const crash = { type: 'preToolUse', outcome: AgentHookOutcome.Failed, source: '.github/hooks/policy.json', message: 'Error: Hook command failed with code 1 [x](command:evil)' };
+			const warning = (text: string) => ({
+				text,
+				links: 0,
+				keepVisibleWhenCollapsed: true,
+				mute: { commandId: 'workbench.action.chat.disableHookWarnings', tooltip: 'Disable Hook Warnings' },
+			});
+
+			assert.deepStrictEqual([
+				summarize(hookFailure(crash, true)),
+				// A hook event the client cannot label is shown with the host's text.
+				summarize(hookFailure({ ...crash, type: 'notAHook' }, true)),
+				summarize(hookFailure({ ...crash, type: 'constructor' }, true)),
+				hookFailure(crash, false),
+				hookFailure(crash),
+			], [
+				warning('The Pre-Tool Use hook from .github/hooks/policy.json failed: Error: Hook command failed with code 1 [x](command:evil)'),
+				warning('The host text.'),
+				warning('The host text.'),
+				undefined,
+				undefined,
+			]);
+		});
+
+		test('shows a Copilot hook warning with its Local label and a Disable Hook Warnings mute button, unless hook warnings are off', () => {
+			const hookWarning = (hook: Record<string, unknown>, showHookFailures?: boolean) => systemNotificationToChatPart('The host text.', 'local', {
+				...toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.Hook, severity: AgentSystemNotificationSeverity.Warning }),
+				hook,
+			}, undefined, showHookFailures);
+			const summarize = (part: IChatProgress | undefined) => part?.kind === 'warning'
+				? { text: store.add(renderMarkdown(part.content)).element.textContent, keepVisibleWhenCollapsed: part.keepVisibleWhenCollapsed, mute: part.mute?.commandId }
+				: part;
+			const exitCode2 = { type: 'userPromptSubmitted', outcome: AgentHookOutcome.Warned, message: 'This prompt mentions WARNME; check before continuing.' };
+			const shown = (text: string) => ({ text, keepVisibleWhenCollapsed: true, mute: 'workbench.action.chat.disableHookWarnings' });
+
+			assert.deepStrictEqual([
+				summarize(hookWarning(exitCode2, true)),
+				summarize(hookWarning({ ...exitCode2, type: 'notAHook' }, true)),
+				summarize(hookWarning({ outcome: AgentHookOutcome.Warned, message: 'Ignoring non-string modifiedPrompt returned by a hook (received number); the content is left unchanged.' }, true)),
+				hookWarning(exitCode2, false),
+			], [
+				shown('Warning from the User Prompt Submit hook: This prompt mentions WARNME; check before continuing.'),
+				shown('Warning from the notAHook hook: This prompt mentions WARNME; check before continuing.'),
+				// Without an event there is nothing to relabel, so the host's own text is shown.
+				shown('The host text.'),
+				undefined,
+			]);
+		});
+
+		test('shows a prompt a Copilot hook blocked as an error with the host\'s text, even with hook warnings off', () => {
+			const hostText = 'A hook blocked this prompt: Prompts containing BLOCKME are not allowed [x](command:evil)';
+			const blocked = (showHookFailures?: boolean) => systemNotificationToChatPart(hostText, 'local', {
+				...toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.Hook, severity: AgentSystemNotificationSeverity.Error }),
+				hook: { outcome: AgentHookOutcome.Blocked, message: 'Prompts containing BLOCKME are not allowed [x](command:evil)' },
+			}, undefined, showHookFailures);
+			const summarize = (part: IChatProgress | undefined) => {
+				if (part?.kind !== 'warning') {
+					return part;
+				}
+				const rendered = store.add(renderMarkdown(part.content));
+				return { text: rendered.element.textContent, links: rendered.element.querySelectorAll('a').length, keepVisibleWhenCollapsed: part.keepVisibleWhenCollapsed, mute: part.mute, isError: part.isError };
+			};
+			const shown = { text: hostText, links: 0, keepVisibleWhenCollapsed: true, mute: undefined, isError: true };
+
+			assert.deepStrictEqual([summarize(blocked(true)), summarize(blocked(false))], [shown, shown]);
 		});
 
 		test('styles workspace transitions as accessible transcript boundaries', () => {
@@ -5977,13 +6773,21 @@ suite('stateToProgressAdapter', () => {
 
 		const auto = { name: 'Auto' };
 
+		test('does not present a model multiplier as measured credits', () => {
+			assert.deepStrictEqual([
+				formatTurnResponseDetails({ name: 'Model' }, undefined, { _meta: { cost: 2 } }),
+				formatTurnResponseDetails({ name: 'Model', pricing: '2x' }, undefined, { _meta: { cost: 2 } }),
+				formatTurnResponseDetails({ name: 'Model' }, undefined, { _meta: { cost: 2, copilotUsage: { totalNanoAiu: 0 } } }),
+			], ['Model', 'Model · 2x', 'Model • 0 credits']);
+		});
+
 		test('appends the billed model id when one is supplied', () => {
 			// A pick whose billed model is unregistered (e.g. "Auto" billed as "raptor-mini") shows "Auto (raptor-mini)".
 			const result = {
 				resolvedModel: formatTurnResponseDetails(auto, 'raptor-mini', undefined),
 				withPricing: formatTurnResponseDetails({ ...auto, pricing: '0x' }, 'raptor-mini', undefined),
-				withCredits: formatTurnResponseDetails(auto, 'raptor-mini', { _meta: { cost: 2 } }),
-				oneCredit: formatTurnResponseDetails(auto, 'raptor-mini', { _meta: { cost: 1 } }),
+				withCredits: formatTurnResponseDetails(auto, 'raptor-mini', { _meta: { copilotUsage: { totalNanoAiu: 2_000_000_000 } } }),
+				oneCredit: formatTurnResponseDetails(auto, 'raptor-mini', { _meta: { copilotUsage: { totalNanoAiu: 1_000_000_000 } } }),
 				noBilledModel: formatTurnResponseDetails(auto, undefined, undefined),
 			};
 
@@ -6000,7 +6804,7 @@ suite('stateToProgressAdapter', () => {
 			const sonnet = { name: 'Claude Sonnet 4.5', pricing: '1x' };
 			const result = {
 				concrete: formatTurnResponseDetails(sonnet, undefined, undefined),
-				concreteWithCredits: formatTurnResponseDetails(sonnet, undefined, { _meta: { cost: 2 } }),
+				concreteWithCredits: formatTurnResponseDetails(sonnet, undefined, { _meta: { copilotUsage: { totalNanoAiu: 2_000_000_000 } } }),
 				unknown: formatTurnResponseDetails(undefined, 'raptor-mini', { _meta: { cost: 2 } }),
 			};
 
@@ -6029,6 +6833,16 @@ suite('stateToProgressAdapter', () => {
 	});
 
 	suite('usageInfoToChatUsage', () => {
+		test('reports measured credits without model multipliers', () => {
+			assert.deepStrictEqual([
+				usageInfoToChatUsage({ _meta: { cost: 0 } })?.copilotCredits,
+				usageInfoToChatUsage({ _meta: { cost: 2 } })?.copilotCredits,
+				usageInfoToChatUsage({ _meta: { cost: 2, copilotUsage: { totalNanoAiu: 0 } } })?.copilotCredits,
+				usageInfoToChatUsage({ _meta: { cost: 2, copilotUsage: { totalNanoAiu: 1_500_000_000 } } })?.copilotCredits,
+				usageInfoToChatUsage({ _meta: { copilotUsage: { totalNanoAiu: 1_500_000_000 } } })?.copilotCredits,
+			], [undefined, undefined, 0, 1.5, 1.5]);
+		});
+
 		test('carries whole-turn per-model token totals and resolves display names', () => {
 			const turnTokenTotals = [{ model: 'claude-opus-4.8', inputTokens: 110, cachedTokens: 4, outputTokens: 220 }];
 

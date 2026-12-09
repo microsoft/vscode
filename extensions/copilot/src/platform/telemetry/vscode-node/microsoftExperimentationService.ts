@@ -13,6 +13,7 @@ import { mapsStrictEqualIgnoreOrder } from '../../../util/vs/base/common/map';
 import { runOnChange } from '../../../util/vs/base/common/observable';
 import { ICopilotTokenStore } from '../../authentication/common/copilotTokenStore';
 import { AuthProviderId, ConfigKey, IConfigurationService } from '../../configuration/common/configurationService';
+import { INTEGRATION_ID } from '../../endpoint/common/licenseAgreement';
 import { IEnvService } from '../../env/common/envService';
 import { packageJson } from '../../env/common/packagejson';
 import { IVSCodeExtensionContext } from '../../extContext/common/extensionContext';
@@ -157,18 +158,19 @@ class CopilotCompletionsFilterProvider implements IExperimentationFilterProvider
 	}
 }
 
-class GithubAccountFilterProvider implements IExperimentationFilterProvider {
+export class GitHubAccountFilterProvider implements IExperimentationFilterProvider {
 	constructor(private _userInfoStore: UserInfoStore, private _logService: ILogService) { }
 
 	getFilters(): Map<string, string | undefined> {
 		const orgListString = this._userInfoStore.organizationList?.join(',');
-		this._logService.trace(`[GithubAccountFilterProvider]::getFilters SKU: ${this._userInfoStore.sku}, Internal Org: ${this._userInfoStore.internalOrg}, IsFcv1: ${this._userInfoStore.isFcv1}, IsSn: ${this._userInfoStore.isSn}, IsVscodeTeamMember: ${this._userInfoStore.isVscodeTeamMember}, OrganizationList: ${orgListString}`);
+		this._logService.trace(`[GitHubAccountFilterProvider]::getFilters SKU: ${this._userInfoStore.sku}, Internal Org: ${this._userInfoStore.internalOrg}, IsFcv1: ${this._userInfoStore.isFcv1}, IsSn: ${this._userInfoStore.isSn}, IsVscodeTeamMember: ${this._userInfoStore.isVscodeTeamMember}, IsProxima: ${this._userInfoStore.isProxima}, OrganizationList: ${orgListString}`);
 		const filters = new Map<string, string | undefined>();
 		filters.set('X-GitHub-Copilot-SKU', this._userInfoStore.sku);
 		filters.set('X-Microsoft-Internal-Org', this._userInfoStore.internalOrg);
 		filters.set('X-GitHub-Copilot-IsFcv1', this._userInfoStore.isFcv1 ? '1' : '0');
 		filters.set('X-GitHub-Copilot-IsSn', this._userInfoStore.isSn ? '1' : '0');
 		filters.set('X-GitHub-Copilot-IsVscodeTeamMember', this._userInfoStore.isVscodeTeamMember ? '1' : '0');
+		filters.set('X-GitHub-Copilot-IsProxima', this._userInfoStore.isProxima ? '1' : '0');
 		filters.set('X-GitHub-Copilot-OrganizationList', orgListString);
 		return filters;
 	}
@@ -218,7 +220,7 @@ class WindowKindFilterProvider implements IExperimentationFilterProvider {
 		const filters = new Map<string, string>();
 
 		// Mirrors the core `X-VSCode-WindowKind` filter (`editor` or `agents`).
-		const windowKind = vscode.workspace.isAgentSessionsWorkspace ? 'agents' : 'editor';
+		const windowKind = vscode.workspace.isAgentManaged ? 'agents' : 'editor';
 		filters.set('X-VSCode-WindowKind', windowKind);
 
 		this._logService.trace(`[WindowKindFilterProvider]::getFilters Filters: ${JSON.stringify(Array.from(filters.entries()))}`);
@@ -227,7 +229,7 @@ class WindowKindFilterProvider implements IExperimentationFilterProvider {
 }
 
 /**
- * Emits Copilot account, Chat extension version, and environment userParams for the new TAS assignments API.
+ * Emits integrator, Copilot account, Chat extension version, and environment userParams for the new TAS assignments API.
  * Reads the token fresh on each call; generic app/build/extension-identity/target filters come from `vscode-tas-client`.
  */
 export class CopilotAssignmentsFilterProvider implements IExperimentationFilterProvider {
@@ -247,21 +249,24 @@ export class CopilotAssignmentsFilterProvider implements IExperimentationFilterP
 			: undefined;
 
 		const filters = new Map<string, string | undefined>();
+		filters.set('integratorid', INTEGRATION_ID);
 		filters.set('vscode_core_platform', PlatformToString(platform));
 		if (this._releaseDate) {
 			filters.set('vscode_core_releasedate', this._releaseDate);
 		}
-		filters.set('vscode_core_windowkind', vscode.workspace.isAgentSessionsWorkspace ? 'agents' : 'editor');
+		filters.set('vscode_core_windowkind', vscode.workspace.isAgentManaged ? 'agents' : 'editor');
 		filters.set('devdeviceid', vscode.env.devDeviceId);
 		filters.set('copilottrackingid', token?.getTokenValue('tid'));
 		filters.set('github_core_organizationid', token?.organizationList.join(','));
 		filters.set('github_core_businessid', token?.enterpriseList.join(','));
+		filters.set('github_core_copilotbillableentityid', token?.billableOwnerUniversalKey);
 		filters.set('github_core_isghormsftstaff', internalOrg ? '1' : '0');
 		filters.set('github_core_ghmsftorexternal', internalOrg ?? 'external');
 		filters.set('github_core_userkind', token?.userKind || undefined);
 		filters.set('github_core_copilotsku', token?.sku);
 		filters.set('github_core_issn', token?.isSn() ? '1' : '0');
 		filters.set('github_core_isfcv1', token?.isFcv1() ? '1' : '0');
+		filters.set('github_core_isproxima', token?.isProxima() ? '1' : '0');
 		filters.set('vscode_core_copilotchatextensionversion', trimVersionSuffix(packageJson.version));
 
 		this._logService.trace(`[CopilotAssignmentsFilterProvider]::getFilters Filters: ${JSON.stringify(Array.from(filters.entries()))}`);
@@ -323,7 +328,7 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 				telemetry: new RevocableExpTelemetry(telemetryService, gate),
 				memento: wrappedMemento,
 				filterProviders: [
-					new GithubAccountFilterProvider(userInfoStore, logService),
+					new GitHubAccountFilterProvider(userInfoStore, logService),
 					new RelatedExtensionsFilterProvider(logService),
 					new CopilotExtensionsFilterProvider(logService),
 					// The callback is called in super ctor. At that time, self/this is not initialized yet (but also, no filter could have been possibly set).
@@ -348,7 +353,7 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 
 		self = this; // This is now fully initialized.
 
-		const legacyAccountFilterProvider = new GithubAccountFilterProvider(this._userInfoStore, logService);
+		const legacyAccountFilterProvider = new GitHubAccountFilterProvider(this._userInfoStore, logService);
 		let legacyAccountFilters = legacyAccountFilterProvider.getFilters();
 		const updateAssignments = () => {
 			const next = getAssignments();

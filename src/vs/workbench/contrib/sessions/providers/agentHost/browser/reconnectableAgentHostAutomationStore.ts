@@ -36,6 +36,10 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	readonly catalogueState: IObservable<AutomationCatalogueState> = derived(this, reader => this.currentStore.read(reader)?.catalogueState.read(reader)
 		?? (this.connectionState.read(reader) === 'initializing' ? 'loading' : 'unavailable'));
 	readonly canCreateAutomation = derived(this, reader => this.currentStore.read(reader)?.canCreateAutomation.read(reader) ?? false);
+	readonly supportsOneTimeAutomation = derived(this, reader => this.currentStore.read(reader)?.supportsOneTimeAutomation.read(reader) ?? false);
+	readonly supportsExistingChatAutomation = derived(this, reader => this.currentStore.read(reader)?.supportsExistingChatAutomation.read(reader) ?? false);
+	/** A host that does not offer Automations is omitted from Automation surfaces rather than reported as unavailable. */
+	readonly enabled = derived(this, reader => this.connectionState.read(reader) !== 'unsupported');
 	readonly unavailableReasonCode = derived(this, reader => {
 		const state = this.connectionState.read(reader);
 		return state === 'connected' ? undefined : state;
@@ -107,12 +111,12 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	}
 
 	/** Disposes client-side projections and observations without changing host definitions or runs. */
-	clearConnection(): void {
+	clearConnection(reason: 'disconnected' | 'incompatible' = 'disconnected'): void {
 		this.boundConnection = undefined;
 		this.connectionBinding.clear();
 		transaction(tx => {
 			this.currentStore.set(undefined, tx);
-			this.connectionState.set('disconnected', tx);
+			this.connectionState.set(reason, tx);
 		});
 	}
 
@@ -134,6 +138,10 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 
 	canDeleteAutomation(id: string): boolean {
 		return this.currentStore.get()?.canDeleteAutomation(id) === true;
+	}
+
+	supportsContinueSession(providerId: string): boolean {
+		return this.currentStore.get()?.supportsContinueSession(providerId) === true;
 	}
 
 	supportsDeleteHistoryChoice(id: string): boolean {

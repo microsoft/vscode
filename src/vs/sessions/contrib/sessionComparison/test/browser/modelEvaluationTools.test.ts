@@ -71,7 +71,7 @@ suite('ModelEvaluationTools', () => {
 		});
 		let permissionId = 'default';
 		const permissionChats: (URI | undefined)[] = [];
-		const workspaceConfigRequests: { workspace: URI; sessionTypeId: string }[] = [];
+		const workspaceConfigRequests: { workspace: URI | undefined; sessionTypeId: string }[] = [];
 		const provider = upcastPartial<IAgentHostSessionsProvider>({
 			id: caller.providerId, environment: { id: 'local', label: 'Local' },
 			supportsPermissionsForCreation: true, supportsModelConfigurationForCreation: options.supportsModelConfigurationForCreation ?? true, supportsQuickChats: true,
@@ -136,7 +136,7 @@ suite('ModelEvaluationTools', () => {
 		return rendered.element;
 	}
 
-	test('publishes every evaluator tool only after opt-in and while both feature gates are enabled', async () => {
+	test('publishes every evaluator tool only while both feature gates are enabled', async () => {
 		const fixture = setup();
 		await fixture.configuration.setUserConfiguration(COMPARE_AGENTS_TOOLS_ENABLED_SETTING, undefined);
 		const registered = new Set<string>();
@@ -183,6 +183,13 @@ suite('ModelEvaluationTools', () => {
 			{ registered: ids, published: ids },
 			{ registered: [], published: [] },
 		]);
+	});
+
+	test('keeps comparison IDs available for tools without encouraging them in user-facing replies', () => {
+		const fixture = setup();
+		for (const name of ['createModelComparison', 'listModelComparisons', 'readModelComparison'] as const) {
+			assert.match(fixture.tool(name).getToolData().modelDescription, /Keep comparisonId internal unless the user explicitly requests it; refer to comparisons by title in user-facing replies/, name);
+		}
 	});
 
 	test('disabling evaluator tools rejects all invocations including a previously prepared launch', async () => {
@@ -356,7 +363,7 @@ suite('ModelEvaluationTools', () => {
 			workspace: fixture.launches[0].workspace?.toString(),
 			permissions: fixture.launches[0].attempts.map(attempt => attempt.harness.permissionId),
 			nestedSource: fixture.permissionChats.every(resource => isEqual(resource, callerResource)),
-			targets: fixture.workspaceConfigRequests.map(request => [request.workspace.toString(), request.sessionTypeId]),
+			targets: fixture.workspaceConfigRequests.map(request => [request.workspace?.toString(), request.sessionTypeId]),
 		}, {
 			discoveryError: undefined, creationError: undefined, workspace: project.toString(), permissions: ['default', 'default'], nestedSource: true,
 			targets: Array.from({ length: 3 }, () => [project.toString(), 'copilotcli']),

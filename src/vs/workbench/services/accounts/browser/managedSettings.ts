@@ -55,6 +55,11 @@ export interface IManagedSettingsResponse {
 	 * location in the current schema; supersedes the legacy nested `permissions.model`.
 	 */
 	readonly model?: string;
+	/**
+	 * How {@link IManagedSettingsResponse.model} ranks against the user's own preferences when a new
+	 * chat starts. Absent means `enforced`.
+	 */
+	readonly modelDefaultMode?: 'enforced' | 'soft' | 'last-used';
 	readonly enabledPlugins?: Record<string, boolean>;
 	readonly extraKnownMarketplaces?: Record<string, {
 		readonly source:
@@ -68,6 +73,16 @@ export interface IManagedSettingsResponse {
 	readonly allowManagedMcpServersOnly?: boolean;
 	readonly allowManagedHooksOnly?: boolean;
 	readonly forceRemoteSettingsRefresh?: boolean;
+	/** VS Code-specific managed preferences, which the Copilot runtime preserves without interpreting. */
+	readonly vscode?: {
+		/**
+		 * Third-party harnesses (`claude`, `codex`) permitted while managed settings are present. A
+		 * present list denies the harnesses it does not name, so `[]` denies both. Other entries
+		 * are ignored.
+		 */
+		readonly allowedHarnesses?: readonly string[];
+		readonly [key: string]: unknown;
+	};
 	readonly telemetry?: {
 		readonly enabled?: boolean;
 		readonly endpoint?: string;

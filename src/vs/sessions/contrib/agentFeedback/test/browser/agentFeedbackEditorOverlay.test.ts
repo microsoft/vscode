@@ -8,6 +8,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
@@ -15,13 +16,16 @@ import { EditorGroupView } from '../../../../../workbench/browser/parts/editor/e
 import { ViewEditorInput } from '../../../../../workbench/browser/parts/editor/viewEditorInput.js';
 import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
+import { ProcessExplorerEditorInput } from '../../../../../workbench/contrib/processExplorer/browser/processExplorerEditorInput.js';
 import { createEditorParts, registerTestEditor, TestFileEditorInput, workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { EditorExtensions, IEditorFactoryRegistry } from '../../../../../workbench/common/editor.js';
 import { ICodeReviewService } from '../../../../../workbench/contrib/sessions/browser/codeReviewService.js';
 import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
-import { AgentFeedbackEditorOverlay, getAgentFeedbackOverlayResourceCandidates } from '../../browser/agentFeedbackEditorOverlay.js';
+import { AgentFeedbackEditorOverlay, getAgentFeedbackOverlayResourceCandidates, getDiffEditorResource, getNavigationAnchorForResource } from '../../browser/agentFeedbackEditorOverlay.js';
+import { ISessionEditorComment } from '../../browser/sessionEditorComments.js';
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -137,14 +141,16 @@ suite('AgentFeedbackEditorOverlay', () => {
 		await chatPart.activeGroup.openEditor(chatView, { pinned: true });
 
 		const seen = (name: string) => [...new Set(lookups.filter(lookup => lookup.group === name).map(lookup => lookup.hostSession ?? 'none'))];
-		assert.deepStrictEqual({ mainWindow: seen('main window'), chatWindow: seen('chat window'), chatView: seen('chat view'), chatViewCandidates: getAgentFeedbackOverlayResourceCandidates(chatView) }, { mainWindow: ['none'], chatWindow: ['b'], chatView: [], chatViewCandidates: [] });
+		assert.deepStrictEqual({ mainWindow: seen('main window'), chatWindow: seen('chat window'), chatView: seen('chat view'), chatViewCandidates: getAgentFeedbackOverlayResourceCandidates(chatView, instantiationService.get(ITextModelService)) }, { mainWindow: ['none'], chatWindow: ['b'], chatView: [], chatViewCandidates: [] });
 	});
 
-	test('hides the overlay for the empty Files editor', () => {
+	test('hides the overlay for editors that show no file, such as the empty Files editor or the Process Explorer', () => {
 		const disposables = store.add(new DisposableStore());
+		const textModelService = workbenchInstantiationService(undefined, disposables).get(ITextModelService);
 		const workspaceFolder = URI.file('workspace');
 
 		const fileInput = disposables.add(new TestFileEditorInput(workspaceFolder, 'test.file'));
+		const processExplorerInput = disposables.add(new ProcessExplorerEditorInput());
 		const emptyFileInput = disposables.add(new EmptyFileEditorInput({
 			uri: workspaceFolder,
 			label: 'workspace',
@@ -163,11 +169,52 @@ suite('AgentFeedbackEditorOverlay', () => {
 		}, upcastPartial<IEditorGroupsService>({ parts: [] })));
 
 		assert.deepStrictEqual({
-			file: getAgentFeedbackOverlayResourceCandidates(fileInput),
-			emptyFiles: getAgentFeedbackOverlayResourceCandidates(emptyFileInput),
+			file: getAgentFeedbackOverlayResourceCandidates(fileInput, textModelService),
+			emptyFiles: getAgentFeedbackOverlayResourceCandidates(emptyFileInput, textModelService),
+			processExplorer: getAgentFeedbackOverlayResourceCandidates(processExplorerInput, textModelService),
 		}, {
 			file: [workspaceFolder],
 			emptyFiles: [],
+			processExplorer: [],
+		});
+	});
+
+	test('anchors the navigation at the first comment of a file that is shown, unless it already is at one of its comments', () => {
+		const a = URI.file('/repo/a.ts');
+		const b = URI.file('/repo/b.ts');
+		const c = URI.file('/repo/c.ts');
+		const comments = [
+			upcastPartial<ISessionEditorComment>({ id: 'a1', resourceUri: a }),
+			upcastPartial<ISessionEditorComment>({ id: 'b1', resourceUri: b }),
+			upcastPartial<ISessionEditorComment>({ id: 'b2', resourceUri: b }),
+		];
+
+		assert.deepStrictEqual({
+			anchorInOtherFile: getNavigationAnchorForResource(comments, 'a1', b),
+			noAnchor: getNavigationAnchorForResource(comments, undefined, b),
+			anchorInFile: getNavigationAnchorForResource(comments, 'b2', b),
+			fileWithoutComments: getNavigationAnchorForResource(comments, 'a1', c),
+		}, {
+			anchorInOtherFile: 'b1',
+			noAnchor: 'b1',
+			anchorInFile: undefined,
+			fileWithoutComments: undefined,
+		});
+	});
+
+	test('uses the original file of a diff whose modified side is the empty document of a deleted file', () => {
+		const file = URI.file('/repo/a.ts');
+		const synthetic = (id: string) => URI.from({ scheme: Schemas.inMemory, path: `/synthetic/${id}` });
+		const diff = (original: URI, modified: URI) => getDiffEditorResource({ original: { uri: original }, modified: { uri: modified } }).toString();
+
+		assert.deepStrictEqual({
+			modified: diff(URI.file('/repo/.git/a.ts'), file),
+			added: diff(synthetic('1'), file),
+			deleted: diff(file, synthetic('2')),
+		}, {
+			modified: file.toString(),
+			added: file.toString(),
+			deleted: file.toString(),
 		});
 	});
 });

@@ -33,6 +33,7 @@ packages:
   - extensions/microsoft-authentication
   - extensions/notebook-renderers
   - extensions/npm
+  - extensions/pdf-preview
   - extensions/php-language-features
   - extensions/references-view
   - extensions/search-result
@@ -68,20 +69,49 @@ minimumReleaseAge: 10080
 minimumReleaseAgeExclude:
   - '@anthropic-ai/*'
   - '@github/copilot*'
+  - '@microsoft/copilot-sdk*'
   - '@openai/codex*'
   - '@playwright/*'
   - '@typescript/*'
   - '@vscode/*'
   - '@xterm/*'
   - electron
+  - native-keymap
   - node-pty
   - playwright*
   - typescript
   - vscode-*-languageservice
+  - vscode-textmate
 strictDepBuilds: true
-sideEffectsCache: false
+# Reuse dependency builds (native modules) across installs and worktrees on a machine. The pnpmfile
+# hooks turn it off in CI (createNativeBuildHooks in build/npm/pnpm/nativeBuildEnv.ts); turn it off
+# locally with PNPM_CONFIG_SIDE_EFFECTS_CACHE=false. Without `key`, pnpm keys a dependency build only by
+# platform, CPU architecture and the Node.js major that runs pnpm, so a build for Electron (this
+# root) could be reused where Node.js 24 (remote) or the running Node.js (build) needs one. `env`
+# lists the variables of the native build (set from `nativeBuild` in package.json by
+# .pnpmfile.mjs; see build/npm/pnpm/nativeBuildEnv.ts) and VSCODE_NATIVE_BUILD_INPUTS, a hash of
+# the headers that build/npm/preinstall.ts overlays on the Electron headers. The builds target
+# Electron, not the Node.js that runs pnpm, so its version stays out of the key.
+sideEffectsCache:
+  key:
+    env:
+      - npm_config_runtime
+      - npm_config_target
+      - npm_config_disturl
+      - npm_config_ms_build_id
+      - npm_config_build_from_source
+      - npm_config_force_process_config
+      - npm_config_arch
+      - VSCODE_NATIVE_BUILD_INPUTS
+    excludeNodeVersion: true
 verifyDepsBeforeRun: false
-pmOnFail: ignore
+# Every pnpm command in the repository runs with the pnpm version that `packageManager` in
+# package.json pins: another pnpm downloads it (once, into $PNPM_HOME) and runs the command with
+# it. The first YAML document of each pnpm-lock.yaml locks that version. To update pnpm, change
+# `packageManager` in package.json, build/package.json and remote/package.json, run `pnpm install`
+# in the root, build and remote, and commit the three pnpm-lock.yaml files. build and remote use
+# the same setting.
+pmOnFail: download
 skills:
   dirs: []
 optimisticRepeatInstall: false
@@ -99,7 +129,6 @@ allowBuilds:
   '@vscode/ripgrep@1.17.1': true
   '@vscode/spdlog@0.15.8': true
   '@vscode/sqlite3@5.1.12-vscode': true
-  '@vscode/vsce-sign@2.1.0': true
   '@vscode/windows-ca-certs@0.3.4': true
   '@vscode/windows-mutex@0.5.3': true
   '@vscode/windows-process-tree@0.8.0': true
@@ -113,21 +142,16 @@ allowBuilds:
   fsevents@1.2.13: true
   fsevents@2.3.2: true
   fsevents@2.3.3: true
-  husky: false
   kerberos@2.1.1: true
-  keytar@7.9.0: true
   koffi@3.2.1: false
   native-is-elevated@0.9.0: true
-  native-keymap@3.3.9: true
-  node-pty@1.2.0-beta.18: true
+  native-keymap@3.5.0: true
+  node-pty@1.2.0-beta.19: true
   protobufjs@7.6.5: false
   ssh2: false
   utf-8-validate@5.0.10: true
   windows-foreground-love@0.6.1: true
 overrides:
-  # Copilot's typescript-eslint packages pin their own @typescript-eslint/types
-  '@es-joy/jsdoccomment>@typescript-eslint/types': 8.66.0
-  '@stylistic/eslint-plugin>@typescript-eslint/types': 8.66.0
   node-gyp-build: 4.8.1
   kerberos@2.1.1>node-addon-api: 7.1.0
   koffi: 3.2.1
@@ -135,10 +159,12 @@ overrides:
   yauzl: ^3.3.1
   vscode-css-languageservice>vscode-languageserver-types: 3.18.3
   lodash-es: 4.18.1
-  '@vscode/web-editors@0.0.2-76>@vscode/hubrpc': 0.0.2-20
+  '@vscode/web-editors@0.0.2-150>@vscode/hubrpc': 0.0.2-54
   '@vscode/web-editors@0.0.2-104>@vscode/hubrpc': 0.0.2-54
   '@vscode/web-editors@0.0.2-41>@vscode/hubrpc': 0.0.2-15
   '@azure/msal-node-extensions@5.3.2>keytar': file:extensions/microsoft-authentication/packageMocks/keytar
+  # pdf.js needs a native canvas only in Node.js; the PDF preview runs it in a webview
+  'pdfjs-dist>@napi-rs/canvas': '-'
 # @vscode/extension-telemetry requires @microsoft/applicationinsights-common without declaring it. Each
 # version gets the one of its @microsoft/applicationinsights-web-basic, which the extensions bundle
 # anyway, instead of the one that pnpm happens to hoist for the whole workspace.

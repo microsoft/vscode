@@ -15,7 +15,7 @@ import { localize } from '../../../../../../nls.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/common/claudeSessionConfigKeys.js';
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
-import { getSessionApprovalProperty, isSessionConfigWritable, validateSessionConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { getSessionApprovalProperty, isHiddenSessionConfigProperty, isSessionConfigWritable, validateSessionConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ActionListItemKind } from '../../../../../../platform/actionWidget/browser/actionList.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -89,7 +89,7 @@ const MODEL_SHEET_SEARCH_THRESHOLD = 8;
  * rendered as generic rows in the combined sheet.
  */
 function isGenericPhoneSessionConfigProperty(property: string, schema: SessionConfigPropertySchema, isNewSession: boolean): boolean {
-	if (!isSessionConfigWritable(schema, isNewSession)) {
+	if (isHiddenSessionConfigProperty(property) || !isSessionConfigWritable(schema, isNewSession)) {
 		return false;
 	}
 	if (schema.type === 'boolean') {
@@ -255,6 +255,7 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 				return sheet;
 			};
 			let openModelSheet: boolean;
+			let section = request.initialSection ?? 'model';
 			do {
 				openModelSheet = false;
 				if (!isCurrent()) {
@@ -274,10 +275,10 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 				};
 				const initialFocusItemId = sheet.items.find(item => {
 					const action = idToAction.get(item.id);
-					return request.initialSection === 'permissions' ? action?.kind === 'permission' || action?.kind === 'providerPermissions'
-						: request.initialSection === 'modelConfiguration' ? action?.kind === 'modelConfig'
-							: request.initialSection === 'model' ? action?.kind === 'chooseModel'
-								: request.initialSection === 'agent' ? action?.kind === 'agent'
+					return section === 'permissions' ? action?.kind === 'permission' || action?.kind === 'providerPermissions'
+						: section === 'modelConfiguration' ? action?.kind === 'modelConfig'
+							: section === 'model' ? action?.kind === 'chooseModel'
+								: section === 'agent' ? action?.kind === 'agent'
 									: action?.kind === 'mode' || action?.kind === 'agentHostMode';
 				})?.id;
 				await showMobilePickerSheet(this._layoutService.mainContainer, localize('chatPhoneInput.title', "Configure Session"), sheet.items, {
@@ -310,6 +311,7 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 					},
 				});
 				if (openModelSheet && isCurrent() && sheet) {
+					section = 'model';
 					const chosen = await this._showModelSheet(sheet.models, sheet.currentModel, cancellation);
 					if (chosen && isCurrent()) {
 						await this._performAction(sheet.selectModelAction(chosen), target, request, isCurrent);

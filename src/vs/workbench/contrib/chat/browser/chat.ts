@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
@@ -31,7 +32,7 @@ import { IParsedChatRequest } from '../common/requestParser/chatParserTypes.js';
 import { IHandOff } from '../common/promptSyntax/promptFileParser.js';
 import { CHAT_PROVIDER_ID } from '../common/participants/chatParticipantContribTypes.js';
 import { ChatRequestQueueKind, IChatElicitationRequest, IChatLocationData, IChatSendRequestOptions } from '../common/chatService/chatService.js';
-import { IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatPendingDividerViewModel } from '../common/model/chatViewModel.js';
+import { IChatResponseViewModel, IChatViewModel, ChatViewModelItem } from '../common/model/chatViewModel.js';
 import { ChatAgentLocation, ChatModeKind, IResolvedNewChatSessionType } from '../common/constants.js';
 import { ChatAttachmentModel } from './attachments/chatAttachmentModel.js';
 import { IChatEditorOptions } from './widgetHosts/editor/chatEditor.js';
@@ -83,6 +84,18 @@ export interface ISessionTypePickerDelegate {
 
 export const IChatWidgetService = createDecorator<IChatWidgetService>('chatWidgetService');
 
+/**
+ * Reveals the chat of a window that shows chat outside the Chat view, such as the Agents window, which shows the chat of
+ * its active session; see {@link IChatWidgetService.registerWidgetRevealer}.
+ */
+export interface IChatWidgetRevealer {
+	/**
+	 * Reveals the widget that commands that do not name one, such as Open Chat, act on, focusing its input unless
+	 * `preserveFocus` is true. `undefined` when the window has none, to reveal the last focused widget or the Chat view.
+	 */
+	revealWidget(preserveFocus: boolean | undefined): Promise<IChatWidget | undefined>;
+}
+
 export interface IChatWidgetService {
 
 	readonly _serviceBrand: undefined;
@@ -123,18 +136,36 @@ export interface IChatWidgetService {
 	reveal(widget: IChatWidget, preserveFocus?: boolean): Promise<boolean>;
 
 	/**
-	 * Reveals the last active widget, or creates a new chat if necessary.
+	 * Reveals the widget of a registered {@link IChatWidgetRevealer}, else the last active widget, or creates a new chat if
+	 * necessary.
 	 */
 	revealWidget(preserveFocus?: boolean): Promise<IChatWidget | undefined>;
+
+	/**
+	 * Makes {@link revealWidget} reveal the widget that `revealer` reveals, before the last active widget or the Chat view.
+	 */
+	registerWidgetRevealer(revealer: IChatWidgetRevealer): IDisposable;
+
+	/**
+	 * Shows the host of the Chat view's chats ({@link IChatViewHostService}): the Chat view, or what replaces it. Resolves to the
+	 * widget of the chat it shows.
+	 */
+	revealChatView(preserveFocus?: boolean): Promise<IChatWidget | undefined>;
 
 	getAllWidgets(): ReadonlyArray<IChatWidget>;
 	getWidgetByInputUri(uri: URI): IChatWidget | undefined;
 	/** Opens or reveals a session, retaining its model while moving it between widgets. */
-	openSession(sessionResource: URI, target?: typeof ChatViewPaneTarget, options?: IChatEditorOptions): Promise<IChatWidget | undefined>;
-	openSession(sessionResource: URI, target?: PreferredGroup, options?: IChatEditorOptions): Promise<IChatWidget | undefined>;
-	openSession(sessionResource: URI, target?: typeof ChatViewPaneTarget | PreferredGroup, options?: IChatEditorOptions): Promise<IChatWidget | undefined>;
+	openSession(sessionResource: URI, target?: typeof ChatViewPaneTarget, options?: IChatEditorOptions, token?: CancellationToken): Promise<IChatWidget | undefined>;
+	openSession(sessionResource: URI, target?: PreferredGroup, options?: IChatEditorOptions, token?: CancellationToken): Promise<IChatWidget | undefined>;
+	openSession(sessionResource: URI, target?: typeof ChatViewPaneTarget | PreferredGroup, options?: IChatEditorOptions, token?: CancellationToken): Promise<IChatWidget | undefined>;
 
 	getWidgetBySessionResource(sessionResource: URI, options?: { readonly preferInputRequests?: boolean }): IChatWidget | undefined;
+
+	/**
+	 * Shows a request of a chat with {@link IChatWidget.revealRequest}, once a widget shows the chat: a chat that
+	 * was just opened may not be bound to its widget yet. Another call replaces the one that is waiting.
+	 */
+	revealRequest(sessionResource: URI, requestId: string): void;
 
 	getWidgetsByLocations(location: ChatAgentLocation): ReadonlyArray<IChatWidget>;
 
@@ -193,6 +224,9 @@ export interface IChatCodeBlockInfo {
 	codemapperUri: URI | undefined;
 	readonly chatSessionResource: URI | undefined;
 	focus(): void;
+	readonly isFocused?: boolean;
+	/** Reveals hidden code without taking focus; returns whether its layout changed. */
+	reveal?(): boolean;
 	readonly languageId?: string | undefined;
 	readonly editDeltaInfo?: EditDeltaInfo | undefined;
 }
@@ -203,7 +237,7 @@ export interface IChatFileTreeInfo {
 	focus(): void;
 }
 
-export type ChatTreeItem = IChatRequestViewModel | IChatResponseViewModel | IChatPendingDividerViewModel;
+export type ChatTreeItem = ChatViewModelItem;
 
 export interface IChatContextMenuActionContext {
 	readonly $chatContextMenu: true;
@@ -257,6 +291,8 @@ export interface IChatListItemRendererOptions {
 	readonly progressMessageAction?: IObservable<{ readonly label: string; readonly run: () => void } | undefined>;
 	readonly backgroundActivityPillSections?: IChatBackgroundActivityPillSections;
 	readonly contentHorizontalPadding?: number;
+	/** Whether the list shows a session chat, which behaves as in the Agents window, in whatever window. */
+	readonly isSessionsChat?: boolean;
 	/** Collapses the first request under this label without changing its message or attachments. */
 	readonly firstRequestSummary?: string;
 	/**
@@ -264,6 +300,10 @@ export interface IChatListItemRendererOptions {
 	 * so command/tool output pasted by the model wraps instead of overflowing).
 	 */
 	readonly codeBlockRenderOptions?: ICodeBlockRenderOptions;
+	/** Enables isolated previews for explicit html-preview fences in responses. */
+	readonly renderHtmlPreviews?: boolean;
+	/** Enables native components for explicit vscode-ui fences in responses. */
+	readonly renderNativeComponents?: boolean;
 	/** Presents responses as coming from this identity instead of the responding agent's own. */
 	readonly responseIdentity?: IChatResponseIdentity;
 }
@@ -330,6 +370,11 @@ export interface IChatWidgetViewOptions {
 	/** Side chat capability supplied by hosts that own their session model. */
 	supportsSideChat?: IObservable<boolean>;
 	dndContainer?: HTMLElement;
+	/**
+	 * Where the chat shows in {@link dndContainer}, when that also holds what takes dragged sessions itself, such as a
+	 * sessions list beside the chat: the chat leaves those drags to it there. Defaults to all of `dndContainer`.
+	 */
+	dndChat?: HTMLElement;
 	inputEditorMinLines?: number;
 	inputEditorOptions?: IChatInputPartOptions['inputEditorOptions'];
 	/** Vertical padding of the input editor. Defaults to the render style's padding. */
@@ -357,6 +402,8 @@ export interface IChatWidgetViewOptions {
 	 * instead of silently dropping them.
 	 */
 	submitHandler?: (query: string, mode: ChatModeKind, attachedContext?: IChatRequestVariableEntry[], isVoiceModeInput?: boolean) => Promise<boolean>;
+	/** Revalidates a composer submission synchronously after preparation, immediately before dispatch. */
+	validateInput?: (query: string) => void;
 	/**
 	 * Horizontal space the input part reserves around itself. Hosts that render the
 	 * input flush with their own content set this to `0`.
@@ -371,6 +418,8 @@ export interface IChatWidgetViewOptions {
 	 * has not created yet. Without it, such a session belongs to no chat input.
 	 */
 	ownsDraftVoiceSession?: IObservable<boolean>;
+	/** Select a host-owned Voice Mode target instead of the widget's backing model. Undefined refuses capture. */
+	resolveVoiceTarget?: () => URI | undefined;
 	/**
 	 * Submitting that a host sending through {@link submitHandler} takes part in;
 	 * see {@link IChatInputHostSubmit}. The host, not the widget's chat model,
@@ -383,6 +432,13 @@ export interface IChatWidgetViewOptions {
 	 * When true, the secondary toolbar (permissions picker) is hidden.
 	 */
 	isSessionsWindow?: boolean;
+
+	/**
+	 * Whether the input shows its session's changes as a working set: as set, also while {@link isSessionsWindow} is set,
+	 * such as for a session's chat outside the Agents window; unset, as the editor window's chat does. Never in the Agents
+	 * window.
+	 */
+	sessionWorkingSet?: boolean;
 
 	/** Checked state of a permissions picker hosted outside the chat input. */
 	readonly sandboxToggleChecked?: IObservable<boolean>;
@@ -457,6 +513,8 @@ export interface IChatAcceptInputOptions {
 export interface IChatWidgetViewModelChangeEvent {
 	readonly previousSessionResource: URI | undefined;
 	readonly currentSessionResource: URI | undefined;
+	/** Whether the widget shows the session that its first request made of the one it showed, such as a new chat's. */
+	readonly committed?: boolean;
 }
 
 /**
@@ -502,14 +560,20 @@ export interface IChatWidget {
 	readonly location: ChatAgentLocation;
 	readonly viewContext: IChatWidgetViewContext;
 	readonly viewModel: IChatViewModel | undefined;
+	/** Resolve this input's live Voice Mode destination, selecting its host-owned draft when applicable. */
+	resolveVoiceTarget(): URI | undefined;
 	readonly inputEditor: ICodeEditor;
 	readonly supportsFileReferences: boolean;
 	/** Whether this widget can host question and confirmation controls. Defaults to true. */
 	readonly supportsInputRequests?: boolean;
+	/** Whether this widget shows native components in responses while they are enabled. Defaults to false. */
+	readonly rendersNativeComponents?: boolean;
 	/** Whether the input part is rendered above the transcript instead of below it (quick chat, composer-style widgets). */
 	readonly rendersInputOnTop: boolean;
 	readonly attachmentCapabilities: IChatAgentAttachmentCapabilities;
 	readonly parsedInput: IParsedChatRequest;
+	readonly isReadOnly: boolean;
+	readonly isLockedToCodingAgent: boolean;
 	readonly lockedAgentId: string | undefined;
 	lastSelectedAgent: IChatAgentData | undefined;
 	readonly scopedContextKeyService: IContextKeyService;
@@ -524,6 +588,11 @@ export interface IChatWidget {
 
 	getContrib<T extends IChatWidgetContrib>(id: string): T | undefined;
 	reveal(item: ChatTreeItem): void;
+	/**
+	 * Shows a request of the chat at the top of the transcript once the chat has it, reading earlier pages of its
+	 * history for it. Another call replaces the one that is waiting.
+	 */
+	revealRequest(requestId: string): void;
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;
@@ -538,6 +607,8 @@ export interface IChatWidget {
 	acceptInput(query?: string, options?: IChatAcceptInputOptions): Promise<IChatResponseModel | undefined>;
 	getSelectedModelRequestOptions(): Pick<IChatSendRequestOptions, 'userSelectedModelId' | 'userSelectedModelConfiguration'>;
 	startEditing(requestId: string): void;
+	/** Reveals and focuses the active inline editor for a scheduler-owned request ID. */
+	revealScheduledRequest(requestId: string): void;
 	cancelEditing(): Promise<void>;
 	finishedEditing(completedEdit?: boolean): void;
 	rerunLastRequest(): Promise<void>;

@@ -3,11 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Query, SDKControlInterruptResponse, SDKMessage, SDKUserMessage, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
+import type { PermissionMode, Query, SDKControlInterruptResponse, SDKMessage, SDKUserMessage, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import { AsyncIterableSource, DeferredPromise, Promises } from '../../../../base/common/async.js';
+import { AsyncIterableSource, DeferredPromise, Promises, timeout } from '../../../../base/common/async.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -62,7 +62,7 @@ class ImmediatelyDoneQuery implements Query {
 	async throw(err: unknown): Promise<IteratorResult<never, void>> { throw err; }
 	async setModel(): Promise<void> { /* not exercised here */ }
 	async applyFlagSettings(_settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { /* not exercised here */ }
-	async setPermissionMode(): Promise<void> { /* not exercised here */ }
+	async setPermissionMode(_mode: PermissionMode): Promise<void> { /* not exercised here */ }
 	async setMcpPermissionModeOverride(): Promise<{ warning?: string }> { return {}; }
 	async interrupt(): Promise<SDKControlInterruptResponse | undefined> { return undefined; }
 	streamInput(): never { throw new Error('not modeled'); }
@@ -114,7 +114,7 @@ class ImmediatelyDoneQuery implements Query {
  */
 class RecordingQuery extends ImmediatelyDoneQuery {
 	constructor(
-		private readonly _flagSettings: Array<Parameters<Query['applyFlagSettings']>[0]>,
+		private readonly _warm: RecordingWarmQuery,
 		private readonly _signal: AbortSignal,
 	) { super(); }
 	override next(): Promise<IteratorResult<never, void>> {
@@ -125,17 +125,29 @@ class RecordingQuery extends ImmediatelyDoneQuery {
 			this._signal.addEventListener('abort', () => resolve({ done: true, value: undefined }), { once: true });
 		});
 	}
-	override async applyFlagSettings(settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { this._flagSettings.push(settings); }
+	override async applyFlagSettings(settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { this._warm.flagSettings.push(settings); }
+	// Not `async`: the acknowledgement promise is returned as is, so tests control its exact microtask timing.
+	override setPermissionMode(mode: PermissionMode): Promise<void> {
+		this._warm.permissionModes.push(mode);
+		return this._warm.acknowledgePermissionMode(mode);
+	}
 }
 
 class RecordingWarmQuery extends FakeWarmQuery {
 	readonly flagSettings: Array<Parameters<Query['applyFlagSettings']>[0]> = [];
+	readonly permissionModes: PermissionMode[] = [];
+	acknowledgePermissionMode: (mode: PermissionMode) => Promise<void> = () => Promise.resolve();
+	/** The prompt stream the pipeline handed to the SDK, to observe when a prompt is released. */
+	prompts: AsyncIterable<SDKUserMessage> | undefined;
 
 	constructor(private readonly _signal: AbortSignal) { super(); }
 
-	override query(_prompt: string | AsyncIterable<SDKUserMessage>): Query {
+	override query(prompt: string | AsyncIterable<SDKUserMessage>): Query {
 		this.queryCallCount++;
-		return new RecordingQuery(this.flagSettings, this._signal);
+		if (typeof prompt !== 'string') {
+			this.prompts = prompt;
+		}
+		return new RecordingQuery(this, this._signal);
 	}
 }
 
@@ -345,6 +357,82 @@ suite('ClaudeSdkPipeline', () => {
 			assert.strictEqual(pipeline.isResumed, false);
 			assert.strictEqual(pipeline.isAborted, false);
 		});
+	});
+
+	suite('steering results', () => {
+
+		for (const field of ['user_message_uuid', 'user_message_uuids'] as const) {
+			test(`settles consumed steering via ${field} and allows the next turn`, async () => {
+				const warm = new FakeWarmQuery();
+				const query: Query = new ImmediatelyDoneQuery();
+				const messages = new AsyncIterableSource<SDKMessage>();
+				disposables.add(toDisposable(() => messages.resolve()));
+				const iterator = messages.asyncIterable[Symbol.asyncIterator]();
+				const prompts = new DeferredPromise<AsyncIterator<SDKUserMessage>>();
+				const ended = new DeferredPromise<void>();
+				let reading = new DeferredPromise<void>();
+				sinon.stub(query, 'next').callsFake(async () => {
+					reading.complete();
+					const result = await iterator.next();
+					if (result.done) {
+						ended.complete();
+					}
+					return result;
+				});
+				sinon.stub(warm, 'query').callsFake(prompt => {
+					assert.ok(typeof prompt !== 'string');
+					prompts.complete(prompt[Symbol.asyncIterator]());
+					return query;
+				});
+				const { pipeline } = createPipeline(disposables, warm);
+				const signals: AgentSignal[] = [];
+				disposables.add(pipeline.onDidProduceSignal(signal => signals.push(signal)));
+				const original = makePrompt('original');
+				const sent = DeferredPromise.fromPromise(pipeline.send(original, 'turn-1'));
+				const promptIterator = await prompts.p;
+				await promptIterator.next();
+				const steering = field === 'user_message_uuids' ? [makePrompt('steer-1'), makePrompt('steer-2')] : [makePrompt('steer-1')];
+				for (const prompt of steering) {
+					pipeline.injectSteering(prompt, prompt.uuid!);
+					await promptIterator.next();
+				}
+
+				reading = new DeferredPromise<void>();
+				messages.emitOne({ ...makeResultSuccess('sess-1'), user_message_uuid: original.uuid });
+				await reading.p;
+				const intermediate = {
+					settled: sent.isSettled,
+					active: pipeline.hasActiveTurn,
+					completions: signals.filter(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete).length,
+				};
+
+				reading = new DeferredPromise<void>();
+				messages.emitOne({
+					...makeResultSuccess('sess-1'),
+					user_message_uuid: steering[steering.length - 1].uuid,
+					...(field === 'user_message_uuids' ? { user_message_uuids: steering.map(prompt => prompt.uuid!) } : {}),
+				});
+				await reading.p;
+				assert.deepStrictEqual({
+					intermediate,
+					active: pipeline.hasActiveTurn,
+					completions: signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete ? [signal.action.turnId] : []),
+				}, {
+					intermediate: { settled: false, active: true, completions: 0 },
+					active: false,
+					completions: ['turn-1'],
+				});
+				await sent.p;
+
+				const next = pipeline.send(makePrompt('next'), 'turn-2');
+				await promptIterator.next();
+				messages.emitOne({ ...makeResultSuccess('sess-1'), user_message_uuid: makeUuid('next') });
+				await next;
+				assert.deepStrictEqual(signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete ? [signal.action.turnId] : []), ['turn-1', 'turn-2']);
+				messages.resolve();
+				await ended.p;
+			});
+		}
 	});
 
 	suite('abort', () => {
@@ -854,6 +942,62 @@ suite('ClaudeSdkPipeline', () => {
 			pipeline.send(makePrompt('p1'), 'turn-A').catch(() => { /* expected: stream ends without result */ });
 			await Promise.resolve();
 			assert.strictEqual(warm.queryCallCount, 1);
+		});
+	});
+
+	suite('setPermissionMode', () => {
+
+		/** Binds a query with a first prompt and returns the SDK-side prompt reader past it. */
+		async function bindWithFirstPrompt(disposables: Pick<DisposableStore, 'add'>) {
+			let warm!: RecordingWarmQuery;
+			const { pipeline } = createPipeline(disposables, signal => (warm = new RecordingWarmQuery(signal)));
+			pipeline.seedCurrentConfig('claude-sonnet-4-5', undefined, 'default');
+			pipeline.send(makePrompt('p1'), 'turn-A').catch(() => { /* stream ends on dispose */ });
+			await flushMicrotasks();
+			const prompts = warm.prompts![Symbol.asyncIterator]();
+			await prompts.next();
+			return { pipeline, warm, prompts };
+		}
+
+		test('a downgrade requested right as an elevated write is acknowledged is applied before a waiting prompt is queued', async () => {
+			const { pipeline, warm, prompts } = await bindWithFirstPrompt(disposables);
+			const acknowledgeBypass = new DeferredPromise<void>();
+			const acknowledgeDefault = new DeferredPromise<void>();
+			warm.acknowledgePermissionMode = mode => mode === 'bypassPermissions' ? acknowledgeBypass.p : acknowledgeDefault.p;
+			const events: string[] = [];
+
+			const elevated = pipeline.setPermissionMode('bypassPermissions');
+			// Waits for the in-flight elevated write before queueing.
+			pipeline.send(makePrompt('p2'), 'turn-B').catch(() => { /* stream ends on dispose */ });
+			const queued = prompts.next().then(() => events.push('prompt queued'));
+			// Runs right after the write sees the acknowledgement and finds nothing left to apply.
+			const downgraded = acknowledgeBypass.p.then(() => pipeline.setPermissionMode('default'));
+			acknowledgeBypass.complete();
+			await timeout(0);
+			events.push('default acknowledged');
+			acknowledgeDefault.complete();
+			await Promise.all([elevated, downgraded, queued]);
+
+			assert.deepStrictEqual({ permissionModes: warm.permissionModes, events }, {
+				permissionModes: ['bypassPermissions', 'default'],
+				events: ['default acknowledged', 'prompt queued'],
+			});
+		});
+
+		test('send does not queue a prompt when the newly bound query rejects a buffered downgrade', async () => {
+			let warm!: RecordingWarmQuery;
+			const { pipeline } = createPipeline(disposables, signal => (warm = new RecordingWarmQuery(signal)));
+			pipeline.seedCurrentConfig('claude-sonnet-4-5', undefined, 'bypassPermissions');
+			// No query is bound yet, so the downgrade is buffered for the first bind.
+			await pipeline.setPermissionMode('default');
+			warm.acknowledgePermissionMode = () => Promise.reject(new Error('rejected'));
+
+			const sending = pipeline.send(makePrompt('p1'), 'turn-A').then(() => 'completed', (err: Error) => err.message);
+			// A queued prompt never settles here, because the stream stays open.
+			await timeout(0);
+			const outcome = await Promise.race([sending, Promise.resolve('queued')]);
+
+			assert.deepStrictEqual({ outcome, permissionModes: warm.permissionModes }, { outcome: 'rejected', permissionModes: ['default', 'default'] });
 		});
 	});
 

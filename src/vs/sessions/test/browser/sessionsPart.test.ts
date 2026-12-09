@@ -7,11 +7,12 @@ import assert from 'assert';
 import { EventType } from '../../../base/browser/dom.js';
 import { mainWindow } from '../../../base/browser/window.js';
 import { timeout } from '../../../base/common/async.js';
+import { autorun } from '../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { SessionHarnessPickerVisibleContext, SessionIsolationPickerVisibleContext, SessionWorkspacePickerVisibleContext } from '../../../workbench/contrib/sessions/common/contextkeys.js';
 import { noSessionPickerVisibility } from '../../../workbench/contrib/sessions/common/sessionPickerVisibility.js';
 import { createSessionsPartTestHarness, createTestActiveSession, getSessionPickerVisibility, renderTestPanes } from './sessionViewTestUtils.js';
-import { Direction } from '../../../base/browser/ui/grid/grid.js';
+import { Direction, SerializableGrid } from '../../../base/browser/ui/grid/grid.js';
 import { contrastBorder } from '../../../platform/theme/common/colorRegistry.js';
 import { ColorScheme } from '../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
@@ -23,6 +24,8 @@ import { mock } from '../../../base/test/common/mock.js';
 import { IUriIdentityService } from '../../../platform/uriIdentity/common/uriIdentity.js';
 import { VisibleSessions } from '../../../workbench/services/sessions/browser/visibleSessions.js';
 import { SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ChatGroupView } from '../../../workbench/contrib/sessions/browser/parts/chatGroupView.js';
+import { SessionGridRequest } from '../../../workbench/services/sessions/browser/sessionsPartService.js';
 
 suite('Sessions - Sessions Part', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -133,6 +136,73 @@ suite('Sessions - Sessions Part', () => {
 			sameView: true,
 			rebound: false,
 		});
+	});
+
+	test('a session that moves into the view of another session shows its chats with the sizes it last gave them', async () => {
+		const { part, content } = createSessionsPartTestHarness(store);
+		const grid = store.add(new VisibleSessions(session => session.mainChat.get(), () => [], () => [], () => { }, new class extends mock<IUriIdentityService>() {
+			override readonly extUri = extUriBiasedIgnorePathCase;
+		}));
+		const a = createTestActiveSession('a');
+		const c = createTestActiveSession('c', true, { chatCount: 2 });
+		grid.restoreGrid([{ session: a, sticky: false }, { session: c, sticky: false }], 1);
+		const render = () => content.updatePanes(grid.panes.get(), grid.activePane.get(), grid.getRenderedGridSlots());
+		render();
+		part.layout(1202, 802, 0, 0);
+		/** The grid of the chat groups of the view of `c`, and the views of its groups, in order. */
+		const groupsOfC = () => {
+			const groupsView = Reflect.get(content.getSessionView('c')!, '_groupsView');
+			return {
+				groupsGrid: Reflect.get(groupsView, '_grid') as SerializableGrid<ChatGroupView>,
+				groups: (Reflect.get(groupsView, '_groups') as { readonly view: ChatGroupView }[]).map(group => group.view),
+			};
+		};
+		/** The share of the width of the view of `c` that its first chat group takes. */
+		const firstGroupShare = () => {
+			const { groupsGrid, groups: [first, second] } = groupsOfC();
+			const [firstWidth, secondWidth] = [groupsGrid.getViewSize(first).width, groupsGrid.getViewSize(second).width];
+			return Math.round(firstWidth / (firstWidth + secondWidth) * 100) / 100;
+		};
+
+		// `c` shows its chats side by side, saved as split evenly, and then resized, which saves nothing until its view leaves
+		content.getSessionView('c')!.splitActiveChat('right');
+		await timeout(0);
+		const split = firstGroupShare();
+		const { groupsGrid, groups: [first] } = groupsOfC();
+		groupsGrid.resizeView(first, { width: groupsGrid.width * 0.4 });
+		const resized = firstGroupShare();
+
+		// Dropped in the middle of the view of `a`, `c` moves there
+		const source = content.getSessionView('c');
+		grid.openInSlot(c, 'a');
+		render();
+		part.layout(1202, 802, 0, 0);
+
+		assert.deepStrictEqual({ split, resized, moved: content.getSessionView('c') !== source, after: firstGroupShare() }, {
+			split: 0.5, resized: 0.4, moved: true, after: 0.4,
+		});
+	});
+
+	test('even sizes even the chats split in a session as well', async () => {
+		const { part, content } = createSessionsPartTestHarness(store);
+		const grid = store.add(new VisibleSessions(session => session.mainChat.get(), () => [], () => [], () => { }, new class extends mock<IUriIdentityService>() {
+			override readonly extUri = extUriBiasedIgnorePathCase;
+		}));
+		const session = createTestActiveSession('c', true, { chatCount: 2 });
+		grid.restoreGrid([{ session, sticky: false }], 0);
+		const render = (request?: SessionGridRequest) => content.updatePanes(grid.panes.get(), grid.activePane.get(), grid.getRenderedGridSlots(), request);
+		render();
+		part.layout(1200, 800, 0, 0);
+		content.getSessionView('c')!.splitActiveChat('right');
+		await timeout(0);
+		const groupsView = Reflect.get(content.getSessionView('c')!, '_groupsView');
+		const groupsGrid = Reflect.get(groupsView, '_grid') as SerializableGrid<ChatGroupView>;
+		const first = (Reflect.get(groupsView, '_groups') as { readonly view: ChatGroupView }[])[0].view;
+		groupsGrid.resizeView(first, { width: groupsGrid.width * 0.4 });
+		const share = () => Math.round(groupsGrid.getViewSize(first).width / groupsGrid.width * 10) / 10;
+		const before = share();
+		render({ type: 'even' });
+		assert.deepStrictEqual({ before, even: share() }, { before: 0.4, even: 0.5 });
 	});
 
 	test('session gaps omit separators while compact density preserves themed separators', () => {
@@ -430,6 +500,32 @@ suite('Sessions - Sessions Part', () => {
 			partHidden: 0,
 			partShown: 3,
 		});
+	});
+
+	test('a pane is maximized before the panes it hides stop showing, and stops only once they show again', () => {
+		const { part, content } = createSessionsPartTestHarness(store);
+		const [a, b] = ['a', 'b'].map(id => createTestActiveSession(id));
+		const [paneA] = renderTestPanes(content, [a, b], a);
+		part.layout(1202, 802, 0, 0);
+		const states: { readonly shown: number; readonly maximized: boolean }[] = [];
+		store.add(autorun(reader => states.push({ shown: content.shownChatCount.read(reader), maximized: content.isPaneMaximized.read(reader) })));
+
+		content.toggleMaximizePane(paneA);
+		content.toggleMaximizePane(paneA);
+		content.toggleMaximizePane(paneA);
+		// Closing the pane a maximized pane hides leaves one pane shown, which is no longer maximized.
+		renderTestPanes(content, [a], a);
+
+		assert.deepStrictEqual(states, [
+			{ shown: 2, maximized: false },
+			{ shown: 2, maximized: true },
+			{ shown: 1, maximized: true },
+			{ shown: 2, maximized: true },
+			{ shown: 2, maximized: false },
+			{ shown: 2, maximized: true },
+			{ shown: 1, maximized: true },
+			{ shown: 1, maximized: false },
+		]);
 	});
 
 	for (const maximized of [false, true]) {

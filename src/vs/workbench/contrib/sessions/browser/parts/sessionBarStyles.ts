@@ -6,7 +6,8 @@
 import { Color } from '../../../../../base/common/color.js';
 import { ColorIdentifier } from '../../../../../platform/theme/common/colorRegistry.js';
 import { IColorTheme } from '../../../../../platform/theme/common/themeService.js';
-import { MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, PANEL_ACTIVE_TITLE_BORDER, PANEL_ACTIVE_TITLE_FOREGROUND, PANEL_INACTIVE_TITLE_FOREGROUND, TAB_ACTIVE_BACKGROUND, TAB_HOVER_BACKGROUND, TAB_UNFOCUSED_ACTIVE_BACKGROUND, TAB_UNFOCUSED_HOVER_BACKGROUND } from '../../../../common/theme.js';
+import { EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, MODERN_TAB_ACTIVE_BACKGROUND, MODERN_TAB_HOVER_BACKGROUND, PANEL_ACTIVE_TITLE_BORDER, PANEL_ACTIVE_TITLE_FOREGROUND, PANEL_INACTIVE_TITLE_FOREGROUND, TAB_ACTIVE_BACKGROUND, TAB_HOVER_BACKGROUND, TAB_UNFOCUSED_ACTIVE_BACKGROUND, TAB_UNFOCUSED_HOVER_BACKGROUND } from '../../../../common/theme.js';
+import { resolveLegacyTabColor } from '../../../../services/themes/browser/modernTabColorCustomizations.js';
 import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 import { activeSessionViewBackground, activeSessionViewForeground, agentsPanelBackground, inactiveSessionViewBackground, inactiveSessionViewForeground } from '../../common/theme.js';
 
@@ -49,6 +50,25 @@ export function applySessionViewThemeColors(container: HTMLElement, theme: IColo
 	container.style.setProperty('--modern-ui-editor-tab-action-unfocused-active-background', unfocusedActiveTabBackground && background ? unfocusedActiveTabBackground.makeOpaque(background).toString() : '');
 	container.style.setProperty('--modern-ui-editor-tab-action-unfocused-hover-background', unfocusedHoverTabBackground && background ? unfocusedHoverTabBackground.makeOpaque(background).toString() : '');
 	container.style.setProperty('--modern-ui-editor-tab-action-unfocused-active-hover-background', unfocusedActiveHoverTabBackground && background ? unfocusedActiveHoverTabBackground.makeOpaque(background).toString() : '');
+	const activeModernColors = [MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, MODERN_TAB_ACTIVE_BACKGROUND];
+	const hoverModernColors = [MODERN_EDITOR_TAB_HOVER_BACKGROUND, MODERN_TAB_HOVER_BACKGROUND];
+	const activeHoverModernColors = [MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, ...hoverModernColors];
+	const stripBackground = theme.getColor(EDITOR_GROUP_HEADER_TABS_BACKGROUND);
+	const actionBackground = background ? stripBackground?.makeOpaque(background) ?? background : undefined;
+	const setActionBackground = (name: string, actionColor: ColorIdentifier, modernColor: ColorIdentifier, modernColors: readonly ColorIdentifier[], legacyColor: ColorIdentifier, ...relatedLegacyColors: ColorIdentifier[]) => {
+		const explicitAction = theme.defines(actionColor) ? theme.getColor(actionColor) : undefined;
+		const legacyBackground = theme instanceof ColorThemeData
+			? resolveLegacyTabColor(theme, legacyColor, modernColors, ...relatedLegacyColors)
+			: legacyColor !== TAB_ACTIVE_BACKGROUND && legacyColor !== TAB_HOVER_BACKGROUND ? theme.getColor(legacyColor) : undefined;
+		const tabBackground = legacyBackground ?? theme.getColor(modernColor);
+		container.style.setProperty(name, (explicitAction ?? (tabBackground && actionBackground ? tabBackground.makeOpaque(actionBackground) : undefined))?.toString() ?? '');
+	};
+	setActionBackground('--chat-modern-tab-action-active-background', MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, activeModernColors, TAB_ACTIVE_BACKGROUND);
+	setActionBackground('--chat-modern-tab-action-hover-background', MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, hoverModernColors, TAB_HOVER_BACKGROUND);
+	setActionBackground('--chat-modern-tab-action-active-hover-background', MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, activeHoverModernColors, TAB_HOVER_BACKGROUND);
+	setActionBackground('--chat-modern-tab-action-unfocused-active-background', MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, activeModernColors, TAB_UNFOCUSED_ACTIVE_BACKGROUND, TAB_ACTIVE_BACKGROUND);
+	setActionBackground('--chat-modern-tab-action-unfocused-hover-background', MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, hoverModernColors, TAB_UNFOCUSED_HOVER_BACKGROUND, TAB_HOVER_BACKGROUND);
+	setActionBackground('--chat-modern-tab-action-unfocused-active-hover-background', MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, activeHoverModernColors, TAB_UNFOCUSED_HOVER_BACKGROUND, TAB_HOVER_BACKGROUND);
 }
 
 function getLegacyTabBackgroundCustomization(theme: IColorTheme, colorId: ColorIdentifier, relatedColorId: ColorIdentifier): Color | undefined {

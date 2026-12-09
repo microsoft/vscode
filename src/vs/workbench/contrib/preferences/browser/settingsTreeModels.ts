@@ -161,9 +161,15 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 	policyValueDescription: string | undefined;
 
 	/**
+	 * Explains a default the organization supplies without locking the setting. Never set alongside
+	 * {@link hasPolicyValue}.
+	 */
+	managedDefaultDescription: string | undefined;
+
+	/**
 	 * Whether the setting is read-only in the Agents window.
 	 */
-	isAgentsWindowReadOnly = false;
+	isAgentsReadOnly = false;
 
 	tags?: Set<string>;
 	overriddenScopeList: string[] = [];
@@ -368,6 +374,7 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 		this.policyValueDescription = inspected.policyValue !== undefined
 			? Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties()[this.setting.key]?.policyValueDescription?.(inspected.policyValue, inspected[targetSelector])
 			: undefined;
+		this.managedDefaultDescription = this.hasPolicyValue ? undefined : this.managedSettingsPresentationService.getDefaultDescription(this.setting.key);
 		if (this.hasPolicyValue) {
 			isConfigured = false; // The user did not manually configure the setting themselves.
 			displayValue = policyValue;
@@ -393,12 +400,16 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 		}
 
 		let hasAgentsWindowOverride = false;
+		this.isAgentsReadOnly = false;
 		if (this.isSessionsWindow) {
 			const property = Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties()[this.setting.key];
 			hasAgentsWindowOverride = !!property?.agentsWindow;
-			this.isAgentsWindowReadOnly = !!property?.agentsWindow?.readOnly;
-			if (this.isAgentsWindowReadOnly) {
+			this.isAgentsReadOnly = !!property?.agentsWindow?.readOnly;
+			if (this.isAgentsReadOnly) {
+				// The user's value does not apply, so show the value in effect, as for a policy value
 				isConfigured = false;
+				displayValue = inspected.value;
+				this.scopeValue = inspected.value;
 			}
 		}
 

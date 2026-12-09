@@ -8,7 +8,7 @@ import * as os from 'os';
 import { isCloudSandbox } from './cloudSandbox.ts';
 import { checkPackageManager, getPinnedPnpmVersion } from '../lib/pnpm.ts';
 import { getNodeGypHeadersDirectory, installNodeGypHeaders } from './nodeGypHeaders.ts';
-import { readNativeBuildConfig } from './pnpm/nativeBuildEnv.ts';
+import { headerOverlayDir, readNativeBuildConfig } from './pnpm/nativeBuildEnv.ts';
 
 if (!process.env.npm_config_node_gyp) {
 	// pnpm passes the node-gyp that it builds native modules with to the scripts it runs.
@@ -45,9 +45,11 @@ if (!process.env['VSCODE_SKIP_NODE_VERSION_CHECK']) {
 	}
 }
 
-const packageManagerError = checkPackageManager(process.env.npm_config_user_agent, getPinnedPnpmVersion(path.join(import.meta.dirname, '..', '..')));
+const packageManagerError = checkPackageManager(process.env.npm_config_user_agent, getPinnedPnpmVersion(path.join(import.meta.dirname, '..', '..')), process.env.pnpm_config_pm_on_fail);
 if (packageManagerError) {
-	console.error(`\x1b[1;31m*** ${packageManagerError} ***\x1b[0;0m`);
+	for (const line of packageManagerError.split('\n')) {
+		console.error(`\x1b[1;31m*** ${line}\x1b[0;0m`);
+	}
 	throw new Error();
 }
 
@@ -138,7 +140,7 @@ async function installHeaders() {
 	if (local !== undefined) {
 		const localHeaderPath = getNodeGypHeadersDirectory(local.target);
 		if (localHeaderPath && fs.existsSync(localHeaderPath)) {
-			copyCustomHeaders(path.join(import.meta.dirname, 'headers'), localHeaderPath);
+			copyCustomHeaders(headerOverlayDir, localHeaderPath);
 		}
 	}
 }

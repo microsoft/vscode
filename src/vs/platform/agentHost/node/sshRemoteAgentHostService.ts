@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type WebSocket from 'ws';
-import type { AnyAuthMethod, AuthenticationType, ConnectConfig } from 'ssh2';
+import type { AnyAuthMethod, AuthenticationType, ClientErrorExtensions, ConnectConfig } from 'ssh2';
 import { promises as fsp } from 'fs';
 import * as os from 'os';
 import * as cp from 'child_process';
@@ -38,6 +38,10 @@ import {
 	type SSHAgentHostLifecycle,
 	type SSHStrictHostKeyChecking,
 	SSHHostKeyDeniedError,
+	SSHAuthenticationFailedError,
+	SSHConnectFailureCode,
+	encodeSSHConnectFailureCode,
+	setSSHConnectFailureCode,
 } from '../common/sshRemoteAgentHost.js';
 import {
 	computeHostKeyFingerprint,
@@ -56,6 +60,8 @@ import {
 	type AgentHostServerType,
 	type IAgentHostEndpointMetadata,
 	isSameAgentHostEndpointIdentity,
+	isShareableAgentHostEndpoint,
+	selectAgentHostEndpoint,
 } from '../common/agentHostEndpointRegistry.js';
 import {
 	buildAgentHostBaseCommand,
@@ -64,6 +70,7 @@ import {
 	extractAgentHostWebSocketURL,
 	filterLiveAgentHostEndpoints,
 	getNewAgentHostRegistrationTimeoutMs,
+	getRemoteAgentHostLogFile,
 	getRemoteCLIDataDir,
 	redactToken,
 	resolveRemotePlatform,
@@ -73,10 +80,11 @@ import {
 	waitForNewStandaloneEndpoint,
 } from './sshRemoteAgentHostHelpers.js';
 import { ensureRemoteAgentHostCliInstalled, type IRemoteAgentHostCliInstallResult } from './remoteAgentHostCliInstaller.js';
-import { parseSSHConfigHostEntries, parseSSHGOutput, stripSSHComment } from '../common/sshConfigParsing.js';
+import { parseSSHConfigHostEntries, parseSSHConfigIncludePaths, parseSSHGOutput } from '../common/sshConfigParsing.js';
 import { removeAnsiEscapeCodes } from '../../../base/common/strings.js';
-import { expandSSHProxyCommand, SSHProxyCommand } from './sshProxyCommand.js';
+import { expandSSHProxyCommand, quoteSSHProxyCommandProgram, SSHProxyCommand } from './sshProxyCommand.js';
 import { resolveSSHKnownHostsFiles, SSHKnownHostsResolutionError } from './sshConfigPaths.js';
+import { createSSHProxyJump, rememberSSHProxyJump, SSHProxyJump } from './sshProxyJump.js';
 
 /** Minimal subset of ssh2.ClientChannel used by this module (duplex stream). */
 interface SSHChannel extends NodeJS.ReadWriteStream {
@@ -97,7 +105,7 @@ interface ISSHKnownHostsEvidence {
 /** Minimal subset of ssh2.Client used by this module. */
 interface SSHClient {
 	on(event: 'ready', listener: () => void): SSHClient;
-	on(event: 'error', listener: (err: Error) => void): SSHClient;
+	on(event: 'error', listener: (err: Error & ClientErrorExtensions) => void): SSHClient;
 	on(event: 'close', listener: () => void): SSHClient;
 	/**
 	 * OpenSSH's `UpdateHostKeys` announcement. ssh2 verifies the
@@ -157,13 +165,60 @@ const HANDSHAKE_TIMEOUT_MS = 30_000;
 const INTERACTIVE_TIMEOUT_MS = 300_000;
 
 /**
- * How long a resolved `ssh -G` result stays reusable. One connect attempt asks
- * for the same host several times — proxy and identity resolution, then
- * `known_hosts` lookup during host key verification, plus reconnects that
- * resolve the alias before connecting — and each spawn costs a process. The
- * window is short so an edited SSH config is picked up by the next attempt.
+ * Classifies an ssh2 client error while its `level` is still available, which
+ * IPC drops. ssh2 gives handshake failures no structured reason, so this
+ * matches its fixed messages. Through a proxy, a lost connection can have any
+ * cause, so it is not reported as a network failure.
  */
-const RESOLVED_CONFIG_REUSE_MS = 10_000;
+function getSSHClientFailureCode(error: Error & ClientErrorExtensions, viaProxy: boolean): SSHConnectFailureCode {
+	switch (error.level) {
+		case 'handshake':
+			if (error.message.includes('no matching host key format')) {
+				return SSHConnectFailureCode.HostKeyFormat;
+			}
+			if (error.message.includes('no matching key exchange algorithm')) {
+				return SSHConnectFailureCode.KexAlgorithm;
+			}
+			return SSHConnectFailureCode.Handshake;
+		case 'protocol':
+			if (error.message !== 'Connection lost before handshake') {
+				return SSHConnectFailureCode.Handshake;
+			}
+			return viaProxy ? SSHConnectFailureCode.Connection : SSHConnectFailureCode.Network;
+		case 'client-socket':
+		case 'client-dns':
+		case 'client-timeout':
+			return viaProxy ? SSHConnectFailureCode.Connection : SSHConnectFailureCode.Network;
+		default:
+			return SSHConnectFailureCode.Connection;
+	}
+}
+
+/** Records `code` on a failure of `operation`, unless a more specific code was recorded first. */
+async function withSSHConnectFailureCode<T>(code: SSHConnectFailureCode, operation: Promise<T>): Promise<T> {
+	try {
+		return await operation;
+	} catch (error) {
+		setSSHConnectFailureCode(error, code);
+		throw error;
+	}
+}
+
+function createSSHConnectFailure(message: string, code: SSHConnectFailureCode): Error {
+	const error = new Error(message);
+	setSSHConnectFailureCode(error, code);
+	return error;
+}
+
+/** Encodes the failure code of a rejected connect for the renderer; see {@link encodeSSHConnectFailureCode}. */
+async function encodingSSHConnectFailureCode<T>(operation: Promise<T>): Promise<T> {
+	try {
+		return await operation;
+	} catch (error) {
+		encodeSSHConnectFailureCode(error);
+		throw error;
+	}
+}
 
 /**
  * One entry in the queue of authentication attempts handed to ssh2's
@@ -171,13 +226,14 @@ const RESOLVED_CONFIG_REUSE_MS = 10_000;
  * documented at https://www.npmjs.com/package/ssh2#client-methods.
  *
  * `keyPath` is internal-only metadata for logging — it is stripped before the
- * attempt is returned to ssh2.
+ * attempt is returned to ssh2. A `password` attempt without a `password`
+ * prompts the user for one.
  */
 export type SSHAuthAttempt =
 	| { readonly type: 'none'; readonly username: string }
 	| { readonly type: 'publickey'; readonly username: string; readonly key: Buffer; readonly keyPath: string; readonly encrypted?: boolean }
 	| { readonly type: 'agent'; readonly username: string; readonly agent: string }
-	| { readonly type: 'password'; readonly username: string; readonly password: string }
+	| { readonly type: 'password'; readonly username: string; readonly password?: string }
 	| { readonly type: 'keyboard-interactive'; readonly username: string };
 
 function describeAuthAttempt(attempt: SSHAuthAttempt): string {
@@ -188,6 +244,15 @@ function describeAuthAttempt(attempt: SSHAuthAttempt): string {
 		case 'password': return 'password';
 		case 'keyboard-interactive': return 'keyboard-interactive';
 	}
+}
+
+/**
+ * Whether SSH config allows `publickey` or `password` authentication: `PubkeyAuthentication` or
+ * `PasswordAuthentication` is not disabled and, when set, `PreferredAuthentications` lists the method.
+ */
+function allowsSSHAuthentication(resolved: ISSHResolvedConfig | undefined, method: 'publickey' | 'password'): boolean {
+	const enabled = method === 'publickey' ? resolved?.pubkeyAuthentication : resolved?.passwordAuthentication;
+	return enabled !== false && (!resolved?.preferredAuthentications || resolved.preferredAuthentications.includes(method));
 }
 
 /**
@@ -208,9 +273,23 @@ export type SSHKeyPassphrasePromptHandler = (
 ) => void;
 
 /**
+ * Callback invoked when the SSH server accepts `password` authentication and
+ * no password was configured. `finish` receives `undefined` when the prompt
+ * was cancelled.
+ */
+export type SSHPasswordPromptHandler = (
+	finish: (password: string | undefined) => void,
+) => void;
+
+/** Returned by {@link toAuthMethod} when a prompt will supply the method to ssh2's callback later. */
+const PROMPTING = Symbol('prompting');
+
+/**
  * Translate a {@link SSHAuthAttempt} into the payload shape ssh2 expects in
  * its `authHandler` callback. Returns `undefined` when the attempt cannot be
- * realized (currently only `keyboard-interactive` without a prompt handler).
+ * realized because it needs a prompt handler that is not available, and
+ * {@link PROMPTING} when a prompt is collecting the credential and will
+ * invoke `callback` itself.
  *
  * The kbi case is the one place where we still need a callback-bridge: ssh2
  * calls our `prompt` with a `finish(string[])` and we hand the responses to
@@ -220,8 +299,9 @@ function toAuthMethod(
 	attempt: SSHAuthAttempt,
 	kbiHandler: SSHKeyboardInteractivePromptHandler | undefined,
 	keyPassphraseHandler: SSHKeyPassphrasePromptHandler | undefined,
+	passwordHandler: SSHPasswordPromptHandler | undefined,
 	callback: (next: AnyAuthMethod | false) => void,
-): AnyAuthMethod | undefined {
+): AnyAuthMethod | typeof PROMPTING | undefined {
 	switch (attempt.type) {
 		case 'publickey': {
 			// Strip our internal `keyPath` metadata before handing to ssh2.
@@ -237,12 +317,22 @@ function toAuthMethod(
 					}
 					callback({ ...payload, passphrase });
 				});
-				return undefined;
+				return PROMPTING;
 			}
 			return payload;
 		}
+		case 'password': {
+			const { username, password } = attempt;
+			if (password !== undefined) {
+				return { type: 'password', username, password };
+			}
+			if (!passwordHandler) {
+				return undefined;
+			}
+			passwordHandler(response => callback(response === undefined ? false : { type: 'password', username, password: response }));
+			return PROMPTING;
+		}
 		case 'agent':
-		case 'password':
 		case 'none':
 			return attempt;
 		case 'keyboard-interactive': {
@@ -282,13 +372,16 @@ function isMethodAllowedByServer(attempt: SSHAuthAttempt, methodsLeft: Authentic
  *
  * `kbiHandler` (when provided) is invoked by ssh2 if the server picks the
  * `keyboard-interactive` attempt, and is responsible for collecting
- * responses (e.g. by prompting the user).
+ * responses (e.g. by prompting the user). `keyPassphraseHandler` and
+ * `passwordHandler` collect the passphrase of an encrypted key and a
+ * password that was not configured, respectively.
  */
 export function makeAuthHandler(
 	attempts: readonly SSHAuthAttempt[],
 	logService: ILogService,
 	kbiHandler?: SSHKeyboardInteractivePromptHandler,
 	keyPassphraseHandler?: SSHKeyPassphrasePromptHandler,
+	passwordHandler?: SSHPasswordPromptHandler,
 ): (methodsLeft: AuthenticationType[] | null, partialSuccess: boolean, callback: (next: AnyAuthMethod | false) => void) => void {
 	let index = 0;
 	return (methodsLeft, _partialSuccess, callback) => {
@@ -298,17 +391,15 @@ export function makeAuthHandler(
 				logService.info(`${LOG_PREFIX} Skipping ${describeAuthAttempt(attempt)} — server only allows ${methodsLeft!.join(', ')}`);
 				continue;
 			}
-			const method = toAuthMethod(attempt, kbiHandler, keyPassphraseHandler, callback);
+			const method = toAuthMethod(attempt, kbiHandler, keyPassphraseHandler, passwordHandler, callback);
 			if (!method) {
-				if (attempt.type === 'publickey' && attempt.encrypted && keyPassphraseHandler) {
-					logService.info(`${LOG_PREFIX} Trying auth: ${describeAuthAttempt(attempt)}`);
-					return;
-				}
 				logService.warn(`${LOG_PREFIX} ${describeAuthAttempt(attempt)} skipped: no prompt handler available`);
 				continue;
 			}
 			logService.info(`${LOG_PREFIX} Trying auth: ${describeAuthAttempt(attempt)}`);
-			callback(method);
+			if (method !== PROMPTING) {
+				callback(method);
+			}
 			return;
 		}
 		logService.info(`${LOG_PREFIX} No more auth methods to try; giving up`);
@@ -392,17 +483,17 @@ function startRemoteAgentHost(
 	client: SSHClient,
 	logService: ILogService,
 	cliBin: string | undefined,
-	cliDataDir: string | undefined,
+	serverDataFolderName: string | undefined,
 	commandOverride?: string,
 	telemetryLevel = TelemetryConfiguration.OFF,
 ): Promise<{ port: number; connectionToken: string | undefined; pid: number | undefined; stream: SSHChannel }> {
 	return new Promise((resolve, reject) => {
-		if (!commandOverride && (!cliBin || !cliDataDir)) {
-			reject(new Error(`${LOG_PREFIX} startRemoteAgentHost requires either a cliBin+cliDataDir pair or a commandOverride`));
+		if (!commandOverride && (!cliBin || !serverDataFolderName)) {
+			reject(new Error(`${LOG_PREFIX} startRemoteAgentHost requires either a cliBin+serverDataFolderName pair or a commandOverride`));
 			return;
 		}
 		const validatedTelemetryLevel = validateAgentHostTelemetryLevel(telemetryLevel);
-		const baseCmd = commandOverride ?? buildAgentHostBaseCommand(cliBin!, cliDataDir!, validatedTelemetryLevel);
+		const baseCmd = commandOverride ?? buildAgentHostBaseCommand(cliBin!, serverDataFolderName!, validatedTelemetryLevel);
 		// Wrap in a login shell so the agent host process inherits the
 		// user's PATH and environment from ~/.bash_profile / ~/.bashrc
 		// (ssh2 exec runs a non-interactive non-login shell by default).
@@ -679,6 +770,7 @@ class SSHConnection extends Disposable {
 		readonly sshClient: SSHClient,
 		private readonly _remoteStream: SSHChannel | undefined,
 		private readonly _logService: ILogService,
+		private readonly _disposeJump: (client: SSHClient) => void,
 	) {
 		super();
 
@@ -694,6 +786,7 @@ class SSHConnection extends Disposable {
 			sshClient.removeListener('error', this._sshErrorListener);
 			this._remoteStream?.close();
 			sshClient.end();
+			this._disposeJump(sshClient);
 			this._onDidClose.fire();
 		}));
 
@@ -816,7 +909,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 
 	private _nativeRequire: NodeJS.Require | undefined;
 	private readonly _proxies = this._register(new DisposableMap<SSHClient, SSHProxyCommand>());
-	private readonly _resolvedConfigs = new Map<string, { readonly resolved: Promise<ISSHResolvedConfig>; readonly expiry: number }>();
+	private readonly _jumpProxies = this._register(new DisposableMap<SSHClient, SSHProxyJump>());
 
 	/**
 	 * Override hook for tests to shorten the relay-creation timeout used on
@@ -824,16 +917,11 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 	 */
 	protected relayCreationTimeoutMs: number = RECONNECT_RELAY_TIMEOUT_MS;
 
-	/**
-	 * Override hook for tests to disable or shorten the reuse of resolved SSH
-	 * configurations. See {@link RESOLVED_CONFIG_REUSE_MS}.
-	 */
-	protected resolvedConfigReuseMs: number = RESOLVED_CONFIG_REUSE_MS;
-
 	constructor(
 		@ILogService private readonly _logService: ILogService,
 		@IProductService private readonly _productService: IProductService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		private readonly _jumpFactory: { create: typeof createSSHProxyJump } = { create: createSSHProxyJump },
 	) {
 		super();
 	}
@@ -855,7 +943,10 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 	}
 
 	async connect(config: ISSHAgentHostConfig, expectedConnectionId?: string): Promise<ISSHConnectResult> {
-		const connectionKey = computeSSHConnectionKey(config);
+		return encodingSSHConnectFailureCode(this._connectSession(computeSSHConnectionKey(config), () => this._connect(config), expectedConnectionId));
+	}
+
+	private async _connectSession(connectionKey: string, createSession: () => Promise<SSHConnection>, expectedConnectionId?: string): Promise<ISSHConnectResult> {
 		const existing = this._connections.get(connectionKey);
 		if (existing) {
 			return this._acquireRelay(existing, expectedConnectionId);
@@ -864,7 +955,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		if (pending) {
 			return pending.then(session => this._acquireRelay(session, expectedConnectionId));
 		}
-		const connect = this._connect(config);
+		const connect = createSession();
 		this._pendingSessions.set(connectionKey, connect);
 		void connect.finally(() => {
 			if (this._pendingSessions.get(connectionKey) === connect) {
@@ -874,22 +965,14 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		return connect.then(session => this._acquireRelay(session, expectedConnectionId));
 	}
 
-	private async _connect(config: ISSHAgentHostConfig): Promise<SSHConnection> {
+	private async _connect(config: ISSHAgentHostConfig, resolvedConfig?: ISSHResolvedConfig): Promise<SSHConnection> {
 		const connectionKey = computeSSHConnectionKey(config);
-
-		const existing = this._connections.get(connectionKey);
-		if (existing) {
-			return existing;
-		}
-
-		const pending = this._pendingSessions.get(connectionKey);
-		if (pending) {
-			return pending;
-		}
 
 		this._logService.info(`${LOG_PREFIX} Connecting to ${connectionKey}`);
 		const displayHost = config.sshConfigHost ?? `${config.username}@${config.host}`;
 		let sshClient: SSHClient | undefined;
+		// The stage reached so far, recorded on a failure that has no more specific code.
+		let failureCode: SSHConnectFailureCode = SSHConnectFailureCode.Connection;
 
 		try {
 			const reportProgress = (message: string) => {
@@ -898,7 +981,8 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 
 			// 1. Establish SSH connection
 			reportProgress(localize('sshProgressConnecting', "Establishing SSH connection..."));
-			sshClient = await this._connectSSH(config, connectionKey);
+			sshClient = await this._connectSSH(config, connectionKey, resolvedConfig);
+			failureCode = SSHConnectFailureCode.AgentHost;
 
 			let endpoint: AgentHostEndpointAddress;
 			let connectionToken: string | undefined;
@@ -930,6 +1014,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			} else {
 				// 2. Resolve the remote CLI first — every registry command
 				// (`agent endpoints`/`agent host`/`agent relay`) needs it.
+				failureCode = SSHConnectFailureCode.CliInstall;
 				const { stdout: unameS } = await sshExec(sshClient, 'uname -s');
 				const { stdout: unameM } = await sshExec(sshClient, 'uname -m');
 				const platform = resolveRemotePlatform(unameS, unameM);
@@ -943,16 +1028,17 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				cliDataDir = getRemoteCLIDataDir(this._serverDataFolderName);
 
 				// 3. Discover every live endpoint on the remote via the shared registry.
+				failureCode = SSHConnectFailureCode.AgentHost;
 				reportProgress(localize('sshProgressCheckingAgent', "Checking for existing agent hosts..."));
 				const exec = bindSshExec(sshClient);
 				const initial = await runAgentEndpoints(exec, cliBin, cliDataDir);
 				userDataPath = initial.userDataPath;
 				const live = await filterLiveAgentHostEndpoints(exec, initial.endpoints);
 				const editors = live.filter(e => e.type === 'editor');
-				const standalones = live.filter(e => e.type === 'standalone');
+				const standalones = live.filter(e => isShareableAgentHostEndpoint(e, this._quality));
 
 				const spawnDedicated = async (): Promise<IAgentHostEndpointMetadata> => {
-					const spawnCommand = buildAgentHostSpawnCommand(cliBin, cliDataDir, userDataPath, this._effectiveTelemetryLevel);
+					const spawnCommand = buildAgentHostSpawnCommand(cliBin, this._serverDataFolderName, userDataPath, this._effectiveTelemetryLevel);
 					reportProgress(localize('sshProgressStartingAgent', "Starting remote agent host..."));
 					this._logService.info(`${LOG_PREFIX} Spawning dedicated standalone agent host: ${spawnCommand}`);
 					// Fire-and-forget: the spawned process is self-managed via
@@ -966,21 +1052,19 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 					return waitForNewStandaloneEndpoint(exec, cliBin, cliDataDir, userDataPath, live, {
 						timeoutMs: getNewAgentHostRegistrationTimeoutMs(cliInstallation.installed),
 						progress: elapsedMs => reportProgress(localize('sshProgressStillAwaitingAgent', "Waiting for the new agent host to register... ({0} seconds elapsed)", Math.floor(elapsedMs / 1000))),
+						logFile: getRemoteAgentHostLogFile(this._serverDataFolderName, this._quality),
 					});
 				};
 
 				// Deterministic dedicated (standalone) selection: reuse a live
-				// standalone (lowest `instanceId` first, so repeated silent
-				// attempts are stable) when one exists, or spawn a new
+				// standalone (newest-published first, matching the CLI)
+				// when one exists, or spawn a new
 				// dedicated one otherwise. Shared by the stored-preference
 				// paths below and the silent/background reconnect policy —
 				// neither ever opens the picker.
 				const selectDedicated = async (): Promise<{ chosen: IAgentHostEndpointMetadata; lifecycle: SSHAgentHostLifecycle }> => {
-					if (standalones.length === 0) {
-						return { chosen: await spawnDedicated(), lifecycle: 'managed' };
-					}
-					const [deterministic] = [...standalones].sort((a, b) => a.instanceId.localeCompare(b.instanceId));
-					return { chosen: deterministic, lifecycle: 'external' };
+					const chosen = selectAgentHostEndpoint(live, this._quality, 'dedicated');
+					return chosen ? { chosen, lifecycle: 'external' } : { chosen: await spawnDedicated(), lifecycle: 'managed' };
 				};
 
 				// Selection policy (requirement 2): with no editor entries,
@@ -1016,11 +1100,8 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				// and persist a fresh choice.
 				const selectEndpoint = async (): Promise<{ chosen: IAgentHostEndpointMetadata; lifecycle: SSHAgentHostLifecycle }> => {
 					if (config.preferredAgentLocation === 'editor') {
-						if (editors.length > 0) {
-							const [deterministic] = [...editors].sort((a, b) => a.instanceId.localeCompare(b.instanceId));
-							return { chosen: deterministic, lifecycle: 'external' };
-						}
-						return selectDedicated();
+						const chosen = selectAgentHostEndpoint(live, this._quality, 'editor');
+						return chosen ? { chosen, lifecycle: 'external' } : { chosen: await spawnDedicated(), lifecycle: 'managed' };
 					}
 					if (config.preferredAgentLocation === 'dedicated') {
 						return selectDedicated();
@@ -1087,6 +1168,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				sshClient,
 				agentStream,
 				this._logService,
+				client => this._jumpProxies.deleteAndDispose(client),
 			);
 
 			Event.once(conn.onDidClose)(() => {
@@ -1117,7 +1199,11 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			return conn;
 
 		} catch (err) {
+			setSSHConnectFailureCode(err, failureCode);
 			sshClient?.end();
+			if (sshClient) {
+				this._jumpProxies.deleteAndDispose(sshClient);
+			}
 			if (!(err instanceof CancellationError)) {
 				this._logService.error(`${LOG_PREFIX} Failed to connect to ${displayHost}`, err);
 			}
@@ -1280,7 +1366,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				}
 			}
 			session.dispose();
-			throw new Error(`${LOG_PREFIX} Failed to connect to the selected remote agent host: ${relayErrorMessage}. Please retry connecting.`);
+			throw createSSHConnectFailure(`${LOG_PREFIX} Failed to connect to the selected remote agent host: ${relayErrorMessage}. Please retry connecting.`, SSHConnectFailureCode.Relay);
 		} finally {
 			const remaining = (this._pendingRelayAcquisitions.get(session) ?? 1) - 1;
 			if (remaining > 0) {
@@ -1317,7 +1403,15 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 
 	async reconnect(sshConfigHost: string, name: string, remoteAgentHostCommand?: string, agentForward?: boolean, userInitiated?: boolean, preferredAgentLocation?: RemoteAgentHostLocationPreference, expectedConnectionId?: string): Promise<ISSHConnectResult> {
 		this._logService.info(`${LOG_PREFIX} Reconnecting via SSH config host: ${sshConfigHost} (userInitiated=${userInitiated ?? true})`);
-		const resolved = await this.resolveSSHConfig(sshConfigHost);
+		return encodingSSHConnectFailureCode(this._connectSession(
+			computeSSHConnectionKey({ sshConfigHost }),
+			() => this._connectConfiguredHost(sshConfigHost, name, remoteAgentHostCommand, agentForward, userInitiated, preferredAgentLocation),
+			expectedConnectionId,
+		));
+	}
+
+	private async _connectConfiguredHost(sshConfigHost: string, name: string, remoteAgentHostCommand?: string, agentForward?: boolean, userInitiated?: boolean, preferredAgentLocation?: RemoteAgentHostLocationPreference): Promise<SSHConnection> {
+		const resolved = await withSSHConnectFailureCode(SSHConnectFailureCode.Configuration, this.resolveSSHConfig(sshConfigHost));
 
 		// Always use Agent auth — the auth handler will walk through the SSH
 		// agent and any default identities. If the user pinned a non-default
@@ -1329,7 +1423,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		}
 		this._logService.info(`${LOG_PREFIX} reconnect: identityFiles=${JSON.stringify(resolved.identityFile)}, explicit key=${privateKeyPath ?? '(none)'}`);
 
-		return this.connect({
+		return this._connect({
 			host: resolved.hostname,
 			port: resolved.port !== 22 ? resolved.port : undefined,
 			username: resolved.user ?? sshConfigHost,
@@ -1342,7 +1436,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			agentForward: agentForward && resolved.forwardAgent ? true : undefined,
 			userInitiated,
 			preferredAgentLocation,
-		}, expectedConnectionId);
+		}, resolved);
 	}
 
 	async listSSHConfigHosts(): Promise<string[]> {
@@ -1398,26 +1492,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 	}
 
 	async resolveSSHConfig(host: string): Promise<ISSHResolvedConfig> {
-		const now = Date.now();
-		for (const [key, entry] of this._resolvedConfigs) {
-			if (entry.expiry <= now) {
-				this._resolvedConfigs.delete(key);
-			}
-		}
-		const reusable = this._resolvedConfigs.get(host);
-		if (reusable) {
-			return reusable.resolved;
-		}
-		const resolved = this._doResolveSSHConfig(host);
-		this._resolvedConfigs.set(host, { resolved, expiry: now + this.resolvedConfigReuseMs });
-		// A failed resolution says nothing about the next attempt, so only
-		// successful results are worth reusing.
-		resolved.catch(() => {
-			if (this._resolvedConfigs.get(host)?.resolved === resolved) {
-				this._resolvedConfigs.delete(host);
-			}
-		});
-		return resolved;
+		return this._doResolveSSHConfig(host);
 	}
 
 	protected async _doResolveSSHConfig(host: string): Promise<ISSHResolvedConfig> {
@@ -1451,8 +1526,11 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				continue;
 			}
 
-			const rawValue = stripSSHComment(includeMatch[1]);
-			const patterns = rawValue.split(/\s+/).filter(Boolean);
+			const patterns = parseSSHConfigIncludePaths(includeMatch[1]);
+			if (!patterns) {
+				this._logService.warn(`${LOG_PREFIX} Skipping invalid SSH Include directive in ${configDir}`);
+				continue;
+			}
 
 			for (const rawPattern of patterns) {
 				const pattern = rawPattern.replace(/^~/, os.homedir());
@@ -1501,21 +1579,23 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 	}
 
 	private async _parseSSHGOutput(stdout: string): Promise<ISSHResolvedConfig> {
-		return { ...parseSSHGOutput(stdout), ...await resolveSSHKnownHostsFiles(stdout) };
+		return rememberSSHProxyJump({ ...parseSSHGOutput(stdout), ...await resolveSSHKnownHostsFiles(stdout) }, stdout);
 	}
 
 	protected async _connectSSH(
 		config: ISSHAgentHostConfig,
 		connectionKey?: string,
+		resolvedConfig?: ISSHResolvedConfig,
 	): Promise<SSHClient> {
 		const originalHost = config.sshConfigHost ?? config.host;
 		const displayHost = config.sshConfigHost ?? `${config.username}@${config.host}`;
 		// Command failures are best effort; failures resolving configured trust files must remain fatal.
-		let resolved: ISSHResolvedConfig | undefined;
+		let resolved = resolvedConfig;
 		try {
-			resolved = await this.resolveSSHConfig(originalHost);
+			resolved ??= await this.resolveSSHConfig(originalHost);
 		} catch (err) {
 			if (err instanceof SSHKnownHostsResolutionError) {
+				setSSHConnectFailureCode(err, SSHConnectFailureCode.Configuration);
 				throw err;
 			}
 			this._logService.warn(`${LOG_PREFIX} Could not resolve SSH config for ${originalHost}: ${err}`);
@@ -1540,7 +1620,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			keepaliveInterval: 15_000,
 		};
 
-		const attempts: SSHAuthAttempt[] = [{ type: 'none', username: config.username }, ...await this._buildAuthAttempts(config)];
+		const attempts: SSHAuthAttempt[] = [{ type: 'none', username: config.username }, ...await withSSHConnectFailureCode(SSHConnectFailureCode.Configuration, this._buildAuthAttempts(config, resolved))];
 		this._logService.info(`${LOG_PREFIX} Built ${attempts.length} auth attempt(s): ${attempts.map(a => describeAuthAttempt(a)).join(', ')}`);
 		// Track requestIds we created during this connect so we can fire
 		// onDidCancelKeyboardInteractive for any still-pending prompts when
@@ -1582,10 +1662,26 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				liveKbiRequests.add(requestId);
 			}
 			: undefined;
+		const passwordHandler: SSHPasswordPromptHandler | undefined = attempts.some(a => a.type === 'password' && a.password === undefined)
+			? finish => {
+				armDeadline?.(INTERACTIVE_TIMEOUT_MS);
+				const requestId = this._handleKeyboardInteractive(
+					connectionKey ?? displayHost,
+					displayHost,
+					config.username,
+					localize('sshPasswordName', "SSH Password"),
+					'',
+					[{ prompt: localize('sshPasswordAuthPrompt', "Enter the password for {0}@{1}.", config.username, config.host), echo: false }],
+					wrapPromptFinish((responses: readonly string[]) => finish(responses[0])),
+					() => cancelConnectFromKbi?.(),
+				);
+				liveKbiRequests.add(requestId);
+			}
+			: undefined;
 		// Cast: the ssh2 @types don't model `false` (give-up) for the
 		// callback nor `null` for the first invocation's `methodsLeft`,
 		// even though the runtime supports both per the ssh2 docs.
-		connectConfig.authHandler = makeAuthHandler(attempts, this._logService, kbiHandler, keyPassphraseHandler) as unknown as ConnectConfig['authHandler'];
+		connectConfig.authHandler = makeAuthHandler(attempts, this._logService, kbiHandler, keyPassphraseHandler, passwordHandler) as unknown as ConnectConfig['authHandler'];
 
 		const cancelLiveKbiRequests = () => {
 			for (const requestId of liveKbiRequests) {
@@ -1663,12 +1759,33 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				},
 				() => hostKeyVerificationAborted,
 				() => armDeadline?.(HANDSHAKE_TIMEOUT_MS),
+				resolved,
 			);
 		};
 
+		const proxyCommand = resolved?.proxyCommand && await quoteSSHProxyCommandProgram(resolved.proxyCommand);
 		const client = await this._createSSHClient();
+		let jumpProxy: SSHProxyJump | undefined;
+		try {
+			jumpProxy = await this._jumpFactory.create(resolved, {
+				host: config.host,
+				originalHost,
+				port,
+				username: config.username,
+			}, this._logService);
+		} catch (error) {
+			client.end();
+			setSSHConnectFailureCode(error, SSHConnectFailureCode.Configuration);
+			throw error;
+		}
+		if (jumpProxy) {
+			this._jumpProxies.set(client, jumpProxy);
+			connectConfig.sock = jumpProxy.stream;
+		}
+		const viaProxy = !!jumpProxy || !!proxyCommand;
 		return new Promise<SSHClient>((resolve, reject) => {
 			let settled = false;
+			let connected = false;
 			let deadlineTimer: IHandshakeDeadlineHandle | undefined;
 
 			const clearDeadline = () => {
@@ -1684,7 +1801,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				}
 				clearDeadline();
 				deadlineTimer = this._armHandshakeDeadline(ms, () => {
-					rejectConnect(new Error(`SSH handshake to ${config.host} timed out`), true);
+					rejectConnect(createSSHConnectFailure(`SSH handshake to ${config.host} timed out`, viaProxy ? SSHConnectFailureCode.Connection : SSHConnectFailureCode.Network), true);
 				});
 			};
 
@@ -1693,6 +1810,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 					return;
 				}
 				settled = true;
+				connected = true;
 				clearDeadline();
 				this._logService.info(`${LOG_PREFIX} SSH connection established to ${config.host}`);
 				cancelLiveKbiRequests();
@@ -1700,7 +1818,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				resolve(client);
 			};
 
-			const rejectConnect = (err: Error, endClient: boolean) => {
+			const rejectConnect = (err: Error, endClient: boolean, describeTransport = true) => {
 				if (settled) {
 					return;
 				}
@@ -1708,11 +1826,27 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				clearDeadline();
 				cancelLiveKbiRequests();
 				cancelLiveHostKeyRequests();
-				this._proxies.deleteAndDispose(client);
-				if (endClient) {
-					client.end();
+				const finish = (detail?: string) => {
+					if (detail) {
+						err.message = localize('sshJumpFailed', "{0} ({1})", err.message, detail);
+					}
+					this._proxies.deleteAndDispose(client);
+					this._jumpProxies.deleteAndDispose(client);
+					if (endClient) {
+						client.end();
+					}
+					reject(err);
+				};
+				// The proxy process that carries the connection often knows why it was lost better than ssh2 does.
+				const transport = jumpProxy ?? this._proxies.get(client);
+				if (transport && describeTransport && !(err instanceof CancellationError) && !hostKeyDenied) {
+					void transport.describeFailure().then(finish, () => {
+						this._logService.warn(`${LOG_PREFIX} Failed to collect SSH proxy failure details`);
+						finish();
+					});
+				} else {
+					finish();
 				}
-				reject(err);
 			};
 
 			cancelConnectFromKbi = () => {
@@ -1724,17 +1858,27 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				resolveConnect();
 			});
 
-			client.on('error', (err: Error) => {
+			client.on('error', (err: Error & ClientErrorExtensions) => {
+				const failureCode = getSSHClientFailureCode(err, viaProxy);
+				setSSHConnectFailureCode(err, failureCode);
 				if (err instanceof AggregateError && !err.message) {
 					// Node's dual-stack connection errors have no message, and IPC drops their nested errors.
 					err.message = err.errors.filter((error: unknown): error is Error => error instanceof Error && !!error.message)
 						.map(error => error.message).join('\n') || getErrorCode(err) || err.message;
+				} else if (failureCode === SSHConnectFailureCode.HostKeyFormat) {
+					// ssh2 cannot negotiate OpenSSH host certificates, so a server that offers only
+					// those fails key exchange. Servers that also offer a plain key negotiate it instead.
+					err.message = localize('sshNoMatchingHostKeyFormat', "{0}. The server only offers host key types that are not supported here, such as OpenSSH host certificates. To connect, the server also needs to offer a plain host key, for example by adding ssh-ed25519 to HostKeyAlgorithms in its sshd_config.", err.message);
 				}
 				this._logService.error(`${LOG_PREFIX} SSH connection error: ${err.message}`);
 				// ssh2 reports a refused host key as "Host denied (verification
 				// failed)", which is both jargon and redundant — the host key
 				// UI has already told the user what happened.
-				rejectConnect(hostKeyDenied ? new SSHHostKeyDeniedError(displayHost) : err, false);
+				rejectConnect(
+					hostKeyDenied ? new SSHHostKeyDeniedError(displayHost)
+						: err.level === 'client-authentication' ? new SSHAuthenticationFailedError(err.message)
+							: err,
+					false);
 			});
 
 			// A server can drop the connection cleanly mid-handshake (for
@@ -1743,11 +1887,14 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			// connect promise would never settle and any outstanding host key
 			// prompt would be left on screen forever.
 			client.on('close', () => {
-				this._proxies.deleteAndDispose(client);
+				if (connected) {
+					this._proxies.deleteAndDispose(client);
+					this._jumpProxies.deleteAndDispose(client);
+				}
 				rejectConnect(
 					hostKeyDenied
 						? new SSHHostKeyDeniedError(displayHost)
-						: new Error(`SSH connection to ${config.host} closed before the handshake completed`),
+						: createSSHConnectFailure(`SSH connection to ${config.host} closed before the handshake completed`, viaProxy ? SSHConnectFailureCode.Connection : SSHConnectFailureCode.Network),
 					false);
 			});
 
@@ -1763,18 +1910,21 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 
 			armDeadline(HANDSHAKE_TIMEOUT_MS);
 			try {
-				if (resolved?.proxyCommand) {
-					const proxy = new SSHProxyCommand(expandSSHProxyCommand(resolved.proxyCommand, config.host, originalHost, port, config.username), this._logService);
+				if (proxyCommand) {
+					const proxy = new SSHProxyCommand(expandSSHProxyCommand(proxyCommand, config.host, originalHost, port, config.username), this._logService);
 					this._proxies.set(client, proxy);
 					proxy.stream.on('error', error => {
 						this._logService.error(`${LOG_PREFIX} SSH ProxyCommand failed`, error);
-						rejectConnect(error, true);
+						rejectConnect(error, true, false);
 					});
 					connectConfig.sock = proxy.stream;
 				}
 				client.connect(connectConfig);
 			} catch (error) {
-				rejectConnect(error instanceof Error ? error : new Error(String(error)), true);
+				// An invalid ProxyCommand or connection setting, such as an unparseable key.
+				const failure = error instanceof Error ? error : new Error(String(error));
+				setSSHConnectFailureCode(failure, SSHConnectFailureCode.Configuration);
+				rejectConnect(failure, true);
 			}
 		});
 	}
@@ -1806,42 +1956,53 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 	 * file), then any non-default explicit `IdentityFile`, then each readable
 	 * default identity in turn. A host that accepts `~/.ssh/id_rsa` still
 	 * works even if the agent doesn't have it loaded — without needing an
-	 * explicit `IdentityFile` entry in `~/.ssh/config`.
+	 * explicit `IdentityFile` entry in `~/.ssh/config`. `Agent` mode skips the
+	 * agent and keys when the resolved SSH config disables public key
+	 * authentication.
 	 */
-	protected async _buildAuthAttempts(config: ISSHAgentHostConfig): Promise<SSHAuthAttempt[]> {
+	protected async _buildAuthAttempts(config: ISSHAgentHostConfig, resolved?: ISSHResolvedConfig): Promise<SSHAuthAttempt[]> {
 		const attempts: SSHAuthAttempt[] = [];
 		const username = config.username;
 
 		switch (config.authMethod) {
 			case SSHAuthMethod.Agent: {
-				// Try the agent first: if it has any of the configured identities
-				// loaded, auth succeeds without ever touching on-disk keys. This
-				// matches OpenSSH's IdentityAgent semantics and avoids an
-				// unnecessary passphrase prompt when an encrypted key file is
-				// configured but the agent already holds its unlocked copy.
-				const agentSock = this._getAgentSocket(config);
-				if (agentSock) {
-					attempts.push({ type: 'agent', username, agent: agentSock });
-				}
-				const explicitKeyPath = config.privateKeyPath;
-				const explicitIsDefault = explicitKeyPath !== undefined && SSHRemoteAgentHostMainService._isDefaultKeyPath(explicitKeyPath);
-				if (explicitKeyPath && !explicitIsDefault) {
-					const explicit = await this._readKeyFileIfExists(explicitKeyPath);
-					if (explicit) {
-						attempts.push({ type: 'publickey', username, key: explicit, keyPath: explicitKeyPath, ...(isEncryptedPrivateKey(explicit) ? { encrypted: true } : undefined) });
+				// Like OpenSSH, offer no agent or key when SSH config disables public key authentication.
+				if (allowsSSHAuthentication(resolved, 'publickey')) {
+					// Try the agent first: if it has any of the configured identities
+					// loaded, auth succeeds without ever touching on-disk keys. This
+					// matches OpenSSH's IdentityAgent semantics and avoids an
+					// unnecessary passphrase prompt when an encrypted key file is
+					// configured but the agent already holds its unlocked copy.
+					const agentSock = this._getAgentSocket(config);
+					if (agentSock) {
+						attempts.push({ type: 'agent', username, agent: agentSock });
+					}
+					const explicitKeyPath = config.privateKeyPath;
+					const explicitIsDefault = explicitKeyPath !== undefined && SSHRemoteAgentHostMainService._isDefaultKeyPath(explicitKeyPath);
+					if (explicitKeyPath && !explicitIsDefault) {
+						const explicit = await this._readKeyFileIfExists(explicitKeyPath);
+						if (explicit) {
+							attempts.push({ type: 'publickey', username, key: explicit, keyPath: explicitKeyPath, ...(isEncryptedPrivateKey(explicit) ? { encrypted: true } : undefined) });
+						}
+					}
+					for (const keyPath of SSHRemoteAgentHostMainService._defaultKeyPaths) {
+						const contents = await this._readKeyFileIfExists(keyPath);
+						if (contents) {
+							attempts.push({ type: 'publickey', username, key: contents, keyPath, ...(isEncryptedPrivateKey(contents) ? { encrypted: true } : undefined) });
+						}
 					}
 				}
-				for (const keyPath of SSHRemoteAgentHostMainService._defaultKeyPaths) {
-					const contents = await this._readKeyFileIfExists(keyPath);
-					if (contents) {
-						attempts.push({ type: 'publickey', username, key: contents, keyPath, ...(isEncryptedPrivateKey(contents) ? { encrypted: true } : undefined) });
-					}
-				}
-				// Final fallback: keyboard-interactive (typically a password prompt).
-				// Only meaningful if the server advertises it; the auth handler
-				// will skip it otherwise. The prompt is forwarded to the renderer
-				// via {@link onDidRequestKeyboardInteractive}.
+				// Final fallbacks, in OpenSSH's default order: keyboard-interactive
+				// (typically a password prompt), then password for servers that
+				// disable keyboard-interactive (e.g. Debian's default sshd_config).
+				// Keyboard-interactive is always offered because it is also how a
+				// `PreferredAuthentications password` host gets its prompt. The auth
+				// handler skips whichever the server doesn't advertise. Prompts are
+				// forwarded to the renderer via {@link onDidRequestKeyboardInteractive}.
 				attempts.push({ type: 'keyboard-interactive', username });
+				if (allowsSSHAuthentication(resolved, 'password')) {
+					attempts.push({ type: 'password', username });
+				}
 				break;
 			}
 			case SSHAuthMethod.KeyFile: {
@@ -1979,15 +2140,14 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 	 * parsed entries. Overridable so tests can supply entries without touching
 	 * the developer's real SSH setup.
 	 *
-	 * Resolution deliberately goes through `ssh -G` rather than assuming
-	 * `~/.ssh/known_hosts`, so a user who has redirected `UserKnownHostsFile`
-	 * gets the files they actually configured. Command failures use the default
-	 * known-hosts file; failures resolving configured trust files remain fatal.
+	 * Uses the connect attempt's resolved settings, or `ssh -G` when called
+	 * independently. Command failures use the default known-hosts file;
+	 * failures resolving configured trust files remain fatal.
 	 */
-	protected async _readKnownHostsEntries(host: string): Promise<ISSHKnownHostsEvidence> {
-		let resolved: ISSHResolvedConfig | undefined;
+	protected async _readKnownHostsEntries(host: string, resolvedConfig?: ISSHResolvedConfig): Promise<ISSHKnownHostsEvidence> {
+		let resolved = resolvedConfig;
 		try {
-			resolved = await this.resolveSSHConfig(host);
+			resolved ??= await this.resolveSSHConfig(host);
 		} catch (err) {
 			if (err instanceof SSHKnownHostsResolutionError) {
 				throw err;
@@ -2035,6 +2195,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		onRequest: (requestId: string) => (() => void) | void,
 		isAborted: () => boolean,
 		onPromptSettled: () => void,
+		resolvedConfig: ISSHResolvedConfig | undefined,
 	): Promise<void> {
 		let settled = false;
 		let prompted = false;
@@ -2063,7 +2224,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 			}
 
 			const fingerprint = computeHostKeyFingerprint(key);
-			const { entries, strictHostKeyChecking, hostKeyAlias } = await this._readKnownHostsEntries(config.sshConfigHost ?? config.host);
+			const { entries, strictHostKeyChecking, hostKeyAlias } = await this._readKnownHostsEntries(config.sshConfigHost ?? config.host, resolvedConfig);
 
 			// Gathering evidence is asynchronous, so the connect attempt may
 			// have failed while we were reading known_hosts. Registering now
@@ -2256,9 +2417,9 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 	}
 
 	protected _startRemoteAgentHost(
-		client: SSHClient, cliBin: string | undefined, cliDataDir: string | undefined, commandOverride?: string, telemetryLevel?: TelemetryConfiguration,
+		client: SSHClient, cliBin: string | undefined, serverDataFolderName: string | undefined, commandOverride?: string, telemetryLevel?: TelemetryConfiguration,
 	): Promise<{ port: number; connectionToken: string | undefined; pid: number | undefined; stream: SSHChannel }> {
-		return startRemoteAgentHost(client, this._logService, cliBin, cliDataDir, commandOverride, telemetryLevel);
+		return startRemoteAgentHost(client, this._logService, cliBin, serverDataFolderName, commandOverride, telemetryLevel);
 	}
 
 	protected async _createWebSocketRelay(

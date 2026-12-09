@@ -39,6 +39,11 @@ export interface ISubmenuItem {
 	order?: number;
 	isSelection?: boolean;
 	/**
+	 * Toolbars that let users hide their items always show this item and do not offer to hide it,
+	 * as if it were one of their `alwaysShownItems`.
+	 */
+	isAlwaysShown?: boolean;
+	/**
 	 * A split button shows the first action
 	 * as primary action and the rest of the
 	 * actions in a dropdown.
@@ -53,12 +58,17 @@ export interface ISubmenuItem {
 		 * Will update the primary action based
 		 * on the action that was last run.
 		 */
-		togglePrimaryAction: true;
+		togglePrimaryAction?: true;
 		/**
 		 * Restricts which submenu commands can become the primary action.
 		 * Running an eligible command outside the submenu also updates the primary action.
 		 */
 		primaryActionIds?: readonly string[];
+		/**
+		 * Omits the primary action from the dropdown, which then only lists
+		 * the other actions, such as the options of a primary toggle action.
+		 */
+		excludePrimaryActionFromDropdown?: true;
 	};
 }
 
@@ -122,6 +132,7 @@ export class MenuId {
 	static readonly EditorGroupWatermarkToolbar = new MenuId('EditorGroupWatermarkToolbar');
 	static readonly EditorTabsBarContext = new MenuId('EditorTabsBarContext');
 	static readonly EditorTabsBarShowTabsSubmenu = new MenuId('EditorTabsBarShowTabsSubmenu');
+	static readonly EditorTabsBarAddTab = new MenuId('EditorTabsBarAddTab');
 	static readonly EditorTabsBarShowTabsZenModeSubmenu = new MenuId('EditorTabsBarShowTabsZenModeSubmenu');
 	static readonly EditorActionsPositionSubmenu = new MenuId('EditorActionsPositionSubmenu');
 	static readonly DiffEditorViewSubmenu = new MenuId('DiffEditorViewSubmenu');
@@ -182,6 +193,8 @@ export class MenuId {
 	static readonly SCMTitle = new MenuId('SCMTitle');
 	static readonly SearchContext = new MenuId('SearchContext');
 	static readonly SearchActionMenu = new MenuId('SearchActionContext');
+	/** Actions offered for a search that finds nothing. They run with the search query. */
+	static readonly SearchNoResults = new MenuId('SearchNoResults');
 	static readonly StatusBarWindowIndicatorMenu = new MenuId('StatusBarWindowIndicatorMenu');
 	static readonly StatusBarRemoteIndicatorMenu = new MenuId('StatusBarRemoteIndicatorMenu');
 	static readonly StickyScrollContext = new MenuId('StickyScrollContext');
@@ -281,10 +294,14 @@ export class MenuId {
 	static readonly ChatMessageTitle = new MenuId('ChatMessageTitle');
 	static readonly ChatWelcomeContext = new MenuId('ChatWelcomeContext');
 	static readonly ChatMessageFooter = new MenuId('ChatMessageFooter');
+	/** The Share menu in {@link ChatMessageFooter}, such as Copy. A single action shows as its own button. */
+	static readonly ChatMessageFooterShare = new MenuId('ChatMessageFooterShare');
 	static readonly ChatSubagentContent = new MenuId('ChatSubagentContent');
 	static readonly ChatExecute = new MenuId('ChatExecute');
 	static readonly ChatExecuteQueue = new MenuId('ChatExecuteQueue');
+	static readonly ChatExecuteSecondary = new MenuId('ChatExecuteSecondary');
 	static readonly ChatInput = new MenuId('ChatInput');
+	static readonly ChatScheduledExecute = new MenuId('ChatScheduledExecute');
 	static readonly ChatInputSecondary = new MenuId('ChatInputSecondary');
 	static readonly ChatInputStatus = new MenuId('ChatInputStatus');
 	static readonly ChatInputSide = new MenuId('ChatInputSide');
@@ -312,6 +329,7 @@ export class MenuId {
 	static readonly ChatEditingCodeBlockContext = new MenuId('ChatEditingCodeBlockContext');
 	static readonly ChatTitleBarMenu = new MenuId('ChatTitleBarMenu');
 	static readonly ChatViewMode = new MenuId('ChatViewMode');
+	static readonly ChatViewShowChatIn = new MenuId('ChatViewShowChatIn');
 	static readonly ChatAttachmentsContext = new MenuId('ChatAttachmentsContext');
 	static readonly ChatTipContext = new MenuId('ChatTipContext');
 	static readonly ChatTipToolbar = new MenuId('ChatTipToolbar');
@@ -345,6 +363,8 @@ export class MenuId {
 	static readonly SessionItemContextMenu = new MenuId('SessionItemContextMenu');
 	static readonly SessionHeaderContext = new MenuId('SessionsSessionHeaderContext');
 	static readonly AgentsTitleBarControlMenu = new MenuId('AgentsTitleBarControlMenu');
+	/** Buttons that extensions contribute to the title bar of the Agents window, left of its built-in buttons. */
+	static readonly AgentsTitleBar = new MenuId('AgentsTitleBar');
 	static readonly AgentsChangesToolbar = new MenuId('AgentsChangesToolbar');
 	static readonly AgentsChangesPrimaryActionSubMenu = new MenuId('AgentsChangesPrimaryActionSubMenu');
 	static readonly AgentsChangeInlineToolbar = new MenuId('AgentsChangeInlineToolbar');

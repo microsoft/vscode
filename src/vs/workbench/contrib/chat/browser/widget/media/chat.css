@@ -99,6 +99,25 @@
 	background-color: var(--vscode-chat-list-background);
 }
 
+/* How far the list moves its rows to put them on whole device pixels. It is not inherited, so that
+	changing it restyles the rows container and not every row in it. */
+@property --chat-list-scroll-alignment {
+	syntax: '<length>';
+	initial-value: 0px;
+	inherits: false;
+}
+
+.interactive-list > .monaco-list > .monaco-scrollable-element {
+	--chat-list-scroll-alignment: inherit;
+}
+
+.interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-list-rows {
+	--chat-list-scroll-alignment: inherit;
+	/* Layout truncates a length to 1/64 of a device pixel. Computed to be a whole number of those, the
+		alignment can come out just short and lose the last one, so it is scaled up a little. */
+	margin-top: calc(var(--chat-list-scroll-alignment) * 1.001);
+}
+
 .interactive-list > .chat-scroll-down {
 	padding: 4px;
 }
@@ -424,6 +443,7 @@
 
 /* Show toolbar on hover and last response. Keep it visible when keyboard focus moves inside the response. */
 .interactive-item-container.interactive-response.chat-most-recent-response:not(.chat-response-loading) .chat-footer-toolbar,
+.interactive-item-container.interactive-response.chat-persistent-footer:not(.chat-response-loading) .chat-footer-toolbar,
 .interactive-item-container.interactive-response:not(.chat-response-loading):focus-within .chat-footer-toolbar,
 .interactive-item-container.interactive-response:not(.chat-response-loading):focus-within .chat-footer-toolbar .chat-footer-details,
 .interactive-item-container.interactive-response:not(.chat-response-loading).group-hovered .chat-footer-toolbar,
@@ -562,6 +582,11 @@
 	text-overflow: ellipsis;
 }
 
+/* The model details give way first, so the working time is never cut off mid-number. */
+.interactive-item-container .chat-response-working-time {
+	flex-shrink: 0;
+}
+
 .interactive-item-container.interactive-response .chat-footer-toolbar .chat-footer-details.hidden {
 	display: none;
 }
@@ -596,7 +621,8 @@
 	pointer-events: auto;
 }
 
-.monaco-workbench:not(.agent-sessions-workbench) .interactive-item-container.interactive-request.editing .chat-request-timestamp-container {
+/* Not in session chats, which pad it themselves, whatever window shows them. */
+.monaco-workbench:not(.agent-sessions-workbench) .interactive-item-container.interactive-request.editing .chat-request-timestamp-container:where(:not(.sessions-chat *)) {
 	box-sizing: border-box;
 	padding-inline-end: var(--vscode-spacing-size160);
 }
@@ -726,6 +752,7 @@
 	}
 }
 
+/* NOTE- BLOCKQUOTE_HORIZONTAL_INSET in chatMarkdownContentPart.ts sizes request code blocks to this padding and border */
 .interactive-item-container .value .rendered-markdown blockquote {
 	margin: 0px;
 	padding: 0px 16px 0 10px;
@@ -740,12 +767,13 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.interactive-item-container .value .rendered-markdown .rendered-markdown-table-scroll-wrapper {
+/* Markdown tables look the same in the transcript and in question cards. */
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown .rendered-markdown-table-scroll-wrapper {
 	width: 100%;
 	margin-bottom: 16px;
 }
 
-.interactive-item-container .value .rendered-markdown table {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table {
 	text-align: left;
 	border-radius: var(--vscode-cornerRadius-medium);
 	overflow: hidden;
@@ -754,25 +782,25 @@
 	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
 }
 
-.interactive-item-container .value .rendered-markdown table td,
-.interactive-item-container .value .rendered-markdown table th {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table td,
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table th {
 	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
 	border-top: none;
 	border-left: none;
 	padding: 4px 6px;
 }
 
-.interactive-item-container .value .rendered-markdown table th {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table th {
 	white-space: normal;
 	overflow-wrap: break-word;
 }
 
-.interactive-item-container .value .rendered-markdown table td:last-child,
-.interactive-item-container .value .rendered-markdown table th:last-child {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table td:last-child,
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table th:last-child {
 	border-right: none;
 }
 
-.interactive-item-container .value .rendered-markdown table tbody tr:last-child td {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table tbody tr:last-child td {
 	border-bottom: none;
 }
 
@@ -1092,6 +1120,8 @@ following list content ends up with no space above it. Add a matching top margin
 have to be updated for changes to the rules above, or to support more deeply nested lists. */
 .interactive-item-container .value .rendered-markdown ul .interactive-result-code-block {
 	margin-left: -24px;
+	/* The dedented block is wider than the list item */
+	max-width: none;
 }
 
 .interactive-item-container .value .rendered-markdown ul ul .interactive-result-code-block {
@@ -1100,6 +1130,8 @@ have to be updated for changes to the rules above, or to support more deeply nes
 
 .interactive-item-container .value .rendered-markdown ol .interactive-result-code-block {
 	margin-left: -28px;
+	/* The dedented block is wider than the list item */
+	max-width: none;
 }
 
 .interactive-item-container .value .rendered-markdown ol ol .interactive-result-code-block {
@@ -1240,6 +1272,8 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	width: 100%;
 	height: 100%;
 	box-sizing: border-box;
+	/* Above what the chat layers over its content, such as its sticky scroll, its pet and its scroll-down button, which the drop covers too. */
+	z-index: 20;
 
 	display: none;
 }
@@ -1250,14 +1284,23 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	justify-content: center;
 }
 
+/*
+ * While it only shows that the input takes the drag, the drag reaches the input under it: the overlay would otherwise
+ * replace what is under the drag as the input takes it, which ends the drag over it without a `dragleave`.
+ */
+.chat-dnd-overlay.chat-dnd-overlay-input-hint {
+	pointer-events: none;
+}
+
 .chat-dnd-overlay .attach-context-overlay-text {
-	padding: 0.6em;
-	margin: 0.2em;
-	line-height: 12px;
-	height: 12px;
 	display: flex;
 	align-items: center;
-	text-align: center;
+}
+
+.chat-dnd-overlay .attach-context-overlay-text .overlay-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .chat-dnd-overlay .attach-context-overlay-text .codicon {
@@ -1504,8 +1547,12 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	transition: background-color 250ms ease, color 250ms ease;
 }
 
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .action-item .action-label.codicon-arrow-up-compact {
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
 /* Nudge icon position to ensure it looks optically aligned within the button */
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .action-item.chat-submit-button > .action-label.codicon-arrow-up-compact::before {
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .action-item .action-label.codicon-arrow-up-compact::before {
 	display: inline-block;
 	transform: translateY(0.5px);
 }
@@ -1540,11 +1587,12 @@ have to be updated for changes to the rules above, or to support more deeply nes
 }
 
 /* A host-provided label (for example "Run 3 Attempts") shares the button surface. */
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .action-item.chat-submit-button.labeled {
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar :is(.action-item, .action-container).chat-submit-button.labeled {
 	display: flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size40);
 	padding-left: var(--vscode-spacing-size80);
+	border-radius: var(--vscode-cornerRadius-circle);
 
 	&:not(.disabled) {
 		background-color: var(--vscode-button-background);
@@ -1556,6 +1604,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 
 		> .action-label {
 			background: transparent;
+			color: var(--vscode-button-foreground);
 		}
 
 		&:is(:hover, .hovered, :focus-within) {
@@ -1568,7 +1617,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 }
 
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .action-item.chat-submit-button > .chat-submit-button-label {
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar :is(.action-item, .action-container).chat-submit-button > .chat-submit-button-label {
 	order: -1;
 	font-size: var(--vscode-fontSize-label1);
 	color: var(--vscode-descriptionForeground);
@@ -1576,8 +1625,31 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	cursor: pointer;
 }
 
-.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .action-item.chat-submit-button:not(.labeled) > .chat-submit-button-label {
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar :is(.action-item, .action-container).chat-submit-button:not(.labeled) > .chat-submit-button-label,
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-submit-button.label-only > .chat-submit-button-label {
 	display: none;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-submit-button.labeled.label-only {
+	padding: 0;
+	gap: 0;
+
+	> .action-label {
+		display: flex;
+		align-items: center;
+		width: auto;
+		height: var(--chat-input-control-height);
+		padding: 0 var(--vscode-spacing-size80);
+		font-family: inherit;
+		font-size: var(--vscode-fontSize-label1);
+		font-weight: var(--vscode-fontWeight-regular);
+		border-radius: inherit;
+		white-space: nowrap;
+
+		&::before {
+			display: none;
+		}
+	}
 }
 
 .interactive-session .chat-editing-session {
@@ -2292,9 +2364,77 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	max-width: 100%;
 }
 
-.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item .codicon,
-.monaco-workbench .interactive-session .chat-input-toolbars .action-label .codicon {
+.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item:not(.label-only, .chat-submit-button-label-only, .chat-send-button) .codicon,
+.monaco-workbench .interactive-session .chat-input-toolbars .action-label:not(:where(.chat-send-button .action-label)) .codicon {
 	color: var(--vscode-icon-foreground) !important;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button:not(.disabled) {
+	background-color: var(--vscode-button-background);
+
+	&:is(:hover, .hovered, :focus-within) {
+		background-color: var(--vscode-button-hoverBackground);
+	}
+
+	.action-label {
+		background: transparent;
+		color: var(--vscode-button-foreground);
+	}
+
+	.action-label .codicon {
+		color: var(--vscode-button-foreground);
+	}
+
+	> .action-container.chat-submit-button.labeled {
+		background-color: transparent;
+	}
+
+	> .dropdown-action-container {
+		border-left: var(--vscode-strokeThickness) solid var(--vscode-button-separator, transparent);
+	}
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .dropdown-action-container {
+	box-sizing: border-box;
+	flex: 0 0 var(--chat-input-control-height);
+	height: var(--chat-input-control-height);
+
+	.action-label {
+		box-sizing: border-box;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		height: 100%;
+		margin-left: 0;
+		padding: 0;
+	}
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) {
+	box-sizing: border-box;
+	flex: 0 0 var(--chat-input-control-height);
+	width: var(--chat-input-control-height);
+	height: var(--chat-input-control-height);
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) > .action-label {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button.disabled {
+	background-color: transparent;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .dropdown-action-container.disabled .action-label {
+	opacity: 0.4;
+	pointer-events: none;
 }
 
 .monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item.disabled .codicon,
@@ -2414,8 +2554,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 }
 
 .chat-attached-context .chat-attached-context-attachment.show-file-icons.warning,
-.chat-attached-context .chat-attached-context-attachment.show-file-icons.partial-warning,
-.chat-attached-context .chat-attached-context-attachment.show-file-icons.auto-image-warning {
+.chat-attached-context .chat-attached-context-attachment.show-file-icons.partial-warning {
 	border-color: var(--vscode-notificationsWarningIcon-foreground);
 }
 
@@ -2645,6 +2784,36 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	text-decoration: inherit;
 }
 
+/*
+ * The pills of the issues and pull requests of a repository differ only by their number. A pill that is
+ * shortened to fit shortens the repository and keeps the number, which is the suffix of its label.
+ */
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .monaco-icon-name-container {
+	min-width: 0;
+}
+
+/* The number is not clipped at its box either, which would dim the edge of its first character. */
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .monaco-icon-suffix-container {
+	flex-shrink: 0;
+	overflow: visible;
+}
+
+/* The number reads as part of the name rather than as a description of it. */
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .label-suffix {
+	color: inherit;
+}
+
+/* A block shows an ellipsis for the part of the repository that is cut off, which a flex container does not. */
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .monaco-highlighted-label {
+	display: block;
+}
+
+/* The icon of the label takes the height of its line, which centers it as the flex container did. */
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .monaco-highlighted-label .codicon {
+	line-height: inherit;
+	vertical-align: top;
+}
+
 .interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label .monaco-button.codicon.codicon-close-compact,
 .interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-button.codicon.codicon-close-compact,
 .interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label .monaco-button.codicon.codicon-add-compact,
@@ -2655,6 +2824,18 @@ have to be updated for changes to the rules above, or to support more deeply nes
 
 .interactive-session .chat-attached-context .chat-attached-context-attachment .chat-attached-context-download-button {
 	display: none;
+}
+
+/* An image in the input ends with a Mark Up button, which mirrors the remove button that starts the pill. */
+.interactive-session .chat-attached-context .chat-attached-context-attachment.can-mark-up {
+	padding-right: 0;
+}
+
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-button.chat-attached-context-mark-up-button {
+	order: 1;
+	padding-left: var(--vscode-spacing-size40);
+	padding-right: var(--vscode-spacing-size40);
+	color: var(--vscode-descriptionForeground);
 }
 
 .interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label .codicon {
@@ -2719,6 +2900,17 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	-webkit-mask-position: center;
 }
 
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label > .monaco-file-icon {
+	width: var(--vscode-codiconFontSize-compact);
+	height: var(--vscode-codiconFontSize-compact);
+	margin-right: 0;
+	align-self: center;
+	background-size: contain;
+	background-position: center;
+	--file-icon-mask-size: contain;
+	--file-icon-mask-position: center;
+}
+
 .interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.predefined-file-icon::before {
 	padding: 0 0 0 2px;
 	align-content: center;
@@ -2731,11 +2923,18 @@ have to be updated for changes to the rules above, or to support more deeply nes
 /* An attachment shown as a pill inline with the text of a request, see `chat.inlineAttachments.enabled`. */
 .interactive-session .interactive-item-container.interactive-request .value .rendered-markdown .chat-attached-context.chat-request-inline-attachment {
 	display: inline-flex;
-	vertical-align: middle;
 	max-width: 100%;
 	width: auto;
 	margin: 0;
 	padding: 0;
+}
+
+/*
+ * The label of the pill sits on the baseline of the text of the request. The pill takes its baseline from its
+ * first box, which would be its icon, so a box without text that is laid out as the line of its label comes first.
+ */
+.interactive-session .interactive-item-container.interactive-request .value .rendered-markdown .chat-request-inline-attachment .chat-attached-context-attachment::before {
+	content: '\200b';
 }
 
 /* Codicons in the text of a request are moved down to its baseline, while those of a pill are centered in it. */
@@ -2874,9 +3073,21 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	color: var(--vscode-chat-slashCommandForeground);
 }
 
+/*
+ * A reference in the text of a request that is not an attachment pill, such as a slash command, is level with the
+ * pills beside it, and its text stays on the baseline of the text of the request. Its box is a line that also holds
+ * the label of a pill, without text: 18px high, in the smaller font of a pill and inside the width of its border.
+ */
 .interactive-item-container.interactive-request .chat-resource-widget {
-	vertical-align: middle;
+	display: inline-block;
+	padding-block: var(--vscode-strokeThickness);
 	line-height: normal;
+}
+
+.interactive-item-container.interactive-request .chat-resource-widget::before {
+	content: '\200b';
+	font-size: var(--vscode-chat-font-size-body-xs);
+	line-height: 18px;
 }
 
 .interactive-item-container .chat-resource-widget,
@@ -3568,7 +3779,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	line-height: unset;
 }
 
-.interactive-session .chat-used-context.show-checkmarks .chat-used-context-label .monaco-button {
+.interactive-session .chat-used-context:is(.show-checkmarks, .chat-model-router-routing) .chat-used-context-label .monaco-button {
 	gap: 4px;
 	margin-left: 0;
 }
@@ -3598,12 +3809,12 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	color: var(--vscode-icon-foreground) !important;
 }
 
-/* Hide the leading icon on collapsible parts by default; show-checkmarks restores it */
+/* Hide the leading icon on collapsible parts by default; show-checkmarks restores it, and a model router's routing line always shows its icon */
 .interactive-session .chat-used-context-label .monaco-icon-button > .codicon:first-child:not(.chat-collapsible-hover-chevron):not(.codicon-error-compact):not(.codicon-warning-compact) {
 	display: none;
 }
 
-.interactive-session .chat-used-context.show-checkmarks .chat-used-context-label .monaco-icon-button > .codicon:first-child:not(.chat-collapsible-hover-chevron) {
+.interactive-session .chat-used-context:is(.show-checkmarks, .chat-model-router-routing) .chat-used-context-label .monaco-icon-button > .codicon:first-child:not(.chat-collapsible-hover-chevron) {
 	display: inline-block;
 }
 
@@ -3791,6 +4002,93 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	display: none;
 }
 
+.chat-working-progress > .chat-live-response-stats {
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+/* Leading stats take the place of a generic working phrase, and lead a label or activities that name a state. */
+.chat-working-progress-generic-label > .chat-working-progress-leading-stats:not([hidden]) ~ .rendered-markdown.progress-step {
+	display: none;
+}
+
+.chat-working-progress:not(.chat-working-progress-generic-label) > .chat-working-progress-leading-stats::after {
+	content: '\00b7';
+}
+
+/* Trailing stats follow the phrase, label or activities, after the same separator. Those keep their width and the stats
+	take what is left of the row, so a narrow row truncates the stats instead of wrapping its label or drawing them over it. */
+.chat-working-progress > .chat-working-progress-trailing-stats {
+	flex: 1 1 0;
+	min-width: 0;
+	/* No wider than their text, so their hover does not reach into the empty rest of the row. */
+	max-width: max-content;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.chat-working-progress > .chat-working-progress-trailing-stats::before {
+	content: '\00b7';
+}
+
+/* Every separator in the row is a dot centered in a slot of the same width: around the stats and between them. */
+.chat-working-progress > .chat-working-progress-leading-stats::after,
+.chat-working-progress > .chat-working-progress-trailing-stats::before,
+.chat-working-progress > .chat-live-response-stats > .chat-live-response-stats-separator {
+	display: inline-block;
+	width: var(--vscode-spacing-size120);
+	text-align: center;
+}
+
+/* After activities, the button draws the separator instead, sharing that slot with its chevron so they can swap in place. */
+.chat-working-progress-has-activities > .chat-working-progress-trailing-stats::before {
+	content: none;
+}
+
+.chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-item .monaco-button.chat-pill-button.secondary {
+	display: grid;
+	grid-template-columns: auto minmax(0, auto) auto;
+	align-items: center;
+	gap: 0;
+
+	> .chat-pill-icon {
+		grid-area: 1 / 1;
+	}
+
+	> .chat-pill-label {
+		grid-area: 1 / 2;
+	}
+}
+
+.chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-button::after {
+	content: '\00b7';
+	grid-area: 1 / 3;
+	width: var(--vscode-spacing-size120);
+	text-align: center;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+	transition: opacity 100ms ease-in-out;
+}
+
+.chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-button .chat-pill-chevron.codicon {
+	grid-area: 1 / 3;
+	justify-self: center;
+}
+
+/* The chevron takes the separator's place in the states that show it, so nothing moves. */
+.chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-button:is(:hover, .hovered, :focus-visible, [aria-expanded="true"])::after {
+	opacity: 0;
+}
+
+.monaco-reduce-motion .chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-button::after {
+	transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.chat-working-progress-has-trailing-stats .chat-working-activities .chat-pill-button::after {
+		transition: none;
+	}
+}
+
 .chat-working-activities {
 	--chat-pill-background: transparent;
 	display: flex;
@@ -3800,7 +4098,9 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	min-width: 0;
 }
 
-.chat-working-activities .monaco-action-bar .chat-dropdown-pill {
+/* Named with both of the widget's classes to outrank the pill sizing in `chatPills.css`, which otherwise ties on
+	specificity and, loaded later, keeps a pill at its full width in a row too narrow for it. */
+.chat-pills.chat-working-activities .monaco-action-bar .chat-dropdown-pill {
 	max-width: 100%;
 	flex-shrink: 1;
 	min-width: 0;
@@ -3917,6 +4217,11 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	flex-direction: row;
 	padding: 8px 12px;
 	gap: 6px;
+}
+
+/* The mute button uses the chat input notice action's styles; it sits on the right. */
+.chat-notification-widget .chat-notification-widget-action {
+	margin-left: auto;
 }
 
 .interactive-item-container .chat-confirmation-widget .interactive-result-code-block,
@@ -4353,6 +4658,10 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	.interactive-item-container.interactive-request .value {
 		display: flex !important;
 		flex-direction: column !important;
+	}
+
+	/* System-initiated requests are notices, which keep the left-hand layout of the agent's own messages. */
+	.interactive-item-container.interactive-request:not(.system-initiated-request) .value {
 		align-items: flex-end !important;
 	}
 
@@ -4365,6 +4674,12 @@ have to be updated for changes to the rules above, or to support more deeply nes
 		width: fit-content;
 		margin-bottom: var(--vscode-spacing-size60);
 		position: relative;
+	}
+
+	/* Request code blocks are laid out to the row width, see CodeBlockPart.layout */
+	.interactive-item-container.interactive-request .value .rendered-markdown.chat-markdown-has-code-block {
+		box-sizing: border-box;
+		max-width: 100%;
 	}
 
 	.chat-request-disclosure {
@@ -4393,7 +4708,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 
 	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value .rendered-markdown .chat-request-text,
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > p:first-child {
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6):first-child {
 		/* Clamp request text to 2 lines — only in sticky scroll */
 		display: -webkit-box;
 		line-clamp: 2;
@@ -4402,15 +4717,40 @@ have to be updated for changes to the rules above, or to support more deeply nes
 		overflow: hidden;
 	}
 
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > p:first-child ~ * {
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :first-child ~ * {
 		display: none;
 	}
 
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > p:first-child {
+	/* A code block or a table is cut off at the height of 2 lines instead. A line clamp counts the lines of table cells in WebKit, which would cut a table off inside its header row. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :first-child:not(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
+		max-height: 2lh;
+		overflow: hidden;
+	}
+
+	/* Inside a list or a quote, the clamp skips a code block or a table and would show it in full. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol, blockquote):first-child :is([data-code], .rendered-markdown-table-scroll-wrapper) {
+		display: none;
+	}
+
+	/* The clamped block ends with its last line, without the space below it or below the last blocks inside it. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :first-child,
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol, blockquote):first-child :is(p, ul, ol, blockquote):last-child {
 		margin-block-end: 0;
 	}
 
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown.chat-request-has-more > p:first-child::after {
+	/* List items are spaced by their top margin alone. WebKit lays the clamped block out as a flexbox, where the margins of adjacent items add up instead of collapsing. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol, blockquote):first-child li {
+		margin-block-end: 0;
+	}
+
+	/* A list starts with the margin of its first item, so it ends with the same space, which the clamp cuts off. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol):first-child {
+		padding-block-end: var(--vscode-spacing-size40);
+	}
+
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown.chat-request-has-more > :is(p, h1, h2, h3, h4, h5, h6):first-child::after,
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown.chat-request-has-more > :is(ul, ol):first-child > li:last-child::after,
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown.chat-request-has-more > blockquote:first-child > :last-child::after {
 		content: '\2026';
 	}
 
@@ -4575,8 +4915,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 
 	.interactive-item-container.interactive-request .value .chat-request-attachment-cards .chat-attached-context-attachment.image-attachment.warning,
-	.interactive-item-container.interactive-request .value .chat-request-attachment-cards .chat-attached-context-attachment.image-attachment.partial-warning,
-	.interactive-item-container.interactive-request .value .chat-request-attachment-cards .chat-attached-context-attachment.image-attachment.auto-image-warning {
+	.interactive-item-container.interactive-request .value .chat-request-attachment-cards .chat-attached-context-attachment.image-attachment.partial-warning {
 		border-color: var(--vscode-notificationsWarningIcon-foreground);
 	}
 
@@ -5169,7 +5508,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 .interactive-item-container.pending-request {
 	opacity: 0.7;
 
-	.request-hover {
+	&:not(.scheduled-request) .request-hover {
 		top: -17px !important;
 	}
 }
@@ -5226,6 +5565,182 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	font-size: var(--vscode-chat-font-size-body-xs);
 	font-weight: var(--vscode-fontWeight-semiBold);
 	color: var(--vscode-descriptionForeground);
+}
+
+.interactive-item-container.scheduled-request {
+	&.scheduled-request-editing {
+		opacity: 1;
+
+		.chat-request-timestamp-container {
+			height: auto;
+			margin-top: var(--vscode-spacing-size40);
+			pointer-events: auto;
+		}
+	}
+
+	.scheduled-request-editor {
+		display: flex;
+		flex-direction: column;
+		gap: var(--vscode-spacing-size80);
+		width: 100%;
+	}
+
+	.scheduled-request-editor-actions {
+		display: flex;
+		justify-content: flex-end;
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+	}
+
+	.scheduled-request-editor .monaco-button {
+		width: auto;
+		flex: 0 0 auto;
+		margin: 0;
+		height: var(--chat-input-control-height);
+		padding: 0 var(--vscode-spacing-size80);
+		border: none;
+		font-size: var(--vscode-fontSize-label1);
+		border-radius: var(--vscode-cornerRadius-circle);
+	}
+
+	.scheduled-request-cancel {
+		color: var(--vscode-foreground);
+		background-color: transparent;
+	}
+
+	.scheduled-request-cancel:not(.disabled):hover {
+		background-color: var(--vscode-toolbar-hoverBackground);
+		outline: var(--vscode-strokeThickness) dashed var(--vscode-toolbar-hoverOutline);
+		outline-offset: calc(-1 * var(--vscode-strokeThickness));
+	}
+
+	.scheduled-request-save {
+		display: flex;
+		min-width: 0;
+		border-radius: var(--vscode-cornerRadius-circle);
+		background-color: var(--vscode-button-background);
+		box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-contrastBorder, transparent);
+	}
+
+	.scheduled-request-save .scheduled-request-save-label {
+		flex: 0 1 auto;
+		min-width: 0;
+		padding-left: var(--vscode-spacing-size100);
+		border-radius: var(--vscode-cornerRadius-circle) 0 0 var(--vscode-cornerRadius-circle);
+
+		> span {
+			min-width: 0;
+			overflow: hidden;
+			white-space: nowrap;
+			text-overflow: ellipsis;
+		}
+	}
+
+	.scheduled-request-save-separator {
+		align-self: stretch;
+		width: var(--vscode-strokeThickness);
+		margin: var(--vscode-spacing-size40) 0;
+		background-color: var(--vscode-button-separator);
+	}
+
+	.scheduled-request-save .scheduled-request-edit-time {
+		width: var(--vscode-spacing-size240);
+		padding: 0;
+		border-radius: 0 var(--vscode-cornerRadius-circle) var(--vscode-cornerRadius-circle);
+
+		.codicon {
+			font-size: var(--vscode-codiconFontSize-compact);
+		}
+	}
+
+	.scheduled-request-editor-actions .monaco-button:focus-visible {
+		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: var(--vscode-strokeThickness);
+	}
+
+	&.interactive-request .scheduled-request-actions {
+		/* Keep the toolbar out of the preceding message's inline editor. */
+		top: calc(-1 * var(--vscode-spacing-size80));
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	&.interactive-request:hover .scheduled-request-actions,
+	&.interactive-request:focus-within .scheduled-request-actions {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	.scheduled-request-header {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+		color: var(--vscode-descriptionForeground);
+		font-size: var(--vscode-chat-font-size-body-xs);
+	}
+
+	.value .rendered-markdown .scheduled-request-header > .codicon {
+		top: 0;
+		font-size: var(--vscode-codiconFontSize-compact);
+	}
+
+	.scheduled-request-description {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.scheduled-request-time {
+		flex: 0 1 auto;
+		display: inline-grid;
+		overflow: hidden;
+
+		> time {
+			grid-area: 1 / 1;
+			overflow: hidden;
+			white-space: nowrap;
+			text-overflow: ellipsis;
+			transition: opacity 160ms ease, transform 160ms ease;
+		}
+
+		> .scheduled-request-exact {
+			opacity: 0;
+			transform: translateY(100%);
+		}
+	}
+
+	.scheduled-request-time:hover,
+	.rendered-markdown:focus-visible .scheduled-request-time {
+		> .scheduled-request-from-now {
+			opacity: 0;
+			transform: translateY(-100%);
+		}
+
+		> .scheduled-request-exact {
+			opacity: 1;
+			transform: translateY(0);
+		}
+	}
+
+	.scheduled-request-text,
+	.scheduled-request-attachments {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	.scheduled-request-attachments {
+		color: var(--vscode-descriptionForeground);
+		font-size: var(--vscode-chat-font-size-body-xs);
+	}
+}
+
+.monaco-reduce-motion .interactive-item-container.scheduled-request .scheduled-request-time > time {
+	transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.interactive-item-container.scheduled-request .scheduled-request-time > time {
+		transition: none;
+	}
 }
 
 /* Outline removal except for HC themes */

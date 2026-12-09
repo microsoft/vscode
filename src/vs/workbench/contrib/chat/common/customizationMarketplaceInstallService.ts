@@ -127,4 +127,6 @@ export interface ICustomizationMarketplaceInstallService {
 	cancelConnectorOperation(resource: ICustomizationMarketplaceResource): void;
 	/** Removes a previously installed marketplace resource through its owning service. */
 	uninstall(resource: ICustomizationMarketplaceResource): Promise<void>;
+	/** Removes an exact installation in the bound harness, without falling back to workbench ownership. */
+	uninstallProviderInstallation(session: URI, installationId: string): Promise<void>;
 }

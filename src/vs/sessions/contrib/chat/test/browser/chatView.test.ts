@@ -34,7 +34,7 @@ import { MockContextKeyService } from '../../../../../platform/keybinding/test/c
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
-import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { CHAT_WIDGET_VIEW_STATE_CACHE_LIMIT } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { getCompactCodicon } from '../../../../../workbench/contrib/chat/browser/chatIcons.js';
 import { IChatRequestTranscriptContextVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
@@ -69,13 +69,16 @@ import { ISessionsManagementService } from '../../../../../workbench/contrib/ses
 import { ChatInteractivity, IChat, ISession, ISessionPreparationProgress, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService, observeSessionSandboxToggle } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { ISessionHost } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { SessionsChatBackgroundRenderer, SessionsChatBackgroundReplica } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundRenderer.js';
 import { ISessionsChatBackground, ISessionsChatBackgroundService } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundService.js';
 import { DefaultChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chat/defaultChatViewFactory.js';
+import { defaultNewSessionPresentation } from '../../../../../workbench/contrib/sessions/browser/chat/defaultNewSessionPresentation.js';
 import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../../../../workbench/contrib/sessions/common/layoutConstants.js';
-import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
+import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
+import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../../workbench/contrib/sessions/common/theme.js';
 import { SessionsChatViewStateService } from '../../../../../workbench/contrib/sessions/browser/chat/chatViewStateService.js';
 import { NewChatInSessionWidget } from '../../../../../workbench/contrib/sessions/browser/chat/newChatInSessionWidget.js';
 import { NestedChatWorkspaceControls } from '../../../../../workbench/contrib/sessions/browser/chat/nestedChatWorkspacePicker.js';
@@ -167,7 +170,7 @@ suite('Sessions - Chat View', () => {
 		disposables.add(toDisposable(() => workbench.remove()));
 		workbench.style.cssText = 'position: fixed; top: 0; left: 0; --vscode-spacing-size120: 12px; --vscode-spacing-size20: 2px; --vscode-spacing-size40: 4px; --vscode-spacing-size60: 6px; --vscode-spacing-size80: 8px; --vscode-spacing-size240: 24px; --vscode-strokeThickness: 1px;';
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
-		const view = dom.append(part, dom.$('.chat-view-chat'));
+		const view = dom.append(part, dom.$('.chat-view-chat.sessions-chat'));
 		const session = dom.append(view, dom.$('.interactive-session.prompt-timeline-host.prompt-timeline-with-rail'));
 		session.style.cssText = 'width: 480px; height: 300px; --prompt-timeline-bottom: 100px;';
 		const list = dom.append(session, dom.$('.interactive-list'));
@@ -287,7 +290,7 @@ suite('Sessions - Chat View', () => {
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
 		const session = dom.append(part, dom.$('.session-view'));
 		const group = dom.append(session, dom.$('.chat-group-view.active-group'));
-		const view = dom.append(group, dom.$('.chat-view'));
+		const view = dom.append(group, dom.$('.chat-view.sessions-chat'));
 		const chat = dom.append(view, dom.$('.interactive-session'));
 		const list = dom.append(chat, dom.$('.interactive-list'));
 		const request = dom.append(list, dom.$('.interactive-item-container.interactive-request'));
@@ -357,16 +360,16 @@ suite('Sessions - Chat View', () => {
 			timelineVisibility: state.timelineVisibility,
 			transcriptBetweenEndpoints: Number.parseFloat(state.transcriptOpacity) > 0.85 && Number.parseFloat(state.transcriptOpacity) < 1,
 		});
-		const resting = { bubbleOpacity: 0, requestTint: 'linear-gradient(color(srgb 0 0 0 / 0), color(srgb 0 0 0 / 0))', pillsOpacity: 0, pillsVisibility: 'hidden', timelineOpacity: 0, timelineVisibility: 'hidden', transcriptOpacity: '0.85' };
+		const resting = { bubbleOpacity: 0, requestTint: 'linear-gradient(color(srgb 0.376471 0.376471 0.376471 / 0.4), color(srgb 0.376471 0.376471 0.376471 / 0.4))', pillsOpacity: 0, pillsVisibility: 'hidden', timelineOpacity: 0, timelineVisibility: 'hidden', transcriptOpacity: '0.85' };
 		const revealed = { bubbleOpacity: 0.75, requestTint: 'linear-gradient(color(srgb 0.376471 0.376471 0.376471 / 0.75), color(srgb 0.376471 0.376471 0.376471 / 0.75))', pillsOpacity: 1, pillsVisibility: 'visible', timelineOpacity: 1, timelineVisibility: 'visible', transcriptOpacity: '1' };
 		const fading = { opacityBetweenEndpoints: true, tintBetweenEndpoints: true, pillsVisibility: 'visible', timelineVisibility: 'visible', transcriptBetweenEndpoints: true };
 		assert.deepStrictEqual({ hidden, durations, halfwayIn: isFading(halfwayIn), visible, halfwayOut: isFading(halfwayOut), fadedOut, reducedMotionVisible, reducedMotionAnimations, reducedMotionHidden }, {
-			hidden: resting, durations: [[100, 100], [100, 100], [100, 100]], halfwayIn: fading, visible: revealed, halfwayOut: fading, fadedOut: resting,
+			hidden: resting, durations: [[100, 100, 100], [100, 100], [100, 100]], halfwayIn: fading, visible: revealed, halfwayOut: fading, fadedOut: resting,
 			reducedMotionVisible: revealed, reducedMotionAnimations: [0, 0, 0], reducedMotionHidden: resting,
 		});
 	});
 
-	test('recesses inactive bubble backgrounds independently of their contents', () => {
+	test('fades inactive request bubbles and recesses response backgrounds independently of their contents', () => {
 		const workbench = dom.append(document.body, dom.$('.monaco-workbench.agent-sessions-workbench'));
 		disposables.add(toDisposable(() => workbench.remove()));
 		workbench.style.setProperty('--vscode-chat-requestBubbleBackground', 'rgb(96, 96, 96)');
@@ -377,7 +380,7 @@ suite('Sessions - Chat View', () => {
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
 		const session = dom.append(part, dom.$('.session-view.is-active'));
 		const group = dom.append(session, dom.$('.chat-group-view.active-group'));
-		const view = dom.append(group, dom.$('.chat-view'));
+		const view = dom.append(group, dom.$('.chat-view.sessions-chat'));
 		const chat = dom.append(view, dom.$('.interactive-session'));
 		const list = dom.append(chat, dom.$('.interactive-list'));
 		list.style.transition = 'none';
@@ -433,8 +436,8 @@ suite('Sessions - Chat View', () => {
 		group.classList.add('active-group');
 		const restored = readBubbles();
 
-		const tint = 'color(srgb 0 0 0 / 0)';
-		const hoverTint = tint;
+		const tint = 'color(srgb 0.376471 0.376471 0.376471 / 0.4)';
+		const hoverTint = 'color(srgb 0.501961 0.501961 0.501961 / 0.4)';
 		const dimmed = { background: tint, hoverBackground: hoverTint, wallpaperTint: 'none', responseBackgroundOpacity: '0', effectiveResponseBackgroundOpacity: 0, contentOpacity: '1' };
 		const activeWallpaper = { background: 'rgb(16, 16, 16)', hoverBackground: 'rgb(16, 16, 16)', wallpaperTint: 'linear-gradient(rgb(96, 96, 96), rgb(96, 96, 96))', responseBackgroundOpacity: '1', effectiveResponseBackgroundOpacity: 1, contentOpacity: '1' };
 		const revealed = { ...active, background: 'color(srgb 0.376471 0.376471 0.376471 / 0.75)', hoverBackground: 'color(srgb 0.501961 0.501961 0.501961 / 0.75)', responseBackgroundOpacity: '0.75', effectiveResponseBackgroundOpacity: 0.75 };
@@ -591,7 +594,7 @@ suite('Sessions - Chat View', () => {
 
 	for (const inputOnly of [false, true]) {
 		test(`reads the widget offset only for a visible external banner and keeps input sizing independent for input-only hosts: ${inputOnly}`, () => {
-			const element = dom.$('.chat-view-chat');
+			const element = dom.$('.chat-view-chat.sessions-chat');
 			const banner = dom.append(element, dom.$('.external-session-banner.hidden'));
 			const progress = dom.append(element, dom.$('.monaco-progress-container'));
 			const widgetContainer = dom.append(element, dom.$('.chat-view-widget'));
@@ -638,7 +641,7 @@ suite('Sessions - Chat View', () => {
 	}
 
 	test('reads the widget offset only for a visible external banner or while showing only the input, and lays out the input with its room to grow', () => {
-		const element = dom.$('.chat-view-chat');
+		const element = dom.$('.chat-view-chat.sessions-chat');
 		const banner = dom.append(element, dom.$('.external-session-banner.hidden'));
 		const progress = dom.append(element, dom.$('.monaco-progress-container'));
 		const widgetContainer = dom.append(element, dom.$('.chat-view-widget'));
@@ -1135,7 +1138,7 @@ suite('Sessions - Chat View', () => {
 		part.style.position = 'relative';
 		part.style.width = '600px';
 		part.style.height = '400px';
-		const chatView = dom.append(part, dom.$('.chat-view'));
+		const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 		const session = dom.append(chatView, dom.$('.interactive-session'));
 		const interactiveList = dom.append(session, dom.$('.interactive-list'));
 		const list = dom.append(interactiveList, dom.$('.monaco-list'));
@@ -2666,8 +2669,7 @@ suite('Sessions - Chat View', () => {
 			readonly activeSession = constObservable<ITestSessionWithChat | undefined>(upcastPartial<ITestSessionWithChat>({ sessionId: 'session', activeChat: constObservable(activeChat), mainChat: constObservable(activeChat), ...withCreatedStatus(constObservable(false)) }));
 		}();
 		const widget = disposables.add(new NewChatInSessionWidget(
-			{ session: sessionsService.activeSession },
-			new TestConfigurationService(),
+			{ session: sessionsService.activeSession, newSessionPresentation: defaultNewSessionPresentation },
 			instantiationService,
 			new class extends mock<ILogService>() { }(),
 			new class extends mock<INotificationService>() { }(),
@@ -2677,10 +2679,10 @@ suite('Sessions - Chat View', () => {
 			new class extends mock<ISessionsManagementService>() { }(),
 			sessionsService,
 			disposables.add(new InMemoryStorageService()),
-			new TestAccessibilityService(),
 			new class extends mock<IFileService>() { }(),
 			new SessionsChatViewStateService(),
 			upcastPartial<ISessionHost>({}),
+			new class extends mock<ISessionWorkspacesService>() { }(),
 		));
 		const beforeChat = inputOptions?.chat?.get();
 		const view: NewChatView = Object.assign(Object.create(NewChatView.prototype), { _widget: widget });
@@ -2716,8 +2718,7 @@ suite('Sessions - Chat View', () => {
 					readonly activeSession = constObservable<ITestSessionWithChat | undefined>(undefined);
 				}();
 				const widget = disposables.add(new NewChatInSessionWidget(
-					{ session: sessionsService.activeSession },
-					new TestConfigurationService(),
+					{ session: sessionsService.activeSession, newSessionPresentation: defaultNewSessionPresentation },
 					instantiationService,
 					new class extends mock<ILogService>() { }(),
 					new class extends mock<INotificationService>() { }(),
@@ -2727,10 +2728,10 @@ suite('Sessions - Chat View', () => {
 					new class extends mock<ISessionsManagementService>() { }(),
 					sessionsService,
 					disposables.add(new InMemoryStorageService()),
-					new TestAccessibilityService(),
 					new class extends mock<IFileService>() { }(),
 					viewStateService,
 					upcastPartial<ISessionHost>({}),
+					new class extends mock<ISessionWorkspacesService>() { }(),
 				));
 				return {
 					widget,
@@ -3224,6 +3225,44 @@ suite('Sessions - Chat View', () => {
 		});
 	});
 
+	test('only measures the surface on refresh when it shows codicons', async () => {
+		const clientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
+		const measureRefreshes = async (background: ISessionsChatBackground | undefined) => {
+			const workbench = dom.$('.monaco-workbench.agent-sessions-workbench');
+			const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
+			dom.getWindow(workbench).document.body.appendChild(workbench);
+			const store = new DisposableStore();
+			store.add(toDisposable(() => workbench.remove()));
+			const renderer = store.add(new SessionsChatBackgroundRenderer(part, true, () => 0.5));
+			renderer.setBackground(background);
+			await timeout(20);
+			let reads = 0;
+			Object.defineProperty(part, 'clientWidth', { configurable: true, get() { reads++; return clientWidth.get!.call(this); } });
+			dom.append(part, dom.$('.interactive-item-container'));
+			await timeout(20);
+			part.dispatchEvent(new Event('scroll'));
+			await timeout(20);
+			store.dispose();
+			return reads;
+		};
+
+		assert.deepStrictEqual({
+			none: await measureRefreshes(undefined),
+			image: await measureRefreshes({
+				kind: 'image',
+				backgroundImage: 'url("file:///textures/kirby.png")',
+				backgroundRepeat: 'no-repeat',
+				backgroundSize: 'auto',
+				backgroundPosition: 'right bottom',
+			}),
+			measuresCodicons: await measureRefreshes({ kind: 'codicons' }) > 0,
+		}, {
+			none: 0,
+			image: 0,
+			measuresCodicons: true,
+		});
+	});
+
 	for (const interactive of [false, true]) {
 		test(`only writes Codicon opacity when it changes (${interactive ? 'interactive' : 'decorative'})`, async () => {
 			const codicons = { kind: 'codicons' } as const;
@@ -3385,13 +3424,13 @@ suite('Sessions - Chat View', () => {
 		workbench.style.setProperty('--session-view-background', '#202020');
 		workbench.style.setProperty('--vscode-chat-requestBubbleBackground', 'rgba(255, 255, 255, 0.3)');
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
-		const chatView = dom.append(part, dom.$('.chat-view'));
+		const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 		const session = dom.append(chatView, dom.$('.interactive-session'));
 		const request = dom.append(session, dom.$('.interactive-item-container.interactive-request'));
 		const value = dom.append(request, dom.$('.value'));
 		const bubble = dom.append(value, dom.$('.rendered-markdown'));
 		const plainPart = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
-		const plainChatView = dom.append(plainPart, dom.$('.chat-view'));
+		const plainChatView = dom.append(plainPart, dom.$('.chat-view.sessions-chat'));
 		const plainSession = dom.append(plainChatView, dom.$('.interactive-session'));
 		const plainRequest = dom.append(plainSession, dom.$('.interactive-item-container.interactive-request'));
 		const plainValue = dom.append(plainRequest, dom.$('.value'));
@@ -3419,7 +3458,7 @@ suite('Sessions - Chat View', () => {
 		workbench.style.setProperty('--session-view-background', '#202020');
 		workbench.style.setProperty('--vscode-chat-requestBubbleBackground', 'rgba(255, 255, 255, 0.3)');
 		const appendOrigin = (part: HTMLElement) => {
-			const chatView = dom.append(part, dom.$('.chat-view'));
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 			return dom.append(chatView, dom.$('.chat-request-origin'));
 		};
 		const backgroundPart = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
@@ -3455,7 +3494,7 @@ suite('Sessions - Chat View', () => {
 		workbench.style.setProperty('--session-view-background', '#202020');
 		workbench.style.setProperty('--vscode-chat-requestBubbleBackground', 'rgba(255, 255, 255, 0.3)');
 		const appendAttachment = (part: HTMLElement) => {
-			const chatView = dom.append(part, dom.$('.chat-view'));
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session'));
 			const request = dom.append(session, dom.$('.interactive-item-container.interactive-request'));
 			const value = dom.append(request, dom.$('.value'));
@@ -3488,7 +3527,7 @@ suite('Sessions - Chat View', () => {
 			workbench.style.setProperty('--session-view-background', '#202020');
 			workbench.style.setProperty('--vscode-chat-statusBackground', 'rgba(255, 255, 255, 0.3)');
 			const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
-			const chatView = dom.append(part, dom.$('.chat-view'));
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session'));
 			const request = dom.append(session, dom.$('.interactive-item-container.interactive-request'));
 			const actionRequest = disposables.add(new ChatActionRequestContentPart({
@@ -3528,7 +3567,7 @@ suite('Sessions - Chat View', () => {
 		workbench.style.setProperty('--session-view-background', '#202020');
 		workbench.style.setProperty('--vscode-chat-requestBubbleBackground', 'rgba(255, 255, 255, 0.3)');
 		const appendEditInput = (part: HTMLElement) => {
-			const chatView = dom.append(part, dom.$('.chat-view'));
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session'));
 			const request = dom.append(session, dom.$('.interactive-item-container.interactive-request.editing'));
 			const editContainer = dom.append(request, dom.$('.chat-edit-input-container'));
@@ -3572,7 +3611,7 @@ suite('Sessions - Chat View', () => {
 			workbench.style.setProperty('--vscode-spacing-size80', '8px');
 			workbench.style.setProperty('--vscode-fontSize-label3', '10px');
 			const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
-			const chatView = dom.append(part, dom.$('.chat-view-chat'));
+			const chatView = dom.append(part, dom.$('.chat-view-chat.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session'));
 			const request = dom.append(session, dom.$('.interactive-item-container.interactive-request.editing'));
 			const editContainer = dom.append(request, dom.$('.chat-edit-input-container'));
@@ -3622,7 +3661,7 @@ suite('Sessions - Chat View', () => {
 		const workbench = dom.$('.monaco-workbench.agent-sessions-workbench');
 		workbench.style.setProperty('--session-view-background', '#202020');
 		const appendCheckpointRows = (part: HTMLElement) => {
-			const chatView = dom.append(part, dom.$('.chat-view'));
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session'));
 			const checkpoint = dom.append(session, dom.$('.checkpoint-container'));
 			const restore = dom.append(session, dom.$('.checkpoint-restore-container'));
@@ -3682,14 +3721,14 @@ suite('Sessions - Chat View', () => {
 		workbench.style.setProperty('--vscode-spacing-size240', '24px');
 		workbench.style.setProperty('--vscode-spacing-size320', '32px');
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
-		const chatView = dom.append(part, dom.$('.chat-view'));
+		const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 		const session = dom.append(chatView, dom.$('.interactive-session'));
 		const response = dom.append(session, dom.$('.interactive-item-container.interactive-response'));
 		response.style.width = '600px';
 		const value = dom.append(response, dom.$('.value'));
 		const footer = dom.append(response, dom.$('.chat-footer-toolbar'));
 		const plainPart = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
-		const plainChatView = dom.append(plainPart, dom.$('.chat-view'));
+		const plainChatView = dom.append(plainPart, dom.$('.chat-view.sessions-chat'));
 		const plainSession = dom.append(plainChatView, dom.$('.interactive-session'));
 		const plainResponse = dom.append(plainSession, dom.$('.interactive-item-container.interactive-response'));
 		const createHighContrastResponse = (themeClass: 'hc-black' | 'hc-light') => {
@@ -3704,7 +3743,7 @@ suite('Sessions - Chat View', () => {
 			highContrastWorkbench.style.setProperty('--vscode-strokeThickness', '1px');
 			highContrastWorkbench.style.setProperty('--vscode-contrastBorder', '#ff0000');
 			const highContrastPart = dom.append(highContrastWorkbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
-			const highContrastChatView = dom.append(highContrastPart, dom.$('.chat-view'));
+			const highContrastChatView = dom.append(highContrastPart, dom.$('.chat-view.sessions-chat'));
 			const highContrastResponse = dom.append(highContrastChatView, dom.$('.interactive-item-container.interactive-response'));
 			dom.getWindow(highContrastWorkbench).document.body.appendChild(highContrastWorkbench);
 			return { highContrastWorkbench, highContrastResponse };
@@ -3801,7 +3840,7 @@ suite('Sessions - Chat View', () => {
 			workbench.style.setProperty('--vscode-button-secondaryBorder', '#808080');
 			workbench.style.setProperty('--vscode-strokeThickness', '1px');
 			const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
-			const chatView = dom.append(part, dom.$('.chat-view.chat-view-chat'));
+			const chatView = dom.append(part, dom.$('.chat-view.chat-view-chat.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session'));
 			const secondaryToolbar = dom.append(session, dom.$('.chat-secondary-toolbar'));
 			const inputPart = dom.append(session, dom.$('.interactive-input-part'));
@@ -3913,7 +3952,7 @@ suite('Sessions - Chat View', () => {
 		workbench.style.setProperty('--vscode-toolbar-activeBackground', 'rgba(0, 0, 0, 0.2)');
 		workbench.style.setProperty('--vscode-toolbar-hoverBackground', 'rgba(0, 0, 0, 0.12)');
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
-		const chatView = dom.append(part, dom.$('.chat-view'));
+		const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 		chatView.style.setProperty('--vscode-chat-list-background', '#ffffff');
 		const newChatWidget = dom.append(chatView, dom.$('.sessions-chat-widget'));
 		const newChatContent = dom.append(newChatWidget, dom.$('.new-chat-widget-content'));
@@ -3935,7 +3974,7 @@ suite('Sessions - Chat View', () => {
 		newSessionView.style.setProperty('--vscode-button-secondaryBackground', 'rgba(0, 0, 0, 0)');
 		const newSessionViewContent = dom.append(newSessionView, dom.$('.session-view-content'));
 		// Unlike the session chat, the new-session view has no chat list to set `--vscode-chat-list-background`.
-		const productionNewChatView = dom.append(newSessionViewContent, dom.$('.chat-view.chat-view-new'));
+		const productionNewChatView = dom.append(newSessionViewContent, dom.$('.chat-view.chat-view-new.sessions-chat'));
 		const productionNewChatWidget = dom.append(productionNewChatView, dom.$('.sessions-chat-widget'));
 		const productionNewChatContainer = dom.append(productionNewChatWidget, dom.$('.new-chat-widget-container'));
 		const productionBottomContainer = dom.append(productionNewChatContainer, dom.$('.new-chat-bottom-container'));
@@ -3956,7 +3995,7 @@ suite('Sessions - Chat View', () => {
 		const peerExperimentalContent = dom.append(peerNewChatContainer, dom.$('.new-chat-widget-content.experimental-new-session-composer'));
 		const peerExperimentalOptions = dom.append(peerExperimentalContent, dom.$('.new-chat-session-options'));
 		const plainPart = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
-		const plainChatView = dom.append(plainPart, dom.$('.chat-view'));
+		const plainChatView = dom.append(plainPart, dom.$('.chat-view.sessions-chat'));
 		const plainSession = dom.append(plainChatView, dom.$('.interactive-session'));
 		const plainSecondaryToolbar = dom.append(plainSession, dom.$('.chat-secondary-toolbar'));
 		const plainSecondaryAction = dom.append(plainSecondaryToolbar, dom.$('.action-label'));
@@ -4090,14 +4129,16 @@ suite('Sessions - Chat View', () => {
 		});
 	});
 
-	test('keeps selected chat rows transparent in dark themes', () => {
+	test('keeps the list background behind transparent selected chat rows in dark themes', () => {
 		const workbench = dom.$('.monaco-workbench.vs-dark.agent-sessions-workbench');
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
-		const chatView = dom.append(part, dom.$('.chat-view'));
+		const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 		const interactiveList = dom.append(chatView, dom.$('.interactive-list'));
 		const list = dom.append(interactiveList, dom.$('.monaco-list'));
 		const scrollable = dom.append(list, dom.$('.monaco-scrollable-element'));
 		const rows = dom.append(scrollable, dom.$('.monaco-list-rows'));
+		// The list styles its composited rows layer with its opaque background, which subpixel antialiased text needs.
+		rows.style.backgroundColor = 'rgb(25, 26, 27)';
 		const focusedRequest = dom.append(rows, dom.$('.monaco-list-row.request.focused'));
 		const selectedResponse = dom.append(rows, dom.$('.monaco-list-row.response.selected'));
 		const selectedPendingDivider = dom.append(rows, dom.$('.monaco-list-row.pending-divider.selected'));
@@ -4124,7 +4165,7 @@ suite('Sessions - Chat View', () => {
 			selectedPendingDivider: dom.getWindow(selectedPendingDivider).getComputedStyle(selectedPendingDivider).backgroundColor,
 			highContrastSelectedResponse: dom.getWindow(highContrastSelectedResponse).getComputedStyle(highContrastSelectedResponse).backgroundColor,
 		}, {
-			rows: 'rgba(0, 0, 0, 0)',
+			rows: 'rgb(25, 26, 27)',
 			focusedRequest: 'rgba(0, 0, 0, 0)',
 			selectedResponse: 'rgba(0, 0, 0, 0)',
 			selectedPendingDivider: 'rgb(255, 0, 0)',
@@ -4132,12 +4173,62 @@ suite('Sessions - Chat View', () => {
 		});
 	});
 
+	test('keeps the chat rows transparent over a translucent session view background', () => {
+		const workbench = dom.$('.monaco-workbench.vs-dark.agent-sessions-workbench');
+		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
+		const appendRows = (translucentBackground: boolean) => {
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
+			chatView.classList.toggle(TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS, translucentBackground);
+			const list = dom.append(dom.append(chatView, dom.$('.interactive-list')), dom.$('.monaco-list.list_id_translucent_test'));
+			return dom.append(dom.append(list, dom.$('.monaco-scrollable-element')), dom.$('.monaco-list-rows'));
+		};
+		const opaqueRows = appendRows(false);
+		const translucentRows = appendRows(true);
+		const targetDocument = dom.getWindow(workbench).document;
+		// Styles the rows as the list does.
+		const listStyle = dom.append(targetDocument.head, dom.$('style'));
+		listStyle.textContent = '.monaco-list.list_id_translucent_test .monaco-list-rows { background: rgba(38, 64, 96, 0.5); }';
+		targetDocument.body.appendChild(workbench);
+		disposables.add(toDisposable(() => {
+			workbench.remove();
+			listStyle.remove();
+		}));
+
+		assert.deepStrictEqual({
+			rows: dom.getWindow(opaqueRows).getComputedStyle(opaqueRows).backgroundColor,
+			translucentRows: dom.getWindow(translucentRows).getComputedStyle(translucentRows).backgroundColor,
+		}, {
+			rows: 'rgba(38, 64, 96, 0.5)',
+			translucentRows: 'rgba(0, 0, 0, 0)',
+		});
+	});
+
+	test('tracks a translucent session view background when color customizations change the current theme', () => {
+		const colors: { [id: string]: string } = { [activeSessionViewBackground]: '#264060', [inactiveSessionViewBackground]: '#26406080' };
+		const themeService = new TestThemeService(new TestColorTheme(colors));
+		const active = observableValue('active', true);
+		const translucent = observeTranslucentSessionViewBackground(themeService, active);
+		const values: boolean[] = [];
+		disposables.add(autorun(reader => {
+			values.push(translucent.read(reader));
+		}));
+
+		active.set(false, undefined);
+		// A color customization change updates the current theme in place and fires the same theme again.
+		colors[inactiveSessionViewBackground] = '#264060';
+		themeService.fireThemeChange();
+		colors[inactiveSessionViewBackground] = '#26406080';
+		themeService.fireThemeChange();
+
+		assert.deepStrictEqual(values, [false, true, false, true]);
+	});
+
 	test('reserves space for persistent controls over chat backgrounds', () => {
 		const workbench = dom.append(document.body, dom.$('.monaco-workbench.vs-dark.agent-sessions-workbench'));
 		disposables.add(toDisposable(() => workbench.remove()));
 		workbench.style.cssText = 'width: 500px; --vscode-spacing-size40: 4px; --vscode-spacing-size160: 16px; --vscode-spacing-size240: 24px;';
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
-		const chatView = dom.append(part, dom.$('.chat-view'));
+		const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 		const session = dom.append(chatView, dom.$('.interactive-session'));
 		session.style.height = '400px';
 		const list = dom.append(session, dom.$('.interactive-list'));
@@ -4203,7 +4294,7 @@ suite('Sessions - Chat View', () => {
 				workbench.style.setProperty('--session-view-content-horizontal-padding', `${padding}px`);
 			}
 			const part = dom.append(workbench, dom.$('.part.sessionspart'));
-			const chatView = dom.append(part, dom.$('.chat-view'));
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session.chat-floating-persistent-content'));
 			session.style.height = '400px';
 			const response = dom.append(session, dom.$('.interactive-item-container.interactive-response'));
@@ -4265,7 +4356,7 @@ suite('Sessions - Chat View', () => {
 			workbench.style.setProperty('--vscode-strokeThickness', '1px');
 			workbench.style.setProperty('--vscode-contrastBorder', '#ffffff');
 			const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
-			const chatView = dom.append(part, dom.$('.chat-view'));
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session.chat-floating-persistent-content'));
 			const response = dom.append(session, dom.$('.interactive-item-container.interactive-response'));
 			const inputPart = dom.append(session, dom.$('.interactive-input-part'));
@@ -4390,7 +4481,7 @@ suite('Sessions - Chat View', () => {
 		const part = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface.has-chat-background'));
 		const plainPart = dom.append(workbench, dom.$('.part.sessionspart.sessions-chat-surface'));
 		const createStickyRequest = (parent: HTMLElement) => {
-			const chatView = dom.append(parent, dom.$('.chat-view'));
+			const chatView = dom.append(parent, dom.$('.chat-view.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session'));
 			const interactiveList = dom.append(session, dom.$('.interactive-list'));
 			const list = dom.append(interactiveList, dom.$('.monaco-list'));
@@ -4449,7 +4540,7 @@ suite('Sessions - Chat View', () => {
 		const workbench = dom.$('.monaco-workbench.vs-dark.agent-sessions-workbench');
 		const createShadows = (hasBackground: boolean) => {
 			const part = dom.append(workbench, dom.$(`.part.sessionspart.sessions-chat-surface${hasBackground ? '.has-chat-background' : ''}`));
-			const chatView = dom.append(part, dom.$('.chat-view'));
+			const chatView = dom.append(part, dom.$('.chat-view.sessions-chat'));
 			const session = dom.append(chatView, dom.$('.interactive-session'));
 			const interactiveList = dom.append(session, dom.$('.interactive-list'));
 			const list = dom.append(interactiveList, dom.$('.monaco-list'));

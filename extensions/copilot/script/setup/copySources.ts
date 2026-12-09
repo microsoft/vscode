@@ -188,8 +188,12 @@ async function doIt(filepaths: string[]) {
 			'vs/workbench/api/common/extHostTypes/symbolInformation.ts',
 			'vs/workbench/api/common/extHostDocumentData.ts',
 			'vs/workbench/contrib/chat/common/promptSyntax/promptFileParser.ts',
+			'vs/workbench/contrib/terminalContrib/suggest/browser/terminalGitBashHelpers.ts',
 
 			'vs/base/common/sseParser.ts',
+
+			// Shared with the agent host, which routes Custom Endpoint BYOK models directly.
+			'vs/platform/agentHost/common/customEndpointUrl.ts',
 
 			// SPECIAL IMPLICIT DEPENDENCIES
 			'typings/vscode-globals-nls.d.ts',

@@ -11,7 +11,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { platformSessionSchema } from '../../common/agentHostSchema.js';
-import { AgentHostSandboxKey, ISandboxConfigValue } from '../../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey, ISandboxConfigValue, sandboxConfigSchema } from '../../common/sandboxConfigSchema.js';
 import { readSessionSandboxPolicy } from '../../common/meta/agentSandboxPolicyMeta.js';
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, withChatSandboxState, withSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { omitTransientSessionConfigValues, SessionConfigKey } from '../../common/sessionConfigKeys.js';
@@ -98,6 +98,39 @@ suite('Session sandbox configuration', () => {
 		}, { values: {}, property: ['default', 'on', 'off'], mutable: true });
 	});
 
+	test('the assigned sandbox profile overrides host values for new sessions within the managed policy', () => {
+		const { configuration, create } = setupSession();
+		const owner = create('profiles');
+		const target = { session: owner, chat: buildDefaultChatUri(owner) };
+		const read = () => {
+			const sandbox = getSessionSandboxConfig(configuration, target, 'linux');
+			return { allowNetwork: sandbox.allowNetwork, allowLocalNetwork: sandbox.allowLocalNetwork, allowedNetworkDomains: sandbox.allowedNetworkDomains };
+		};
+		const open = { id: 'open', name: 'Open', sandbox: { allowNetwork: true, allowLocalNetwork: false } };
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.Sandbox]: { enabled: 'on', allowNetwork: false, allowLocalNetwork: true, allowedNetworkDomains: ['host.example'] } });
+		const unassigned = read();
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.SandboxProfile]: open });
+		const assigned = read();
+		configuration.setSessionSandboxPolicy(owner, { enabled: true, allowOutbound: false });
+		const managed = read();
+		configuration.setSessionSandboxPolicy(owner, { enabled: true });
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.SandboxProfile]: {} });
+		const cleared = read();
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.SandboxProfile]: { id: 'open', name: 'Open' } });
+		assert.deepStrictEqual({
+			unassigned, assigned, managed, cleared, partial: read(),
+			schema: [open, {}, { id: 'open', name: 'Open', sandbox: { enabled: 'maybe' } }, { id: 7, name: 'Open', sandbox: {} }]
+				.map(value => sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxProfile, value)),
+		}, {
+			unassigned: { allowNetwork: false, allowLocalNetwork: true, allowedNetworkDomains: ['host.example'] },
+			assigned: { allowNetwork: true, allowLocalNetwork: false, allowedNetworkDomains: ['host.example'] },
+			managed: { allowNetwork: false, allowLocalNetwork: false, allowedNetworkDomains: ['host.example'] },
+			cleared: { allowNetwork: false, allowLocalNetwork: true, allowedNetworkDomains: ['host.example'] },
+			partial: { allowNetwork: false, allowLocalNetwork: true, allowedNetworkDomains: ['host.example'] },
+			schema: [true, true, false, false],
+		});
+	});
+
 	test('session path upgrades reach every peer but not other sessions, and managed lists remain authoritative', () => {
 		const { configuration, create, registerChat } = setupSession();
 		const owner = create('path-owner');
@@ -127,6 +160,25 @@ suite('Session sandbox configuration', () => {
 			managed: { readonlyPaths: ['/upgrade'], readwritePaths: [], deniedPaths: ['/secret', '/managed-secret'] },
 			afterPolicyRemoval: { readonlyPaths: ['/keep', '/read'], readwritePaths: ['/inherited', '/upgrade'], deniedPaths: ['/secret'] },
 			base: { readonlyPaths: ['/upgrade', '/keep'], readwritePaths: ['/inherited'], deniedPaths: ['/secret'] },
+		});
+	});
+
+	test('workspace paths compose before Session upgrades and managed filesystem lists', () => {
+		const { configuration, create } = setupSession();
+		const owner = create('workspace-layers');
+		const target = { session: owner, chat: buildDefaultChatUri(owner) };
+		const workspace = { readonlyPaths: ['/workspace-read'], readwritePaths: ['/workspace-write'], removedReadonlyPaths: ['/user-read'] };
+		configuration.updateRootConfig({ sandbox: { enabled: 'on', [AgentHostSandboxKey.UserConfiguredPaths]: { readonlyPaths: ['/user-read'], readwritePaths: ['/user-write'], deniedPaths: ['/secret'] } } });
+		configuration.setSessionSandboxPaths(owner, { readonlyPaths: ['/session-read'], readwritePaths: ['/workspace-read'], removedReadonlyPaths: ['/workspace-read'] });
+		const resolve = () => getSessionSandboxConfig(configuration, target, 'linux', workspace)[AgentHostSandboxKey.UserConfiguredPaths];
+		const personal = resolve();
+		configuration.setSessionSandboxPolicy(owner, { enabled: true, readonlyPaths: ['/managed-read'], readwritePaths: [], deniedPaths: ['/managed-secret'] });
+		const managed = resolve();
+		configuration.setSessionSandboxPolicy(owner, { enabled: false });
+		assert.deepStrictEqual({ personal, managed, restored: resolve() }, {
+			personal: { readonlyPaths: ['/session-read'], readwritePaths: ['/user-write', '/workspace-write', '/workspace-read'], deniedPaths: ['/secret'] },
+			managed: { readonlyPaths: ['/managed-read'], readwritePaths: [], deniedPaths: ['/secret', '/managed-secret'] },
+			restored: personal,
 		});
 	});
 
@@ -1509,10 +1561,10 @@ suite('Session sandbox configuration', () => {
 			state: {
 				status: ToolCallStatus.PendingConfirmation, toolCallId: 'tool', toolName: 'read', displayName: 'Read',
 				_meta: { 'vscode.sandboxPathGrant': grant },
-				...getSandboxPathGrantConfirmation(grant),
+				...getSandboxPathGrantConfirmation(grant, undefined, true),
 			},
 		}, owner, 'turn').options?.map(option => option.id));
-		assert.deepStrictEqual(options, [['save-session-sandbox-path', 'save-sandbox-path', 'skip'], ['allow-once', 'skip']]);
+		assert.deepStrictEqual(options, [['save-session-sandbox-path', 'save-workspace-sandbox-path', 'save-sandbox-path', 'skip'], ['allow-once', 'skip']]);
 	});
 
 	test('managed sandbox confirmations keep only the one-time and deny actions', () => {
@@ -1536,6 +1588,6 @@ suite('Session sandbox configuration', () => {
 			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), managedApprovalRequired,
 			state: { status: ToolCallStatus.PendingConfirmation, toolCallId: 'tool', toolName: 'bash', displayName: 'Bash', invocationMessage: 'run', confirmationTitle: 'Run command?' },
 		}, owner, 'turn').options?.map(option => option.label));
-		assert.deepStrictEqual(labels, [['Allow in this Session', 'Allow Once', 'Skip'], ['Allow Once', 'Skip']]);
+		assert.deepStrictEqual(labels, [['Allow Once', 'Allow in this Session', 'Skip'], ['Allow Once', 'Skip']]);
 	});
 });

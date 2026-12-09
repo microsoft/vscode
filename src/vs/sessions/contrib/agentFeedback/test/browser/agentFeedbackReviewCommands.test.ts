@@ -8,6 +8,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
+import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { AgentFeedbackReviewCommandId } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
@@ -17,6 +18,8 @@ import { ICodeReviewService } from '../../../../../workbench/contrib/sessions/br
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback } from '../../../../../workbench/contrib/sessions/browser/agentFeedbackModel.js';
 import { registerAgentFeedbackReviewCommands } from '../../browser/agentFeedbackReviewCommands.js';
+import { IFocusedSessionHostService, ISessionHost } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { constObservable } from '../../../../../base/common/observable.js';
 
 suite('AgentFeedbackReviewCommands', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -169,6 +172,86 @@ suite('AgentFeedbackReviewCommands', () => {
 				{ pullRequestThreadId: 'PRRT_submitted', commentId: 'mirror-submitted' },
 			],
 			requestedResources: [sessionResource.toString()],
+		});
+	});
+
+	test('reveals the comment mirroring a pull request thread in an explicit session or focused session', async () => {
+		const sessionA = URI.parse('agent-host-copilotcli:/session-a');
+		const sessionB = URI.parse('agent-host-copilotcli:/session-b');
+		const feedbackBySession = new Map<string, readonly IAgentFeedback[]>([
+			[sessionA.toString(), [
+				{ id: 'agent-review', text: 'Other', resourceUri: URI.file('/workspace/a.ts'), range: new Range(1, 1, 1, 1), sessionResource: sessionA, kind: AgentFeedbackKind.AgentReview, state: AgentFeedbackState.Created, sourcePRReviewCommentId: 'PRRT_1' },
+				{ id: 'mirror-a', text: 'Review A', resourceUri: URI.file('/workspace/a.ts'), range: new Range(2, 1, 2, 1), sessionResource: sessionA, kind: AgentFeedbackKind.PRReview, state: AgentFeedbackState.Submitted, sourcePRReviewCommentId: 'PRRT_1' },
+			]],
+			[sessionB.toString(), [
+				{ id: 'mirror-b', text: 'Review B', resourceUri: URI.file('/workspace/b.ts'), range: new Range(5, 1, 5, 1), sessionResource: sessionB, kind: AgentFeedbackKind.PRReview, state: AgentFeedbackState.Created, sourcePRReviewCommentId: 'PRRT_1' },
+			]],
+		]);
+		let focusedSession: ISession | undefined = new class extends mock<ISession>() {
+			override readonly resource = sessionB;
+		}();
+		const revealed: string[] = [];
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IAgentFeedbackService, new class extends mock<IAgentFeedbackService>() {
+			override getFeedback(resource: URI): readonly IAgentFeedback[] {
+				return feedbackBySession.get(resource.toString()) ?? [];
+			}
+			override async revealFeedback(resource: URI, feedbackId: string): Promise<void> {
+				revealed.push(`${resource.toString()}:${feedbackId}`);
+			}
+		}());
+		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
+			override getSession(resource: URI): ISession | undefined {
+				return feedbackBySession.has(resource.toString()) ? new class extends mock<ISession>() { override readonly resource = resource; }() : undefined;
+			}
+			override getSessionForChatResource(): undefined {
+				return undefined;
+			}
+		}());
+		instantiationService.stub(IAgentHostConnectionsService, new class extends mock<IAgentHostConnectionsService>() {
+			override resolveSessionResourceIdentity(resource: URI) {
+				return resource.scheme === 'agent-host-copilotcli' ? { connectionAuthority: 'local', backendSession: resource.with({ scheme: 'copilotcli' }) } : undefined;
+			}
+			override getSessionResource(backendSession: URI): URI | undefined {
+				return backendSession.scheme === 'copilotcli' ? backendSession.with({ scheme: 'agent-host-copilotcli' }) : undefined;
+			}
+		}());
+		instantiationService.stub(IFocusedSessionHostService, new class extends mock<IFocusedSessionHostService>() {
+			override getFocusedHost(): ISessionHost {
+				return new class extends mock<ISessionHost>() {
+					override readonly session = constObservable(focusedSession);
+				}();
+			}
+		}());
+		store.add(registerAgentFeedbackReviewCommands());
+
+		const revealThread = CommandsRegistry.getCommand(AgentFeedbackReviewCommandId.RevealPullRequestThread)?.handler;
+		assert.ok(revealThread);
+
+		// Explicit backend session URI targets session A even while session B has focus.
+		const explicitBackend = await revealThread(instantiationService, 'PRRT_1', 'copilotcli:/session-a');
+		// Explicit frontend session URI also targets session A regardless of focus.
+		const explicitFrontend = await revealThread(instantiationService, 'PRRT_1', sessionA);
+		// Explicit unknown session never falls back to the focused session.
+		const explicitUnknown = await revealThread(instantiationService, 'PRRT_1', 'ahp-session:/unknown');
+		// Omitting the session targets the focused session (session B).
+		const focused = await revealThread(instantiationService, 'PRRT_1');
+		const unmirrored = await revealThread(instantiationService, 'PRRT_2');
+		focusedSession = undefined;
+		const unfocused = await revealThread(instantiationService, 'PRRT_1');
+
+		assert.deepStrictEqual({ explicitBackend, explicitFrontend, explicitUnknown, focused, unmirrored, unfocused, revealed }, {
+			explicitBackend: true,
+			explicitFrontend: true,
+			explicitUnknown: false,
+			focused: true,
+			unmirrored: false,
+			unfocused: false,
+			revealed: [
+				`${sessionA.toString()}:mirror-a`,
+				`${sessionA.toString()}:mirror-a`,
+				`${sessionB.toString()}:mirror-b`,
+			],
 		});
 	});
 });

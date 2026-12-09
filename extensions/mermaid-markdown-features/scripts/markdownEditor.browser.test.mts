@@ -55,7 +55,7 @@ it('renders diagrams at their natural size in the VS Code theme, and follows edi
 		await page.route('https://mermaid.test/**', route => {
 			const url = route.request().url();
 			const body = url.endsWith('/editor/index.html') ? editorHtml
-				: url.endsWith('/editor/index.js') ? guest.outputFiles[0].text
+				: url.endsWith('/editor/markdown-editor.js') ? guest.outputFiles[0].text
 					: url.endsWith('/host.js') ? host.outputFiles[0].text
 						: `<html><body style="margin: 0"><iframe src="/editor/index.html" style="width: 800px; height: 150px; border: none; display: block"></iframe><script type="module" src="/host.js"></script></body></html>`;
 			return route.fulfill({ contentType: url.endsWith('.js') ? 'text/javascript' : 'text/html', body });
@@ -100,6 +100,20 @@ it('renders diagrams at their natural size in the VS Code theme, and follows edi
 		await page.evaluate(() => window.mermaidTest.setText('zenuml\n Controller.Get(id) {\n  Service.Get(id)\n }'));
 		await frame.locator('svg').filter({ hasText: 'Controller' }).waitFor();
 
+		// Diagram types with their own default layout keep it rather than dagre: a mindmap spreads its children around
+		// its root (cose-bilkent) instead of in a row below it, and a swimlane diagram draws its subgraphs as lanes.
+		await page.evaluate(() => window.mermaidTest.setText('mindmap\n root((Project))\n  Source\n  Preview\n  Tests\n  Docs'));
+		await frame.locator('svg').filter({ hasText: 'Docs' }).waitFor();
+		const mindmap = await frame.evaluate(() => {
+			const nodes = [...document.querySelectorAll('g.node')];
+			const root = nodes.find(node => node.textContent!.trim() === 'Project')!.getBoundingClientRect();
+			const children = nodes.filter(node => node.textContent!.trim() !== 'Project').map(node => node.getBoundingClientRect());
+			return { childAboveRoot: children.some(child => child.bottom <= root.top), childBelowRoot: children.some(child => child.top >= root.bottom) };
+		});
+		await page.evaluate(() => window.mermaidTest.setText('swimlane-beta\n subgraph Dev[Developer]\n  A[Write code]\n end\n subgraph CI[Build]\n  B[Run tests]\n end\n A --> B'));
+		await frame.locator('svg').filter({ hasText: 'Run tests' }).waitFor();
+		assert.deepEqual({ ...mindmap, lanes: await frame.locator('g.cluster.swimlane').count() }, { childAboveRoot: true, childBelowRoot: true, lanes: 2 });
+
 		// Subgraph titles stay centered unless an edge crosses them there, so the title of a subgraph whose
 		// edge enters at its top center moves to the top left. A subgraph narrower than its title is widened
 		// to keep the title off its sides.
@@ -139,7 +153,7 @@ it('renders diagrams at their natural size in the VS Code theme, and follows edi
 
 		// An edge that cannot avoid a title passes behind it: no pixel of the (red) edge shows over the title's
 		// text where the edge crosses it, while the edge's arrowhead below the title stays whole.
-		await page.evaluate(() => window.mermaidTest.setText('---\nconfig:\n  layout: dagre\n---\nflowchart TD\n A[Source] --> B\n subgraph Long[A subgraph title that is much wider than its content]\n  B[Step]\n end'));
+		await page.evaluate(() => window.mermaidTest.setText('flowchart TD\n A[Source] --> B\n subgraph Long[A subgraph title that is much wider than its content]\n  B[Step]\n end'));
 		await frame.locator('svg').filter({ hasText: 'much wider' }).waitFor();
 		const crossing = await frame.evaluate(() => {
 			const title = document.querySelector('.cluster-label foreignObject')!.getBoundingClientRect();
@@ -180,7 +194,7 @@ it('renders diagrams at their natural size in the VS Code theme, and follows edi
 
 		// Class diagram namespaces get the same treatment as subgraphs. The edge entering this one runs just
 		// inside the left-aligned position, so the title moves a little closer to the border instead.
-		await page.evaluate(() => window.mermaidTest.setText('---\nconfig:\n  layout: dagre\n---\nclassDiagram\n namespace Rendering {\n  class Renderer\n }\n Client --> Renderer'));
+		await page.evaluate(() => window.mermaidTest.setText('classDiagram\n namespace Rendering {\n  class Renderer\n }\n Client --> Renderer'));
 		await frame.locator('svg').filter({ hasText: 'Rendering' }).waitFor();
 		const namespaceTitle = await frame.evaluate(() => {
 			const cluster = document.querySelector('g.cluster')!;
@@ -202,7 +216,7 @@ it('renders diagrams at their natural size in the VS Code theme, and follows edi
 
 		// A subgraph that edges attach to keeps its sides, so the edges still end at its border rather than
 		// inside it, even though its title is wider than its content.
-		await page.evaluate(() => window.mermaidTest.setText('---\nconfig:\n  layout: dagre\n---\nflowchart LR\n A[Source] --> S\n subgraph S[A subgraph title wider than its content]\n  B[Step]\n end\n S --> C[Next]'));
+		await page.evaluate(() => window.mermaidTest.setText('flowchart LR\n A[Source] --> S\n subgraph S[A subgraph title wider than its content]\n  B[Step]\n end\n S --> C[Next]'));
 		await frame.locator('svg').filter({ hasText: 'wider than its content' }).waitFor();
 		const attachedEdges = await frame.evaluate(() => {
 			const box = document.querySelector('g.cluster rect')!.getBoundingClientRect();
@@ -249,9 +263,73 @@ it('keeps subgraph titles clear of SVG text edge labels', async () => {
 	}
 });
 
+it('re-reports natural height when the frame is reused with unchanged height', async () => {
+	const build = (contents: string) => esbuild.build({
+		stdin: { contents, resolveDir: extensionDir, loader: 'ts' },
+		bundle: true,
+		write: false,
+		format: 'esm',
+		platform: 'browser',
+		loader: { '.ttf': 'dataurl', '.css': 'text' },
+	});
+	const initialText = 'flowchart TD\n A[Top] --> B[Middle]\n B --> C[Bottom]';
+	const [guest, host] = await Promise.all([
+		build(`import './preview-src/markdownEditor/index';`),
+		build(`
+			import { HubRpcConnection, WindowMessageTransport } from '@vscode/hubrpc/web';
+			import { WebEditorHost } from '@vscode/web-editors';
+			const frame = document.querySelector('iframe');
+			const host = new WebEditorHost({
+				connection: HubRpcConnection.fromTransport(new WindowMessageTransport(window, frame.contentWindow, true)),
+				initialText: ${JSON.stringify(initialText)},
+			});
+			const reportedHeights = [];
+			host.onDidReportSize(({ height }) => { reportedHeights.push(height); frame.style.height = height + 'px'; });
+			window.mermaidTest = {
+				setText: text => host.setText(text),
+				reuse: (text, readOnly) => { frame.style.height = '150px'; host.reuse(text, readOnly); },
+				reportedHeights,
+			};
+		`),
+	]);
+	const editorHtml = renderMermaidEditorHtml('').replace('<head>', `<head><style data-theme>html:root { ${themes.light} }</style>`);
+
+	const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true });
+	try {
+		const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+		const errors: string[] = [];
+		page.on('pageerror', error => errors.push(error.message));
+		await page.route('https://mermaid-reuse.test/**', route => {
+			const url = route.request().url();
+			const body = url.endsWith('/editor/index.html') ? editorHtml
+				: url.endsWith('/editor/markdown-editor.js') ? guest.outputFiles[0].text
+					: url.endsWith('/host.js') ? host.outputFiles[0].text
+						: `<html><body style="margin: 0"><iframe src="/editor/index.html" style="width: 800px; height: 150px; border: none; display: block"></iframe><script type="module" src="/host.js"></script></body></html>`;
+			return route.fulfill({ contentType: url.endsWith('.js') ? 'text/javascript' : 'text/html', body });
+		});
+		await page.goto('https://mermaid-reuse.test/');
+		const frame = page.frames().find(f => f.url().endsWith('/editor/index.html'))!;
+		await frame.locator('svg').filter({ hasText: 'Bottom' }).waitFor();
+		await page.waitForFunction(() => window.mermaidTest.reportedHeights.length > 0);
+		const firstHeight = await page.evaluate(() => window.mermaidTest.reportedHeights.at(-1)!);
+		const countBeforeReuse = await page.evaluate(() => window.mermaidTest.reportedHeights.length);
+
+		await page.evaluate(text => window.mermaidTest.reuse!(text, true), initialText);
+		await page.waitForFunction(n => window.mermaidTest.reportedHeights.length > n, countBeforeReuse);
+		const afterReuse = await page.evaluate(() => ({
+			height: window.mermaidTest.reportedHeights.at(-1),
+			frameHeight: parseInt(document.querySelector('iframe')!.style.height, 10),
+		}));
+		assert.deepEqual(afterReuse, { height: firstHeight, frameHeight: firstHeight });
+		assert.deepEqual(errors, []);
+	} finally {
+		await browser.close();
+	}
+});
+
 declare global {
 	interface Window {
-		mermaidTest: { setText(text: string): void; reportedHeights: number[] };
+		mermaidTest: { setText(text: string): void; reuse?(text: string, readOnly: boolean): void; reportedHeights: number[] };
 		placeSubgraphTitles(svg: SVGSVGElement): boolean;
 	}
 }

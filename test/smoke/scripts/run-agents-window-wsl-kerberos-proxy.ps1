@@ -22,7 +22,22 @@
 	smoke tests set the proxy with its credentials in the http.proxy setting instead of the system proxy settings, with no
 	KDC, PAC or network-only credentials.
 
-	Every change is reverted afterwards, and logs are kept in .build/logs/agents-window-wsl-<auth>-proxy.
+	With -ProxyAuth BasicPac, the Agents Window suites run with a local Agent Host and with one in WSL. Squid requires
+	Basic authentication, the PAC selects it, and the smoke tests type its credentials into the proxy login dialog, with
+	no http.proxy setting, KDC or network-only credentials. Each suite then changes the proxy's password, and types the
+	new one when the proxy rejects the remembered credentials. Another local Agent Host suite sets the proxy with a stale
+	password in the http.proxy setting, and types the credentials when the proxy rejects it.
+
+	With -Sandbox, the Agents Window suites run with the Copilot runtime's sandbox on instead, with -ProxyAuth BasicPac
+	for a local Agent Host and one in WSL, and with -ProxyAuth Kerberos for one in WSL. A sandboxed shell command fetches
+	a URL of the mock server, which only Squid can reach, through the network proxy of the sandbox, which forwards it to
+	the proxy the client resolves, with the credentials or Kerberos ticket of the client. The distribution additionally
+	needs bubblewrap, slirp4netns and iptables. With the legacy iptables backend, which the Dev Container smoke tests
+	select for Docker, the sandbox installs its network rules without privilege only when /run/xtables.lock is writable,
+	so the default user owns that lock during the run.
+
+	Every change is reverted afterwards, and logs are kept in .build/logs/agents-window-wsl-<auth>-proxy, with a -sandbox
+	suffix for -Sandbox.
 
 	The distribution needs squid-openssl, openssl and curl, krb5-kdc and krb5-admin-server for Kerberos, and NAT
 	networking.
@@ -32,6 +47,12 @@
 
 .EXAMPLE
 	.\test\smoke\scripts\run-agents-window-wsl-kerberos-proxy.ps1 -ProxyAuth Basic -WslServerPath ~/devel/vscode -WslNodePath ~/.local/node/bin/node
+
+.EXAMPLE
+	.\test\smoke\scripts\run-agents-window-wsl-kerberos-proxy.ps1 -ProxyAuth BasicPac -WslServerPath ~/devel/vscode -WslNodePath ~/.local/node/bin/node
+
+.EXAMPLE
+	.\test\smoke\scripts\run-agents-window-wsl-kerberos-proxy.ps1 -ProxyAuth BasicPac -Sandbox -WslServerPath ~/devel/vscode -WslNodePath ~/.local/node/bin/node
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -42,13 +63,19 @@ param(
 	[string]$WslNodePath,
 	# A Linux `copilot-runtime`, next to its `runtime.node`, for the Agent Host to use instead of its bundled one.
 	[string]$WslCopilotRuntimePath,
-	# How the proxy authenticates clients: Kerberos, with the system proxy settings, or Basic, with the http.proxy setting.
-	[ValidateSet('Kerberos', 'Basic')][string]$ProxyAuth = 'Kerberos',
+	# A Windows `copilot-runtime.exe`, next to its `runtime.node`, for the local Agent Host to use instead of its bundled
+	# one.
+	[string]$CopilotRuntimePath,
+	# How the proxy authenticates clients: Kerberos, with the system proxy settings, Basic, with the http.proxy setting, or
+	# BasicPac, with the system proxy settings and the proxy login dialog.
+	[ValidateSet('Kerberos', 'Basic', 'BasicPac')][string]$ProxyAuth = 'Kerberos',
 	# Whether clients use TLS to the proxy. The Copilot runtime authenticates with Kerberos only to `http://` proxies.
 	[ValidateSet('Http', 'Https')][string]$ProxyScheme = 'Http',
 	# The editor window suite connects to the server in WSL. A packaged server only accepts a packaged client of its commit.
-	# With Basic authentication, only the editor window suite runs.
+	# With Basic authentication, only the editor window suite runs, and with BasicPac only the Agents Window suites.
 	[ValidateSet('All', 'AgentsWindow', 'EditorWindow')][string]$Suites = 'All',
+	# Runs the Agents Window suites whose sandboxed shell command fetches a URL through the proxy instead.
+	[switch]$Sandbox,
 	# Further smoke test arguments, such as `--build <path>`.
 	[Parameter(ValueFromRemainingArguments)][string[]]$SmokeTestArguments = @()
 )
@@ -58,6 +85,8 @@ Set-StrictMode -Version 3
 
 $RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $Kerberos = $ProxyAuth -eq 'Kerberos'
+$BasicPac = $ProxyAuth -eq 'BasicPac'
+$Pac = $Kerberos -or $BasicPac
 $Realm = 'VSCODE.PROXY.TEST'
 $ProxyUser = 'smoketest'
 $ServicePrincipal = 'HTTP/localhost'
@@ -66,15 +95,30 @@ $ProxyPort = 3129
 $PacPort = 44444
 $CaSubject = 'VS Code Smoke Test WSL Kerberos Proxy CA'
 $FirewallRuleName = 'VSCodeSmokeTestWslKerberosProxy'
-if (-not $Kerberos -and $Suites -eq 'AgentsWindow') {
+if ($ProxyAuth -eq 'Basic' -and $Suites -eq 'AgentsWindow') {
 	throw 'With Basic authentication, only the editor window suite runs.'
 }
-$SmokeTestGrep = switch ($Suites) {
-	'AgentsWindow' { 'WSL AgentHost, Kerberos proxy' }
-	'EditorWindow' { "WSL remote AgentHost, $ProxyAuth proxy" }
-	default { if ($Kerberos) { 'AgentHost, Kerberos proxy' } else { 'WSL remote AgentHost, Basic proxy' } }
+if ($BasicPac -and $Suites -eq 'EditorWindow') {
+	throw 'With BasicPac authentication, only the Agents Window suites run.'
 }
-$RunName = "wsl-$($ProxyAuth.ToLowerInvariant())-proxy"
+if ($Sandbox -and ($ProxyAuth -eq 'Basic' -or $Suites -eq 'EditorWindow')) {
+	throw 'With -Sandbox, only the Agents Window suites run, with BasicPac or Kerberos authentication.'
+}
+if ($CopilotRuntimePath) {
+	$CopilotRuntimePath = (Resolve-Path $CopilotRuntimePath).Path
+}
+$SmokeTestGrep = if ($Sandbox) {
+	if ($BasicPac) { 'AgentHost, Basic PAC proxy, sandbox' } else { 'WSL AgentHost, Kerberos proxy, sandbox' }
+} elseif ($BasicPac) {
+	'AgentHost, Basic PAC proxy'
+} else {
+	switch ($Suites) {
+		'AgentsWindow' { 'WSL AgentHost, Kerberos proxy' }
+		'EditorWindow' { "WSL remote AgentHost, $ProxyAuth proxy" }
+		default { if ($Kerberos) { 'AgentHost, Kerberos proxy' } else { 'WSL remote AgentHost, Basic proxy' } }
+	}
+}
+$RunName = "wsl-$($ProxyAuth.ToLowerInvariant())-proxy$(if ($Sandbox) { '-sandbox' })"
 $ProxyUrl = "$($ProxyScheme.ToLowerInvariant())://localhost:$ProxyPort"
 $SquidPort = if ($ProxyScheme -eq 'Https') {
 	'https_port 127.0.0.1:{0} tls-cert=$WSL_ROOT/server.pem tls-key=$WSL_ROOT/server.key' -f $ProxyPort
@@ -498,10 +542,10 @@ if ($distributions -notcontains $Distribution) {
 	throw "WSL distribution '$Distribution' not found; available: $($distributions -join ', ')"
 }
 $pacServer = Join-Path $RepositoryRoot 'test\smoke\out\networkProxy\pacServer.js'
-if ($Kerberos) {
-	if ((Get-Service seclogon).StartType -eq 'Disabled') {
-		throw 'The Secondary Logon (seclogon) service is disabled; network-only logons need it.'
-	}
+if ($Kerberos -and (Get-Service seclogon).StartType -eq 'Disabled') {
+	throw 'The Secondary Logon (seclogon) service is disabled; network-only logons need it.'
+}
+if ($Pac) {
 	if (-not (Test-Path $pacServer)) {
 		throw "Missing $pacServer; compile the smoke tests first (cd test\smoke; pnpm run compile)."
 	}
@@ -533,10 +577,14 @@ if ($WslCopilotRuntimePath) {
 }
 
 $password = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
+# The proxy's password after the BasicPac smoke tests change it.
+$newPassword = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
 $savedProxySettings = $null
 $script:WindowsConfigured = $false
 $kdcProcess = $null
 $squidProcess = $null
+# The owner and mode of /run/xtables.lock, or 'absent', before the default user took it over.
+$xtablesLock = $null
 $pacProcess = $null
 $smokeProcess = $null
 $smokeStarted = $false
@@ -547,6 +595,10 @@ $succeeded = $false
 try {
 	$wslTools = if ($Kerberos) { 'krb5kdc kdb5_util kadmin.local squid openssl curl ip ss' } else { 'squid openssl curl ip ss' }
 	$wslPackages = if ($Kerberos) { 'krb5-kdc krb5-admin-server squid-openssl openssl curl iproute2' } else { 'squid-openssl openssl curl iproute2' }
+	if ($Sandbox) {
+		$wslTools += ' bwrap slirp4netns iptables'
+		$wslPackages += ' bubblewrap slirp4netns iptables'
+	}
 	$authHelper = if ($Kerberos) { '/usr/lib/squid/negotiate_kerberos_auth' } else { '/usr/lib/squid/basic_ncsa_auth' }
 	$wslPorts = if ($Kerberos) { "88 $ProxyPort" } else { "$ProxyPort" }
 	$network = Invoke-WslScript @"
@@ -624,6 +676,8 @@ echo "${ProxyUser}:`$(openssl passwd -1 "`$PASSWORD")" > proxy.htpasswd
 auth_param basic program /usr/lib/squid/basic_ncsa_auth `$WSL_ROOT/proxy.htpasswd
 auth_param basic children 5
 auth_param basic realm vscode-smoke
+# Checks the credentials again after a second, so a changed password applies.
+auth_param basic credentialsttl 1 second
 "@
 	}
 
@@ -703,10 +757,30 @@ chown "`$WSL_USER" "`$WSL_ROOT" "`$WSL_ROOT"/*.* "`$WSL_ROOT/hosts"
 	if (-not (Test-TcpPort '127.0.0.1' $ProxyPort)) {
 		throw "Windows cannot reach Squid at localhost:$ProxyPort; WSL localhost forwarding must be enabled"
 	}
+	if ($Sandbox) {
+		# The Copilot runtime checks the lock when it starts. /run is reset when the distribution stops, which Squid
+		# prevents until the cleanup.
+		$state = (Invoke-WslScript -AsRoot @"
+WSL_USER=$(ConvertTo-ShellLiteral $wslUser)
+legacy=
+for tool in iptables ip6tables; do
+	case "`$("`$tool" -V)" in *nf_tables*) ;; *) legacy=1 ;; esac
+done
+if [ -n "`$legacy" ]; then
+	if [ -e /run/xtables.lock ]; then stat -c '%u:%g %a' /run/xtables.lock; else echo absent; fi
+	touch /run/xtables.lock
+	chown "`$WSL_USER" /run/xtables.lock
+fi
+"@) -join ''
+		if ($state -and $state -notmatch '^(absent|\d+:\d+ [0-7]+)$') {
+			throw "Unexpected /run/xtables.lock state in WSL: $state"
+		}
+		$xtablesLock = $state
+	}
 
 	Invoke-ElevatedConfiguration 'Setup'
 
-	if ($Kerberos) {
+	if ($Pac) {
 		# The PAC applies to the whole user session, so only the mock model server uses the authenticated proxy.
 		$pacFile = Join-Path $TempRoot 'proxy.pac'
 		[IO.File]::WriteAllText($pacFile, "function FindProxyForURL(url, host) {`n`treturn host === '$MockHost' ? '$PacProxy' : 'DIRECT';`n}`n")
@@ -737,6 +811,16 @@ chown "`$WSL_USER" "`$WSL_ROOT" "`$WSL_ROOT"/*.* "`$WSL_ROOT/hosts"
 	}
 	if ($Kerberos) {
 		$environment['VSCODE_SMOKE_TEST_WSL_KERBEROS_PROXY'] = $ProxyScheme.ToLowerInvariant()
+	} elseif ($BasicPac) {
+		$environment['VSCODE_SMOKE_TEST_BASIC_PAC_PROXY'] = $ProxyScheme.ToLowerInvariant()
+		# The smoke tests type these into the proxy login dialog.
+		$environment['VSCODE_SMOKE_TEST_PROXY_USER'] = $ProxyUser
+		$environment['VSCODE_SMOKE_TEST_PROXY_PASSWORD'] = $password
+		# The smoke tests change the proxy's password to this one in Squid's password file.
+		$environment['VSCODE_SMOKE_TEST_PROXY_NEW_PASSWORD'] = $newPassword
+		$environment['VSCODE_SMOKE_TEST_PROXY_HTPASSWD'] = "$WslRoot/proxy.htpasswd"
+		# The smoke tests set this with a stale password as the http.proxy setting.
+		$environment['VSCODE_SMOKE_TEST_PROXY_URL'] = $ProxyUrl
 	} else {
 		$environment['VSCODE_SMOKE_TEST_WSL_BASIC_PROXY'] = '1'
 		# The smoke tests set this as the http.proxy setting.
@@ -749,6 +833,12 @@ chown "`$WSL_USER" "`$WSL_ROOT" "`$WSL_ROOT"/*.* "`$WSL_ROOT/hosts"
 	}
 	if ($WslCopilotRuntimePath) {
 		$environment['VSCODE_SMOKE_TEST_WSL_COPILOT_RUNTIME_PATH'] = $WslCopilotRuntimePath
+	}
+	if ($CopilotRuntimePath) {
+		$environment['VSCODE_SMOKE_TEST_COPILOT_RUNTIME_PATH'] = $CopilotRuntimePath
+	}
+	if ($Sandbox) {
+		$environment['VSCODE_SMOKE_TEST_SANDBOX_PROXY'] = '1'
 	}
 	$environment['VSCODE_SMOKE_TEST_MOCK_HOST'] = $MockHost
 	$environment['VSCODE_SMOKE_TEST_PROXY_HEADER'] = $proxyHeader
@@ -792,7 +882,7 @@ exit `$LASTEXITCODE
 		Write-Host "Running the smoke tests with network-only credentials for $ProxyUser@$Realm..."
 		$smokeProcess = [VSCodeSmokeNetOnlyProcess]::Start($ProxyUser, $Realm, $password, "`"$env:ComSpec`" $shellArguments", $RepositoryRoot, $environmentBlock)
 	} else {
-		Write-Host 'Running the smoke tests with the proxy and its credentials in the http.proxy setting...'
+		Write-Host $(if ($BasicPac) { 'Running the smoke tests with the PAC proxy and its credentials for the proxy login dialog...' } else { 'Running the smoke tests with the proxy and its credentials in the http.proxy setting...' })
 		$startInfo = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, $shellArguments)
 		$startInfo.UseShellExecute = $false
 		$startInfo.CreateNoWindow = $true
@@ -827,20 +917,22 @@ exit `$LASTEXITCODE
 	$accessLog = Get-Content (Join-Path $TempRoot 'squid-access.log')
 	$authenticatedUser = if ($Kerberos) { "$ProxyUser@$Realm" } else { $ProxyUser }
 	if (-not ($accessLog | Where-Object { $_.Contains('TCP_TUNNEL/200') -and $_.Contains("CONNECT ${MockHost}:") -and $_.Contains(" $authenticatedUser ") })) {
-		throw "Squid has no $ProxyAuth-authenticated tunnel to $MockHost."
+		throw "Squid has no $(if ($Kerberos) { 'Kerberos' } else { 'Basic' })-authenticated tunnel to $MockHost."
 	}
-	if ($Kerberos) {
+	if ($Pac) {
 		$pacLog = Get-Content (Join-Path $TempRoot 'pac-server.log') -Raw
 		if ($pacLog -notmatch 'GET /') {
 			throw 'Windows did not fetch the PAC script.'
 		}
+	}
+	if ($Kerberos) {
 		$kdcLog = Get-Content (Join-Path $TempRoot 'kdc.log')
 		if (-not ($kdcLog | Where-Object { $_ -match "TGS_REQ .* $([regex]::Escape($hostAddress)): ISSUE: .* $ProxyUser@$Realm for $([regex]::Escape("$ServicePrincipal@$Realm"))" })) {
 			throw "The KDC did not issue a $ServicePrincipal ticket to Windows ($hostAddress)."
 		}
 	}
 	$succeeded = $true
-	Write-Host $(if ($Kerberos) { 'Verified the PAC, Kerberos-authenticated tunnels through Squid and KDC tickets issued to Windows.' } else { 'Verified Basic-authenticated tunnels through Squid.' })
+	Write-Host $(if ($Kerberos) { 'Verified the PAC, Kerberos-authenticated tunnels through Squid and KDC tickets issued to Windows.' } elseif ($BasicPac) { 'Verified the PAC and Basic-authenticated tunnels through Squid.' } else { 'Verified Basic-authenticated tunnels through Squid.' })
 } finally {
 	if ($smokeProcess) {
 		& taskkill.exe /PID $smokeProcess.Id /T /F | Out-Null
@@ -877,6 +969,18 @@ exit `$LASTEXITCODE
 	}
 	if ($pacProcess -and -not $pacProcess.HasExited) {
 		$pacProcess.Kill()
+	}
+	if ($xtablesLock) {
+		try {
+			# Before Squid stops, while /run still has the lock.
+			$restore = if ($xtablesLock -eq 'absent') { 'rm -f /run/xtables.lock' } else {
+				$owner, $mode = $xtablesLock -split ' '
+				"if [ -e /run/xtables.lock ]; then chown $owner /run/xtables.lock; chmod $mode /run/xtables.lock; fi"
+			}
+			Invoke-WslScript -AsRoot $restore | Out-Null
+		} catch {
+			Write-Warning "Could not restore /run/xtables.lock in WSL: $_"
+		}
 	}
 	Stop-WslProcess $squidProcess "$WslRoot/wrapper.pid"
 	Stop-WslProcess -AsRoot $kdcProcess "$WslRoot/kdc/wrapper.pid"
