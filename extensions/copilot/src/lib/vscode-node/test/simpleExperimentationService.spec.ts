@@ -414,7 +414,22 @@ describe('SimpleExperimentationService', () => {
 			reportA('feature-a', 1);
 			reportA('feature-a', 1);
 
-			expect(telemetry.events.map(e => [e.properties?.flag, e.properties?.value])).toEqual([['feature-a', '2'], ['feature-a', '1']]);
+			expect(telemetry.events.map(e => [e.properties?.flag, e.properties?.value])).toEqual([['feature-a', '2']]);
+			service.dispose();
+		});
+
+		it('should drop stale reporter exposures after treatment variables update', () => {
+			const { telemetry, service } = setup({ 'feature-a': 1 });
+			const reportOld = service.createExposureReporter();
+
+			service.updateTreatmentVariables({ ...enabled, 'feature-a': 2 });
+			reportOld('feature-a', 1);
+			expect(telemetry.events).toEqual([]);
+
+			const reportCurrent = service.createExposureReporter();
+			reportCurrent('feature-a', service.peekTreatmentVariable('feature-a'));
+
+			expect(telemetry.events.map(e => [e.properties?.flag, e.properties?.value])).toEqual([['feature-a', '2']]);
 			service.dispose();
 		});
 	});

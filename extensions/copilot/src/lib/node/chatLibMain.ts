@@ -786,7 +786,7 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 	}
 
 	private _reportExposure(exposures: IExposureGeneration | undefined, name: string, value: boolean | number | string | undefined): void {
-		if (!exposures || isExposureGate(name) || exposures.reported.has(name)) {
+		if (!exposures || exposures !== this._exposures || isExposureGate(name) || exposures.reported.has(name)) {
 			return;
 		}
 		exposures.reported.add(name);

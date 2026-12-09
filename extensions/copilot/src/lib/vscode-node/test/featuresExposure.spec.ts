@@ -83,17 +83,17 @@ describe('Features exposure reporting', () => {
 		expect(exposures()).toEqual([['exp_exposure', 'copilotmaxmultilinetokens', 'null', 'null']]);
 	});
 
-	it('should expose the value of the snapshot that a read used', async () => {
+	it('should preserve stale snapshot values without reporting exposures', async () => {
 		const { experimentation, features, exposures } = setup({ [ExpTreatmentVariables.SuffixPercent]: 30 });
 		const snapshot = await features.updateExPValuesAndAssignments();
 
 		experimentation.updateTreatmentVariables({ copilotexpexposureevents: true, [ExpTreatmentVariables.SuffixPercent]: 50 });
 		expect(features.suffixPercent(snapshot)).toBe(30);
 
-		expect(exposures()).toEqual([['exp_exposure', 'CopilotSuffixPercent', '30', 'number']]);
+		expect(exposures()).toEqual([]);
 	});
 
-	it('should dedupe each snapshot against its own update, so a newer snapshot does not suppress an older one', async () => {
+	it('should dedupe current snapshot exposures and drop stale snapshot exposures', async () => {
 		const { experimentation, features, exposures } = setup({ [ExpTreatmentVariables.SuffixPercent]: 30 });
 		const snapshotA = await features.updateExPValuesAndAssignments();
 
@@ -107,7 +107,6 @@ describe('Features exposure reporting', () => {
 
 		expect(exposures()).toEqual([
 			['exp_exposure', 'CopilotSuffixPercent', '50', 'number'],
-			['exp_exposure', 'CopilotSuffixPercent', '30', 'number'],
 		]);
 	});
 
