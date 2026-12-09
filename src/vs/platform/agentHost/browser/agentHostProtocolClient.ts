@@ -464,6 +464,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 
 	private readonly _onDidAction = this._register(new Emitter<ActionEnvelope>());
 	readonly onDidAction = this._onDidAction.event;
+	/** Custom channel subscribers, by channel. Their actions have the channel's own sequence and reach only them. */
+	private readonly _customChannels = new Map<string, (envelope: { readonly serverSeq: number; readonly action: object }) => void>();
 	private readonly _artifactIntegrationUpdates = this._register(new Emitter<ArtifactIntegrationUpdate>());
 	private readonly _artifactIntegrationReset = this._register(new Emitter<void>());
 	/** The most recent {@link serveArtifactIntegrations} registration; earlier registrations stay inert. */
@@ -2434,7 +2436,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		let generation = 0;
 		// Actions before the snapshot wait for it, and only those after it apply.
 		let fromSeq: number | undefined;
-		let buffered: ActionEnvelope[] = [];
+		let buffered: { readonly serverSeq: number; readonly action: object }[] = [];
 		const reset = () => {
 			generation++;
 			fromSeq = undefined;
@@ -2453,7 +2455,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				onDidSnapshot.fire(snapshot!.state);
 				for (const envelope of pending) {
 					if (current === generation && envelope.serverSeq > snapshot!.fromSeq) {
-						onDidAction.fire(envelope.action as unknown as IAgentHostCustomChannelAction);
+						onDidAction.fire(envelope.action as IAgentHostCustomChannelAction);
 					}
 				}
 			}).catch(error => {
@@ -2462,19 +2464,32 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				}
 			});
 		};
-		store.add(this.onDidAction(envelope => {
-			if (envelope.channel !== channel) {
-				return;
-			}
+		const receive = (envelope: { readonly serverSeq: number; readonly action: object }) => {
 			if (fromSeq === undefined) {
 				buffered.push(envelope);
 			} else if (envelope.serverSeq > fromSeq) {
-				onDidAction.fire(envelope.action as unknown as IAgentHostCustomChannelAction);
+				onDidAction.fire(envelope.action as IAgentHostCustomChannelAction);
+			}
+		};
+		this._customChannels.set(channel, receive);
+		store.add(toDisposable(() => {
+			if (this._customChannels.get(channel) === receive) {
+				this._customChannels.delete(channel);
 			}
 		}));
-		// The host closes custom channels with the connection that carried them.
-		store.add(this.onDidChangeConnectionState(state => state === AgentHostClientState.Connected ? subscribe() : reset()));
-		if (this._state.kind === AgentHostClientState.Connected) {
+		// The host closes custom channels with the connection that carried them, and when a relay client's authentication
+		// expires: the client subscribes again after each reconnect and re-authentication.
+		let connected = this._state.kind === AgentHostClientState.Connected;
+		store.add(this.onDidChangeConnectionState(state => {
+			if (state !== AgentHostClientState.Connected) {
+				reset();
+			} else if (!connected) {
+				connected = true;
+				subscribe();
+			}
+		}));
+		store.add(this.onDidReconnect(() => subscribe()));
+		if (connected) {
 			subscribe();
 		}
 		return {
@@ -3897,6 +3912,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			case 'action': {
 				// Protocol envelope → VS Code envelope (superset of action types)
 				const envelope = msg.params;
+				const customChannel = this._customChannels.get(envelope.channel);
+				if (customChannel) {
+					customChannel(envelope);
+					break;
+				}
 				this._serverSeq = Math.max(this._serverSeq, envelope.serverSeq);
 				this._onDidAction.fire(normalizeLegacyActionEnvelope(envelope));
 				break;

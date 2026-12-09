@@ -4864,7 +4864,7 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
-	test('a custom channel takes the actions after each snapshot, and subscribes again after a reconnect', async () => {
+	test('a custom channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
 		const connections: TestProtocolTransport[] = [];
 		const trust = createWorkspaceTrustServices();
 		const client = disposables.add(new AgentHostProtocolClient('test.example:1234', () => {
@@ -4890,26 +4890,34 @@ suite('AgentHostProtocolClient', () => {
 		const subscription = client.subscribeCustomChannel('x-test:/c');
 		disposables.add(subscription.onDidSnapshot(state => received.push(state)));
 		disposables.add(subscription.onDidAction(action => received.push(action.type)));
+		const others: string[] = [];
+		disposables.add(client.onDidAction(envelope => others.push(envelope.channel)));
 		const action = (serverSeq: number, type: string, channel = 'x-test:/c') => connections.at(-1)!.fireExtensionNotification({ jsonrpc: '2.0', method: 'action', params: { channel, action: { type }, serverSeq } });
 		subscription.dispatch({ type: 'x-test/early' });
 		action(9, 'x-test/stale');
 		action(11, 'x-test/first');
 		await timeout(0);
 		action(12, 'x-test/live');
+		const serverSeq = client['_serverSeq'];
 		action(13, 'x-test/other', 'x-test:/other');
 		subscription.dispatch({ type: 'x-test/ping' });
 		const reconnected = Event.toPromise(client.onDidReconnect);
 		connections[0].fireClose();
 		await reconnected;
 		await timeout(0);
+		// A relay client re-authenticates on the same connection, after the host closed its channels.
+		client['_onDidReconnect'].fire();
+		await timeout(0);
 		subscription.dispose();
 		const sent = (transport: TestProtocolTransport) => transport.sentMessages.flatMap(message => {
 			const params = (message as { params?: { channel?: string; action?: { type: string } } }).params;
 			return hasKey(message, { method: true }) && params?.channel?.startsWith('x-test:') ? [`${message.method} ${params.action?.type ?? params.channel}`] : [];
 		});
-		assert.deepStrictEqual({ received, sent: connections.map(sent) }, {
-			received: [{ connection: 0 }, 'x-test/first', 'x-test/live', { connection: 1 }],
-			sent: [['subscribe x-test:/c', 'dispatchAction x-test/ping'], ['subscribe x-test:/c', 'unsubscribe x-test:/c']],
+		assert.deepStrictEqual({ received, others, serverSeq, sent: connections.map(sent) }, {
+			received: [{ connection: 0 }, 'x-test/first', 'x-test/live', { connection: 1 }, { connection: 1 }],
+			others: ['x-test:/other'],
+			serverSeq: 0,
+			sent: [['subscribe x-test:/c', 'dispatchAction x-test/ping'], ['subscribe x-test:/c', 'subscribe x-test:/c', 'unsubscribe x-test:/c']],
 		});
 	});
 
