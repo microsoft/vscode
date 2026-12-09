@@ -890,11 +890,17 @@ suite('WorkspacePicker - Workspaces group', () => {
 		await openInEditor.run();
 		await edit.run();
 		await remove.run();
-		assert.deepStrictEqual(commands.map(([id, uri]) => [id, (uri as URI).path]), [
-			['sessions.workspaces.openInEditor', '/ws/product.code-workspace'],
-			['sessions.workspaces.edit', '/ws/product.code-workspace'],
-			['sessions.workspaces.remove', '/ws/product.code-workspace'],
-		]);
+		assert.deepStrictEqual({
+			removeAction: { id: remove.id, class: remove.class },
+			commands: commands.map(([id, uri]) => [id, (uri as URI).path]),
+		}, {
+			removeAction: { id: 'workspacePicker.sessionWorkspace.remove', class: ThemeIcon.asClassName(Codicon.closeSmall) },
+			commands: [
+				['sessions.workspaces.openInEditor', '/ws/product.code-workspace'],
+				['sessions.workspaces.edit', '/ws/product.code-workspace'],
+				['sessions.workspaces.remove', '/ws/product.code-workspace'],
+			],
+		});
 	});
 
 	test('offers Open Workspace from File... right under Open Folder..., only while workspaces are on', () => {
