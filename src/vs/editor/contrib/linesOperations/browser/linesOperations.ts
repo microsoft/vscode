@@ -1271,6 +1271,7 @@ export class CamelCaseAction extends AbstractCaseAction {
 	public static singleLineWordBoundary = new BackwardsCompatibleRegExp('[_\\s-]+', 'gm');
 	public static multiLineWordBoundary = new BackwardsCompatibleRegExp('[_-]+', 'gm');
 	public static validWordStart = new BackwardsCompatibleRegExp('^(\\p{Lu}[^\\p{Lu}])', 'gmu');
+	public static upperCaseWordMatcher = new BackwardsCompatibleRegExp('^\\p{Lu}+$', 'u');
 
 	constructor() {
 		super({
@@ -1284,11 +1285,13 @@ export class CamelCaseAction extends AbstractCaseAction {
 	protected _modifyText(text: string, wordSeparators: string): string {
 		const wordBoundary = /\r\n|\r|\n/.test(text) ? CamelCaseAction.multiLineWordBoundary.get() : CamelCaseAction.singleLineWordBoundary.get();
 		const validWordStart = CamelCaseAction.validWordStart.get();
-		if (!wordBoundary || !validWordStart) {
+		const upperCaseWordMatcher = CamelCaseAction.upperCaseWordMatcher.get();
+		if (!wordBoundary || !validWordStart || !upperCaseWordMatcher) {
 			// cannot support this
 			return text;
 		}
-		const words = text.split(wordBoundary);
+		// Lowercase all-caps words first, so `FOO_BAR` becomes `fooBar` (as Pascal Case turns it into `FooBar`).
+		const words = text.split(wordBoundary).map(word => word.length > 1 && upperCaseWordMatcher.test(word) ? word.toLocaleLowerCase() : word);
 		const firstWord = words.shift()?.replace(validWordStart, (start: string) => start.toLocaleLowerCase());
 		return firstWord + words.map((word: string) => word.substring(0, 1).toLocaleUpperCase() + word.substring(1))
 			.join('');

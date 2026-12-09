@@ -1105,6 +1105,8 @@ suite('Editor Contrib - Line Operations', () => {
 				'\tfunction hello_world() {',
 				'\t\treturn some_global_object;',
 				'\t}',
+				'MAX_RETRY_COUNT',
+				'get_HTTP_response',
 			], {}, (editor) => {
 				const model = editor.getModel()!;
 				const camelcaseAction = new CamelCaseAction();
@@ -1144,6 +1146,14 @@ suite('Editor Contrib - Line Operations', () => {
 				editor.setSelection(new Selection(9, 1, 11, 2));
 				executeAction(camelcaseAction, editor);
 				assert.strictEqual(model.getValueInRange(new Selection(9, 1, 11, 3)), '\tfunction helloWorld() {\n\t\treturn someGlobalObject;\n\t}');
+
+				editor.setSelection(new Selection(12, 1, 12, 16));
+				executeAction(camelcaseAction, editor);
+				assert.strictEqual(model.getLineContent(12), 'maxRetryCount');
+
+				editor.setSelection(new Selection(13, 1, 13, 18));
+				executeAction(camelcaseAction, editor);
+				assert.strictEqual(model.getLineContent(13), 'getHttpResponse');
 			}
 		);
 
