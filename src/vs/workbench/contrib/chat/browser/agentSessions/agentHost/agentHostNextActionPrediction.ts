@@ -22,8 +22,10 @@ import type { IAgentConnection } from '../../../../../../platform/agentHost/comm
 import { withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../../platform/configuration/common/configurationRegistry.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
+import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
@@ -35,6 +37,11 @@ const NOTIFIED_STEERS_KEY = 'chat.nextActionPrediction.notifiedSteers';
 const SUBMISSION_ATTRIBUTION_MS = 10_000;
 
 const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
+
+/** Next Action Prediction runs only in the windows that ship its setting: VS Code and the Agents window, not the phone's. */
+export function shipsAgentHostNextActionPrediction(): boolean {
+	return !!Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties()[NextActionPredictionEnabledSettingId];
+}
 
 export function toInputSuggestion(s: IAgentHostNextActionSuggestion): IChatInputSuggestion {
 	if (!s.answers) {

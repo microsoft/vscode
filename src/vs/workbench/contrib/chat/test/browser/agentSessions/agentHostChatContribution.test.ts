@@ -49,6 +49,11 @@ import { IChatAttachmentResolveService } from '../../../browser/attachments/chat
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { AgentHostNextActionPrediction } from '../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+// Ships Next Action Prediction's setting, as VS Code and the Agents window do.
+import '../../../browser/sessionObserver/sessionObserver.contribution.js';
+import { NextActionPredictionEnabledSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../../platform/configuration/common/configurationRegistry.js';
+import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { AgentHostInputCompletions } from '../../../browser/widget/input/editor/agentHostInputCompletions.js';
 import { IChatVariablesService, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
@@ -23868,6 +23873,23 @@ suite('AgentHostChatContribution', () => {
 			}
 			assert.deepStrictEqual(agentHostService.dispatchedActions.flatMap(({ action }) =>
 				action.type === ActionType.ChatPendingMessageSet ? [action.message._meta?.['copilot.nextActionSuggestionId']] : []), ['first', 'second']);
+		});
+
+		test('a window that does not ship Next Action Prediction, like the phone\'s Agents window, gives its sessions none', async () => {
+			const bound: string[] = [];
+			const nextActionPrediction = { bind: (resource: URI) => { bound.push(resource.path); return Disposable.None; } };
+			const shipped = createContribution(disposables, { nextActionPrediction });
+			disposables.add(await shipped.sessionHandler.provideChatSessionContent(URI.from({ scheme: 'agent-host-copilot', path: '/shipped' }), CancellationToken.None));
+			const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+			const settings = registry.getConfigurations().find(node => !!node.properties?.[NextActionPredictionEnabledSettingId])!;
+			registry.deregisterConfigurations([settings]);
+			try {
+				const phone = createContribution(disposables, { nextActionPrediction });
+				disposables.add(await phone.sessionHandler.provideChatSessionContent(URI.from({ scheme: 'agent-host-copilot', path: '/phone' }), CancellationToken.None));
+			} finally {
+				registry.registerConfiguration(settings);
+			}
+			assert.deepStrictEqual(bound, ['/shipped']);
 		});
 
 		test('a send or a queued message of a taken suggestion carries the take its chat\'s Next Action Prediction attributes', async () => {

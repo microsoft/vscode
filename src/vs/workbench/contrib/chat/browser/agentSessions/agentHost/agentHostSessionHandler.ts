@@ -202,7 +202,7 @@ import { findSameModel } from '../../widget/input/chatInputModelUtils.js';
 import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
-import { AgentHostNextActionPrediction } from './agentHostNextActionPrediction.js';
+import { AgentHostNextActionPrediction, shipsAgentHostNextActionPrediction } from './agentHostNextActionPrediction.js';
 import { readNextActionSuggestion, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
 
@@ -1659,7 +1659,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 		this._localModels = this._register(this._instantiationService.createInstance(AgentHostLocalModelSupport, config.connection, config.sessionType));
 		// Only the Copilot runtime predicts, on the host's custom channels.
-		this._nextActionPrediction = isCopilotAgentHostProvider(config.provider) && config.connection.subscribeCustomChannel
+		this._nextActionPrediction = isCopilotAgentHostProvider(config.provider) && config.connection.subscribeCustomChannel && shipsAgentHostNextActionPrediction()
 			? this._register(this._instantiationService.createInstance(AgentHostNextActionPrediction, config.connection))
 			: undefined;
 
