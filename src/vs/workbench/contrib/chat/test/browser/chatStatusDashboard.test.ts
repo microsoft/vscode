@@ -24,7 +24,8 @@ import { ChatEntitlement, IChatEntitlementService } from '../../../../services/c
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ChatStatusDashboard, IChatStatusDashboardOptions } from '../../../chat/browser/chatStatus/chatStatusDashboard.js';
-import { IChatStatusItemService } from '../../../chat/browser/chatStatus/chatStatusItemService.js';
+import { ChatStatusEntry, IChatStatusItemService } from '../../../chat/browser/chatStatus/chatStatusItemService.js';
+import { getInlineSuggestionsDashboardOptions } from '../../../chat/browser/chatStatus/inlineSuggestionsStatusEntry.js';
 
 interface IQuotaConfig {
 	percentRemaining: number;
@@ -251,6 +252,7 @@ suite('ChatStatusDashboard', () => {
 		defaultAccountService?: IDefaultAccountService;
 		openerService?: IOpenerService;
 		notificationService?: INotificationService;
+		entries?: ChatStatusEntry[];
 	} = {}): ChatStatusDashboard {
 		const configurationService = options.configurationService;
 		const instantiationService = workbenchInstantiationService(configurationService ? { configurationService: () => configurationService } : undefined, store);
@@ -261,7 +263,7 @@ suite('ChatStatusDashboard', () => {
 			onDidChange: Event.None,
 			setOrUpdateEntry: () => { },
 			deleteEntry: () => { },
-			getEntries: () => [],
+			getEntries: () => options.entries ?? [],
 		});
 		instantiationService.stub(IInlineCompletionsService, {
 			_serviceBrand: undefined,
@@ -335,6 +337,36 @@ suite('ChatStatusDashboard', () => {
 			});
 		});
 	}
+
+	test('the inline suggestions dashboard has their settings and the entries that go along, without the plan', () => {
+		const entries: ChatStatusEntry[] = [
+			{ id: 'copilot.workspaceIndexStatus', label: 'Codebase Semantic Index', description: 'Ready', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.sessionSyncStatus', label: 'Session Sync', description: 'Enabled', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.otelStatus', label: 'Monitoring', description: 'Off', detail: undefined, tooltip: undefined },
+		];
+		const entitlementService = createEntitlementService({
+			entitlement: ChatEntitlement.ProPlus,
+			premiumChat: { percentRemaining: 50, unlimited: false },
+		});
+
+		const dashboard = createDashboard(entitlementService, {
+			entries,
+			activeTextEditorLanguageId: 'typescript',
+			dashboardOptions: getInlineSuggestionsDashboardOptions(),
+		});
+
+		assert.deepStrictEqual({
+			headers: Array.from(dashboard.element.querySelectorAll('.header .header-label'), element => element.textContent),
+			usage: getQuotaLabels(dashboard.element),
+			inlineSuggestionSettings: dashboard.element.querySelectorAll('.settings .setting').length,
+			entries: Array.from(dashboard.element.querySelectorAll('.contributed-section .collapsible-label'), element => element.textContent),
+		}, {
+			headers: ['Inline Suggestions'],
+			usage: [],
+			inlineSuggestionSettings: 3,
+			entries: ['Codebase Semantic Index', 'Session Sync'],
+		});
+	});
 
 	test('preserves inline suggestion language setting state across writes', async () => {
 		const defaultChat = product.defaultChatAgent;

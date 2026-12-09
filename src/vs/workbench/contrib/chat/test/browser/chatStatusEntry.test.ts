@@ -29,6 +29,7 @@ import { IChatStatusItemService } from '../../browser/chatStatus/chatStatusItemS
 import { ChatStatusPromo } from '../../browser/chatStatus/chatStatusPromo.js';
 import { UpdateTitleBarChatInProgressContext, UpdateTitleBarContext, UpdateTitleBarEditorVisibleContext } from '../../../update/common/update.js';
 import { CHAT_SETUP_ACTION_ID } from '../../browser/actions/chatActions.js';
+import { ChatConfiguration } from '../../common/constants.js';
 
 type Quotas = IChatEntitlementService['quotas'];
 
@@ -140,14 +141,17 @@ suite('ChatStatusBarEntry', () => {
 		};
 	}
 
-	function createEntry(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; persisted?: ChatQuotaResumeState; updateTitleBar?: boolean; updateTitleBarChatInProgress?: boolean; inDebugMode?: boolean; inZenMode?: boolean; sentiment?: IChatSentiment; snoozed?: boolean; promo?: boolean; completionsEnablement?: Record<string, boolean>; languageId?: string }) {
+	function createEntry(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; persisted?: ChatQuotaResumeState; updateTitleBar?: boolean; updateTitleBarChatInProgress?: boolean; inDebugMode?: boolean; inZenMode?: boolean; sentiment?: IChatSentiment; snoozed?: boolean; promo?: boolean; completionsEnablement?: Record<string, boolean>; languageId?: string; accountsPanel?: boolean }) {
 		const instantiationService = workbenchInstantiationService({
 			contextKeyService: () => new TestContextKeyService(),
 		}, store);
-		if (opts.completionsEnablement) {
+		if (opts.completionsEnablement || opts.accountsPanel !== undefined) {
 			const setting = product.defaultChatAgent?.completionsEnablementSetting;
 			assert.ok(setting);
-			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [setting]: opts.completionsEnablement }));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({
+				...opts.completionsEnablement ? { [setting]: opts.completionsEnablement } : {},
+				...opts.accountsPanel !== undefined ? { [ChatConfiguration.AccountsPanel]: opts.accountsPanel } : {},
+			}));
 		}
 		if (opts.languageId) {
 			instantiationService.stub(IEditorService, {
@@ -246,6 +250,20 @@ suite('ChatStatusBarEntry', () => {
 			ariaLabel: 'Inline suggestions disabled',
 			command: ToggleTooltipCommand,
 		})));
+	});
+
+	test('leaves the status bar while Copilot\'s plan and usage live in the Accounts panel', () => {
+		const signedIn = { entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available } };
+
+		assert.deepStrictEqual({
+			off: createEntry({ ...signedIn, accountsPanel: false }).statusbar.current?.text,
+			accountsPanel: createEntry({ ...signedIn, accountsPanel: true }).statusbar.current,
+			signedOut: createEntry({ entitlement: ChatEntitlement.Unknown, accountsPanel: true }).statusbar.current,
+		}, {
+			off: '$(copilot)',
+			accountsPanel: undefined,
+			signedOut: undefined,
+		});
 	});
 
 	test('keeps the unavailable icon when Copilot is disabled or untrusted', () => {
@@ -431,6 +449,14 @@ suite('ChatStatusBarEntry', () => {
 
 		assert.strictEqual(statusbar.current?.text, '$(copilot)');
 		assert.strictEqual(persistedState(storageService), undefined);
+	});
+
+	test('forgets that Copilot resumed while its plan and usage live in the Accounts panel', async () => {
+		const { statusbar, storageService } = createEntry({ entitlement: ChatEntitlement.Free, quotas: { premiumChat: available }, persisted: 'blocked', accountsPanel: true });
+
+		await flushTimers();
+
+		assert.deepStrictEqual({ entry: statusbar.current, persisted: persistedState(storageService) }, { entry: undefined, persisted: undefined });
 	});
 
 	test('resumed is overridden when the user becomes blocked again', () => {

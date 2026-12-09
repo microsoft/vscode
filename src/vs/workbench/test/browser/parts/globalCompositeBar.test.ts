@@ -7,10 +7,11 @@ import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IDefaultAccount } from '../../../../base/common/defaultAccount.js';
-import { AccountsActivityActionViewItem, GlobalCompositeBar } from '../../../browser/parts/globalCompositeBar.js';
+import { AccountsActivityActionViewItem, AccountsPanels, GlobalCompositeBar, IAccountsPanel } from '../../../browser/parts/globalCompositeBar.js';
 import { AuthenticationSession, AuthenticationSessionAccount } from '../../../services/authentication/common/authentication.js';
 import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
-import { Action, IAction, Separator } from '../../../../base/common/actions.js';
+import { Action, IAction, Separator, toAction } from '../../../../base/common/actions.js';
+import { IContextMenuDelegate } from '../../../../base/browser/contextmenu.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ACCOUNTS_ACTIVITY_ID, ACCOUNTS_SHARED_SIGN_IN_GROUP, GLOBAL_ACTIVITY_ID } from '../../../common/activity.js';
@@ -260,5 +261,70 @@ suite('AccountsActivityActionViewItem - account tiers', () => {
 			'separator',
 			'Manage Language Model Access',
 		]);
+	});
+});
+
+suite('AccountsActivityActionViewItem - Accounts panel', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const run = Reflect.get(AccountsActivityActionViewItem.prototype, 'run') as (this: object, fromKeyboard?: boolean) => Promise<void>;
+	const updatePopup = Reflect.get(AccountsActivityActionViewItem.prototype, 'updatePopup') as (this: object) => void;
+
+	test('opens a registered panel with the lines of the Accounts menu and whether Enter or Space opened it, and the menu otherwise', async () => {
+		const menu: IAction[] = [toAction({ id: 'manage', label: 'Manage Language Model Access...', run: () => { } })];
+		const container = document.createElement('div');
+		const opened: { anchor: boolean; lines: string[]; fromKeyboard: boolean }[] = [];
+		const menus: string[][] = [];
+		const harness = {
+			container,
+			label: container,
+			resolveMenu: async () => menu,
+			contextMenuAlignmentOptions: () => undefined,
+			contextMenuService: {
+				showContextMenu: (delegate: IContextMenuDelegate) => {
+					menus.push(delegate.getActions().map(action => action.label));
+					delegate.onHide?.(false);
+				},
+			},
+		};
+		const panel: IAccountsPanel = {
+			open: async (anchor, actions, fromKeyboard) => {
+				opened.push({ anchor: anchor === container, lines: actions.map(action => action.label), fromKeyboard });
+			},
+		};
+
+		const registration = AccountsPanels.register(panel);
+		await run.call(harness, true);
+		await run.call(harness, false);
+		registration.dispose();
+		await run.call(harness, false);
+
+		assert.deepStrictEqual({ opened, menus }, {
+			opened: [
+				{ anchor: true, lines: ['Manage Language Model Access...'], fromKeyboard: true },
+				{ anchor: true, lines: ['Manage Language Model Access...'], fromKeyboard: false },
+			],
+			menus: [['Manage Language Model Access...']],
+		});
+	});
+
+	test('tells screen readers that the item opens a dialog while a panel shows in place of the menu', () => {
+		const container = document.createElement('div');
+		container.setAttribute('aria-haspopup', 'true');
+		const harness = { container };
+
+		const registration = store.add(AccountsPanels.register({ open: async () => { } }));
+		updatePopup.call(harness);
+		const withPanel = container.getAttribute('aria-haspopup');
+		container.setAttribute('aria-expanded', 'false');
+		registration.dispose();
+		updatePopup.call(harness);
+
+		assert.deepStrictEqual({ withPanel, withoutPanel: container.getAttribute('aria-haspopup'), expanded: container.getAttribute('aria-expanded') }, {
+			withPanel: 'dialog',
+			withoutPanel: 'true',
+			expanded: null,
+		});
 	});
 });

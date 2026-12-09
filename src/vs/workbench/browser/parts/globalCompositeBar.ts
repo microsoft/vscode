@@ -9,7 +9,7 @@ import { ActionBar, ActionsOrientation } from '../../../base/browser/ui/actionba
 import { ACCOUNTS_ACTIVITY_ID, ACCOUNTS_SHARED_SIGN_IN_GROUP, GLOBAL_ACTIVITY_ID } from '../../common/activity.js';
 import { IActivityService } from '../../services/activity/common/activity.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
-import { DisposableStore, Disposable } from '../../../base/common/lifecycle.js';
+import { DisposableStore, Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { IColorTheme, IThemeService } from '../../../platform/theme/common/themeService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../platform/storage/common/storage.js';
 import { IExtensionService } from '../../services/extensions/common/extensions.js';
@@ -51,6 +51,53 @@ import { ICommandService } from '../../../platform/commands/common/commands.js';
 import { IDefaultAccountService } from '../../../platform/defaultAccount/common/defaultAccount.js';
 import { WORKBENCH_MENU_MOTION_CLASS, workbenchMenuCloseAnimation } from '../actions/menuMotion.js';
 import { createCodexAccountMenuActions, ICodexAccountService, shouldShowCodexAccount } from '../../services/agentHost/browser/codexAccountService.js';
+
+/** The submenu of each signed-in account in the Accounts menu, and the actions in it. */
+export const ACCOUNT_SUBMENU_ID = 'activitybar.submenu';
+export const MANAGE_TRUSTED_EXTENSIONS_ACTION_ID = 'manageTrustedExtensions';
+export const MANAGE_TRUSTED_MCP_SERVERS_ACTION_ID = 'manageTrustedMCPServers';
+export const MANAGE_DYNAMIC_AUTH_PROVIDERS_ACTION_ID = 'manageDynamicAuthProviders';
+export const ACCOUNT_SIGN_OUT_ACTION_ID = 'signOut';
+
+/**
+ * A panel that a feature shows from the Accounts item in place of the Accounts menu, through
+ * {@link AccountsPanels}. It gets the lines of the Accounts menu, so every one of them stays reachable.
+ */
+export interface IAccountsPanel {
+	/**
+	 * Opens the panel next to `anchor`, or closes it when it is already open there. Resolves once it closes.
+	 * `fromKeyboard` tells whether Enter or Space opened it, rather than a click or a tap.
+	 */
+	open(anchor: HTMLElement, menuActions: readonly IAction[], fromKeyboard: boolean): Promise<void>;
+}
+
+/**
+ * The panel that a feature shows from the Accounts item instead of the Accounts menu, if any.
+ * The Accounts item opens it without depending on the feature that provides it.
+ */
+export const AccountsPanels = new class {
+
+	private panel: IAccountsPanel | undefined;
+
+	private readonly _onDidChange = new Emitter<void>();
+	/** Fires when a panel is registered or unregistered. */
+	readonly onDidChange = this._onDidChange.event;
+
+	get current(): IAccountsPanel | undefined {
+		return this.panel;
+	}
+
+	register(panel: IAccountsPanel): IDisposable {
+		this.panel = panel;
+		this._onDidChange.fire();
+		return toDisposable(() => {
+			if (this.panel === panel) {
+				this.panel = undefined;
+				this._onDidChange.fire();
+			}
+		});
+	}
+};
 
 export class GlobalCompositeBar extends Disposable {
 
@@ -234,7 +281,7 @@ abstract class AbstractGlobalActivityActionViewItem extends CompositeBarActionVi
 			const event = new StandardKeyboardEvent(e);
 			if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
 				EventHelper.stop(e, true);
-				this.run();
+				this.run(true);
 			}
 		}));
 
@@ -248,10 +295,10 @@ abstract class AbstractGlobalActivityActionViewItem extends CompositeBarActionVi
 		return this.contextMenuActionsProvider();
 	}
 
-	private async run(): Promise<void> {
+	/** Shows the menu. `fromKeyboard` tells whether Enter or Space ran the item, for a panel that shows in place of the menu. */
+	protected async run(fromKeyboard = false): Promise<void> {
 		const disposables = new DisposableStore();
-		const menu = disposables.add(this.menuService.createMenu(this.menuId, this.contextKeyService));
-		const actions = await this.resolveMainMenuActions(menu, disposables);
+		const actions = await this.resolveMenu(disposables);
 		const { anchorAlignment, anchorAxisAlignment } = this.contextMenuAlignmentOptions() ?? { anchorAlignment: undefined, anchorAxisAlignment: undefined };
 
 		this.contextMenuService.showContextMenu({
@@ -265,6 +312,12 @@ abstract class AbstractGlobalActivityActionViewItem extends CompositeBarActionVi
 			closeAnimation: workbenchMenuCloseAnimation
 		});
 
+	}
+
+	/** The actions of the menu as it opens. */
+	protected async resolveMenu(disposables: DisposableStore): Promise<IAction[]> {
+		const menu = disposables.add(this.menuService.createMenu(this.menuId, this.contextKeyService));
+		return this.resolveMainMenuActions(menu, disposables);
 	}
 
 	protected async resolveMainMenuActions(menu: IMenu, _disposable: DisposableStore): Promise<IAction[]> {
@@ -408,6 +461,20 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 		append(this.label, this.avatarImg);
 
 		this.updateAvatar();
+
+		// A panel that shows in place of the Accounts menu is a dialog, see AccountsPanels
+		this.updatePopup();
+		this._register(AccountsPanels.onDidChange(() => this.updatePopup()));
+	}
+
+	/** Tells screen readers what the item opens: the Accounts menu, or a panel in its place. */
+	private updatePopup(): void {
+		if (AccountsPanels.current) {
+			this.container.setAttribute('aria-haspopup', 'dialog');
+		} else {
+			this.container.setAttribute('aria-haspopup', 'true');
+			this.container.removeAttribute('aria-expanded');
+		}
 	}
 
 	private updateAvatar(): void {
@@ -456,6 +523,20 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 
 	//#region overrides
 
+	protected override async run(fromKeyboard = false): Promise<void> {
+		const panel = AccountsPanels.current;
+		if (!panel) {
+			return super.run(fromKeyboard);
+		}
+
+		const disposables = new DisposableStore();
+		try {
+			await panel.open(this.container, await this.resolveMenu(disposables), fromKeyboard);
+		} finally {
+			disposables.dispose();
+		}
+	}
+
 	protected override async resolveMainMenuActions(accountsMenu: IMenu, disposables: DisposableStore): Promise<IAction[]> {
 		await super.resolveMainMenuActions(accountsMenu, disposables);
 
@@ -490,7 +571,7 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 				const canUseMcp = !!provider.authorizationServers?.length;
 				for (const account of accounts) {
 					const manageExtensionsAction = toAction({
-						id: `configureSessions${account.label}`,
+						id: MANAGE_TRUSTED_EXTENSIONS_ACTION_ID,
 						label: localize('manageTrustedExtensions', "Manage Trusted Extensions"),
 						enabled: true,
 						run: () => this.commandService.executeCommand('_manageTrustedExtensionsForAccount', { providerId, accountLabel: account.label })
@@ -500,7 +581,7 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 					const providerSubMenuActions: IAction[] = [manageExtensionsAction];
 					if (canUseMcp) {
 						const manageMCPAction = toAction({
-							id: `configureSessions${account.label}`,
+							id: MANAGE_TRUSTED_MCP_SERVERS_ACTION_ID,
 							label: localize('manageTrustedMCPServers', "Manage Trusted MCP Servers"),
 							enabled: true,
 							run: () => this.commandService.executeCommand('_manageTrustedMCPServersForAccount', { providerId, accountLabel: account.label })
@@ -509,14 +590,14 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 					}
 					if (account.canSignOut) {
 						providerSubMenuActions.push(toAction({
-							id: 'signOut',
+							id: ACCOUNT_SIGN_OUT_ACTION_ID,
 							label: localize('signOut', "Sign Out"),
 							enabled: true,
 							run: () => this.commandService.executeCommand('_signOutOfAccount', { providerId, accountLabel: account.label })
 						}));
 					}
 
-					const providerSubMenu = new SubmenuAction('activitybar.submenu', `${account.label} (${provider.label})`, providerSubMenuActions);
+					const providerSubMenu = new SubmenuAction(ACCOUNT_SUBMENU_ID, `${account.label} (${provider.label})`, providerSubMenuActions);
 					menus.push(providerSubMenu);
 				}
 			}
@@ -532,7 +613,7 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 				// This will either show up inside the account submenu or as a top-level menu item if there
 				// are no accounts.
 				const manageDynamicAuthProvidersAction = toAction({
-					id: 'manageDynamicAuthProviders',
+					id: MANAGE_DYNAMIC_AUTH_PROVIDERS_ACTION_ID,
 					label: localize('manageDynamicAuthProviders', "Manage Dynamic Authentication Providers..."),
 					enabled: true,
 					run: () => this.commandService.executeCommand('workbench.action.removeDynamicAuthenticationProviders')
@@ -563,7 +644,7 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 
 					const providerSubMenuActions: IAction[] = [];
 					const manageMCPAction = toAction({
-						id: `configureSessions${account.label}`,
+						id: MANAGE_TRUSTED_MCP_SERVERS_ACTION_ID,
 						label: localize('manageTrustedMCPServers', "Manage Trusted MCP Servers"),
 						enabled: true,
 						run: () => this.commandService.executeCommand('_manageTrustedMCPServersForAccount', { providerId, accountLabel: account.label })
@@ -572,14 +653,14 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 					providerSubMenuActions.push(manageDynamicAuthProvidersAction);
 					if (account.canSignOut) {
 						providerSubMenuActions.push(toAction({
-							id: 'signOut',
+							id: ACCOUNT_SIGN_OUT_ACTION_ID,
 							label: localize('signOut', "Sign Out"),
 							enabled: true,
 							run: () => this.commandService.executeCommand('_signOutOfAccount', { providerId, accountLabel: account.label })
 						}));
 					}
 
-					const providerSubMenu = new SubmenuAction('activitybar.submenu', `${account.label} (${provider.label})`, providerSubMenuActions);
+					const providerSubMenu = new SubmenuAction(ACCOUNT_SUBMENU_ID, `${account.label} (${provider.label})`, providerSubMenuActions);
 					menus.push(providerSubMenu);
 				}
 			}

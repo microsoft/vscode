@@ -21,7 +21,7 @@ import { IInlineCompletionsService } from '../../../../../editor/browser/service
 import { ChatStatusDashboard } from './chatStatusDashboard.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { $ as h, disposableWindowInterval, getWindow } from '../../../../../base/browser/dom.js';
-import { isNewUser, SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from './chatStatus.js';
+import { isAccountsPanelEnabled, isNewUser, SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from './chatStatus.js';
 import product from '../../../../../platform/product/common/product.js';
 import { isCompletionsEnabled } from '../../../../../editor/common/services/completionsEnablement.js';
 import { CHAT_SETUP_ACTION_ID } from '../actions/chatActions.js';
@@ -195,7 +195,8 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 
 	private update(): void {
 		const sentiment = this.chatEntitlementService.sentiment;
-		if (!sentiment.hidden) {
+		// While the setting moves Copilot's plan and usage to the Accounts panel, the entry is not there
+		if (!sentiment.hidden && !isAccountsPanelEnabled(this.configurationService)) {
 			const props = this.getEntryProps();
 			if (this.entry) {
 				this.entry.update(props);
@@ -234,7 +235,10 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		this._register(this.editorService.onDidActiveEditorChange(() => this.onDidActiveEditorChange()));
 
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(product.defaultChatAgent?.completionsEnablementSetting) || e.affectsConfiguration(ChatConfiguration.TitleBarSignInEnabled)) {
+			if (e.affectsConfiguration(ChatConfiguration.AccountsPanel)) {
+				this.evaluateQuotaResumeState();
+			}
+			if (e.affectsConfiguration(product.defaultChatAgent?.completionsEnablementSetting) || e.affectsConfiguration(ChatConfiguration.TitleBarSignInEnabled) || e.affectsConfiguration(ChatConfiguration.AccountsPanel)) {
 				this.update();
 			}
 		}));
@@ -262,7 +266,12 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 	}
 
 	private evaluateQuotaResumeState(): void {
-		const next = computeQuotaResumeState(this.quotaResumeState, this.chatEntitlementService.entitlement, this.chatEntitlementService.quotas);
+		let next = computeQuotaResumeState(this.quotaResumeState, this.chatEntitlementService.entitlement, this.chatEntitlementService.quotas);
+
+		// Only this entry says that Copilot resumed, so the news goes stale while the entry is not there
+		if (next === 'resumed' && isAccountsPanelEnabled(this.configurationService)) {
+			next = 'none';
+		}
 		this.setQuotaResumeState(next);
 
 		// While blocked, schedule a refresh for when the limit is expected to reset.

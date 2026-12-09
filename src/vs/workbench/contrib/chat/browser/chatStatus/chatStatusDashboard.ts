@@ -105,6 +105,37 @@ export interface IChatStatusDashboardOptions {
 	 * in compact mode to place action buttons in the host header.
 	 */
 	ctaButtonsContainer?: HTMLElement;
+
+	/** When true, leaves out the plan header, the usage and what the plan includes. */
+	disableUsage?: boolean;
+	/** When true, leaves out the section that asks to sign in to or enable Copilot. */
+	disableSetup?: boolean;
+	/** When provided, a title at the top of a dashboard that has no plan header. */
+	title?: string;
+	/** When provided, which contributed entries to show, such as the Codebase Semantic Index. All by default. */
+	contributedEntryFilter?: (entry: ChatStatusEntry) => boolean;
+}
+
+/** Whether the dashboard has a plan and its usage to show, which takes quotas or an anonymous user. */
+function hasChatStatusUsage(chatEntitlementService: IChatEntitlementService): boolean {
+	const { chat, premiumChat } = chatEntitlementService.quotas;
+	return !!(chat || premiumChat) || (chatEntitlementService.anonymous && !!chatEntitlementService.sentiment.completed);
+}
+
+/** Whether the entitlement is a plan with a name to show, which it is not while unknown, for example offline. */
+export function hasChatPlan(entitlement: ChatEntitlement): boolean {
+	switch (entitlement) {
+		case ChatEntitlement.Free:
+		case ChatEntitlement.EDU:
+		case ChatEntitlement.Pro:
+		case ChatEntitlement.ProPlus:
+		case ChatEntitlement.Max:
+		case ChatEntitlement.Business:
+		case ChatEntitlement.Enterprise:
+			return true;
+		default:
+			return false;
+	}
 }
 
 export class ChatStatusDashboard extends DomWidget {
@@ -148,21 +179,27 @@ export class ChatStatusDashboard extends DomWidget {
 		const token = cancelOnDispose(this._store);
 
 		const { chat, premiumChat, completions } = this.chatEntitlementService.quotas;
-		const hasQuotas = !!(chat || premiumChat);
+		const showUsage = !this.options?.disableUsage;
 		const isAnonymousWithSentiment = this.chatEntitlementService.anonymous && this.chatEntitlementService.sentiment.completed;
 		const isPooledQuotaDepleted = premiumChat?.unlimited && premiumChat.hasQuota === false;
-		const hasUsageSection = hasQuotas || isAnonymousWithSentiment;
-		const hasVisibleUsageContent = chat?.unlimited === false ||
+		const hasUsageSection = showUsage && hasChatStatusUsage(this.chatEntitlementService);
+		const hasVisibleUsageContent = showUsage && (chat?.unlimited === false ||
 			premiumChat?.unlimited === false ||
 			(!this.options?.compactQuotaLayout && completions?.unlimited === false) ||
 			isAnonymousWithSentiment ||
-			isPooledQuotaDepleted;
-		const contributedEntries = [...this.chatStatusItemService.getEntries()];
+			isPooledQuotaDepleted);
+		const contributedEntries = [...this.chatStatusItemService.getEntries()].filter(entry => this.options?.contributedEntryFilter?.(entry) ?? true);
 		const hasQuickSettingsContent =
 			!this.options?.disableInlineSuggestionsSettings ||
 			!this.options?.disableModelSelection ||
 			!this.options?.disableProviderOptions ||
 			!this.options?.disableCompletionsSnooze;
+		const showsSetup = !this.options?.disableSetup && this.needsSetup();
+
+		// Title of a dashboard without a plan header
+		if (!hasUsageSection && this.options?.title) {
+			this.renderHeader(this.element, this._store, this.options.title);
+		}
 
 		// Title header with plan name, CTA buttons, and manage action
 		let headerAdditionalSpendButton: Button | undefined;
@@ -236,7 +273,7 @@ export class ChatStatusDashboard extends DomWidget {
 		}
 
 		// Always trigger a fresh quota fetch when the dashboard opens
-		const updatePromise = this.chatEntitlementService.update(token);
+		const updatePromise = showUsage ? this.chatEntitlementService.update(token) : Promise.resolve();
 
 		// Usage section — always shown inline
 		if (hasVisibleUsageContent) {
@@ -244,8 +281,8 @@ export class ChatStatusDashboard extends DomWidget {
 		}
 
 		// Premium chat included indicator (shown when premium chat is unlimited)
-		const hasPremiumUnlimited = !!premiumChat?.unlimited;
-		const premiumChatUsage = getQuotaUsage(premiumChat);
+		const hasPremiumUnlimited = showUsage && !!premiumChat?.unlimited;
+		const premiumChatUsage = showUsage ? getQuotaUsage(premiumChat) : undefined;
 		if (premiumChatUsage?.kind === QuotaUsageKind.CreditsUsed) {
 			this.createCreditsUsedIndicator(this.element, premiumChatUsage.creditsUsed, this.formatQuotaResetLabel(premiumChat));
 		} else if (hasPremiumUnlimited) {
@@ -290,7 +327,9 @@ export class ChatStatusDashboard extends DomWidget {
 		}
 
 		// New to Chat / Signed out
-		this.renderSetupSection();
+		if (showsSetup) {
+			this.renderSetupSection();
+		}
 	}
 
 	private renderUsageContent(container: HTMLElement, token: CancellationToken, headerAdditionalSpendButton: Button | undefined, headerUpgradeButton: Button | undefined, updatePromise: Promise<void>): void {
@@ -579,17 +618,20 @@ export class ChatStatusDashboard extends DomWidget {
 		}
 	}
 
+	private needsSetup(): boolean {
+		const newUser = isNewUser(this.chatEntitlementService) && !this.chatEntitlementService.hasByokModels;
+		const disabled = this.chatEntitlementService.sentiment.disabled || this.chatEntitlementService.sentiment.untrusted;
+		// Keep the Sign-in entry visible even when BYOK models are present so air-gapped
+		// users can still authenticate to unlock the full Copilot experience.
+		const signedOut = this.chatEntitlementService.entitlement === ChatEntitlement.Unknown;
+		return newUser || signedOut || !!disabled;
+	}
+
 	private renderSetupSection(): void {
 		const hasByokModels = this.chatEntitlementService.hasByokModels;
 		const newUser = isNewUser(this.chatEntitlementService) && !hasByokModels;
 		const anonymousUser = this.chatEntitlementService.anonymous;
 		const disabled = this.chatEntitlementService.sentiment.disabled || this.chatEntitlementService.sentiment.untrusted;
-		// Keep the Sign-in entry visible even when BYOK models are present so air-gapped
-		// users can still authenticate to unlock the full Copilot experience.
-		const signedOut = this.chatEntitlementService.entitlement === ChatEntitlement.Unknown;
-		if (!(newUser || signedOut || disabled)) {
-			return;
-		}
 
 		this.element.appendChild($('hr'));
 
