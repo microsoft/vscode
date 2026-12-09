@@ -197,7 +197,7 @@ overrides:
 
 packageExtensionsChecksum: sha256-hEMMTAFgGzw4mGnzRRe054b9j0b0pAas190lwXAci5s=
 
-pnpmfileChecksum: sha256-RvI1MUtrmmQk7tkmroskFwrMO+nsJ522YtxOLkd6hCs=
+pnpmfileChecksum: sha256-uKUPIC8KxXO0YgN7/Qv4bPbMi+HQ9nJXMsxo6mdVi0g=
 
 patchedDependencies:
   foundry-local-sdk: 144dc233226af4a735d3bbf7e0476ef09c2c7336c8f47d488703c483b013745e
