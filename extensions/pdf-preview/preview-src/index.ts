@@ -13,7 +13,7 @@ type ExtensionMessage =
 	| { readonly type: 'message'; readonly text: string; readonly load?: number }
 	| { readonly type: 'password'; readonly password: string; readonly load: number }
 	| { readonly type: 'zoom'; readonly value: number | string }
-	| { readonly type: 'goToPage'; readonly page: string }
+	| { readonly type: 'focusPage' }
 	| { readonly type: 'goToSection'; readonly index: number; readonly load: number; readonly preserveFocus: boolean }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
 	| { readonly type: 'findClose' };
@@ -49,6 +49,112 @@ const viewer = new PDFViewer({
 });
 linkService.setViewer(viewer);
 
+const toolbar = document.getElementById('toolbar')!;
+const pageInput = document.getElementById('pageInput') as HTMLInputElement;
+const zoomSelect = document.getElementById('zoomSelect') as HTMLSelectElement;
+let toolbarTimer: ReturnType<typeof setTimeout> | undefined;
+let pageEdited = false;
+let pendingFocusPage = false;
+let refocusPage = false;
+
+function showToolbar(): void {
+	toolbar.classList.add('visible');
+	clearTimeout(toolbarTimer);
+	toolbarTimer = setTimeout(() => toolbar.classList.remove('visible'), 2500);
+}
+
+/** Enables the toolbar once the viewer created the pages of a document, or disables it while none shows. */
+function setToolbarDocument(pageCount: number, pageLabels: readonly string[] | null = null): void {
+	if (!pageCount && document.hasFocus() && toolbar.contains(document.activeElement)) {
+		container.focus();
+	}
+	toolbar.inert = !pageCount;
+	pageInput.size = Math.min(10, (pageLabels ?? []).reduce((size, label) => Math.max(size, label.length), Math.max(2, String(pageCount).length)));
+	showPage();
+	showToolbar();
+	if (pageCount && pendingFocusPage && document.hasFocus()) {
+		pageInput.focus();
+	}
+	pendingFocusPage &&= !pageCount;
+}
+
+function showPage(keepTyped = false): void {
+	const page = String(viewer.currentPageNumber);
+	const label = viewer.currentPageLabel || page; // Some documents have empty page labels
+	if (!keepTyped) {
+		// Selected, so that typing replaces it
+		pageInput.setRangeText(label, 0, pageInput.value.length, 'select');
+		setPageState('', false);
+	}
+	// Like the viewer of pdf.js, show the page number next to a different page label
+	document.getElementById('pageCount')!.textContent = toolbar.dataset[label === page ? 'pageCount' : 'pageOfPages']!.replace('{0}', page).replace('{1}', String(viewer.pagesCount));
+}
+
+/** Shows an error about the page field, or none, and whether it has a typed page instead of the current one. */
+function setPageState(error: string, edited = true): void {
+	pageEdited = edited;
+	document.getElementById('pageError')!.textContent = error;
+	pageInput.setAttribute('aria-invalid', String(!!error));
+}
+
+function showZoom(): void {
+	// Other zoom levels, such as the automatic one, show in the first option, which is hidden
+	zoomSelect.options[0].textContent = `${Math.round(viewer.currentScale * 100)}%`;
+	zoomSelect.value = viewer.currentScaleValue;
+	zoomSelect.selectedIndex = Math.max(0, zoomSelect.selectedIndex);
+}
+
+eventBus.on('pagechanging', () => showPage(pageEdited));
+eventBus.on('scalechanging', showZoom);
+pageInput.addEventListener('input', () => setPageState(''));
+pageInput.addEventListener('blur', () => showPage());
+toolbar.addEventListener('keydown', event => {
+	refocusPage = false;
+	const composing = event.isComposing || event.keyCode === 229;
+	const plain = !composing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+	// The webview sends keys to the workbench's shortcuts and prevents undo: keep the toolbar's, IME, AltGr (Ctrl+Alt on Windows) and field undo keys
+	if (composing || (plain && ['Escape', 'Enter', ' '].includes(event.key)) || (event.key.length === 1 && event.getModifierState('AltGraph'))
+		|| (event.target === pageInput && (event.ctrlKey || event.metaKey) && !event.altKey && (event.keyCode === 90 || (event.keyCode === 89 && !event.shiftKey)))) {
+		event.stopPropagation();
+	}
+	if (plain && (event.key === 'Escape' || (event.key === 'Enter' && event.target === pageInput))) {
+		event.preventDefault();
+		// Escape, and Enter without a typed page, return to the document. Like the viewer, prefer page labels to numbers.
+		const typed = event.key === 'Enter' && pageEdited ? pageInput.value : '';
+		const page = (typed && viewer.pageLabelToPageNumber(typed)) || Number(typed);
+		if (Number.isInteger(page) && page >= 1 && page <= viewer.pagesCount) {
+			viewer.currentPageNumber = page;
+		} else if (typed.trim()) {
+			setPageState(toolbar.dataset.noPage!.replace('{0}', () => typed));
+			return;
+		}
+		container.focus();
+	}
+});
+// A click leaves the focus where it is, e.g. in the document to scroll it with the keyboard, unless it is in a field.
+// Like Tab, a click that focuses the page field, also back from another window, keeps the page selected, so that typing replaces it.
+toolbar.addEventListener('mousedown', event => {
+	if (event.target === pageInput && (document.activeElement !== pageInput || refocusPage)) {
+		event.preventDefault();
+		pageInput.focus();
+	} else if (!(event.target as Element).matches('input, select')) {
+		event.preventDefault();
+	}
+	refocusPage = false;
+});
+for (const [id, steps] of [['zoomOut', -1], ['zoomIn', 1]] as const) {
+	document.getElementById(id)!.addEventListener('click', () => { viewer.updateScale({ steps }); showZoom(); });
+}
+zoomSelect.addEventListener('change', () => viewer.currentScaleValue = zoomSelect.value);
+// After a pick with the pointer's primary button, return to the document, unlike when the keyboard browses the zoom levels
+const focusDocument = () => container.focus();
+zoomSelect.addEventListener('pointerdown', event => event.button === 0 && zoomSelect.addEventListener('change', focusDocument, { once: true }));
+zoomSelect.addEventListener('blur', () => zoomSelect.removeEventListener('change', focusDocument));
+zoomSelect.addEventListener('keydown', () => zoomSelect.removeEventListener('change', focusDocument));
+document.addEventListener('pointermove', showToolbar);
+document.addEventListener('click', showToolbar); // A tap doesn't move the pointer
+container.addEventListener('scroll', showToolbar);
+
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
 let latestLoad = 0;
@@ -79,6 +185,9 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 
 	try {
 		const pdfDocument = await task.promise;
+		if (id !== latestLoad) {
+			return; // pdf.js can still resolve the task of a version that a newer one replaced
+		}
 		// Restore the position after a reload or after the editor was hidden
 		const location = vscode.getState()?.location;
 		const restore = () => {
@@ -100,13 +209,22 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
 
-		const [pageLabels, documentSections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
+		// The toolbar needs the labels and the pages, not the outline. pdf.js creates the pages with the first one, and if that fails rejects only `pagesPromise`.
+		const [pageLabels] = await Promise.all([pdfDocument.getPageLabels(), Promise.race([viewer.firstPagePromise, viewer.pagesPromise])]);
+		if (id !== latestLoad) {
+			return; // A newer version of the file arrived meanwhile, and disabled the toolbar
+		}
 		viewer.setPageLabels(pageLabels);
+		setToolbarDocument(pdfDocument.numPages, pageLabels);
+		const documentSections = await getSections(pdfDocument);
+		if (id !== latestLoad) {
+			return;
+		}
 		sections = documentSections;
-		vscode.postMessage({ type: 'loaded', load: id, pageCount: pdfDocument.numPages, pageLabels, outline: sections.map(({ title, level, target }) => ({ title, level, page: target?.page })) });
+		vscode.postMessage({ type: 'loaded', load: id, pageCount: pdfDocument.numPages, outline: sections.map(({ title, level, target }) => ({ title, level, page: target?.page })) });
 		// Send the section of the view again, for the new outline
 		view = '';
-		viewer.update();
+		sendView();
 	} catch {
 		// Unless a newer document replaced this one
 		if (!task.destroyed) {
@@ -176,15 +294,20 @@ function getCurrentSection(): number {
 }
 
 let view = '';
-eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; pdfOpenParams: string } }) => {
-	vscode.setState({ location: location.pdfOpenParams.slice(1) });
+// The status bar shows the page of the toolbar, also when it changes without a scroll
+function sendView(): void {
 	const section = getCurrentSection();
 	// Scrolling within a section of a page changes neither the page, the section nor the zoom
-	const current = `${location.pageNumber} ${section} ${viewer.currentScale}`;
+	const current = `${viewer.currentPageNumber} ${section} ${viewer.currentScale}`;
 	if (current !== view) {
 		view = current;
-		vscode.postMessage({ type: 'view', page: location.pageNumber, section, scale: viewer.currentScale });
+		vscode.postMessage({ type: 'view', page: viewer.currentPageNumber, section, scale: viewer.currentScale });
 	}
+}
+eventBus.on('pagechanging', sendView);
+eventBus.on('updateviewarea', ({ location }: { location: { pdfOpenParams: string } }) => {
+	vscode.setState({ location: location.pdfOpenParams.slice(1) });
+	sendView();
 });
 for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 	eventBus.on(event, ({ matchesCount }: { matchesCount: { current: number; total: number } }) => vscode.postMessage({ type: 'find', ...matchesCount }));
@@ -192,12 +315,13 @@ for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 
 window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) => {
 	// Going elsewhere in the document cancels moving the focus to the text of a section
-	if (data.type === 'zoom' || data.type === 'goToPage' || data.type === 'goToSection' || data.type === 'find') {
+	if (data.type === 'zoom' || data.type === 'focusPage' || data.type === 'goToSection' || data.type === 'find') {
 		sectionFocus?.abort();
 	}
 	switch (data.type) {
 		case 'load': {
 			const id = ++latestLoad;
+			setToolbarDocument(0);
 			// A document that waits for its password would hold up the next one
 			void loadingTask?.destroy();
 			loads = loads.then(() => load(data.data, id)).catch(() => vscode.postMessage({ type: 'error' }));
@@ -206,6 +330,8 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
+				pendingFocusPage = false;
+				setToolbarDocument(0);
 			}
 			break;
 		case 'password':
@@ -219,9 +345,13 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			} else {
 				viewer.currentScaleValue = data.value;
 			}
+			showZoom(); // pdf.js reports no new zoom value with the same scale
 			break;
-		case 'goToPage':
-			viewer.currentPageLabel = data.page;
+		case 'focusPage':
+			// While no document shows, once one enables the toolbar, if the preview keeps the focus
+			pendingFocusPage = toolbar.inert;
+			pageInput.focus();
+			pageInput.select();
 			break;
 		case 'goToSection': {
 			// An index of the outline of another load would lead to another section
@@ -259,10 +389,18 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 });
 
 // Zoom with Ctrl or Cmd and the mouse wheel, which is also what pinching on a trackpad sends
-container.addEventListener('wheel', event => {
+window.addEventListener('wheel', event => {
 	if (event.ctrlKey || event.metaKey) {
 		event.preventDefault();
-		viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
+		// Horizontal scrolling would leave Fit Width or Fit Page without zooming
+		if (event.deltaY) {
+			viewer.updateScale({ scaleFactor: Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100), origin: [event.clientX, event.clientY], drawingDelay: 400 });
+			showZoom(); // pdf.js reports no new zoom value when a small pinch rounds to the same scale
+		}
+	} else if (toolbar.contains(event.target as Node)) {
+		// The toolbar isn't in the document, so scroll the document under it, by pixels like scrollBy
+		const [x, y] = [[1, 1], [16, 16], [container.clientWidth, container.clientHeight]][event.deltaMode];
+		container.scrollBy(event.deltaX * x, event.deltaY * y);
 	}
 }, { passive: false });
 
@@ -276,9 +414,19 @@ window.addEventListener('resize', () => {
 });
 
 // Keyboard navigation scrolls the focused element, so move focus from the webview into the document, unless it is in there, e.g. on the text of a section
-window.addEventListener('focus', () => container.contains(document.activeElement) || container.focus());
-// Leaving the preview or using it cancels moving the focus to the text of a section
-window.addEventListener('blur', () => sectionFocus?.abort());
+window.addEventListener('focus', () => {
+	// The focus stays in the toolbar while the webview doesn't have it
+	if (!container.contains(document.activeElement) && (toolbar.inert || !toolbar.contains(document.activeElement))) {
+		container.focus();
+	}
+});
+window.addEventListener('blur', () => {
+	pendingFocusPage = false;
+	// The page field stays the active element of the unfocused webview, so a click back into it doesn't focus it again
+	refocusPage = document.activeElement === pageInput;
+	// Leaving the preview cancels moving the focus to the text of a section, and so does using it
+	sectionFocus?.abort();
+});
 for (const type of ['pointerdown', 'keydown', 'wheel']) {
 	window.addEventListener(type, () => sectionFocus?.abort(), true);
 }

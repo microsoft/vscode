@@ -74,6 +74,9 @@ const GITHUB_ENVIRONMENT_OPTIONS_ENV: &str = "VSCODE_CLI_GITHUB_ENVIRONMENT_OPTI
 /// forwarding on. Read and removed by the agent host the server starts.
 const AGENT_HOST_CLIENT_FORWARDING_ENV: &str = "VSCODE_AGENT_HOST_CLIENT_FORWARDING";
 const GITHUB_ENVIRONMENT_READY_PREFIX: &str = "__VSCODE_GITHUB_ENVIRONMENT_READY__:";
+/// Printed by the server, before it exits, when the GitHub environment
+/// cannot run, for example because enterprise policy prohibits it.
+const GITHUB_ENVIRONMENT_ERROR_PREFIX: &str = "__VSCODE_GITHUB_ENVIRONMENT_ERROR__:";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,6 +197,9 @@ pub struct AgentHostManager {
 	/// connected, so this keeps the supervisor from killing in-flight
 	/// sessions after the last client disconnects.
 	activity: Option<idle_timeout::ActivityTracker>,
+	/// Why the GitHub environment server stopped for good, for example
+	/// because enterprise policy prohibits it; such a stop is not restarted.
+	github_environment_error: std::sync::Mutex<Option<String>>,
 }
 
 impl AgentHostManager {
@@ -219,12 +225,31 @@ impl AgentHostManager {
 			management_listener_started: AtomicBool::new(false),
 			upgrade_in_progress: AtomicBool::new(false),
 			activity,
+			github_environment_error: std::sync::Mutex::new(None),
 		})
+	}
+
+	fn record_github_environment_error(&self, message: &str) {
+		error!(self.log, "GitHub environment stopped: {}", message);
+		*self.github_environment_error.lock().unwrap() = Some(message.to_string());
+	}
+
+	/// The stop is latched for the supervisor's lifetime, so no caller can
+	/// start a fresh server that has forgotten why the last one stopped.
+	fn github_environment_stopped(&self) -> Option<CodeError> {
+		self.github_environment_error
+			.lock()
+			.unwrap()
+			.clone()
+			.map(CodeError::GitHubEnvironmentStopped)
 	}
 
 	/// Returns an endpoint to a running agent host, starting one if needed.
 	pub async fn ensure_server(self: &Arc<Self>) -> Result<PathBuf, CodeError> {
 		let _starting = self.starting.lock().await;
+		if let Some(error) = self.github_environment_stopped() {
+			return Err(error);
+		}
 		// Fast path: if we already have a barrier, wait on it
 		{
 			let ready = self.ready.lock().await;
@@ -256,6 +281,12 @@ impl AgentHostManager {
 			}
 		}
 
+		// The previous server can have stopped for good while this caller
+		// waited on the locks above.
+		if let Some(error) = self.github_environment_stopped() {
+			return Err(error);
+		}
+
 		// Need to start a new server
 		self.start_server().await
 	}
@@ -271,6 +302,9 @@ impl AgentHostManager {
 				.map(|server| server.exited.clone());
 			if let Some(mut exited) = exited {
 				let _ = exited.wait().await;
+			}
+			if let Some(error) = self.github_environment_stopped() {
+				return Err(error);
 			}
 			warning!(self.log, "GitHub environment server exited; restarting");
 		}
@@ -301,11 +335,10 @@ impl AgentHostManager {
 				.await;
 		});
 
-		barrier
-			.wait()
-			.await
-			.unwrap()
-			.map_err(CodeError::AgentHostServerStartFailed)
+		barrier.wait().await.unwrap().map_err(|e| {
+			self.github_environment_stopped()
+				.unwrap_or(CodeError::AgentHostServerStartFailed(e))
+		})
 	}
 
 	/// Runs the server process to completion: signals readiness through
@@ -408,12 +441,18 @@ impl AgentHostManager {
 		// Explains why the server exited if it does so before it's ready, such
 		// as the dynamic loader's errors when the system's libraries are too old.
 		let mut startup_errors = VecDeque::with_capacity(STARTUP_ERROR_LINES);
+		// Why a GitHub environment server refused to run, such as enterprise policy.
+		let mut startup_error = None;
 		loop {
 			tokio::select! {
 				Ok(Some(l)) = stdout.next_line() => {
 					debug!(self.log, "[{} stdout]: {}", commit_prefix, l);
 					let is_ready = if self.config.github_environment.is_some() {
-						if let Some(id) = l.strip_prefix(GITHUB_ENVIRONMENT_READY_PREFIX) {
+						if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+							self.record_github_environment_error(message);
+							startup_error = Some(message.to_string());
+							false
+						} else if let Some(id) = l.strip_prefix(GITHUB_ENVIRONMENT_READY_PREFIX) {
 							info!(self.log, "GitHub environment ready (ID {})", id);
 							true
 						} else {
@@ -449,15 +488,34 @@ impl AgentHostManager {
 				e = child.wait() => {
 					info!(self.log, "[{} process]: exited: {:?}", commit_prefix, e);
 					// The exit can be observed before the last lines it wrote are read.
+					let github_environment = self.config.github_environment.is_some();
 					let _ = tokio::time::timeout(STARTUP_ERROR_DRAIN_TIMEOUT, async {
-						while let Ok(Some(l)) = stderr.next_line().await {
-							debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
-							push_startup_error(&mut startup_errors, l);
-						}
+						tokio::join!(
+							async {
+								while let Ok(Some(l)) = stderr.next_line().await {
+									debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
+									push_startup_error(&mut startup_errors, l);
+								}
+							},
+							async {
+								if !github_environment || startup_error.is_some() {
+									return;
+								}
+								while let Ok(Some(l)) = stdout.next_line().await {
+									if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+										self.record_github_environment_error(message);
+										startup_error = Some(message.to_string());
+										break;
+									}
+								}
+							},
+						)
 					})
 					.await;
 					if let Some(o) = opener.take() {
-						o.open(Err(format_exit_before_ready(&e, &startup_errors)));
+						o.open(Err(startup_error
+							.take()
+							.unwrap_or_else(|| format_exit_before_ready(&e, &startup_errors))));
 					}
 					// Child has already exited; don't store it in `running`,
 					// otherwise the manager would be wedged with a dead child
@@ -493,11 +551,16 @@ impl AgentHostManager {
 		// not used to detect the exit; the process is waited on below.
 		let log = self.log.clone();
 		let output_prefix = commit_prefix.to_string();
-		tokio::spawn(async move {
+		let manager = self.clone();
+		let output = tokio::spawn(async move {
 			loop {
 				tokio::select! {
 					Ok(Some(l)) = stdout.next_line() => {
-						debug!(log, "[{} stdout]: {}", output_prefix, l);
+						if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+							manager.record_github_environment_error(message);
+						} else {
+							debug!(log, "[{} stdout]: {}", output_prefix, l);
+						}
 					}
 					Ok(Some(l)) = stderr.next_line() => {
 						debug!(log, "[{} stderr]: {}", output_prefix, l);
@@ -554,6 +617,12 @@ impl AgentHostManager {
 			self.log,
 			"[{}]: Server process exited: {:?}", commit_prefix, status
 		);
+		if self.config.github_environment.is_some() {
+			// Let the reader record why the server stopped before the
+			// maintainer decides whether to restart it. Descendants can keep
+			// the pipes open, so the wait is bounded.
+			let _ = tokio::time::timeout(Duration::from_secs(1), output).await;
+		}
 		// Open before locking `running`: `kill_running_server` holds that
 		// lock while it waits for this barrier.
 		exited_opener.open(());
@@ -2717,6 +2786,28 @@ mod tests {
 
 	#[cfg(unix)]
 	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_reports_why_the_server_exited_before_ready() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"echo '{}Disabled by policy'\nexit 1",
+				GITHUB_ENVIRONMENT_ERROR_PREFIX
+			),
+		)
+		.await;
+		let error = tokio::time::timeout(Duration::from_secs(5), manager.ensure_server())
+			.await
+			.unwrap()
+			.unwrap_err();
+		assert!(
+			error.to_string().contains("Disabled by policy"),
+			"got: {error}"
+		);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 	async fn github_environment_readiness_waits_for_running_server_state() {
 		let dir = tempfile::tempdir().unwrap();
 		let emitted = dir.path().join("readiness-emitted");
@@ -2754,6 +2845,35 @@ mod tests {
 			"readiness must wait until the process is tracked"
 		);
 		assert!(recorded);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_maintainer_stops_when_policy_withdraws_the_environment() {
+		let dir = tempfile::tempdir().unwrap();
+		let starts = dir.path().join("starts");
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"printf 'start\\n' >> '{}'\n\
+			 echo '{}environment-123'\n\
+			 sleep 0.2\n\
+			 echo '{}Disabled by policy'\n\
+			 exit 1",
+				starts.display(),
+				GITHUB_ENVIRONMENT_READY_PREFIX,
+				GITHUB_ENVIRONMENT_ERROR_PREFIX,
+			),
+		)
+		.await;
+		let error = tokio::time::timeout(Duration::from_secs(5), manager.maintain_server())
+			.await
+			.unwrap()
+			.unwrap_err();
+		assert_eq!(error.to_string(), "Disabled by policy");
+		let error = manager.ensure_server().await.unwrap_err();
+		assert_eq!(error.to_string(), "Disabled by policy");
+		assert_eq!(std::fs::read_to_string(starts).unwrap(), "start\n");
 	}
 
 	#[cfg(unix)]

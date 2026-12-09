@@ -508,6 +508,8 @@ pub enum CodeError {
 	ServerDownloadError(String),
 	#[error("The agent host server failed to start: {0}")]
 	AgentHostServerStartFailed(String),
+	#[error("{0}")]
+	GitHubEnvironmentStopped(String),
 	#[error("Updates are are not available: {0}")]
 	UpdatesNotConfigured(&'static str),
 	// todo: can be specialized when update service is moved to CodeErrors

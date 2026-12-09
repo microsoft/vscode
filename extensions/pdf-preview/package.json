@@ -48,14 +48,12 @@
 			{
 				"command": "pdfPreview.zoomIn",
 				"title": "%command.zoomIn%",
-				"category": "%command.category%",
-				"icon": "$(zoom-in)"
+				"category": "%command.category%"
 			},
 			{
 				"command": "pdfPreview.zoomOut",
 				"title": "%command.zoomOut%",
-				"category": "%command.category%",
-				"icon": "$(zoom-out)"
+				"category": "%command.category%"
 			},
 			{
 				"command": "pdfPreview.selectZoom",
@@ -87,12 +85,6 @@
 				"command": "pdfPreview.findPrevious",
 				"title": "%command.findPrevious%",
 				"category": "%command.category%"
-			},
-			{
-				"command": "pdfPreview.saveAs",
-				"title": "%command.saveAs%",
-				"category": "%command.category%",
-				"icon": "$(save-as)"
 			}
 		],
 		"menus": {
@@ -128,32 +120,13 @@
 				{
 					"command": "pdfPreview.findPrevious",
 					"when": "activeCustomEditorId == 'vscode.pdfPreview'"
-				},
-				{
-					"command": "pdfPreview.saveAs",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'"
 				}
 			],
 			"editor/title": [
 				{
-					"command": "pdfPreview.zoomOut",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'",
-					"group": "navigation@10"
-				},
-				{
-					"command": "pdfPreview.zoomIn",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'",
-					"group": "navigation@11"
-				},
-				{
 					"command": "pdfPreview.goToSection",
 					"when": "activeCustomEditorId == 'vscode.pdfPreview' && pdfPreview.hasOutline",
-					"group": "navigation@12"
-				},
-				{
-					"command": "pdfPreview.saveAs",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'",
-					"group": "navigation@13"
+					"group": "navigation@9"
 				}
 			]
 		},

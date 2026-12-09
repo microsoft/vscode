@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { autorun } from '../../../../../../base/common/observable.js';
@@ -36,6 +37,7 @@ import { createShellAuthenticationRequest } from '../../../../../../platform/age
 import { ConfirmationOptionKind, McpAuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, toAgentHostContentUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { DebugPausedLocationNoteDisplayKind, DebugSessionAttachmentDisplayKind, DebugSessionConsoleAttachmentDisplayKind, DebugVariableAttachmentDisplayKind, toDebugSessionAttachmentMeta, toDebugVariableAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
+import { TestResultAttachmentDisplayKind, TestResultOutputAttachmentDisplayKind, toTestResultAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/testingAttachments.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { parseWorkPresentation } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { buildSubagentChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, createErrorResponsePart, MessageAttachmentKind, MessageKind, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolCallConfirmationReason, ToolResultContentType, TurnState, ResponsePartKind, readUsageInfoMeta, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel, type ActiveTurn, type ChatInputAnswer, type ICompletedToolCall, type ToolCallPendingConfirmationState, type ToolCallRunningState, type Turn, type ToolCallResponsePart, ToolCallCancellationReason, type Message, type ToolResultContent } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -766,6 +768,158 @@ suite('stateToProgressAdapter', () => {
 				sessionType: undefined,
 				expression: undefined,
 				type: undefined,
+			},
+		]);
+	});
+
+	test('restores test result attachments with optional embedded output and falls back when metadata is absent', () => {
+		const meta = toTestResultAttachmentMeta({
+			id: 'test-result:run-1:ctrl\0suite\0test',
+			resultId: 'run-1',
+			testExtId: 'ctrl\0suite\0test',
+			testLabel: 'validateUsername',
+			passedCount: 0,
+			failedCount: 1,
+			state: 'failed',
+			hasOutput: true,
+		});
+		const fullRunMeta = toTestResultAttachmentMeta({
+			id: 'test-result:run-1',
+			resultId: 'run-1',
+			testLabel: 'Run 1',
+			passedCount: 3,
+			failedCount: 1,
+			state: 'mixed',
+		});
+		const failuresOnlyMeta = toTestResultAttachmentMeta({
+			id: 'test-result:run-1:failures',
+			resultId: 'run-1',
+			testLabel: '1 failing test',
+			failedCount: 1,
+			state: 'failed',
+		});
+		const restored = messageAttachmentsToVariableData([
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'validateUsername (failed)',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "validateUsername" (state: failed, failed: 1)',
+				_meta: meta,
+			},
+			{
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: 'validateUsername test-output.log',
+				displayKind: TestResultOutputAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString('raw failure log line 1\nline 2')),
+				contentType: 'text/plain',
+				_meta: meta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Run 1',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "Run 1"',
+				_meta: fullRunMeta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: '1 failing test',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "1 failing test"',
+				_meta: failuresOnlyMeta,
+			},
+			{
+				type: MessageAttachmentKind.Simple,
+				label: 'Opaque Host Run',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "Opaque Host Run" (passed: 5)',
+			},
+			{
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: 'unassociated test-output.log',
+				displayKind: TestResultOutputAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString('orphan output')),
+				contentType: 'text/plain',
+			},
+		], 'local')?.variables;
+
+		assert.deepStrictEqual(restored?.map(v => ({
+			kind: v.kind,
+			id: v.kind === 'generic' ? 'generic' : v.id,
+			name: v.name,
+			resultId: v.kind === 'testResult' ? v.resultId : undefined,
+			testExtId: v.kind === 'testResult' ? v.testExtId : undefined,
+			testLabel: v.kind === 'testResult' ? v.testLabel : undefined,
+			state: v.kind === 'testResult' ? v.state : undefined,
+			failedCount: v.kind === 'testResult' ? v.failedCount : undefined,
+			rawOutput: v.kind === 'testResult' ? v.rawOutput : undefined,
+			isRestoredAgentHostSnapshot: v.kind === 'testResult' ? v.isRestoredAgentHostSnapshot : undefined,
+			value: v.value instanceof Uint8Array ? VSBuffer.wrap(v.value).toString() : v.value,
+		})), [
+			{
+				kind: 'testResult',
+				id: 'test-result:run-1:ctrl\0suite\0test',
+				name: 'validateUsername (failed)',
+				resultId: 'run-1',
+				testExtId: 'ctrl\0suite\0test',
+				testLabel: 'validateUsername',
+				state: 'failed',
+				failedCount: 1,
+				rawOutput: 'raw failure log line 1\nline 2',
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "validateUsername" (state: failed, failed: 1)',
+			},
+			{
+				kind: 'testResult',
+				id: 'test-result:run-1',
+				name: 'Run 1',
+				resultId: 'run-1',
+				testExtId: undefined,
+				testLabel: 'Run 1',
+				state: 'mixed',
+				failedCount: 1,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "Run 1"',
+			},
+			{
+				kind: 'testResult',
+				id: 'test-result:run-1:failures',
+				name: '1 failing test',
+				resultId: 'run-1',
+				testExtId: undefined,
+				testLabel: '1 failing test',
+				state: 'failed',
+				failedCount: 1,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "1 failing test"',
+			},
+			{
+				kind: 'testResult',
+				id: 'test-result:Opaque Host Run',
+				name: 'Opaque Host Run',
+				resultId: '',
+				testExtId: undefined,
+				testLabel: 'Opaque Host Run',
+				state: undefined,
+				failedCount: undefined,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: true,
+				value: 'Test result "Opaque Host Run" (passed: 5)',
+			},
+			{
+				kind: 'generic',
+				id: 'generic',
+				name: 'unassociated test-output.log',
+				resultId: undefined,
+				testExtId: undefined,
+				testLabel: undefined,
+				state: undefined,
+				failedCount: undefined,
+				rawOutput: undefined,
+				isRestoredAgentHostSnapshot: undefined,
+				value: 'orphan output',
 			},
 		]);
 	});

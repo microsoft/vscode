@@ -32,9 +32,8 @@ import { readNewChatDraftState } from '../../../../workbench/contrib/sessions/co
 import { IRemoteWorkspaceHandoffService } from '../../../common/remoteWorkspaceHandoff.js';
 import { IAgentsWindowRemoteWorkspace } from './agentsWindowOpenIntent.js';
 import { ISessionWorkspace, ISessionWorkspaceConfig, isSessionCreated } from '../../../../workbench/services/sessions/common/session.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, isSameSessionWorkspaceFolders, isSessionWorkspaceFileTrustRequired, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../../workbench/services/environment/common/environmentService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { logSessionWorkspaceAction } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
@@ -417,8 +416,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		// A file it can't read the folders of now leaves the workspace as it last read it, marked missing, or, when it can't
 		// tell whether they are on this computer, unmarked: the editor window has the folders the file has now, so a
 		// workspace whose folders are not those selects the editor window's folders
-		const extUri = this.uriIdentityService.extUri;
-		if (known.missing || known.folders.length !== workspace.folders.length || known.folders.some((folder, index) => !extUri.isEqual(folder, workspace.folders[index]))) {
+		if (known.missing || !isSameSessionWorkspaceFolders(known.folders, workspace.folders, this.uriIdentityService.extUri)) {
 			return folders;
 		}
 		return { folderUri: known.folders[0], workspaceConfig: { uri: known.uri, name: known.name, folders: known.folders } };
@@ -436,7 +434,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		}
 		const folders = workspaceSelection?.folders ?? workspaceSelection?.workspaceConfig?.folders ?? [folderUri];
 		const workspaceFile = workspaceSelection?.workspaceConfig?.uri;
-		const savedWorkspaceFile = workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined;
+		const savedWorkspaceFile = workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, this.environmentService) ? workspaceFile : undefined;
 		const uris = savedWorkspaceFile ? [...folders, savedWorkspaceFile] : folders;
 		const trustInfos = await raceCancellationError(
 			Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri))),

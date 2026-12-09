@@ -1000,6 +1000,13 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		this.tree.setSelection(nodes, browserEvent);
 	}
 
+	/**
+	 * Returns whether a rendered element can be selected, see {@link AbstractTree.isSelectable}.
+	 */
+	isSelectable(element: T): boolean {
+		return this.tree.isSelectable(this.getDataNode(element));
+	}
+
 	getSelection(): T[] {
 		const nodes = this.tree.getSelection();
 		return nodes.map(n => n!.element as T);

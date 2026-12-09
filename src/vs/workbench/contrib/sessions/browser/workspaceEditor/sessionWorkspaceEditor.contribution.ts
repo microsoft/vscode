@@ -26,13 +26,13 @@ import { Schemas } from '../../../../../base/common/network.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { IWindowOpenable } from '../../../../../platform/window/common/window.js';
-import { IExtUri } from '../../../../../base/common/resources.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
-import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../common/contextkeys.js';
+import { WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { Menus } from '../menus.js';
 import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
+import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext, SessionsGrouping } from '../views/sessionsListCommon.js';
-import { EditorWindowSessionsContext, SessionsViewGroupingContext } from '../views/sessionsView.js';
+import { EditorWindowSessionsContext, getSessionsViewResolver, SessionsViewGroupingContext } from '../views/sessionsView.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
@@ -40,16 +40,14 @@ import { IContextViewService } from '../../../../../platform/contextview/browser
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { SessionWorkspaceEditorColorsVisibleContext } from '../../common/contextkeys.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceUris, IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { SessionWorkspaceEditor } from './sessionWorkspaceEditor.js';
 import { SessionGroupEditorAccessibilityHelp, SessionWorkspaceEditorAccessibilityHelp } from './sessionWorkspaceEditorAccessibilityHelp.js';
-import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
+import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, INewSessionWorkspaceOptions, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN, SessionWorkspaceEditorAvailableContext } from './sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from './sessionWorkspaceEditorInput.js';
 import { SessionWorkspaceRenamePlacementContribution } from './sessionWorkspaceRenamePlacement.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { ISessionsPartService } from '../../../../services/sessions/browser/sessionsPartService.js';
-import { WorkspaceSelectionOrigin } from '../../../../services/sessions/common/workspaceSelection.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { isSessionWorkspaceActionSource, logSessionWorkspaceAction, SessionWorkspaceActionError, SessionWorkspaceActionOutcome, SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
@@ -141,32 +139,28 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 		});
 	}
 
-	/** @param arg The Workspaces section, when its header's toolbar runs the command. */
-	override async run(accessor: ServicesAccessor, arg?: unknown): Promise<IRecentSessionWorkspace | undefined> {
-		// Only the Agents window has session views. The one New Workspace... is run from, with the new chat it shows, selects the
-		// workspace once created.
-		const sessionsPartService = accessor.get(IContextKeyService).getContextKeyValue<boolean>(IsSessionsWindowContext.key) ? accessor.get(ISessionsPartService) : undefined;
-		const view = sessionsPartService?.getActiveSessionView();
-		// Without a new chat, there is no selection to make. The ID is no other new chat's, and stays as the new chat makes its
-		// drafts, such as its first once its agent host is ready.
-		const selectionId = view?.getWorkspaceSelectionId();
-		const sessionsManagementService = accessor.get(ISessionsManagementService);
-		const source = isSessionsListSection(arg, WORKSPACES_SECTION_ID) ? 'sessionsList' : 'newMenuOrCommandPalette';
+	/**
+	 * @param options Where the user created the workspace, and whether a new session starts in it; or the Workspaces
+	 * section, when its header's toolbar runs the command.
+	 * @returns The workspace created once the editor closed, or `undefined` if none was.
+	 */
+	override async run(accessor: ServicesAccessor, options?: INewSessionWorkspaceOptions): Promise<IRecentSessionWorkspace | undefined> {
+		const navigationService = accessor.get(ISessionsNavigationService);
+		const getSessionsView = getSessionsViewResolver(accessor);
+		const source = isSessionsListSection(options, WORKSPACES_SECTION_ID) ? 'sessionsList' : isSessionWorkspaceActionSource(options?.source) ? options.source : 'newMenuOrCommandPalette';
 		const input = new SessionWorkspaceEditorInput({ kind: 'new', source }, accessor.get(IUriIdentityService).extUri);
 		await accessor.get(IEditorService).openEditor(input, { pinned: true });
 		const workspace = await input.whenClosed();
-		const folderUri = workspace?.folders[0];
-		// Not when the user went to another view meanwhile. The view showing another session or new chat, or a workspace the
-		// new chat selected meanwhile, keeps its selection: see expectedSelectionId.
-		if (workspace && folderUri && view && selectionId !== undefined && sessionsPartService?.getActiveSessionView() === view) {
-			// As picking it in the new chat's workspace picker does; a view that is not a new chat leaves it unselected
-			view.selectWorkspace(folderUri, {
-				providerId: sessionsManagementService.resolveWorkspace(folderUri)?.providerId,
-				selectionOrigin: WorkspaceSelectionOrigin.User,
-				workspaceConfig: { uri: workspace.uri, name: workspace.name, folders: workspace.folders },
-				expectedSelectionId: selectionId,
-			});
+		if (!workspace || workspace.folders.length === 0) {
+			return workspace;
 		}
+		// Once created, a new session starts in it, as a workspace's New Session does, whatever the window showed: the Agents
+		// window's new-session view selects it, and an editor window's composer starts in its default folder
+		if (options?.openNewSession !== false) {
+			await navigationService.openNewSessionInWorkspace({ uri: workspace.uri, name: workspace.name, folders: workspace.folders }, undefined);
+		}
+		// The sessions list sorts it among the others, which can be out of view
+		getSessionsView()?.sessionsControl?.revealWorkspace(workspace.uri);
 		return workspace;
 	}
 });
@@ -208,17 +202,16 @@ registerAction2(class OpenSessionWorkspaceInEditorAction extends SessionWorkspac
 	}
 
 	/**
-	 * Opens a new editor window on the workspace's `.code-workspace` file, or on the folder of a workspace that has no
-	 * file; a URI the workspaces service doesn't know, such as a folder's row, opens as itself. A workspace whose file is
-	 * missing can't be opened: it is there to repair or remove. An editor window opens only what is on this computer.
+	 * Opens a new editor window on the workspace's `.code-workspace` file; a URI the workspaces service doesn't know, such
+	 * as a folder's row, opens as itself. A workspace whose file is missing can't be opened: it is there to repair or
+	 * remove. An editor window opens only what is on this computer.
 	 */
 	override async run(accessor: ServicesAccessor, uri?: URI, source?: unknown): Promise<void> {
 		const hostService = accessor.get(IHostService);
 		const notificationService = accessor.get(INotificationService);
 		const telemetryService = accessor.get(ITelemetryService);
-		const extUri = accessor.get(IUriIdentityService).extUri;
 		const actionSource = getWorkspaceCommandSource(uri, source);
-		const workspace = await this.resolveWorkspace(uri, localize('openWorkspaceInEditor.pick', "Select a workspace to open in an editor window"), accessor.get(ISessionWorkspacesService), accessor.get(ILabelService), accessor.get(IQuickInputService), candidate => !candidate.missing && !!this._getWindowToOpen(extUri, candidate));
+		const workspace = await this.resolveWorkspace(uri, localize('openWorkspaceInEditor.pick', "Select a workspace to open in an editor window"), accessor.get(ISessionWorkspacesService), accessor.get(ILabelService), accessor.get(IQuickInputService), candidate => !candidate.missing && this._isOnThisComputer(candidate.uri));
 		// A URI the workspaces service doesn't know is a folder's row
 		const folderCount = workspace?.folders.length ?? (URI.isUri(uri) ? 1 : 0);
 		const log = (outcome: SessionWorkspaceActionOutcome, errorCode?: SessionWorkspaceActionError) => logSessionWorkspaceAction(telemetryService, { action: 'openInEditor', kind: 'workspace', source: actionSource, outcome, errorCode, folderCount });
@@ -231,7 +224,8 @@ registerAction2(class OpenSessionWorkspaceInEditorAction extends SessionWorkspac
 			notificationService.info(localize('openWorkspaceInEditor.missing', "The workspace file of '{0}' is missing. Edit the workspace to repair it, or remove it.", workspace.name));
 			return;
 		}
-		const toOpen = workspace ? this._getWindowToOpen(extUri, workspace) : URI.isUri(uri) ? this._getWindowToOpenOfUnknownUri(uri) : undefined;
+		const target = workspace?.uri ?? (URI.isUri(uri) ? uri : undefined);
+		const toOpen = target && this._getWindowToOpen(target);
 		if (!toOpen) {
 			log('failed', 'unavailable');
 			return;
@@ -245,23 +239,8 @@ registerAction2(class OpenSessionWorkspaceInEditorAction extends SessionWorkspac
 		log('done');
 	}
 
-	/**
-	 * The workspace file of the workspace, else its standalone folder, also one whose name ends in `.code-workspace`;
-	 * `undefined` when it is not on this computer.
-	 */
-	private _getWindowToOpen(extUri: IExtUri, workspace: IRecentSessionWorkspace): IWindowOpenable | undefined {
-		if (SessionWorkspaceEditorInput.hasWorkspaceFile(extUri, workspace)) {
-			return this._isOnThisComputer(workspace.uri) ? { workspaceUri: workspace.uri } : undefined;
-		}
-		const folder = workspace.folders[0];
-		return folder && this._isOnThisComputer(folder) ? { folderUri: folder } : undefined;
-	}
-
-	/**
-	 * What a URI that the workspaces service doesn't know is, such as a folder's row: a `.code-workspace` file is a
-	 * workspace, anything else a folder; `undefined` when it is not on this computer.
-	 */
-	private _getWindowToOpenOfUnknownUri(uri: URI): IWindowOpenable | undefined {
+	/** A `.code-workspace` file is a workspace, anything else a folder; `undefined` when it is not on this computer. */
+	private _getWindowToOpen(uri: URI): IWindowOpenable | undefined {
 		if (!this._isOnThisComputer(uri)) {
 			return undefined;
 		}
@@ -293,7 +272,6 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 		const logService = accessor.get(ILogService);
 		const labelService = accessor.get(ILabelService);
 		const telemetryService = accessor.get(ITelemetryService);
-		const extUri = accessor.get(IUriIdentityService).extUri;
 		const actionSource = getWorkspaceCommandSource(uri, source);
 		const log = (action: 'remove' | 'delete', outcome: SessionWorkspaceActionOutcome, folderCount: number, errorCode?: SessionWorkspaceActionError) => logSessionWorkspaceAction(telemetryService, { action, kind: 'workspace', source: actionSource, outcome, errorCode, folderCount });
 		const workspace = await this.resolveWorkspace(uri, localize('removeWorkspace.pick', "Select a workspace to remove"), workspacesService, labelService, accessor.get(IQuickInputService));
@@ -303,9 +281,8 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 			return;
 		}
 
-		// Only a workspace with a workspace file that still exists offers to delete it, never a folder; a file the user made
-		// says that it is theirs
-		const hasFile = SessionWorkspaceEditorInput.hasWorkspaceFile(extUri, workspace) && !workspace.missing;
+		// Only a workspace whose file still exists offers to delete it; a file the user made says that it is theirs
+		const hasFile = !workspace.missing;
 		const buttons: IPromptButton<boolean>[] = [{ label: localize({ key: 'removeWorkspace.remove', comment: ['&& denotes a mnemonic'] }, "&&Remove Workspace"), run: () => false }];
 		let detail = localize('removeWorkspace.detail', "Its sessions are kept and listed by their folders.");
 		if (hasFile && workspace.owned) {
@@ -337,7 +314,12 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 		if (editors.length) {
 			await editorService.closeEditors(editors);
 		}
-		await Promise.all(inputs.filter(input => input.isDisposed()).map(input => input.whenClosed()));
+		// An editor kept open, such as when the user cancelled saving its changes, or could not save them, keeps the workspace
+		if (inputs.some(input => !input.isDisposed())) {
+			log(action, 'cancelled', workspace.folders.length);
+			return;
+		}
+		await Promise.all(inputs.map(input => input.whenClosed()));
 		// A pending rename can have moved the workspace to another file
 		const current = workspacesService.getWorkspace(workspace.uri) ?? workspace;
 
@@ -354,7 +336,7 @@ registerAction2(class RemoveSessionWorkspaceAction extends SessionWorkspacePickA
 		log(action, 'done', current.folders.length);
 		try {
 			// Its sessions are listed by their folders from now on
-			await sessionsManagementService.detachSessionsFromWorkspace([current.uri, ...current.previousUris ?? []]);
+			await sessionsManagementService.detachSessionsFromWorkspace(getSessionWorkspaceUris(current));
 		} catch (error) {
 			logService.error(error);
 			notificationService.error(localize('removeWorkspace.detachFailed', "Removed the workspace '{0}', but some of its sessions could not be moved to their folders. See the log for details.", workspace.name));

@@ -55,6 +55,11 @@ export interface IManagedSettingsResponse {
 	 * location in the current schema; supersedes the legacy nested `permissions.model`.
 	 */
 	readonly model?: string;
+	/**
+	 * How {@link IManagedSettingsResponse.model} ranks against the user's own preferences when a new
+	 * chat starts. Absent means `enforced`.
+	 */
+	readonly modelDefaultMode?: 'enforced' | 'soft' | 'last-used';
 	readonly enabledPlugins?: Record<string, boolean>;
 	readonly extraKnownMarketplaces?: Record<string, {
 		readonly source:
