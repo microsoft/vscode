@@ -44,7 +44,9 @@ import { getPersistedSessionConfigValues, getSessionPullRequestUrl, omitTransien
 import { filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
-import { changesetSession, hasChangesetPath, parseChangesetUri } from '../common/changesetUri.js';
+import { changesetSession, hasChangesetPath, parseChangesetUri, parseRepositoryChangesetUri } from '../common/changesetUri.js';
+import { IAgentHostRepositoriesService } from './agentHostRepositoriesService.js';
+import { AgentHostRepositoryChangesets, repositoryChangesetSubscriberId } from './agentHostRepositoryChangesets.js';
 import { readAgentPermissionResponseMeta, withoutAgentPermissionFeedback } from '../common/meta/agentPermissionResponseMeta.js';
 import { ActionType, ActionEnvelope, AuthRequiredReason, INotification, isAnnotationsAction, isPassiveSessionMetadataAction, isSessionAction, type ChatAction, type ClientAutomationAction, type ClientAutomationRunAction, type IIsArchivedChangedAction, type IIsReadChangedAction, type IRootConfigChangedAction, type SessionAction, type SessionWorkingDirectoryAction, type TerminalAction, type ClientAnnotationsAction, type ClientChangesetAction, type ClientModelSourceAction } from '../common/state/sessionActions.js';
 import { resolveSessionWorkingDirectoryAction, type ISessionWorkingDirectoryCapability } from '../common/state/sessionWorkingDirectories.js';
@@ -1182,6 +1184,8 @@ export class AgentService extends Disposable implements IAgentService {
 	private readonly _reviewService: IAgentHostReviewService;
 	/** Owns AgentService-side orchestration of the changeset feature. */
 	private readonly _changesetCoordinator: AgentHostChangesetCoordinator;
+	/** Serves the Branch and Uncommitted changesets of each repository of a session or chat. */
+	private readonly _repositoryChangesets: AgentHostRepositoryChangesets;
 	/** Owns session git-state probing and git-backed catalogue decoration. */
 	private readonly _gitStateService: IAgentHostGitStateService;
 	/** Manages PTY-backed terminals for the agent host protocol. */
@@ -1302,6 +1306,7 @@ export class AgentService extends Disposable implements IAgentService {
 		@IAgentHostTurnTracker private readonly _turnTracker: IAgentHostTurnTracker,
 		@IAgentHostResourceProviders private readonly _resourceProviders: IAgentHostResourceProviders,
 		@IAgentHostWorktreeDiskUsageService private readonly _worktreeDiskUsage: IAgentHostWorktreeDiskUsageService,
+		@IAgentHostRepositoriesService private readonly _repositories: IAgentHostRepositoriesService,
 	) {
 		super();
 		this.artifactIntegrations = collaborators.artifactIntegrations;
@@ -1351,6 +1356,10 @@ export class AgentService extends Disposable implements IAgentService {
 		this._sideEffects = collaborators.sideEffects;
 		this._resumeAfterRestart = collaborators.resumeAfterRestart;
 		this._modelSourceRegistry = this._register(new AgentHostModelSourceRegistry(this._stateManager, provider => this._providerService.getProvider(provider), this._logService));
+		this._repositoryChangesets = this._register(new AgentHostRepositoryChangesets(this._stateManager, this._repositories, this._logService, {
+			subscribe: async (target, subscriberId) => { await this.subscribe(URI.parse(target), subscriberId); },
+			unsubscribe: (target, subscriberId) => this.unsubscribe(URI.parse(target), subscriberId),
+		}));
 		this._serverToolHost = collaborators.serverToolHost;
 		this._catalogSyncService = new AgentHostCatalogSyncService(this._sessionDataService, this._orchestratorDatabase, this._sessionStateStore, this._logService);
 		this._sessionPrewarmer = this._register(instantiationService.createInstance(AgentHostSessionPrewarmer, {
@@ -2536,6 +2545,14 @@ export class AgentService extends Disposable implements IAgentService {
 	// ---- Changeset operation handlers --------------------------------------
 
 	async invokeChangesetOperation(params: InvokeChangesetOperationParams, credentials?: IAgentHostCredentialSource): Promise<InvokeChangesetOperationResult> {
+		if (parseRepositoryChangesetUri(params.channel)) {
+			// One repository's changeset runs the operations of the changeset it shows
+			const target = this._repositoryChangesets.getTarget(params.channel);
+			if (target === undefined) {
+				throw new ProtocolError(AhpErrorCodes.RepositoryNotFound, `Repository changeset not available: ${params.channel}`);
+			}
+			params = { ...params, channel: target };
+		}
 		const parsed = parseChangesetUri(params.channel);
 		const session = parsed ? resolveChangesetOwnerScope(this._stateManager, parsed.ownerUri).sessionUri : undefined;
 		if (session) {
@@ -12465,7 +12482,8 @@ export class AgentService extends Disposable implements IAgentService {
 		this._logService.trace(`[AgentService] subscribe: ${resource.toString()}`);
 		const resourceStr = resource.toString();
 		const parsedChangeset = parseChangesetUri(resourceStr);
-		if (!parsedChangeset && hasChangesetPath(resourceStr)) {
+		const repositoryChangeset = parseRepositoryChangesetUri(resourceStr);
+		if (!parsedChangeset && !repositoryChangeset && hasChangesetPath(resourceStr)) {
 			throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Resource not found: ${resourceStr}`);
 		}
 		const subscribe = async (telemetry: IAgentHostSessionOpenTelemetryScope): Promise<IStateSnapshot> => {
@@ -12517,6 +12535,28 @@ export class AgentService extends Disposable implements IAgentService {
 			// handshake fast path calls addSubscriber directly and therefore pins
 			// its already-returned snapshot instead.
 			this.addSubscriber(resource, clientId);
+			if (repositoryChangeset) {
+				// One repository's changeset shows the changeset of its scope, once its owner lists its repositories
+				const owner = repositoryChangeset.ownerUri;
+				const session = await restoreChangesetOwner(owner, isAhpChatChannel(owner) ? undefined : owner);
+				if (isAhpChatChannel(owner)) {
+					await resolveChangesetOwnerTurns(owner);
+				}
+				if (session !== undefined) {
+					await this._repositories.whenUpdated(session);
+				}
+				await this._repositoryChangesets.attach(resourceStr);
+				const repositorySnapshot = this._stateManager.getSnapshot(resourceStr);
+				if (!repositorySnapshot) {
+					throw new Error(`Cannot subscribe to unknown resource: ${resourceStr}`);
+				}
+				if (this._store.isDisposed || (isActive && !isActive())) {
+					throw new Error(`Subscription cancelled: ${resourceStr}`);
+				}
+				this._recordSubscriptionOwner(resource);
+				telemetry.restoreCompleted();
+				return repositorySnapshot;
+			}
 			// Check for terminal state
 			const terminalState = this._terminalManager.getTerminalState(resourceStr);
 			if (terminalState) {
@@ -12720,6 +12760,7 @@ export class AgentService extends Disposable implements IAgentService {
 			this._chatInputService.clear(session.toString(), resource.toString());
 		}
 		this._changesetCoordinator.onLastSubscriber(resource);
+		this._repositoryChangesets.detach(resource.toString());
 		this._stateManager.onChangesetLivenessChanged();
 		if (!session) {
 			this._logService.trace(`[AgentService] unsubscribe: no owner recorded for ${resource.toString()}`);
@@ -13456,6 +13497,16 @@ export class AgentService extends Disposable implements IAgentService {
 		const permissionFeedback = clientAction.type === ActionType.ChatToolCallConfirmed ? readAgentPermissionResponseMeta(clientAction).userFeedback : undefined;
 		const action = clientAction.type === ActionType.ChatToolCallConfirmed ? withoutAgentPermissionFeedback(clientAction) : clientAction;
 		this._logService.trace(`[AgentService] dispatchAction: type=${action.type}, clientId=${clientId}, clientSeq=${clientSeq}`, action);
+		if (parseRepositoryChangesetUri(channel)) {
+			const target = this._repositoryChangesets.getTarget(channel);
+			if (target === undefined || action.type !== ActionType.ChangesetFilesReviewChanged) {
+				this._stateManager.rejectClientAction(channel, action, { clientId, clientSeq }, target === undefined ? 'The repository is not one of its owner\'s.' : 'Repository changesets accept only review changes.');
+				return;
+			}
+			// Acknowledged where the client applied it; the changeset it shows records the review, and its state follows
+			this._stateManager.dispatchClientAction(channel, action, { clientId, clientSeq }, clientContext);
+			return this.dispatchAction(target, action, repositoryChangesetSubscriberId(channel), clientSeq, clientContext, credentials);
+		}
 		if (isAnnotationsAction(action) && !isAhpAnnotationsChannel(channel)) {
 			this._stateManager.rejectClientAction(channel, action, { clientId, clientSeq }, 'Annotations actions require an annotations channel.');
 			return;

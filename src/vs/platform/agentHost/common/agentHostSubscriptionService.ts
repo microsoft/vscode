@@ -6,7 +6,7 @@
 import { URI } from '../../../base/common/uri.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { parseAnnotationsUri } from './annotationsUri.js';
-import { changesetSession, parseChangesetUri, parseFolderChangesetOwnerUri } from './changesetUri.js';
+import { changesetSession, parseChangesetUri, parseFolderChangesetOwnerUri, parseRepositoryChangesetUri } from './changesetUri.js';
 import { parseNonPtyShellTerminalUri } from './nonPtyShellTerminalUri.js';
 import { parseCanvasChatUri } from './canvasUri.js';
 import { isAhpChatChannel, parseSubagentSessionUri } from './state/sessionState.js';
@@ -41,7 +41,9 @@ export type AgentHostChatOwnerLookup = (chat: string) => string | undefined;
  */
 export function resolveAgentHostSession(resource: URI, getChatOwner: AgentHostChatOwnerLookup): URI | undefined {
 	const resourceString = resource.toString();
-	const changeset = parseChangesetUri(resourceString);
+	const repositoryChangeset = parseRepositoryChangesetUri(resourceString);
+	const changeset = parseChangesetUri(resourceString)
+		?? (repositoryChangeset && { ownerUri: repositoryChangeset.ownerUri, sessionUri: isAhpChatChannel(repositoryChangeset.ownerUri) ? undefined : repositoryChangeset.ownerUri });
 	if (changeset) {
 		const session = changesetSession(changeset, getChatOwner);
 		return session === undefined ? undefined : resolveAgentHostRootSession(URI.parse(session));

@@ -1232,8 +1232,9 @@ export interface ISession {
 	 * follow that repository's Git state rather than the session's. Subscribed while it is observed. `undefined` when the
 	 * provider has none for that repository or changeset.
 	 * @param repositoryRoot The repository's root, in the client's URI space.
+	 * @param reader Tracks what the result depends on, such as the repositories the provider lists.
 	 */
-	getRepositoryChangeset?(repositoryRoot: URI, changesetId: string): ISessionChangeset | undefined;
+	getRepositoryChangeset?(repositoryRoot: URI, changesetId: string, reader?: IReader): ISessionChangeset | undefined;
 }
 
 export interface ISessionCreationReference {

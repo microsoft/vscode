@@ -111,7 +111,7 @@ import { managedPermissionsConfigurationIds, resolveManagedSettingsPermissions, 
 import { AgentHostClientConnectionKind, toAgentHostClientMeta } from '../common/agentHostTelemetry.js';
 import type { OtlpExportLogsParams } from '../common/state/protocol/channels-otlp/notifications.js';
 import type { TelemetryCapabilities } from '../common/state/protocol/channels-otlp/state.js';
-import type { Implementation, InitializeResult } from '../common/state/protocol/common/commands.js';
+import type { ClientCapabilities, Implementation, InitializeResult } from '../common/state/protocol/common/commands.js';
 import { derived, observableValue, observableValueOpts, transaction, type IObservable, autorun } from '../../../base/common/observable.js';
 import { structuralEquals } from '../../../base/common/equals.js';
 import { isFileResourceRead } from '../common/resourceReadLogging.js';
@@ -160,6 +160,12 @@ function toAgentExtensionStatus(value: unknown): AgentExtensionStatus | undefine
  * Mirrors {@link ProtocolConstants.KeepAliveSendTime} from the regular
  * remote extension host stack.
  */
+/**
+ * The optional protocol capabilities this client declares in `initialize`: it expands the `{repositoryId}` of a
+ * repository's Branch and Uncommitted changesets.
+ */
+const AGENT_HOST_CLIENT_CAPABILITIES: ClientCapabilities = { repositoryChangesets: {} };
+
 const PING_INTERVAL_MS = 5_000;
 
 const relayChatPageTurns = 10;
@@ -1035,6 +1041,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				clientId: this._clientId,
 				clientInfo: this._clientInfo,
 				_meta: this._clientMeta(),
+				capabilities: AGENT_HOST_CLIENT_CAPABILITIES,
 				initialSubscriptions: [ROOT_STATE_URI],
 			}, { bypassInitializeQueue: true }));
 			this._logService.info(`[RemoteAgentHostProtocol] Initialized: address=${this._address} clientId=${this._clientId} durationMs=${watch.elapsed()}`);
@@ -1512,6 +1519,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			clientId: this._clientId,
 			clientInfo: this._clientInfo,
 			_meta: this._clientMeta(),
+			capabilities: AGENT_HOST_CLIENT_CAPABILITIES,
 			initialSubscriptions: subscriptions.filter(channel => !this._usesPagedChatHistory(URI.parse(channel))),
 		}, { bypassReconnectGate: true });
 		this._windowedStateChannels.clear();

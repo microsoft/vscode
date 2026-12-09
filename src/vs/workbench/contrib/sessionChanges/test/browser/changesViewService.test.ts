@@ -1803,7 +1803,8 @@ suite('ChangesViewService', () => {
 		const changes = [URI.file('/work/api/a.ts'), URI.file('/work/web/b.ts')].map(modifiedUri => ({ modifiedUri, insertions: 1, deletions: 0 }));
 		const operation = (id: string, scope: SessionChangesetOperationScope): ISessionChangesetOperation => ({ id, label: id, scopes: [scope], status: SessionChangesetOperationStatus.Idle });
 		const changeset = createChangeset([operation('commit', SessionChangesetOperationScope.Changeset), operation('discard', SessionChangesetOperationScope.Resource)], { changes: constObservable(changes) });
-		const webChangeset = createChangeset([operation('create-pr', SessionChangesetOperationScope.Changeset)]);
+		// A repository's own changeset has its changes: the chat's changeset can be about another repository
+		const webChangeset = createChangeset([operation('create-pr', SessionChangesetOperationScope.Changeset)], { changes: constObservable(changes.filter(change => change.modifiedUri.path.startsWith('/work/web/'))) });
 		const asked: string[] = [];
 		const providesRepositoryChangeset = observableValue('test.providesRepositoryChangeset', true);
 		const session = createSession('repositories', { workspace, changesets: [changeset] });
@@ -1855,7 +1856,7 @@ suite('ChangesViewService', () => {
 		// The chat's changesets cover both repositories: their Commit, which commits the first only, is not offered for one
 		const chatChangesets = [changesetOf(UNCOMMITTED_CHANGES_CHANGESET_ID, [operation('discard', SessionChangesetOperationScope.Resource)]), changesetOf(TURN_CHANGES_CHANGESET_ID, [operation('discard', SessionChangesetOperationScope.Resource), operation('keep', SessionChangesetOperationScope.Changeset)])];
 		// As an agent host gives each repository: its own Branch and Uncommitted changesets only
-		const repositoryChangesets = new Map(['/work/api', '/work/web'].map(path => [path, createChangeset([operation('commit', SessionChangesetOperationScope.Changeset), operation('discard', SessionChangesetOperationScope.Resource)])]));
+		const repositoryChangesets = new Map(['/work/api', '/work/web'].map(path => [path, createChangeset([operation('commit', SessionChangesetOperationScope.Changeset), operation('discard', SessionChangesetOperationScope.Resource)], { changes: changes.map(all => all.filter(change => change.modifiedUri.path.startsWith(`${path}/`))) })]));
 		const asked: string[] = [];
 		const session = createSession('uncommitted', { workspace, changesets: chatChangesets });
 		const { service } = createHarness({

@@ -6,7 +6,7 @@
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import { IAgentSessionMetadata } from '../common/agent.js';
-import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildSessionChangesetUri, buildUncommittedChangesetUri, changesetSession, ChangesetKind, parseChangesetUri } from '../common/changesetUri.js';
+import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildSessionChangesetUri, buildUncommittedChangesetUri, changesetSession, ChangesetKind, parseChangesetUri, parseRepositoryChangesetUri } from '../common/changesetUri.js';
 import { ChangesetFileMonitorCoordinator } from './agentHostChangesetFileMonitorCoordinator.js';
 import { AgentHostStateManager, ChatRemovalReason, IAgentHostStateManager } from './agentHostStateManager.js';
 import { IAgentHostChangesetService } from '../common/agentHostChangesetService.js';
@@ -247,6 +247,10 @@ export class AgentHostChangesetCoordinator extends Disposable {
 	 */
 	onFirstSubscriber(resource: URI): void {
 		const resourceStr = resource.toString();
+		if (parseRepositoryChangesetUri(resourceStr)) {
+			// Served by the changeset it shows, which is subscribed on its own
+			return;
+		}
 		const parsed = parseChangesetUri(resourceStr);
 		const containingSession = parsed && this._containingSession(parsed);
 		const sessionLoaded = containingSession !== undefined && !!this._stateManager.getSessionState(containingSession);
@@ -492,6 +496,9 @@ export class AgentHostChangesetCoordinator extends Disposable {
 	 */
 	onLastSubscriber(resource: URI): void {
 		const resourceStr = resource.toString();
+		if (parseRepositoryChangesetUri(resourceStr)) {
+			return;
+		}
 		const parsed = parseChangesetUri(resourceStr);
 		this._pendingChangesetSubscriptions.delete(resourceStr);
 		if (parsed?.kind === ChangesetKind.Branch) {

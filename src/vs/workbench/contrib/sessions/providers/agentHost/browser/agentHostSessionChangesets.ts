@@ -7,20 +7,20 @@ import { arrayEqualsC, structuralEquals } from '../../../../../../base/common/eq
 import { Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { constObservable, derived, derivedObservableWithCache, derivedOpts, IObservable, IReader, mapObservableArrayCached, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
-import { basename, extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
+import { basename, extUriBiasedIgnorePathCase, isEqual, type IExtUri } from '../../../../../../base/common/resources.js';
 import { format } from '../../../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { isMultiRootSession } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
-import { AGENT_MERGE_CHANGESET_ID, ChangesetKind, resolveChangesetUriTemplate, resolveChatChangesetCatalogue, selectDefaultChangeset, type DefaultChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { AGENT_MERGE_CHANGESET_ID, ChangesetKind, expandRepositoryChangesetUriTemplate, isRepositoryChangesetUriTemplate, resolveChangesetUriTemplate, resolveChatChangesetCatalogue, selectDefaultChangeset, type DefaultChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { SET_BASE_BRANCH_OPERATION_ID } from '../../../../../../platform/agentHost/common/meta/agentBaseBranchOperationMeta.js';
 import { isAgentMergeMessage } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { ChangesetOperationTargetKind, InvokeChangesetOperationResult } from '../../../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
 import { ChangesetOperation, ChangesetOperationScope, type ChangesetFile, ChangesetOperationStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
-import { ChangesetStatus, Changeset, isHostNoticeTurn, lastAttributableTurnId, MessageKind, StateComponents, TurnState, type ChangesetState, type ChatState, type ChatSummary, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ChangesetStatus, Changeset, isHostNoticeTurn, lastAttributableTurnId, MessageKind, StateComponents, TurnState, type ChangesetState, type ChatState, type ChatSummary, type Repository, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ISessionChangeset, ISessionChangesetBaseBranchSelection, ISessionChangesetCapabilities, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesetOperationTarget, ISessionFileChange, ISessionTurnFileChange, SessionChangesetOperationScope, SessionChangesetOperationStatus, sessionFileChangesEqual } from '../../../../../services/sessions/common/session.js';
 import { AgentHostBaseBranchSelection } from './agentHostBaseBranchSelection.js';
@@ -130,6 +130,37 @@ export function filterChangesToPrimaryWorkingDirectory(
 			primaryWorkingDirectory));
 }
 
+/**
+ * The host repository that `root`, a repository root in the client's URI space, is: the one with that root, else the
+ * deepest whose root contains it, as for a folder below its repository's root. Host roots are mapped to the client's URI
+ * space with `mapHostUri` first; a root is only matched, never used as an identity.
+ */
+export function findHostRepository<T extends Repository>(repositories: readonly T[], root: URI, mapHostUri: (uri: URI) => URI, extUri: IExtUri): T | undefined {
+	let deepest: { readonly repository: T; readonly root: URI } | undefined;
+	for (const repository of repositories) {
+		const candidate = mapHostUri(URI.parse(repository.root));
+		if (extUri.isEqual(candidate, root)) {
+			return repository;
+		}
+		if (extUri.isEqualOrParent(root, candidate) && (!deepest || extUri.isEqualOrParent(candidate, deepest.root))) {
+			deepest = { repository, root: candidate };
+		}
+	}
+	return deepest?.repository;
+}
+
+/**
+ * The Branch or Uncommitted catalogue entry of one repository, from the host's template (see
+ * `ClientCapabilities.repositoryChangesets`) expanded with the id that `repositories` has for it. `undefined` when the
+ * entry is no template, or when the owner lists no repositories.
+ */
+export function expandRepositoryChangeset<T extends Changeset>(changeset: T, ownerUri: URI, repository: Repository | undefined): T | undefined {
+	if (!isRepositoryChangesetUriTemplate(changeset.uriTemplate) || !repository) {
+		return undefined;
+	}
+	return { ...changeset, uriTemplate: expandRepositoryChangesetUriTemplate(resolveChangesetUriTemplate(ownerUri.toString(), changeset.uriTemplate), repository.id) };
+}
+
 export function createChangesets(
 	sessionUri: URI,
 	options: IAgentHostAdapterOptions,
@@ -200,6 +231,8 @@ export function createChatChangesets(
 	);
 	let lastChatCatalogue: readonly Changeset[] | undefined;
 	let lastSessionCatalogue: readonly Changeset[] | undefined;
+	let lastChatRepositories: readonly Repository[] | undefined;
+	let lastSessionRepositories: readonly Repository[] | undefined;
 	let lastChatUri: URI | undefined;
 	let lastDefaultChatUri: string | undefined;
 	let lastDefaultChangesetKind: DefaultChangesetKind | undefined;
@@ -217,7 +250,8 @@ export function createChatChangesets(
 		const defaultChatUri = sessionState?.defaultChat;
 		const defaultChangesetKind = defaultChangesetKindObs.read(reader);
 		if (isEqual(chatUri, lastChatUri) && defaultChatUri === lastDefaultChatUri && defaultChangesetKind === lastDefaultChangesetKind
-			&& chatState.changesets === lastChatCatalogue && sessionState?.changesets === lastSessionCatalogue && lastChangesets !== undefined) {
+			&& chatState.changesets === lastChatCatalogue && sessionState?.changesets === lastSessionCatalogue
+			&& chatState.repositories === lastChatRepositories && sessionState?.repositories === lastSessionRepositories && lastChangesets !== undefined) {
 			return lastChangesets;
 		}
 		const resolvedCatalogue = resolveChatChangesetCatalogue(chatUri.toString(), chatState.changesets, sessionState?.changesets, defaultChatUri);
@@ -229,12 +263,22 @@ export function createChatChangesets(
 		}
 		lastChatCatalogue = chatState.changesets;
 		lastSessionCatalogue = sessionState?.changesets;
+		lastChatRepositories = chatState.repositories;
+		lastSessionRepositories = sessionState?.repositories;
 		lastChatUri = chatUri;
 		lastDefaultChatUri = defaultChatUri;
 		lastDefaultChangesetKind = defaultChangesetKind;
-		lastChangesets = createChangesets(sessionUri, options, isActiveSessionObs, resolvedCatalogue.map(({ changeset, owner }) => ({
+		// A changeset of one repository, which the host offers for each, shows the owner's first repository: its default
+		const catalogue = resolvedCatalogue.flatMap(({ changeset, owner }): Changeset[] => {
+			const ownerUri = owner === 'session' ? sessionUri : chatUri;
+			if (!isRepositoryChangesetUriTemplate(changeset.uriTemplate)) {
+				return [{ ...changeset, uriTemplate: resolveChangesetUriTemplate(ownerUri.toString(), changeset.uriTemplate) }];
+			}
+			const expanded = expandRepositoryChangeset(changeset, ownerUri, (owner === 'session' ? sessionState?.repositories : chatState.repositories)?.[0]);
+			return expanded ? [expanded] : [];
+		});
+		lastChangesets = createChangesets(sessionUri, options, isActiveSessionObs, catalogue.map(changeset => ({
 			...changeset,
-			uriTemplate: resolveChangesetUriTemplate((owner === 'session' ? sessionUri : chatUri).toString(), changeset.uriTemplate),
 			changes: changeset.changeKind === ChangesetKind.Turn ? currentTurnFileChanges : undefined,
 			streamingChanges: changeset.changeKind === ChangesetKind.Branch
 				|| changeset.changeKind === ChangesetKind.Uncommitted

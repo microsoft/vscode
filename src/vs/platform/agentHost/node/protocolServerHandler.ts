@@ -65,7 +65,7 @@ import type { IAgentHostAuthenticationScope, IAgentHostCredentialPrincipal, IAge
 import { AgentHostAuthenticationScope } from './agentHostAuthenticationScope.js';
 import { isManagedSettingsPermissions } from '../common/agentHostManagedSettings.js';
 import { isAnnotationsUri } from '../common/annotationsUri.js';
-import { hasChangesetPath } from '../common/changesetUri.js';
+import { hasChangesetPath, withRepositoryChangesetTemplates } from '../common/changesetUri.js';
 import { type IAgentService } from '../common/agentService.js';
 import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
 import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey } from '../common/agentHostExtensionProtocol.js';
@@ -518,6 +518,8 @@ interface IConnectedClient {
 	readonly legacyChatUris: boolean;
 	/** Whether the client answers `vscode/listRecentFolders` (`vscode.recentFolders`). */
 	readonly reportsRecentFolders: boolean;
+	/** Whether the client declared `repositoryChangesets`: it sees a Branch and Uncommitted changeset for each repository. */
+	readonly repositoryChangesets: boolean;
 	devContainers?: DevContainerAgentHostProtocol;
 	/** Delivers the client's forwarding notifications while the agent host forwards its agents. */
 	forwarding?: { readonly onData: Emitter<{ readonly connection: number; readonly data: VSBuffer }>; readonly onClose: Emitter<number> };
@@ -583,6 +585,7 @@ interface IGraceClientRecord {
 	readonly chatViewPrincipal?: string;
 	readonly legacySessionUris?: boolean;
 	readonly legacyChatUris?: boolean;
+	readonly repositoryChangesets?: boolean;
 	readonly state: 'grace';
 	readonly seenConnection: boolean;
 	readonly clientInfo: Implementation | undefined;
@@ -1086,6 +1089,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							seenConnection: true,
 							legacySessionUris: client.legacySessionUris,
 							legacyChatUris: client.legacyChatUris,
+							repositoryChangesets: client.repositoryChangesets,
 							clientInfo: record.clientInfo,
 							telemetryContext: client.telemetryContext,
 							protocolVersion: client.protocolVersion,
@@ -1210,6 +1214,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			legacySessionUris: getAgentHostClientType(params.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostSessionUris(params),
 			legacyChatUris: getAgentHostClientType(params.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostChatUris(params),
 			reportsRecentFolders: supportsAgentHostClientRecentFolders(params),
+			repositoryChangesets: params.capabilities?.repositoryChangesets !== undefined,
 			clientId: params.clientId,
 			clientInfo: params.clientInfo,
 			telemetryContext,
@@ -1637,6 +1642,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const priorProtocolVersion = existingRecord.state === 'active'
 			? existingRecord.connections.at(-1)?.protocolVersion
 			: existingRecord.protocolVersion;
+		// `reconnect` carries no capabilities: the client keeps those it declared in `initialize`
+		const priorRepositoryChangesets = existingRecord.state === 'active'
+			? existingRecord.connections.at(-1)?.repositoryChangesets
+			: existingRecord.repositoryChangesets;
 		const views = existingRecord.state === 'active'
 			? this._chatViews(existingRecord.connections.at(-1)!)
 			: existingRecord.chatViews;
@@ -1648,6 +1657,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			legacySessionUris: getAgentHostClientType(existingRecord.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostSessionUris(params),
 			legacyChatUris: getAgentHostClientType(existingRecord.clientInfo) !== AgentHostClientType.Unknown && !supportsAgentHostChatUris(params),
 			reportsRecentFolders: supportsAgentHostClientRecentFolders(params),
+			repositoryChangesets: priorRepositoryChangesets === true,
 			clientId: params.clientId,
 			clientInfo: existingRecord.clientInfo,
 			telemetryContext: this._createClientTelemetryContext(existingRecord.clientInfo, params._meta, transport, priorTelemetryContext?.connectionKind),
@@ -3674,7 +3684,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _projectRelayRootSnapshot(client: IConnectedClient, snapshot: IStateSnapshot): IStateSnapshot {
-		snapshot = this._projectModelSelections(client, this._projectSnapshotChats(client, this._projectSnapshot(snapshot)));
+		snapshot = this._projectRepositoryChangesets(client, this._projectModelSelections(client, this._projectSnapshotChats(client, this._projectSnapshot(snapshot))));
 		if (isAhpRootChannel(snapshot.resource) && hasKey(snapshot.state, { agents: true })) {
 			snapshot = { ...snapshot, state: { ...snapshot.state, agents: this._projectModelConfigAliases(client, this._projectScopedModels(client, snapshot.state.agents)) } };
 		}
@@ -3953,6 +3963,17 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _usesCopilotModelConfig(channel: string): boolean {
 		const session = this._chatOwnership.getChatOwner(channel) ?? channel;
 		return this._stateManager.getSessionSummary(session)?.provider === COPILOT_CLI_AGENT_PROVIDER_ID;
+	}
+
+	/**
+	 * The changeset catalogue of a session or chat as `client` sees it: with a Branch and Uncommitted changeset for each
+	 * repository when it declared `repositoryChangesets`, else with the owner's own, which cover all its repositories.
+	 */
+	private _projectRepositoryChangesets(client: IConnectedClient, snapshot: IStateSnapshot): IStateSnapshot {
+		if (!client.repositoryChangesets || !(hasKey(snapshot.state, { turns: true }) || hasKey(snapshot.state, { chats: true })) || !snapshot.state.changesets) {
+			return snapshot;
+		}
+		return { ...snapshot, state: { ...snapshot.state, changesets: withRepositoryChangesetTemplates(snapshot.resource, snapshot.state.changesets) } };
 	}
 
 	private _projectModelSelections(client: IConnectedClient, snapshot: IStateSnapshot): IStateSnapshot {
@@ -5394,6 +5415,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					envelope = { ...envelope, action: { ...action, turns: action.turns.map(turn => projectCopilotTurn(turn, vscode)) } };
 					break;
 			}
+		}
+		if (client.repositoryChangesets && (envelope.action.type === ActionType.ChatChangesetsChanged || envelope.action.type === ActionType.SessionChangesetsChanged) && envelope.action.changesets) {
+			envelope = { ...envelope, action: { ...envelope.action, changesets: withRepositoryChangesetTemplates(envelope.channel, envelope.action.changesets) } };
 		}
 		if (envelope.action.type === ActionType.ChatMoved && !isActionKnownToVersion(envelope.action, client.protocolVersion)) {
 			// Older clients learn a moved chat's owner from the sessions' chat lists only.

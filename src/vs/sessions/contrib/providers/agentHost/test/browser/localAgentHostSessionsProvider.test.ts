@@ -54,7 +54,7 @@ import type { AgentChatMoveDestination } from '../../../../../../platform/agentH
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
-import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangesetUri, uncommittedChangesetDescription, uncommittedChangesetLabel } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangesetUri, ChangesetKind, uncommittedChangesetDescription, uncommittedChangesetLabel } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { withSessionNonRepositoryFolders } from '../../../../../../platform/agentHost/common/meta/agentSessionNonRepositoryFoldersMeta.js';
 import { withSessionRepositories } from '../../../../../../platform/agentHost/common/meta/agentSessionRepositoriesMeta.js';
 import { toRemoteSessionMessageMetadata, withRemoteSessionOrigin } from '../../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
@@ -20785,6 +20785,68 @@ suite('LocalAgentHostSessionsProvider', () => {
 				});
 			});
 		}
+
+		for (const kind of agentHostConnectionKinds) {
+			test(`expands the host's template with the id of the repository it lists at a root, naming no folder scope (${kind.name})`, async () => {
+				agentHost.resourceUris = kind.resourceUris;
+				const provider = createProvider(disposables, agentHost);
+				await timeout(0);
+				fireSessionAdded(agentHost, 'hosted', { workingDirectories: [api.toString(), web.toString()] });
+				fireSessionMetaChanged(agentHost, 'hosted', withFolderScopeGitState(undefined, getWorkingDirectoryScopeId([web.toString()]), { branchName: 'main' }, [web.toString()]));
+				// A conforming host with URIs and ids of its own
+				const hostState = (repositories: SessionState['repositories']): SessionState => ({
+					provider: 'copilotcli', title: 'Hosted', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
+					defaultChat: buildDefaultChatUri(AgentSession.uri('copilotcli', 'hosted')), repositories,
+					changesets: [
+						{ label: 'Branch', changeKind: ChangesetKind.Branch, uriTemplate: 'other-host:/hosted/branch/{repositoryId}' },
+						{ label: 'Uncommitted', changeKind: ChangesetKind.Uncommitted, uriTemplate: 'other-host:/hosted/uncommitted/{repositoryId}' },
+					],
+				});
+				agentHost.setSessionState('hosted', 'copilotcli', hostState([{ id: 'api one', root: api.toString() }, { id: 'web', root: web.toString() }]));
+				const session = provider.getSessions()[0];
+				// As for the session a window shows, whose state is subscribed
+				provider.getSessionByResource(session.resource);
+				const resourceOf = (root: URI, changesetId: string) => session.getRepositoryChangeset?.(kind.toClient(root), changesetId)?.resource?.toString();
+				const listed = {
+					branch: resourceOf(web, BRANCH_CHANGES_CHANGESET_ID),
+					uncommitted: resourceOf(api, UNCOMMITTED_CHANGES_CHANGESET_ID),
+					belowRoot: resourceOf(URI.joinPath(web, 'src'), BRANCH_CHANGES_CHANGESET_ID),
+					notListed: resourceOf(URI.file('/elsewhere'), BRANCH_CHANGES_CHANGESET_ID),
+					session: resourceOf(web, SESSION_CHANGES_CHANGESET_ID),
+				};
+				// A repository the host stops listing has no changeset of its own, rather than one of a folder scope
+				agentHost.setSessionState('hosted', 'copilotcli', hostState([{ id: 'api one', root: api.toString() }]));
+				const stale = resourceOf(web, BRANCH_CHANGES_CHANGESET_ID);
+
+				assert.deepStrictEqual({ listed, stale }, {
+					listed: {
+						branch: 'other-host:/hosted/branch/web',
+						uncommitted: 'other-host:/hosted/uncommitted/api%20one',
+						belowRoot: 'other-host:/hosted/branch/web',
+						notListed: undefined,
+						session: undefined,
+					},
+					stale: undefined,
+				});
+			});
+		}
+
+		test('names the folder scope of a repository when the host offers repository templates but lists no repositories', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			fireSessionAdded(agentHost, 'unlisted', { workingDirectories: [api.toString(), web.toString()] });
+			fireSessionMetaChanged(agentHost, 'unlisted', withFolderScopeGitState(undefined, getWorkingDirectoryScopeId([web.toString()]), { branchName: 'main' }, [web.toString()]));
+			agentHost.setSessionState('unlisted', 'copilotcli', {
+				provider: 'copilotcli', title: 'Unlisted', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
+				defaultChat: buildDefaultChatUri(AgentSession.uri('copilotcli', 'unlisted')),
+				changesets: [{ label: 'Branch', changeKind: ChangesetKind.Branch, uriTemplate: 'other-host:/unlisted/branch/{repositoryId}' }],
+			});
+			const session = provider.getSessions()[0];
+			provider.getSessionByResource(session.resource);
+			assert.strictEqual(
+				session.getRepositoryChangeset?.(web, BRANCH_CHANGES_CHANGESET_ID)?.resource?.toString(),
+				URI.parse(buildBranchChangesetUri(buildFolderChangesetOwnerUri(AgentSession.uri('copilotcli', 'unlisted').toString(), getWorkingDirectoryScopeId([web.toString()])))).toString());
+		});
 
 		test('scopes a folder\'s own repository by the folder, also below the repository\'s root', async () => {
 			const provider = createProvider(disposables, agentHost);
