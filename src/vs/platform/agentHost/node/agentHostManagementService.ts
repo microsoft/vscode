@@ -233,6 +233,27 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._runMutation(() => this._agentService.retryManagedPlugins!(provider, session, chat));
 	}
 
+	checkPluginUpdates(provider: AgentProvider, session: URI, chat?: URI) {
+		if (!this._agentService.checkPluginUpdates) {
+			throw new Error('Agent Host plugin update checks are unavailable');
+		}
+		return this._runMutation(() => this._agentService.checkPluginUpdates!(provider, session, chat));
+	}
+
+	updatePlugins(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI) {
+		if (!this._agentService.updatePlugins) {
+			throw new Error('Agent Host plugin updates are unavailable');
+		}
+		return this._runMutation(() => this._agentService.updatePlugins!(provider, plugins, session, chat));
+	}
+
+	setPluginMarketplaceAutoUpdate(provider: AgentProvider, name: string, enabled: boolean) {
+		if (!this._agentService.setPluginMarketplaceAutoUpdate) {
+			throw new Error('Agent Host plugin marketplace auto-update is unavailable');
+		}
+		return this._runMutation(() => this._agentService.setPluginMarketplaceAutoUpdate!(provider, name, enabled));
+	}
+
 	async setSystemFullyAwake(fullyAwake: boolean): Promise<void> {
 		this._logService.info(`[AgentHost] System is ${fullyAwake ? 'fully awake' : 'asleep or in a background wake'}`);
 		this._systemWake.setFullyAwake(fullyAwake);
