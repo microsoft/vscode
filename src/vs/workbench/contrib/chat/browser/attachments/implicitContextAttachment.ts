@@ -11,7 +11,8 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { IMarkdownString } from '../../../../../base/common/htmlContent.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
-import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { disposableTimeout } from '../../../../../base/common/async.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { basename, dirname, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -63,6 +64,56 @@ export function isImplicitContextAlreadyAttached(attachments: readonly IChatRequ
 		}
 		return false;
 	});
+}
+
+/**
+ * Holds back updates that replace the implicit context chips while the mouse is pressed
+ * on one of them. A press can itself change the implicit context, as when it brings focus
+ * from another window and with it another active editor, and a chip that is replaced
+ * between mouse down and mouse up never receives the click.
+ */
+export class ImplicitContextPressGuard extends Disposable {
+
+	private readonly press = this._register(new MutableDisposable<DisposableStore>());
+	private pendingUpdate: (() => void) | undefined;
+
+	constructor(container: HTMLElement) {
+		super();
+
+		this._register(dom.addDisposableListener(container, dom.EventType.MOUSE_DOWN, e => {
+			if (this.press.value || e.button !== 0 || !dom.isHTMLElement(e.target) || !e.target.closest('.chat-attached-context-attachment.implicit')) {
+				return;
+			}
+
+			const press = this.press.value = new DisposableStore();
+			const targetWindow = dom.getWindow(container);
+			// The click follows the mouse up, so the update waits for both
+			press.add(dom.addDisposableListener(targetWindow, dom.EventType.MOUSE_UP, () => press.add(disposableTimeout(() => this.release(), 0)), true));
+			// A press that ends another way, such as in a context menu or a drag, may not be followed by a mouse up
+			for (const type of [dom.EventType.CONTEXT_MENU, dom.EventType.DRAG_START]) {
+				press.add(dom.addDisposableListener(targetWindow, type, () => this.release(), true));
+			}
+			press.add(dom.addDisposableListener(targetWindow, dom.EventType.BLUR, () => this.release()));
+		}));
+	}
+
+	/**
+	 * Runs the update now, or once the press has ended. Only the latest update of a press runs.
+	 */
+	runWhenReleased(update: () => void): void {
+		if (this.press.value) {
+			this.pendingUpdate = update;
+		} else {
+			update();
+		}
+	}
+
+	private release(): void {
+		this.press.clear();
+		const update = this.pendingUpdate;
+		this.pendingUpdate = undefined;
+		update?.();
+	}
 }
 
 export class ImplicitContextAttachmentWidget extends Disposable {
@@ -155,7 +206,7 @@ export class ImplicitContextAttachmentWidget extends Disposable {
 					if (!context.enabled) {
 						await this.convertToRegularAttachment(context);
 					}
-					context.enabled = false;
+					this.currentContext(context).enabled = false;
 				}));
 			} else {
 				const pinButtonMsg = localize('pinSelection', "Pin selection");
@@ -164,7 +215,7 @@ export class ImplicitContextAttachmentWidget extends Disposable {
 				this.renderDisposables.add(pinButton.onDidClick(async (e) => {
 					e.stopPropagation();
 					e.preventDefault();
-					await this.pinSelection();
+					await this.pinSelection(context);
 				}));
 			}
 
@@ -194,7 +245,7 @@ export class ImplicitContextAttachmentWidget extends Disposable {
 			toggleButton.icon = context.enabled ? Codicon.eye : Codicon.eyeClosed;
 			this.renderDisposables.add(toggleButton.onDidClick((e) => {
 				e.stopPropagation(); // prevent it from triggering the click handler on the parent immediately after rerendering
-				context.enabled = !context.enabled;
+				this.currentContext(context).enabled = !context.enabled;
 			}));
 		}
 
@@ -236,6 +287,19 @@ export class ImplicitContextAttachmentWidget extends Disposable {
 				},
 			});
 		}));
+	}
+
+	/**
+	 * The context that stands in for the one a chip was rendered for. An update of the
+	 * implicit context replaces its values, and one that happens during a press on the
+	 * chip leaves the chip showing a value that is no longer part of the implicit context.
+	 */
+	private currentContext(context: ChatImplicitContext): ChatImplicitContext {
+		const values = this.attachment.values;
+		if (values.includes(context)) {
+			return context;
+		}
+		return values.find(value => value.id === context.id && value.name === context.name && isEqual(value.uri, context.uri)) ?? context;
 	}
 
 	private renderString(resourceLabel: IResourceLabel, name: string, iconPath: ChatContextIconPath | undefined, resourceUri: URI | undefined, markdownTooltip: IMarkdownString | undefined, defaultTitle: string): string | undefined {
@@ -340,16 +404,11 @@ export class ImplicitContextAttachmentWidget extends Disposable {
 		this.widgetRef()?.focusInput();
 	}
 
-	private async pinSelection(): Promise<void> {
-		for (const attachment of this.attachment.values) {
-			if (!attachment.value || !attachment.isSelection) {
-				continue;
-			}
-
-			if (!URI.isUri(attachment.value) && !isStringImplicitContextValue(attachment.value)) {
-				const location = attachment.value;
-				this.attachmentModel.addFile(location.uri, location.range);
-			}
+	private async pinSelection(attachment: ChatImplicitContext): Promise<void> {
+		// Pins the selection of the chip that was pressed: the implicit context
+		// may have moved on to another editor by the time of the click.
+		if (isLocation(attachment.value)) {
+			await this.attachmentModel.addFile(attachment.value.uri, attachment.value.range);
 		}
 		this.widgetRef()?.focusInput();
 	}
