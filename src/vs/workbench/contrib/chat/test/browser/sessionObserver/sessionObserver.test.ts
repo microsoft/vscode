@@ -20,6 +20,7 @@ import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ChatRequestQueueKind, IChatRequestAcceptedEvent, IChatService } from '../../../common/chatService/chatService.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
+import { ChatNotificationKind, getChatNotificationDedupeKey } from '../../../common/chatNotification.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
@@ -455,7 +456,7 @@ suite('chatSessionObserver', () => {
 
 		await config.setUserConfiguration(ChatConfiguration.NotifyWindowOnConfirmation, 'always');
 		await service.notify(session, { body: 'NAP drafted a steer' });
-		assert.ok(calls.includes(`toast:Session: Ambient names|NAP drafted a steer|chat-session:${session.toString()}:attention`));
+		assert.ok(calls.includes(`toast:Session: Ambient names|NAP drafted a steer|${getChatNotificationDedupeKey(session, ChatNotificationKind.Attention)}`));
 		assert.strictEqual(calls.at(-1), 'open');
 
 		const opener = store.add(service.registerSessionOpener(async resource => { calls.push(`agents:${resource.toString()}`); }));

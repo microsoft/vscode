@@ -12,12 +12,13 @@ import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { FocusMode } from '../../../../../platform/native/common/native.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IChatService } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.js';
 import { IChatSessionAttention, IChatSessionAttentionService, IChatSessionNotification } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService } from '../chat.js';
+import { showChatSessionToast } from '../chatWindowNotifier.js';
+import { ChatNotificationKind, getChatNotificationDedupeKey } from '../../common/chatNotification.js';
 
 export class ChatSessionAttentionService extends Disposable implements IChatSessionAttentionService {
 	declare readonly _serviceBrand: undefined;
@@ -69,26 +70,20 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 		this.toasts.deleteAndDispose(key);
 		const cts = new CancellationTokenSource();
 		this.toasts.set(key, toDisposable(() => cts.dispose(true)));
-		if (!isFocused) {
-			await this.hostService.focus(targetWindow, { mode: FocusMode.Notify });
-		}
-		const title = this.chatService.getSession(session)?.title;
 		try {
-			const result = await this.hostService.showToast({
-				title: sanitize(title ? localize('chatSessionAttention.title', "Session: {0}", title) : localize('chatSessionAttention.untitled', "Untitled Session")),
-				body: sanitize(notification.body),
-				actions: [localize('chatSessionAttention.open', "Open Session")],
-				dedupeKey: `chat-session:${session.toString()}:attention`,
-			}, cts.token);
-			if (result.clicked || typeof result.actionIndex === 'number') {
-				await this.hostService.focus(targetWindow, { mode: FocusMode.Force });
+			await showChatSessionToast(this.hostService, targetWindow, isFocused, {
+				title: this.chatService.getSession(session)?.title,
+				body: notification.body,
+				action: localize('chatSessionAttention.open', "Open Session"),
+				dedupeKey: getChatNotificationDedupeKey(session, ChatNotificationKind.Attention),
+			}, async () => {
 				if (this.sessionOpener) {
 					await this.sessionOpener(session);
 				} else {
 					const opened = await this.chatWidgetService.openSession(session);
 					opened?.focusInput();
 				}
-			}
+			}, cts.token);
 		} finally {
 			if (!cts.token.isCancellationRequested) {
 				this.toasts.deleteAndDispose(key);
@@ -108,9 +103,4 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 	clear(): void {
 		this.toasts.clearAndDisposeAll();
 	}
-}
-
-/** As the chat notifiers do: backticks read badly in OS toasts. */
-function sanitize(text: string): string {
-	return text.replace(/`/g, '\'');
 }
