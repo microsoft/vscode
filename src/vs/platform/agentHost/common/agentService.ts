@@ -35,6 +35,7 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
+import type { IAgentHostDevTunnel, IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
@@ -958,6 +959,28 @@ export interface IAgentHostModelSourceRegistration {
 	readonly registration: ModelSourceRegistration;
 }
 
+/** Asks a window to share this computer through a Dev Tunnel next to its GitHub environment, or to stop. */
+export interface IAgentHostDevTunnelRequest {
+	readonly id: string;
+	readonly action: 'share' | 'stop';
+	/** For `share`: the GitHub account of the GitHub environment, whose Dev Tunnels sign-in this computer uses. */
+	readonly accountId?: string;
+}
+
+/** How a window handled an {@link IAgentHostDevTunnelRequest}: the shared tunnel, nothing when it stopped, or why it failed. */
+export type AgentHostDevTunnelResponse = { readonly tunnel?: IAgentHostDevTunnel } | { readonly error: string };
+
+/** Shares this computer through its application's Dev Tunnel next to its GitHub environment. */
+export interface IAgentHostDevTunnelSharingHandler {
+	/**
+	 * Shares this computer through a Dev Tunnel with a Dev Tunnels sign-in for the given GitHub account, without
+	 * prompting, or resolves to the tunnel already shared that way.
+	 */
+	share(accountId: string): Promise<IAgentHostDevTunnel>;
+	/** Stops a Dev Tunnel shared with {@link share}. */
+	stop(): Promise<void>;
+}
+
 /**
  * Recent session activity of one agent provider, counted from the host's
  * session registry. Contains only counts.
@@ -994,6 +1017,17 @@ export interface IAgentHostManagementService {
 	 * relay lane times out.
 	 */
 	getRemoteDeviceCount(): Promise<number>;
+	/**
+	 * Fires when a client of this computer's GitHub environment asks to share or stop sharing it through a Dev Tunnel.
+	 * Every window receives it; the one whose {@link claimDevTunnelRequest} succeeds handles it and calls
+	 * {@link completeDevTunnelRequest}.
+	 */
+	readonly onDidRequestDevTunnel: Event<IAgentHostDevTunnelRequest>;
+	/** Resolves to `true` for the first window that claims the request, which then has to complete it. */
+	claimDevTunnelRequest(id: string): Promise<boolean>;
+	completeDevTunnelRequest(id: string, response: AgentHostDevTunnelResponse): Promise<void>;
+	/** Reports the Dev Tunnel this computer is shared through next to its GitHub environment. */
+	setDevTunnelStatus(status: IAgentHostDevTunnelStatus): Promise<void>;
 
 	/**
 	 * Local-only compatibility path for session fields not yet represented by
@@ -1775,6 +1809,20 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	registerGitHubEnvironment?(accountId: string, credential: string, name?: string): Promise<IAgentHostGitHubEnvironmentRegistration>;
 	unregisterGitHubEnvironment?(accountId: string): Promise<void>;
 
+	// ---- Dev Tunnel -------------------------------------------------------
+	/**
+	 * The Dev Tunnel the host is shared through next to the GitHub environment this connection reaches it through, or
+	 * `undefined` while the host does not offer the `vscode.devTunnel` capability to this connection.
+	 */
+	readonly devTunnel?: IObservable<IAgentHostDevTunnelStatus | undefined>;
+	/**
+	 * Asks the host to also share itself through a Dev Tunnel, with its own Dev Tunnels sign-in, and resolves to the
+	 * tunnel. Requires the `vscode.devTunnel` capability.
+	 */
+	shareDevTunnel?(): Promise<IAgentHostDevTunnel>;
+	/** Stops a Dev Tunnel shared with {@link shareDevTunnel}. */
+	stopDevTunnel?(): Promise<void>;
+
 	// ---- Filesystem operations ----------------------------------------------
 	/** Estimates reclaimable allocation on local or remote hosts, optionally cached for an idle session. Unsupported hosts must not fall back to per-file RPCs. */
 	measureWorktreeDiskUsage?(root: URI, token: CancellationToken, session?: URI): Promise<number | undefined>;
@@ -1817,6 +1865,13 @@ export interface IAgentHostService extends IAgentConnection {
 	sealMissionControlCredential?(request: IMissionControlCredentialSealingRequest): Promise<string>;
 	getMissionControlEnvironmentId?(): Promise<string | undefined>;
 	getMissionControlEnvironmentName?(): Promise<string | undefined>;
+	/**
+	 * Handles requests of clients of this computer's GitHub environment to also share it through a Dev Tunnel; one
+	 * window handles each request. Available only through the local native Agent Host management connection.
+	 */
+	registerDevTunnelSharingHandler?(handler: IAgentHostDevTunnelSharingHandler): IDisposable;
+	/** Reports the Dev Tunnel this computer is shared through next to its GitHub environment, also to a restarted Agent Host. */
+	setDevTunnelSharingStatus?(status: IAgentHostDevTunnelStatus): void;
 	/**
 	 * The number of other devices connected to this computer through Remote Connections, `0` while the Agent Host is
 	 * not connected. Available only through the local native Agent Host management connection.
