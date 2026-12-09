@@ -1150,7 +1150,7 @@ function isManagedSandboxPolicyConflict(err: unknown): boolean {
 }
 
 /** Applies sandbox configuration, returning a reportable conflict when the runtime retains its policy. */
-export async function applySandboxConfig(session: CopilotSessionWrapper['session'], sandboxConfig: SandboxConfig, sessionId: string, logService: ILogService, rejectPolicyConflicts = false, isSessionClosed?: () => boolean): Promise<{ applied: true } | { applied: false; message: string }> {
+export async function applySandboxConfig(session: CopilotSessionWrapper['session'], sandboxConfig: SandboxConfig, sessionId: string, logService: ILogService, rejectPolicyConflicts = false, isSessionClosed?: () => boolean, sandboxSource?: string): Promise<{ applied: true } | { applied: false; message: string }> {
 	try {
 		const result = await session.rpc.options.update({
 			permissions: {
@@ -1160,7 +1160,7 @@ export async function applySandboxConfig(session: CopilotSessionWrapper['session
 		if (!result.success) {
 			throw new Error('Copilot SDK rejected sandbox config update');
 		}
-		logService.info(`[Copilot:${sessionId}] Applied SDK sandboxConfig via session.options.update`);
+		logService.info(`[Copilot:${sessionId}] Applied SDK sandboxConfig via session.options.update (enabled=${sandboxConfig.enabled}, allowOutbound=${sandboxConfig.userPolicy?.network?.allowOutbound}, allowLocalNetwork=${sandboxConfig.userPolicy?.network?.allowLocalNetwork}, allowBypass=${sandboxConfig.allowBypass}${sandboxSource ? `, sandboxSource=${sandboxSource}` : ''})`);
 		return { applied: true };
 	} catch (err) {
 		if (isSessionClosed?.()) {

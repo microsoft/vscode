@@ -41,6 +41,7 @@ import { EDIT_ATTRIBUTION_RESOURCE_SCHEME, IAgentEditAttributionService } from '
 import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpResourceUri.js';
 import { SESSION_DB_SCHEME } from '../common/sessionDbUri.js';
 import { getPersistedSessionConfigValues, getSessionPullRequestUrl, omitTransientSessionConfigValues, SessionConfigKey } from '../common/sessionConfigKeys.js';
+import { AgentHostSandboxConfigKey, mergeSandboxBySourceUpdate, type ISandboxConfigValue, type ISandboxSourceEntry } from '../common/sandboxConfigSchema.js';
 import { filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
@@ -6903,12 +6904,18 @@ export class AgentService extends Disposable implements IAgentService {
 		if (provider && config?.session && this._providerService.getProviderForSession(config.session) === provider) {
 			this._cancelPendingSessionGc(config.session);
 		}
-		return config?.session
-			? this._sessionCreationSequencer.queue(AgentSession.id(config.session), () => this._createSession(config, origin))
-			: this._createSession(config, origin);
+		const create = async () => {
+			const seed = new MutableDisposable<IDisposable>();
+			try {
+				return await this._createSession(config, origin, seed);
+			} finally {
+				seed.dispose();
+			}
+		};
+		return config?.session ? this._sessionCreationSequencer.queue(AgentSession.id(config.session), create) : create();
 	}
 
-	private async _createSession(config: IAgentServiceCreateSessionConfig | undefined, origin?: SessionOrigin): Promise<URI> {
+	private async _createSession(config: IAgentServiceCreateSessionConfig | undefined, origin: SessionOrigin | undefined, seed: MutableDisposable<IDisposable>): Promise<URI> {
 		// A model router is chosen per turn when it is sent; a session starts on the provider's default.
 		if (config && isModelRouterModelId(config.model?.id)) {
 			config = { ...config, model: undefined };
@@ -6992,7 +6999,7 @@ export class AgentService extends Disposable implements IAgentService {
 		this._logService.trace(`[AgentService] createSession: initializing auto-approver and creating session...`);
 		const [, created] = await Promise.all([
 			initializeSideEffects,
-			this._createProviderSession(provider, config, deferWorktreeCreation, agentMergeEnabled),
+			this._createProviderSession(provider, config, deferWorktreeCreation, agentMergeEnabled, sessionConfig, seed),
 		]);
 		const session = created.session;
 		const isIdleProvisional = created.provisional === true && !config?.importConversation;
@@ -7193,6 +7200,7 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		this._publishWorkingDirectoryIdentities(session.toString());
 		// The default chat registered before its session had config: its values are its complete config from here on.
+		seed.clear();
 		this._configurationService.completeChatConfigs(session.toString());
 		// Seeded config bypasses `onDidChangeSessionConfig`, so index a session
 		// created with Agent Merge already enabled.
@@ -10902,7 +10910,7 @@ export class AgentService extends Disposable implements IAgentService {
 		return session;
 	}
 
-	private async _createProviderSession(provider: IAgent, config: IAgentServiceCreateSessionConfig | undefined, deferWorktreeCreation: boolean, agentMergeEnabled: boolean): Promise<IAgentCreateSessionResult & { readonly defaultChat: URI }> {
+	private async _createProviderSession(provider: IAgent, config: IAgentServiceCreateSessionConfig | undefined, deferWorktreeCreation: boolean, agentMergeEnabled: boolean, resolved: SessionConfigState | undefined, seed: MutableDisposable<IDisposable>): Promise<IAgentCreateSessionResult & { readonly defaultChat: URI }> {
 		const requestedSessionId = deferWorktreeCreation && config?.session ? AgentSession.id(config.session) : undefined;
 		if (requestedSessionId) {
 			this._worktree.notePending(requestedSessionId);
@@ -10929,6 +10937,10 @@ export class AgentService extends Disposable implements IAgentService {
 			this._sessionStateStore.noteCreatedSession(session, defaultChatUri);
 			const boundConfig: IAgentCreateSessionConfig = { ...(providerConfig ?? {}), session };
 			const context = this._chatContext(session, defaultChatUri, this._newDefaultChatStorageResource(session, defaultChatUri));
+			if (resolved && (resolved.values[SessionConfigKey.SandboxSource] !== undefined || resolved.values[SessionConfigKey.SandboxEnabled] !== undefined)) {
+				// An eager provider may resolve the chat's sandbox config before the session state is published.
+				seed.value = this._configurationService.seedChatConfig(defaultChatUri.toString(), resolved.values, resolved.schema);
+			}
 			const result = await provider.chats.createChat(defaultChatUri, config?.credentials ? { ...context, credentials: config.credentials } : context, this._toCreateChatOptions(boundConfig));
 			created = {
 				session,
@@ -14900,9 +14912,19 @@ export class AgentService extends Disposable implements IAgentService {
 				return;
 			}
 		}
+		let incomingSandboxRootPatch: Readonly<Record<string, unknown>> | undefined;
 		if (action.type === ActionType.RootConfigChanged) {
-			action = supersedeTitleGenerationStrategyForLegacyUpdate(this._stateManager.rootState.config?.values, action);
+			incomingSandboxRootPatch = action.config;
+			let rootAction: IRootConfigChangedAction = action;
+			try {
+				rootAction = mergeSandboxBySourceUpdate(this._stateManager.rootState.config?.values, rootAction);
+			} catch (error) {
+				this._stateManager.rejectClientAction(channel, action, origin, toErrorMessage(error));
+				return;
+			}
+			action = supersedeTitleGenerationStrategyForLegacyUpdate(this._stateManager.rootState.config?.values, rootAction);
 		}
+		const prevRootState = action.type === ActionType.RootConfigChanged ? this._stateManager.rootState : undefined;
 		const dispatch = () => this._stateManager.dispatchClientAction(channel, action, origin, clientContext);
 		if (credentials && action.type === ActionType.SessionConfigChanged
 			&& (action.config[SessionConfigKey.AgentMerge] !== undefined || action.config[SessionConfigKey.AgentMergeFolders] !== undefined)) {
@@ -14911,6 +14933,9 @@ export class AgentService extends Disposable implements IAgentService {
 			dispatch();
 		}
 		if (action.type === ActionType.RootConfigChanged) {
+			if (this._stateManager.rootState !== prevRootState) {
+				this._logSandboxRootConfigChange(clientId, incomingSandboxRootPatch);
+			}
 			this._configurationService.persistRootConfig();
 			const editTelemetryEnabled = action.config[AgentHostEditTelemetryEnabledConfigKey];
 			if (typeof editTelemetryEnabled === 'boolean') {
@@ -14929,6 +14954,26 @@ export class AgentService extends Disposable implements IAgentService {
 			this._publishWorkingDirectoryIdentities(sessionChannel);
 		}
 		this._sideEffects.handleAction(channel, action, clientId, clientContext, resumedTurn, false, clientSeq, credentials, permissionFeedback);
+	}
+
+	private _logSandboxRootConfigChange(clientId: string, patch: Readonly<Record<string, unknown>> | undefined): void {
+		if (!patch) {
+			return;
+		}
+		const bySource = patch[AgentHostSandboxConfigKey.SandboxBySource];
+		if (bySource && typeof bySource === 'object') {
+			for (const [sourceId, raw] of Object.entries(bySource as Record<string, ISandboxSourceEntry>)) {
+				this._logService.info(`[AgentService] Updated sandboxBySource[${sourceId}] from client ${clientId} (enabled=${raw?.rules?.enabled}, allowLocalNetwork=${raw?.rules?.allowLocalNetwork}, hasPolicy=${!!raw?.policy && Object.keys(raw.policy).length > 0})`);
+			}
+		}
+		const legacy = patch[AgentHostSandboxConfigKey.Sandbox] as ISandboxConfigValue | undefined;
+		if (legacy && typeof legacy === 'object') {
+			this._logService.info(`[AgentService] Updated legacy root sandbox from client ${clientId} (enabled=${legacy.enabled}, allowLocalNetwork=${legacy.allowLocalNetwork})`);
+		}
+		const profile = patch[AgentHostSandboxConfigKey.SandboxProfile] as { id?: string; sandbox?: ISandboxConfigValue } | undefined;
+		if (profile && typeof profile === 'object') {
+			this._logService.info(`[AgentService] Updated root sandboxProfile from client ${clientId} (profileId=${profile.id ?? '(cleared)'}, enabled=${profile.sandbox?.enabled}, allowLocalNetwork=${profile.sandbox?.allowLocalNetwork})`);
+		}
 	}
 
 	private _publishWorkingDirectoryIdentities(sessionChannel: string): void {

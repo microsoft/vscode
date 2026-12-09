@@ -13,7 +13,7 @@ import { derived, type IObservable, observableSignal, observableSignalFromEvent,
 import { basename, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { AgentSession } from '../../../../../../platform/agentHost/common/agent.js';
+import { AgentSession, COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
 import { generateUuid, isUUID } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -83,6 +83,8 @@ export interface IAgentHostAutomationBoundaryMapper {
 	readonly onDidChangeSessionResolution?: Event<void>;
 	providerForSessionScheme?(scheme: string): string;
 	providerForResourceScheme?(scheme: string): string | undefined;
+	/** Ensures this profile's `sandboxBySource` entry is synced on the host and returns its opaque source ID. */
+	resolveSandboxSource?(): Promise<string | undefined> | string | undefined;
 }
 
 /**
@@ -725,6 +727,12 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 		try {
 			if (scope) {
 				await this._captureCustomizations(definition, scope, undefined, customizationIds);
+			}
+			if (!descriptor.conversation && definition.session.provider === COPILOT_CLI_AGENT_PROVIDER_ID && definition.session.config?.[SessionConfigKey.SandboxSource] === undefined) {
+				const sandboxSource = await this._boundaryMapper?.resolveSandboxSource?.();
+				if (sandboxSource) {
+					definition.session.config = { ...definition.session.config, [SessionConfigKey.SandboxSource]: sandboxSource };
+				}
 			}
 			const state = await this._dispatchAndWait(
 				{ type: ActionType.AutomationCreateRequested, resource, definition },

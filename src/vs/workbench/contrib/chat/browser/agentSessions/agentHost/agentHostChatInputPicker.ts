@@ -49,6 +49,7 @@ import { IManagedSettingsService } from '../../../../../../platform/policy/commo
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { AgentSandboxEnabledSettingValue, AgentSandboxEnabledValue, AgentSandboxSettingId, isAgentSandboxEnabledValue } from '../../../../../../platform/sandbox/common/settings.js';
+import { isChatDefaultSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
@@ -378,6 +379,7 @@ export const WELL_KNOWN_PICKER_PROPERTIES: ReadonlySet<string> = new Set<string>
 	SessionConfigKey.ShellInitScripts,
 	SessionConfigKey.SensitiveEditLocations,
 	SessionConfigKey.SandboxEnabled,
+	SessionConfigKey.SandboxSource,
 	ClaudeSessionConfigKey.PermissionMode,
 	CodexSessionConfigKey.PermissionsPreset,
 	// TODO: Consolidate timeout configuration UI with other clients.
@@ -701,6 +703,12 @@ export class AgentHostChatInputPicker extends Disposable {
 		}
 
 		const localBackend = toAgentHostBackendSessionUri(sessionResource, this._connectionsService);
+		if (resolution.connection.rootState) {
+			this._draftListeners.add(resolution.connection.rootState.onDidChange(() => {
+				this._refreshTrigger();
+				this._sandboxConfigChanged.trigger(undefined);
+			}));
+		}
 		if (localBackend && localProvider && isUntitledChatSession(sessionResource) && !provisionalBackend) {
 			this._subRef.clear();
 			this._draftListeners.add(this._newSessionFolderService.onDidChangeFolder(resource => {
@@ -1315,19 +1323,21 @@ export class AgentHostChatInputPicker extends Disposable {
 		const context = this._readContext(SessionConfigKey.SandboxEnabled);
 		const value = context?.value;
 		const settingId = this._getSandboxSettingId();
+		const root = context?.connection?.rootState?.value;
 		const state = this._subRef.value?.sub.value;
 		const policy = readSessionSandboxPolicy(state instanceof Error ? undefined : state);
 		const chatSandbox = state && !(state instanceof Error) ? readAgentHostChatSandboxState(state, this._subRef.value?.getChat()?.resource) : undefined;
 		const confirmedEnabled = chatSandbox?.enabled;
 		const useLocalPolicy = !policy && !isWeb && !this._environmentService.remoteAuthority
 			&& context?.connection === this._agentHostService;
+		const hostDefaultEnabled = isChatDefaultSandboxEnabled(root instanceof Error ? undefined : root?.config, context?.values);
 		return {
 			provider: context?.provider,
 			sessionEnabled: value === AgentSandboxEnabledValue.On ? true : value === AgentSandboxEnabledValue.Off ? false : confirmedEnabled,
 			confirmedEnabled,
 			applyFailed: chatSandbox?.error !== undefined,
 			rejectedSelection: chatSandbox?.rejectedSelection === true,
-			globalEnabled: settingId !== undefined && isAgentSandboxEnabledValue(this._configurationService.getValue<AgentSandboxEnabledSettingValue>(settingId)),
+			globalEnabled: hostDefaultEnabled ?? (settingId !== undefined && isAgentSandboxEnabledValue(this._configurationService.getValue<AgentSandboxEnabledSettingValue>(settingId))),
 			managedEnabled: policy ? policy.enabled && !policy.failClosed : useLocalPolicy && this._agentHostEnablementService.managedSandboxEnforced.get(),
 			allowsBypass: policy ? policy.allowBypass === true : useLocalPolicy && this._agentHostEnablementService.managedSandboxAllowsBypass.get(),
 		};

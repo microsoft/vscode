@@ -71,6 +71,7 @@ import { IAgentHostGitStateService, META_GITHUB_DATA_STATE, META_GITHUB_STATE, M
 import { getChatChangesSummaryMetadataKey, META_CHANGES_SUMMARY } from '../../common/agentHostChangesetService.js';
 import { GitRefType, META_DIFF_BASE_BRANCH, type Branch, type IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
+import { AgentHostSandboxConfigKey, sandboxConfigSchema } from '../../common/sandboxConfigSchema.js';
 import { readSessionSandboxPolicy } from '../../common/meta/agentSandboxPolicyMeta.js';
 import { readChatUsage } from '../../common/meta/agentUsageMeta.js';
 import { getSessionSandboxConfig } from '../../node/sessionSandbox.js';
@@ -9172,6 +9173,40 @@ suite('AgentService (node dispatcher)', () => {
 			strategies.push(resolveHostStrategy());
 
 			assert.deepStrictEqual(strategies, ['agentReview', 'agentReview', 'activeAgent', 'utility']);
+		});
+
+		test('merges sandboxBySource updates from separate clients atomically without overwriting sibling sources', async () => {
+			const copilotApiService = new TestCopilotApiService();
+			const { svc } = await setupTitleGeneration(copilotApiService);
+			const configurationService = getConfigurationService(svc);
+
+			svc.dispatchAction(ROOT_STATE_URI, {
+				type: ActionType.RootConfigChanged,
+				config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-a': { rules: { enabled: 'off', allowLocalNetwork: true } } } },
+			}, 'window-a', 1);
+			svc.dispatchAction(ROOT_STATE_URI, {
+				type: ActionType.RootConfigChanged,
+				config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-b': { rules: { enabled: 'on', allowLocalNetwork: false }, policy: { allowNetwork: false } } } },
+			}, 'window-b', 1);
+
+			const rejected = Event.toPromise(Event.filter(svc.onDidAction, envelope => envelope.origin?.clientId === 'window-b' && envelope.origin.clientSeq === 2));
+			svc.dispatchAction(ROOT_STATE_URI, {
+				type: ActionType.RootConfigChanged,
+				config: { [AgentHostSandboxConfigKey.SandboxBySource]: { '': { rules: {} } } },
+			}, 'window-b', 2);
+
+			const bySource = configurationService.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxBySource);
+			assert.deepStrictEqual({
+				srcARules: bySource?.['src-a']?.rules,
+				srcBRules: bySource?.['src-b']?.rules,
+				srcBPolicy: bySource?.['src-b']?.policy,
+				rejectedReason: !!(await rejected).rejectionReason,
+			}, {
+				srcARules: { enabled: 'off', allowLocalNetwork: true },
+				srcBRules: { enabled: 'on', allowLocalNetwork: false },
+				srcBPolicy: { allowNetwork: false },
+				rejectedReason: true,
+			});
 		});
 
 		test('generates and persists an AI title after first-turn fallback title', async () => {

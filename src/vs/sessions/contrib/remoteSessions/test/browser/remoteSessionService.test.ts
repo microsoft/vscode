@@ -24,6 +24,7 @@ import { AgentHostSessionModelOptionsSettingId, IAgentConnection } from '../../.
 import { withAgentHostResources } from '../../../../../platform/agentHost/common/meta/agentHostResources.js';
 import { readRemoteSessionOrigin, toRemoteSessionMessageMetadata, withRemoteSessionsCapability } from '../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
 import { ReasoningEffortConfigKey } from '../../../../../platform/agentHost/common/reasoningEffort.js';
+import { SessionConfigKey } from '../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { PolicyState, RootState } from '../../../../../platform/agentHost/common/state/protocol/channels-root/state.js';
 import type { ResolveSessionConfigResult } from '../../../../../platform/agentHost/common/state/protocol/commands.js';
@@ -448,6 +449,21 @@ suite('RemoteSessionService', () => {
 			permissions: 'assisted',
 			mode: 'plan',
 			notInherited: [],
+		});
+	});
+
+	test('inherits sandboxEnabled on when the creating chat is sandboxed', async () => {
+		const host = new RemoteProvider('host');
+		host.permissionOptions = copilotPermissions;
+		host.config = modeConfig();
+		const { create, calls, sourceProvider } = setup([host]);
+		sourceProvider.config = {
+			...modeConfig(undefined, 'interactive'),
+			values: { ...modeConfig(undefined, 'interactive').values, [SessionConfigKey.SandboxEnabled]: 'on' },
+		};
+		await create();
+		assert.deepStrictEqual(calls[0].options?.draftConfiguration, {
+			sessionTemplate: { config: { [SessionConfigKey.SandboxEnabled]: 'on' } },
 		});
 	});
 

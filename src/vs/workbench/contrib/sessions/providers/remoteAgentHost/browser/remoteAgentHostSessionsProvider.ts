@@ -469,6 +469,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				const prefix = remoteAgentHostSessionTypeAuthorityPrefix(this._connectionAuthority);
 				return scheme.startsWith(prefix) ? scheme.slice(prefix.length) : undefined;
 			},
+			resolveSandboxSource: () => this._resolveSandboxSource(),
 		}));
 		this._browseActions = [{
 			label: localize('folders', "Folders"),

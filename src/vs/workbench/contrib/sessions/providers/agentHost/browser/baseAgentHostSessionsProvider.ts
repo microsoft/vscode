@@ -104,7 +104,9 @@ import { assertAutomationSessionTemplate, IAutomationSessionTemplate } from '../
 import { fromAgentHostFileUri, getAgentHostCustomizationUri } from '../../../../chat/common/agentHostSessionCustomizations.js';
 import { AutomationModelConfiguration } from '../../../browser/automationModelConfiguration.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, getChatPermissionLevelFromDefaultConfiguration, isChatPermissionLevel, type IChatDefaultConfiguration } from '../../../../chat/common/constants.js';
+import { AgentHostSandboxConfigKey } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { getAgentHostApprovalDefault, getChatDefaultConfiguration, isAutoApprovePolicyRestricted, normalizeAgentHostApprovalConfig, normalizeSessionConfigValue } from '../../../../chat/common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSource } from '../../../../../services/agentHost/common/agentHostSandboxSource.js';
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { getRegisteredLanguageModels, getVisibleLanguageModelsForTarget, resolveConfiguredModel, resolveModelIdentifier, resolveModelIdentifierFromLanguageModels } from '../../../../chat/common/modelSelection.js';
 import { canInitializeCodexWithoutGitHub } from '../../../../../services/agentHost/browser/codexAccountService.js';
@@ -551,6 +553,7 @@ function isGloballyRememberedSessionConfigKey(property: string): boolean {
 		&& property !== 'effectiveAutoTier'
 		&& property !== agentModelConfigurationReportKey
 		&& property !== SessionConfigKey.SandboxEnabled
+		&& property !== SessionConfigKey.SandboxSource
 		&& !UNSAFE_SESSION_CONFIG_KEYS.has(property);
 }
 
@@ -3602,6 +3605,7 @@ interface INewSessionConstructionContext {
 	 * present from the very first `resolveConfig`/`createSession`.
 	 */
 	readonly initialConfigValues?: Record<string, unknown>;
+	readonly resolveSandboxSource?: () => Promise<string | undefined> | string | undefined;
 	readonly resolveInitialPermissionConfig?: (config: ResolveSessionConfigResult) => Record<string, unknown>;
 	readonly initialModeId?: string;
 	/**
@@ -3798,6 +3802,7 @@ class NewSession extends Disposable {
 	private readonly _activeClientScope: IAgentCustomizationScope;
 	private readonly _initialMetadata: Record<string, unknown> | undefined;
 	private readonly _initialSessionTemplate: IAutomationSessionTemplate | undefined;
+	private readonly _resolveSandboxSource: INewSessionConstructionContext['resolveSandboxSource'];
 	private readonly _resolveInitialPermissionConfig: INewSessionConstructionContext['resolveInitialPermissionConfig'];
 	private readonly _initialModeId: string | undefined;
 	private readonly _initialWorktreeConfiguration: ISessionWorktreeConfiguration | undefined;
@@ -3848,6 +3853,7 @@ class NewSession extends Disposable {
 		this._register(this._activeClientScope);
 		this._initialMetadata = ctx.initialMetadata;
 		this._initialSessionTemplate = initialSessionTemplate;
+		this._resolveSandboxSource = ctx.resolveSandboxSource;
 		this._resolveInitialPermissionConfig = ctx.resolveInitialPermissionConfig;
 		this._initialModeId = ctx.initialModeId;
 		this._initialWorktreeConfiguration = ctx.initialWorktreeConfiguration;
@@ -4307,7 +4313,16 @@ class NewSession extends Disposable {
 			if (!this._hasResolvedConfig || !this._config) {
 				const permissions = !this._hasResolvedConfig ? this._resolveInitialPermissionConfig?.(discovered) : undefined;
 				const worktree = !this._hasResolvedConfig ? this._getInitialWorktreeConfig(discovered) : undefined;
-				const initial = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...worktree, ...permissions };
+				const initial: Record<string, unknown> = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...worktree, ...permissions };
+				if (discovered.schema.properties[SessionConfigKey.SandboxSource] && initial[SessionConfigKey.SandboxSource] === undefined && this._resolveSandboxSource) {
+					const sandboxSource = await this._resolveSandboxSource();
+					if (seq !== this._configRequestSeq) {
+						return false;
+					}
+					if (sandboxSource) {
+						initial[SessionConfigKey.SandboxSource] = sandboxSource;
+					}
+				}
 				if (Object.entries(initial).some(([key, value]) => !equals(value, discovered.values[key]))) {
 					const resolveWith = (config: Record<string, unknown>) => connection.resolveSessionConfig({
 						provider: this.agentProvider,
@@ -4485,6 +4500,17 @@ class NewSession extends Disposable {
 				if (this.cancellationToken.isCancellationRequested || this._eagerCreateSuspended || !isAllowed()) {
 					return;
 				}
+				let eagerConfig = this._getEagerCreateConfigValues();
+				if (this._resolveSandboxSource && eagerConfig?.[SessionConfigKey.SandboxSource] === undefined) {
+					const pendingSource = this._resolveSandboxSource();
+					const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+					if (this.cancellationToken.isCancellationRequested || this._eagerCreateSuspended || !isAllowed()) {
+						return;
+					}
+					if (sandboxSource) {
+						eagerConfig = { ...eagerConfig, [SessionConfigKey.SandboxSource]: sandboxSource };
+					}
+				}
 				this._backendUri = backendUri;
 				this._connection = connection;
 				const activeClient = this._activeClientScope.activeClient(connection.clientId, connection.resourceUris).get();
@@ -4494,7 +4520,7 @@ class NewSession extends Disposable {
 					session: backendUri,
 					...(this._selectedModelId ? { model: this.getSelectedModel() } : {}),
 					workingDirectories: this.workingDirectories.length ? [...this.workingDirectories] : undefined,
-					config: this._getEagerCreateConfigValues(),
+					config: eagerConfig,
 					_meta: this._initialMetadata,
 					// MCP-style opt-in: offer to receive `progress` for any
 					// long-running bring-up (chiefly the lazy first-use SDK
@@ -5023,6 +5049,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 * frames received in {@link _attachConnectionListeners}.
 	 */
 	private readonly _downloadProgress: AgentHostDownloadProgress;
+	protected readonly _sandboxSource: AgentHostSandboxSource;
 
 	/**
 	 * Temporary sessions that have been sent (first turn dispatched) but not yet
@@ -5339,6 +5366,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			}
 		}));
 		this._downloadProgress = this._register(this._instantiationService.createInstance(AgentHostDownloadProgress));
+		this._sandboxSource = this._instantiationService.createInstance(AgentHostSandboxSource);
 		this._register(toDisposable(() => {
 			for (const cached of this._sessionCache.values()) {
 				cached.dispose();
@@ -6382,7 +6410,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (initialPermissionId && !permissionConfig && getAgentHostSessionPermissionOptions(sessionType.id, false, true).length > 0) {
 			throw new Error(`Agent '${sessionType.id}' does not support permission '${initialPermissionId}'.`);
 		}
+		const supportsBySource = !!this.getRootConfig()?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource];
+		const knownSandboxSource = supportsBySource && sessionType.id === CopilotCLISessionType.id ? this._sandboxSource.getSourceId(connection?.clientConnectionKind) : undefined;
 		const initialConfigValues = {
+			...(knownSandboxSource ? { [SessionConfigKey.SandboxSource]: knownSandboxSource } : {}),
 			...baseInitialConfigValues,
 			...permissionConfig,
 			...(initialModeId ? { [SessionConfigKey.Mode]: initialModeId } : {}),
@@ -6404,6 +6435,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				authenticationPending: this.authenticationPending,
 				logService: this._logService,
 				initialConfigValues,
+				resolveSandboxSource: sessionType.id === CopilotCLISessionType.id ? () => this._resolveSandboxSource() : undefined,
 				initialModeId,
 				// A draft's isolation and base branch, which its template leaves to the definition
 				initialWorktreeConfiguration: quickChat || !initialAutomationConfiguration?.isolationMode && !initialAutomationConfiguration?.branch ? undefined : {
@@ -11973,6 +12005,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (cached?.setMeta(meta)) {
 			this._onDidChangeSessions.fire({ added: [], removed: [], changed: [cached] });
 		}
+	}
+
+	protected _resolveSandboxSource(): Promise<string | undefined> | string | undefined {
+		const connection = this.connection;
+		return connection ? this._sandboxSource.sync(connection) : undefined;
 	}
 
 	/**

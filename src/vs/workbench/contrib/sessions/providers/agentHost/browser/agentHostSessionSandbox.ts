@@ -12,6 +12,7 @@ import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentH
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { getSessionApprovalProperty, isSessionConfigWritable } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { isChatDefaultSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { AgentSandboxEnabledSettingValue, AgentSandboxSettingId, isAgentSandboxEnabledValue } from '../../../../../../platform/sandbox/common/settings.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
@@ -36,8 +37,10 @@ export class AgentHostSessionSandbox {
 		const agentHost = provider && isAgentHostProvider(provider) ? provider : undefined;
 		const configChanged = observableSignalFromEvent(this, configProvider ? Event.filter(configProvider.onDidChangeSessionConfig, id => id === session?.sessionId) : Event.None);
 		const settingChanged = observableSignalFromEvent(this, Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(AgentSandboxSettingId.AgentSandboxEnabled)));
+		const rootConfigChanged = observableSignalFromEvent(this, agentHost?.onDidChangeRootConfig ?? Event.None);
 		this.state = derived(this, reader => {
 			configChanged.read(reader);
+			rootConfigChanged.read(reader);
 			const config = session && chat && configProvider?.getSessionConfig(session.sessionId, chat);
 			const approvalProperty = getSessionApprovalProperty(config?.schema);
 			const hasPermissionPicker = !!session && !!approvalProperty && isSessionConfigWritable(approvalProperty.schema, configProvider?.getCreateSessionConfig(session.sessionId) !== undefined);
@@ -49,6 +52,7 @@ export class AgentHostSessionSandbox {
 			const confirmedEnabled = session && chat && !inDevContainer ? agentHost?.getSessionSandboxEnabled?.(session.sessionId, chat) : undefined;
 			const value = config?.values[SessionConfigKey.SandboxEnabled];
 			settingChanged.read(reader);
+			const hostDefaultEnabled = !inDevContainer ? isChatDefaultSandboxEnabled(agentHost?.getRootConfig(), config?.values) : undefined;
 			return {
 				provider: applicable ? session.sessionType : undefined,
 				hasPermissionPicker,
@@ -58,7 +62,7 @@ export class AgentHostSessionSandbox {
 				rejectedSelection: !!session && !!chat && agentHost?.hasSessionSandboxRejectedSelection?.(session.sessionId, chat) === true,
 				devContainer: inDevContainer,
 				devContainerSandboxSupported: session && agentHost?.getDevContainerSandboxSupported?.(session.sessionId),
-				globalEnabled: applicable && isAgentSandboxEnabledValue(configurationService.getValue<AgentSandboxEnabledSettingValue>(AgentSandboxSettingId.AgentSandboxEnabled)),
+				globalEnabled: applicable && (hostDefaultEnabled ?? isAgentSandboxEnabledValue(configurationService.getValue<AgentSandboxEnabledSettingValue>(AgentSandboxSettingId.AgentSandboxEnabled))),
 				managedEnabled: useLocalPolicy ? enablementService.managedSandboxEnforced.read(reader) : policy?.enabled === true && !policy.failClosed,
 				allowsBypass: useLocalPolicy ? enablementService.managedSandboxAllowsBypass.read(reader) : policy?.allowBypass === true,
 			};

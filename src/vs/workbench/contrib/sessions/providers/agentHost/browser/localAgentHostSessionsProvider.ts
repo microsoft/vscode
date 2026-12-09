@@ -222,6 +222,7 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 			conversationFromHost: (session, chat) => this.getAutomationConversation(session, chat),
 			onDidChangeSessionResolution: this._connectionsService.onDidChangeSessionResolution,
 			providerForResourceScheme: scheme => scheme.startsWith(LOCAL_RESOURCE_SCHEME_PREFIX) ? scheme.slice(LOCAL_RESOURCE_SCHEME_PREFIX.length) : undefined,
+			resolveSandboxSource: () => this._resolveSandboxSource(),
 		}));
 		this.automations = automations;
 

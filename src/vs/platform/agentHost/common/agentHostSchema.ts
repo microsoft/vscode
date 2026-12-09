@@ -395,6 +395,13 @@ export const platformSessionSchema = createSchema({
 		sessionMutable: true,
 		chatMutable: true,
 	}),
+	[SessionConfigKey.SandboxSource]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.sessionConfig.sandboxSource', "Sandbox Source"),
+		description: localize('agentHost.sessionConfig.sandboxSourceDescription', "Identifies which client profile's sandbox settings apply to this chat."),
+		sessionMutable: true,
+		chatMutable: true,
+	}),
 	[SessionConfigKey.AutoApprove]: schemaProperty<AutoApproveLevel>({
 		type: 'string',
 		title: localize('agentHost.sessionConfig.autoApprove', "Approvals"),
