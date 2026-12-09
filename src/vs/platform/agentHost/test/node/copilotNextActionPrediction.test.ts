@@ -12,7 +12,7 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { observableValue, type ISettableObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { mock } from '../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgent, IAgentNextActionPrediction, IAgentNextActionPredictionChange, IAgentSessionMetadata } from '../../common/agent.js';
 import { NextActionPredictionActionType, nextActionPredictionChannel, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession } from '../../common/agentHostNextActionPrediction.js';
@@ -21,14 +21,19 @@ import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMes
 import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import type { IAgentHostChatContributionContext } from '../../common/agentHostChatContributionsService.js';
+import type { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
+import type { ISessionDatabase, ISessionDataService } from '../../common/sessionDataService.js';
 import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
+import type { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { AgentServiceNextActionPrediction, NextActionPredictionChannelProvider, type IAgentServiceNextActionPredictionSessions } from '../../node/agentServiceNextActionPrediction.js';
 import { answerText, NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
 import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, ATTRIBUTION_REPORT_TIMEOUT_MS } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
+/** A contribution's other services, for tests that keep no reply. */
+const noKeptReplies = [upcastPartial<IAgentHostChatOwnershipService>({}), upcastPartial<IAgentHostSessionStateStore>({}), upcastPartial<ISessionDataService>({}), upcastPartial<AgentHostStateManager>({}), new NullLogService()] as const;
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
 const noSessions: IAgentServiceNextActionPredictionSessions = { onDidChange: Event.None, list: async () => [], turns: () => undefined };
 
@@ -310,7 +315,7 @@ suite('CopilotNextActionPrediction', () => {
 		store.add(hub.onDidChange(c => published.push(c)));
 		registration.dispose();
 		// The same (epoch, revision), published again, so that the windows take it: only a reply outlives the session.
-		const released = { chat: CHAT.toString(), epoch: 2, revision: 3, suggestions: [{ id: 'r', kind: 'reply', text: 'text r' }], served: true };
+		const released = { chat: CHAT.toString(), epoch: 2, revision: 3, suggestions: [{ id: 'r', kind: 'reply', text: 'text r' }], served: true, kept: true };
 		assert.deepStrictEqual(published, [released]);
 		assert.deepStrictEqual(hub.snapshots(), [released]);
 
@@ -319,6 +324,46 @@ suite('CopilotNextActionPrediction', () => {
 		hub.stopServingReleased();
 		assert.deepStrictEqual(published.slice(1).map(c => ({ chat: c.chat, served: c.served, suggestions: c.suggestions })), [{ chat: CHAT.toString(), served: false, suggestions: [] }]);
 		assert.deepStrictEqual(hub.snapshots(), []);
+	});
+
+	test('a kept reply survives a host restart, offered again on its chat\'s channel with its id, until it is sent', async () => {
+		const chat = URI.parse('ahp-chat:/kept');
+		const metadata = new Map<string, string>();
+		const startHost = () => {
+			const store = disposables.add(new DisposableStore());
+			const hub = store.add(new CopilotNextActionPredictionHub());
+			const agent = upcastPartial<IAgent>({ nextActionPrediction: hub });
+			const contribution = store.add(new NextActionPredictionContribution(createMementoContext().context,
+				upcastPartial<IAgentHostProviderService>({ getProviders: () => [agent], onDidRegisterProvider: Event.None, getProviderForSession: () => agent }),
+				upcastPartial<IAgentHostChatOwnershipService>({ getChatOwner: () => 'ahp-session:/s', resolveChatStorageResource: session => session }),
+				upcastPartial<IAgentHostSessionStateStore>({ writeMetadata: async (_session, _storage, values) => Object.entries(values).forEach(([key, value]) => value === null ? metadata.delete(key) : metadata.set(key, value)) }),
+				upcastPartial<ISessionDataService>({ tryOpenDatabase: async () => ({ object: upcastPartial<ISessionDatabase>({ getMetadata: async key => metadata.get(key) }), dispose: () => { } }) }),
+				upcastPartial<AgentHostStateManager>({ isIdleProvisionalSession: () => false }),
+				new NullLogService()));
+			return { store, hub, contribution };
+		};
+		const before = startHost();
+		const released = createBridge(new FakeSession(), { chat });
+		released.bridge.start();
+		const registration = before.hub.register(released.bridge);
+		released.changed.fire({ epoch: 2, revision: 3, suggestions: [suggestion('r'), suggestion('s', { kind: 'steer' })] });
+		registration.dispose();
+		before.store.dispose();
+
+		const after = startHost();
+		await after.contribution.onHydrateChat({ session: 'ahp-session:/s', chat: chat.toString(), isDefaultChat: true, storageResource: 'ahp-session:/s' }, {});
+		const channels = new NextActionPredictionChannelProvider({ onDidChange: Event.None, snapshots: () => after.hub.snapshots().map(c => ({ ...c, session: 'ahp-session:/s' })), report: () => { }, updatePresence: () => { }, clientDisconnected: () => { } });
+		const opened = channels.open(nextActionPredictionChannel(chat.toString()), 'w');
+		const offered = (opened.state as IAgentHostNextActionPredictionSnapshot).suggestions.map(s => s.id);
+		opened.dispose();
+		// The chat resumes and offers it until the user sends it.
+		const resumed = createBridge(new FakeSession(), { chat });
+		after.store.add(after.hub.register(resumed.bridge));
+		resumed.bridge.start();
+		const resumedWith = after.hub.snapshots().flatMap(c => c.suggestions.map(s => s.id));
+		resumed.bridge.messageRecorded('m1');
+
+		assert.deepStrictEqual({ offered, resumedWith, sent: after.hub.snapshots().flatMap(c => c.suggestions), persisted: [...metadata.keys()] }, { offered: ['r'], resumedWith: ['r'], sent: [], persisted: [] });
 	});
 
 	test('a resumed session offers the released reply, with its take and what the user did with it meanwhile, until the chat moves on or the runtime offers its own', () => {
@@ -574,11 +619,13 @@ suite('CopilotNextActionPrediction', () => {
 		const { bridge, changed } = createBridge(session);
 		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('s', { kind: 'steer' })] });
 		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProviders() { return []; }
+			override readonly onDidRegisterProvider = Event.None;
 			override getProviderForChat() {
 				return { nextActionPrediction: { report: (_chat: URI, r: Parameters<typeof bridge.report>[0]) => bridge.report(r) } } as unknown as ReturnType<IAgentHostProviderService['getProviderForChat']>;
 			}
 		};
-		const contribution = disposables.add(new NextActionPredictionContribution(createMementoContext().context, providers));
+		const contribution = disposables.add(new NextActionPredictionContribution(createMementoContext().context, providers, ...noKeptReplies));
 		const set = (id: string, kind: PendingMessageKind, meta: Record<string, unknown> | undefined) => contribution.onDidApplyClientAction({
 			channel: 'ahp-chat:/chat-1', session: 'ahp-session:/s', clientId: 'w', clientContext: createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown),
 			action: { type: ActionType.ChatPendingMessageSet, kind, id, message: { text: 'Use one tool call per turn.', origin: { kind: MessageKind.User }, ...(meta ? { _meta: meta } : {}) } },
@@ -595,12 +642,14 @@ suite('CopilotNextActionPrediction', () => {
 	test('a queued take is forgotten once its message leaves the queue, and a message queued again under its id reports again', () => {
 		const reports: string[] = [];
 		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProviders() { return []; }
+			override readonly onDidRegisterProvider = Event.None;
 			override getProviderForChat() {
 				return { nextActionPrediction: { report: (_chat: URI, r: { suggestionId: string }) => reports.push(r.suggestionId) } } as unknown as ReturnType<IAgentHostProviderService['getProviderForChat']>;
 			}
 		};
 		const { context, entries } = createMementoContext();
-		const contribution = disposables.add(new NextActionPredictionContribution(context, providers));
+		const contribution = disposables.add(new NextActionPredictionContribution(context, providers, ...noKeptReplies));
 		const channel = 'ahp-chat:/chat-1';
 		const queue = (id: string, suggestionId: string) => contribution.onDidApplyClientAction({
 			channel, session: 'ahp-session:/s', clientId: 'w', clientContext: createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown),

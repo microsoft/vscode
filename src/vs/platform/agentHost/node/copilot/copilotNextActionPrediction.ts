@@ -225,11 +225,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	/** Takes on what the chat's released runtime session showed, as of its last publish, and what the user took there. */
-	adopt(released: IAgentNextActionPredictionChange, previous: CopilotNextActionPredictionBridge): void {
+	adopt(released: IAgentNextActionPredictionChange, previous: CopilotNextActionPredictionBridge | undefined): void {
 		this._snapshot.epoch = released.epoch;
 		this._snapshot.revision = released.revision;
 		this._kept = released.suggestions;
-		this._taken = previous._taken;
+		this._taken = previous?._taken;
 	}
 
 	private _moveOn(): void {
@@ -519,8 +519,8 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		const carried = this._carried.get(chat);
 		this._released.delete(chat);
 		this._carried.delete(chat);
-		if (released && carried && bridge.served) {
-			bridge.adopt(released, carried.previous);
+		if (released && bridge.served) {
+			bridge.adopt(released, carried?.previous);
 		}
 		if (!bridge.served) {
 			this._inputs.delete(chat);
@@ -550,7 +550,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				// The last reply stays on offer while no runtime session runs the chat, until a resumed one offers its own or
 				// the chat moves on. It still counts as served until it resumes.
 				const { epoch, revision, served, suggestions } = bridge.snapshot();
-				const released: IAgentNextActionPredictionChange = { chat: chat.toString(), epoch, revision, suggestions: suggestions.filter(s => s.kind === 'reply' && !s.answers), served };
+				const released: IAgentNextActionPredictionChange = { chat: chat.toString(), epoch, revision, suggestions: suggestions.filter(s => s.kind === 'reply' && !s.answers), served, kept: true };
 				if (served) {
 					this._released.set(chat, released);
 					this._carried.set(chat, { previous: bridge, reports: [] });
@@ -558,6 +558,14 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				this._onDidChange.fire(released);
 			}
 		});
+	}
+
+	restoreKept(kept: IAgentNextActionPredictionChange): void {
+		const chat = URI.parse(kept.chat);
+		if (!this._bridges.has(chat) && !this._released.has(chat)) {
+			this._released.set(chat, kept);
+			this._onDidChange.fire(kept);
+		}
 	}
 
 	snapshots(): IAgentNextActionPredictionChange[] {

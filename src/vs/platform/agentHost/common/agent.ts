@@ -2331,7 +2331,8 @@ export interface IAgentChatWorkingDirectoryOptions {
 	readonly additionalDirectories?: readonly URI[];
 }
 
-export type IAgentNextActionPredictionChange = Omit<IAgentHostNextActionPredictionSnapshot, 'session'>;
+/** `kept` marks the reply a chat keeps after its runtime session was released. */
+export type IAgentNextActionPredictionChange = Omit<IAgentHostNextActionPredictionSnapshot, 'session'> & { readonly kept?: true };
 
 export interface IAgentNextActionPrediction {
 	readonly onDidChange: Event<IAgentNextActionPredictionChange>;
@@ -2341,6 +2342,8 @@ export interface IAgentNextActionPrediction {
 	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
 	reportSessions(read: () => Promise<readonly IAgentHostNextActionReportedSession[]>): void;
 	clientDisconnected(clientId: string): void;
+	/** Offers a chat's kept reply again after the host restarted. */
+	restoreKept?(kept: IAgentNextActionPredictionChange): void;
 }
 
 export interface IAgent {
