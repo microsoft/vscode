@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -22,7 +22,7 @@ import { IAgentHostActiveClientService } from '../../../chat/browser/agentSessio
 import { IAgentHostSessionsProvider } from '../../common/agentHostSessionsProvider.js';
 import { AgentHostCustomizationService } from '../../browser/agentHostCustomizationService.js';
 import { IChat, ISession } from '../../../../services/sessions/common/session.js';
-import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { ISessionChange, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ISessionsProvidersService } from '../../browser/sessionsProvidersService.js';
 import { focusedSessionHostServiceOf, TestShown } from './sessionHostTestUtils.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
@@ -58,6 +58,9 @@ suite('AgentHostCustomizationService', () => {
 		const service = store.add(new AgentHostCustomizationService(
 			new class extends mock<ISessionsManagementService>() {
 				override readonly onDidChangeSessions = Event.None;
+				override readonly onDidChangeSession = Event.None;
+				override readonly onDidDiscardNewSession = Event.None;
+				override readonly onDidReplaceNewDraftSession = Event.None;
 				override readonly automationSession = constObservable<ISession | undefined>(undefined);
 				override getSession(): ISession { return session; }
 			}(),
@@ -75,7 +78,7 @@ suite('AgentHostCustomizationService', () => {
 		await assertCodexSkillItems(service, sessionResource, store);
 	});
 
-	function createSut(provider: IAgentHostSessionsProvider, activeClientService?: IAgentHostActiveClientService, automationDraft = false): { service: AgentHostCustomizationService; sessionResource: URI } {
+	function createSut(provider: IAgentHostSessionsProvider, activeClientService?: IAgentHostActiveClientService, automationDraft = false) {
 		const sessionResource = URI.parse('agent-host-copilot:///session-1');
 		const session = new class extends mock<ISession>() {
 			override readonly resource = sessionResource;
@@ -83,8 +86,14 @@ suite('AgentHostCustomizationService', () => {
 			override readonly sessionId = `${provider.id}:session-1`;
 			override readonly mode = constObservable(undefined);
 		};
+		const onDidChangeSession = store.add(new Emitter<readonly ISessionChange[]>());
+		const onDidDiscardNewSession = store.add(new Emitter<ISession>());
+		const onDidReplaceNewDraftSession = store.add(new Emitter<{ from: ISession; to: ISession }>());
 		const sessionsManagementService = new class extends mock<ISessionsManagementService>() {
 			override readonly onDidChangeSessions = Event.None;
+			override readonly onDidChangeSession = onDidChangeSession.event;
+			override readonly onDidDiscardNewSession = onDidDiscardNewSession.event;
+			override readonly onDidReplaceNewDraftSession = onDidReplaceNewDraftSession.event;
 			override readonly automationSession = constObservable<ISession | undefined>(automationDraft ? session : undefined);
 			override getSession(resource: URI): ISession | undefined {
 				return !automationDraft && resource.toString() === sessionResource.toString() ? session : undefined;
@@ -117,7 +126,7 @@ suite('AgentHostCustomizationService', () => {
 			}(),
 			new TestNotificationService(),
 		));
-		return { service, sessionResource };
+		return { service, sessionResource, session, onDidChangeSession, onDidDiscardNewSession, onDidReplaceNewDraftSession };
 	}
 
 	test('resolves custom agents from a hidden Automation draft', () => {
@@ -173,6 +182,9 @@ suite('AgentHostCustomizationService', () => {
 		const service = store.add(new AgentHostCustomizationService(
 			new class extends mock<ISessionsManagementService>() {
 				override readonly onDidChangeSessions = Event.None;
+				override readonly onDidChangeSession = Event.None;
+				override readonly onDidDiscardNewSession = Event.None;
+				override readonly onDidReplaceNewDraftSession = Event.None;
 				override readonly automationSession = constObservable<ISession | undefined>(undefined);
 				override getSession(resource: URI): ISession | undefined {
 					return isEqual(resource, sessionResource) ? session : undefined;
@@ -232,6 +244,9 @@ suite('AgentHostCustomizationService', () => {
 		const service = store.add(new AgentHostCustomizationService(
 			new class extends mock<ISessionsManagementService>() {
 				override readonly onDidChangeSessions = Event.None;
+				override readonly onDidChangeSession = Event.None;
+				override readonly onDidDiscardNewSession = Event.None;
+				override readonly onDidReplaceNewDraftSession = Event.None;
 				override readonly automationSession = constObservable<ISession | undefined>(undefined);
 				override getSession(resource: URI): ISession | undefined {
 					return isEqual(resource, sessionResource) ? session : undefined;
@@ -319,47 +334,66 @@ suite('AgentHostCustomizationService', () => {
 		assert.deepStrictEqual({ isClientBundled: mcpServer.isClientBundled }, { isClientBundled: true });
 	});
 
-	test('subscribes revealed MCP server diagnostics on the provider connection', async () => {
-		const operations: string[] = [];
-		const connection = new class extends mock<IAgentConnection>() {
-			override readonly onDidReceiveOtlpLogs = Event.None;
-			override async subscribeStateless(resource: URI): Promise<void> {
-				operations.push(`subscribe:${resource.toString()}`);
-			}
-			override unsubscribe(resource: URI): void {
-				operations.push(`unsubscribe:${resource.toString()}`);
-			}
-		}();
-		const server: McpServerCustomization = {
-			type: CustomizationType.McpServer,
-			id: 'server',
-			uri: 'file:///workspace/.mcp.json',
-			name: 'Server',
-			state: { kind: McpServerStatus.Ready },
-			_meta: { [MCP_SERVER_LOGS_META_KEY]: 'other-logs://tenant/server/{level}' },
-		};
-		const provider = new class extends mock<IAgentHostSessionsProvider>() {
-			override readonly id = 'agenthost-test';
-			override readonly onDidChangeCustomAgents = Event.None;
-			override readonly onDidChangeCustomizations = Event.None;
-			override getBackendSessionResource(): URI { return URI.parse('other-agent://tenant/conversations/opaque-session'); }
-			override getCustomizations(): Customization[] { return [server]; }
-			override getWorkingDirectory(): string | undefined { return undefined; }
-			override getWorkingDirectories(): readonly string[] { return []; }
-			override mapAgentHostResource(resource: URI): URI { return resource; }
-			override getRootConfig() { return undefined; }
-			override getAgentConnection() { return connection; }
-		};
-		const { service, sessionResource } = createSut(provider);
+	for (const end of ['service disposal', 'removal outside the listing scope', 'draft discard', 'draft replacement'] as const) {
+		test(`releases Agent Host MCP diagnostics on ${end}`, async () => {
+			const operations: string[] = [];
+			const connection = new class extends mock<IAgentConnection>() {
+				override readonly onDidReceiveOtlpLogs = Event.None;
+				override async subscribeStateless(resource: URI): Promise<void> {
+					operations.push(`subscribe:${resource.toString()}`);
+				}
+				override unsubscribe(resource: URI): void {
+					operations.push(`unsubscribe:${resource.toString()}`);
+				}
+			}();
+			const server: McpServerCustomization = {
+				type: CustomizationType.McpServer,
+				id: 'server',
+				uri: 'file:///workspace/.mcp.json',
+				name: 'Server',
+				state: { kind: McpServerStatus.Ready },
+				_meta: { [MCP_SERVER_LOGS_META_KEY]: 'other-logs://tenant/server/{level}' },
+			};
+			const provider = new class extends mock<IAgentHostSessionsProvider>() {
+				override readonly id = 'agenthost-test';
+				override readonly onDidChangeCustomAgents = Event.None;
+				override readonly onDidChangeCustomizations = Event.None;
+				override getBackendSessionResource(): URI { return URI.parse('other-agent://tenant/conversations/opaque-session'); }
+				override getCustomizations(): Customization[] { return [server]; }
+				override getWorkingDirectory(): string | undefined { return undefined; }
+				override getWorkingDirectories(): readonly string[] { return []; }
+				override mapAgentHostResource(resource: URI): URI { return resource; }
+				override getRootConfig() { return undefined; }
+				override getAgentConnection() { return connection; }
+			};
+			const { service, sessionResource, session, onDidChangeSession, onDidDiscardNewSession, onDidReplaceNewDraftSession } = createSut(provider);
 
-		await service.showMcpServerLog(sessionResource, service.getMcpServers(sessionResource)[0].id);
-		service.dispose();
+			await service.showMcpServerLog(sessionResource, service.getMcpServers(sessionResource)[0].id);
+			switch (end) {
+				case 'service disposal':
+					service.dispose();
+					break;
+				case 'removal outside the listing scope':
+					onDidChangeSession.fire([{ kind: 'removed', session }]);
+					break;
+				case 'draft discard':
+					onDidDiscardNewSession.fire(session);
+					break;
+				case 'draft replacement': {
+					const replacement = new class extends mock<ISession>() {
+						override readonly resource = URI.parse('agent-host-copilot:///replacement');
+					}();
+					onDidReplaceNewDraftSession.fire({ from: session, to: replacement });
+					break;
+				}
+			}
 
-		assert.deepStrictEqual(operations, [
-			'subscribe:other-logs://tenant/server/info',
-			'unsubscribe:other-logs://tenant/server/info',
-		]);
-	});
+			assert.deepStrictEqual(operations, [
+				'subscribe:other-logs://tenant/server/info',
+				'unsubscribe:other-logs://tenant/server/info',
+			]);
+		});
+	}
 
 	for (const authority of ['local', 'remote-test']) {
 		test(`maps ${authority} roots and MCP sources without a feedback channel`, () => {
