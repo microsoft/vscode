@@ -254,8 +254,10 @@ async function getSections(pdfDocument: PDFDocumentProxy) {
 /** Returns the explicit form of `destination` and the number of its page. */
 async function resolveDestination(pdfDocument: PDFDocumentProxy, destination: Destination): Promise<{ page: number; destination: unknown[] }> {
 	const explicit = (typeof destination === 'string' ? await pdfDocument.getDestination(destination) : destination) ?? [];
-	const [page] = explicit;
-	return { page: (typeof page === 'number' ? page : await pdfDocument.getPageIndex(page as Parameters<PDFDocumentProxy['getPageIndex']>[0])) + 1, destination: explicit };
+	const [page, mode, top] = explicit;
+	// pdf.js keeps the place in the current page for a FitH or FitBH without a top, so go to the top of the page, as for a negative top
+	const fixed = top === null && /^FitB?H$/.test((mode as { name?: string } | null)?.name ?? '') ? [page, mode, -1] : explicit;
+	return { page: (typeof page === 'number' ? page : await pdfDocument.getPageIndex(page as Parameters<PDFDocumentProxy['getPageIndex']>[0])) + 1, destination: fixed };
 }
 
 /** Returns how far below the top of its page `PDFViewer.scrollPageIntoView` goes to `destination`, in pixels. */
