@@ -186,7 +186,8 @@
 										"resizable": { "type": "boolean", "description": "Allow users to resize the editor height." },
 										"fullWidth": { "type": "boolean", "description": "Offer a toggle to use the available document width." },
 										"fullView": { "type": "boolean", "description": "Offer a toggle to fill the Markdown editor viewport." },
-										"minHeight": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000, "description": "Minimum inline content height in CSS pixels." }
+										"minHeight": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000, "description": "Minimum inline content height in CSS pixels." },
+										"maxAutomaticHeight": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000, "description": "Maximum height in CSS pixels the editor initially takes from the height its content needs. Users can still resize beyond it." }
 									}
 								},
 								"sandbox": {
@@ -198,6 +199,15 @@
 										"downloads": { "type": "boolean", "default": false },
 										"pointerLock": { "type": "boolean", "default": false },
 										"clipboardWrite": { "type": "boolean", "default": false }
+									}
+								},
+								"insertAction": {
+									"type": "object",
+									"additionalProperties": false,
+									"description": "Optional entry contributed to the rich Markdown editor's + gutter insert menu under Blocks",
+									"properties": {
+										"label": { "type": "string", "minLength": 1, "description": "Display label in the insert menu" },
+										"content": { "type": "string", "description": "Initial content placed inside the fenced code block. When provided, the caret is placed on a new line after the closing fence so the block renders immediately." }
 									}
 								}
 							}

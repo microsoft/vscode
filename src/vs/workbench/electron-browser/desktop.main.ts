@@ -13,6 +13,11 @@ import { domContentLoaded } from '../../base/browser/dom.js';
 import { onUnexpectedError } from '../../base/common/errors.js';
 import { URI } from '../../base/common/uri.js';
 import { WorkspaceService } from '../services/configuration/browser/configurationService.js';
+import { ChatAIDisabledSettingId } from '../../platform/chat/common/chatSettings.js';
+import { AGENT_FIRST_ENABLED_SETTING, supportsAgentsMode } from '../services/agentsMode/common/agentsModeEnablement.js';
+import { AgentsModeService } from '../services/agentsMode/browser/agentsModeService.js';
+import { AGENTS_MODE_WORKSPACE_SCHEME, IAgentsModeService, NullAgentsModeService } from '../services/agentsMode/common/agentsMode.js';
+import '../services/configuration/electron-browser/agentsModeConfiguration.js';
 import { INativeWorkbenchEnvironmentService, NativeWorkbenchEnvironmentService } from '../services/environment/electron-browser/environmentService.js';
 import { ServiceCollection } from '../../platform/instantiation/common/serviceCollection.js';
 import { ILoggerService, ILogService, LogLevel } from '../../platform/log/common/log.js';
@@ -30,6 +35,7 @@ import { RemoteAgentService } from '../services/remote/electron-browser/remoteAg
 import { IRemoteAgentService } from '../services/remote/common/remoteAgentService.js';
 import { FileService } from '../../platform/files/common/fileService.js';
 import { IFileService } from '../../platform/files/common/files.js';
+import { BrowserResourceService, IBrowserResourceService } from '../../platform/files/browser/browserResourceService.js';
 import { RemoteFileSystemProviderClient } from '../services/remote/common/remoteFileSystemProviderClient.js';
 import { ConfigurationCache } from '../services/configuration/common/configurationCache.js';
 import { ISignService } from '../../platform/sign/common/sign.js';
@@ -43,6 +49,8 @@ import { ProxyChannel } from '../../base/parts/ipc/common/ipc.js';
 import { NativeLogService } from '../services/log/electron-browser/logService.js';
 import { WorkspaceTrustEnablementService, WorkspaceTrustManagementService } from '../services/workspaces/common/workspaceTrust.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService } from '../../platform/workspace/common/workspaceTrust.js';
+import { CanonicalUriService } from '../services/workspaces/common/canonicalUriService.js';
+import { ICanonicalUriService } from '../../platform/workspace/common/canonicalUri.js';
 import { safeStringify } from '../../base/common/objects.js';
 import { IUtilityProcessWorkerWorkbenchService, UtilityProcessWorkerWorkbenchService } from '../services/utilityProcess/electron-browser/utilityProcessWorkerWorkbenchService.js';
 import { isCI, isMacintosh, isTahoeOrNewer } from '../../base/common/platform.js';
@@ -60,7 +68,7 @@ import { UserDataProfileService } from '../services/userDataProfile/common/userD
 import { IUserDataProfileService } from '../services/userDataProfile/common/userDataProfile.js';
 import { BrowserSocketFactory } from '../../platform/remote/browser/browserSocketFactory.js';
 import { RemoteSocketFactoryService, IRemoteSocketFactoryService } from '../../platform/remote/common/remoteSocketFactoryService.js';
-import { ElectronRemoteResourceLoader } from '../../platform/remote/electron-browser/electronRemoteResourceLoader.js';
+import { createBrowserResourceUriProvider, ElectronRemoteResourceLoader } from '../../platform/remote/electron-browser/electronRemoteResourceLoader.js';
 import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
 import { applyZoom } from '../../platform/window/electron-browser/window.js';
 import { mainWindow } from '../../base/browser/window.js';
@@ -260,7 +268,9 @@ export class DesktopMain extends Disposable {
 		serviceCollection.set(IFileService, fileService);
 
 		// Remote
-		const remoteAuthorityResolverService = new RemoteAuthorityResolverService(productService, new ElectronRemoteResourceLoader(environmentService.window.id, mainProcessService, fileService));
+		const browserResourceService = this._register(new BrowserResourceService(createBrowserResourceUriProvider(environmentService.window.id), fileService));
+		serviceCollection.set(IBrowserResourceService, browserResourceService);
+		const remoteAuthorityResolverService = new RemoteAuthorityResolverService(productService, this._register(new ElectronRemoteResourceLoader(environmentService.window.id, mainProcessService, fileService, browserResourceService)));
 		serviceCollection.set(IRemoteAuthorityResolverService, remoteAuthorityResolverService);
 
 		// Local Files
@@ -302,16 +312,19 @@ export class DesktopMain extends Disposable {
 
 		// Create services that require resolving in parallel
 		const workspace = this.resolveWorkspaceIdentifier(environmentService);
-		const [configurationService, storageService] = await Promise.all([
-			this.createWorkspaceService(workspace, environmentService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService).then(service => {
+		const [{ configurationService, agentsModeService }, storageService] = await Promise.all([
+			this.createWorkspaceService(workspace, environmentService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService).then(services => {
 
 				// Workspace
-				serviceCollection.set(IWorkspaceContextService, service);
+				serviceCollection.set(IWorkspaceContextService, services.configurationService);
 
 				// Configuration
-				serviceCollection.set(IWorkbenchConfigurationService, service);
+				serviceCollection.set(IWorkbenchConfigurationService, services.configurationService);
 
-				return service;
+				// Agents mode: shows the workspaces of sessions in the window through the workspace service, so it is created with it
+				serviceCollection.set(IAgentsModeService, services.agentsModeService ?? new NullAgentsModeService());
+
+				return services;
 			}),
 
 			this.createStorageService(workspace, environmentService, userDataProfileService, userDataProfilesService, mainProcessService).then(service => {
@@ -331,12 +344,29 @@ export class DesktopMain extends Disposable {
 			})
 		]);
 
+		// Agents mode: the setting decides it for every window unless AI features are disabled, entered before trust is evaluated
+		if (agentsModeService && configurationService.getValue(AGENT_FIRST_ENABLED_SETTING) === true && configurationService.getValue(ChatAIDisabledSettingId) !== true) {
+			await agentsModeService.setActive(true);
+		}
+
 		// Workspace Trust Service
+		const canonicalUriService = this._register(new CanonicalUriService());
+		serviceCollection.set(ICanonicalUriService, canonicalUriService);
+
 		const workspaceTrustEnablementService = new WorkspaceTrustEnablementService(configurationService, environmentService);
 		serviceCollection.set(IWorkspaceTrustEnablementService, workspaceTrustEnablementService);
 
-		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, configurationService, workspaceTrustEnablementService, fileService);
+		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, configurationService, workspaceTrustEnablementService, fileService, canonicalUriService, logService);
 		serviceCollection.set(IWorkspaceTrustManagementService, workspaceTrustManagementService);
+
+		// Agents mode applies the trust of a workspace before it shows it
+		agentsModeService?.setTrustResolver(async uris => {
+			if (!uris.length) {
+				return workspaceTrustManagementService.isEmptyWorkspaceTrusted();
+			}
+			const trustInfos = await Promise.all(uris.map(uri => workspaceTrustManagementService.getUriTrustInfo(uri)));
+			return trustInfos.every(trustInfo => trustInfo.trusted);
+		});
 
 		// Update workspace trust so that configuration is updated accordingly
 		configurationService.updateWorkspaceTrust(workspaceTrustManagementService.isWorkspaceTrusted());
@@ -367,6 +397,22 @@ export class DesktopMain extends Disposable {
 		return toWorkspaceIdentifier(this.configuration.backupPath, environmentService.isExtensionDevelopment);
 	}
 
+	/**
+	 * The alternate location a local single-folder window has been persisted at. It is applied
+	 * without granting any trust. The main process has validated that it exists before loading the
+	 * window, so only its URI is checked here. `FolderLocationPersistenceContribution` has it
+	 * confirmed by a provider after startup.
+	 */
+	private resolveFolderLocation(workspace: IAnyWorkspaceIdentifier, environmentService: INativeWorkbenchEnvironmentService): URI | undefined {
+		const persisted = environmentService.folderLocation;
+		if (!persisted || !isSingleFolderWorkspaceIdentifier(workspace) || workspace.uri.scheme !== Schemas.file) {
+			return undefined;
+		}
+
+		const location = URI.parse(persisted.uri);
+		return location.scheme === Schemas.file ? location : undefined;
+	}
+
 	private async createWorkspaceService(
 		workspace: IAnyWorkspaceIdentifier,
 		environmentService: INativeWorkbenchEnvironmentService,
@@ -377,19 +423,22 @@ export class DesktopMain extends Disposable {
 		uriIdentityService: IUriIdentityService,
 		logService: ILogService,
 		policyService: IPolicyService
-	): Promise<WorkspaceService> {
-		const configurationCache = new ConfigurationCache([Schemas.file, Schemas.vscodeUserData] /* Cache all non native resources */, environmentService, fileService);
+	): Promise<{ configurationService: WorkspaceService; agentsModeService: AgentsModeService | undefined }> {
+		const configurationCache = new ConfigurationCache([Schemas.file, Schemas.vscodeUserData, AGENTS_MODE_WORKSPACE_SCHEME] /* Cache all non native resources */, environmentService, fileService);
 		const workspaceService = new WorkspaceService({ remoteAuthority: environmentService.remoteAuthority, configurationCache }, environmentService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService);
 
 		try {
-			await workspaceService.initialize(workspace);
-
-			return workspaceService;
+			await workspaceService.initialize(workspace, this.resolveFolderLocation(workspace, environmentService));
 		} catch (error) {
 			onUnexpectedError(error);
-
-			return workspaceService;
 		}
+
+		// Local editor windows can switch in place into Agents mode
+		const agentsModeService = supportsAgentsMode(environmentService, !!this.configuration.backupPath)
+			? this._register(new AgentsModeService(workspaceService, fileService, uriIdentityService, environmentService, logService))
+			: undefined;
+
+		return { configurationService: workspaceService, agentsModeService };
 	}
 
 	private async createStorageService(workspace: IAnyWorkspaceIdentifier, environmentService: INativeWorkbenchEnvironmentService, userDataProfileService: IUserDataProfileService, userDataProfilesService: IUserDataProfilesService, mainProcessService: IMainProcessService): Promise<NativeWorkbenchStorageService> {

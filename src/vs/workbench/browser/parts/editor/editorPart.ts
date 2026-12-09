@@ -11,10 +11,11 @@ import { contrastBorder, editorBackground } from '../../../../platform/theme/com
 import { GroupDirection, GroupsArrangement, GroupOrientation, IMergeGroupOptions, MergeGroupMode, GroupsOrder, GroupLocation, IFindGroupScope, EditorGroupLayout, GroupLayoutArgument, IEditorSideGroup, IEditorDropTargetDelegate, IEditorPart, GroupActivationReason, IEditorGroupActivationEvent } from '../../../services/editor/common/editorGroupsService.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IView, orthogonal, LayoutPriority, IViewSize, Direction, SerializableGrid, Sizing, ISerializedGrid, ISerializedNode, Orientation, GridBranchNode, isGridBranchNode, GridNode, createSerializedGrid, Grid } from '../../../../base/browser/ui/grid/grid.js';
-import { GroupIdentifier, EditorInputWithOptions, IEditorPartOptions, IEditorPartOptionsChangeEvent, GroupModelChangeKind } from '../../../common/editor.js';
+import { GroupIdentifier, EditorInputWithOptions, IEditorPartOptions, IEditorPartOptionsChangeEvent, GroupModelChangeKind, EditorCloseContext, SideBySideEditor } from '../../../common/editor.js';
 import { EDITOR_GROUP_BORDER, EDITOR_PANE_BACKGROUND } from '../../../common/theme.js';
 import { distinct, coalesce } from '../../../../base/common/arrays.js';
-import { IEditorGroupView, getEditorPartOptions, impactsEditorPartOptions, IEditorPartCreationOptions, IEditorPartsView, IEditorGroupsView, IEditorGroupViewOptions } from './editor.js';
+import { IEditorGroupView, getEditorPartOptions, impactsEditorPartOptions, IEditorPartCreationOptions, IEditorPartsView, IEditorGroupsView, IEditorGroupViewOptions, GroupTransferKind } from './editor.js';
+import { EditorInput } from '../../../common/editor/editorInput.js';
 import { EditorGroupView } from './editorGroupView.js';
 import { IConfigurationService, IConfigurationChangeEvent } from '../../../../platform/configuration/common/configuration.js';
 import { IDisposable, dispose, toDisposable, DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -33,12 +34,14 @@ import { SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IBoundarySashes } from '../../../../base/browser/ui/sash/sash.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { MenuId } from '../../../../platform/actions/common/actions.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { EditorAreaFocusContext, EditorPartMaximizedEditorGroupContext, EditorPartMultipleEditorGroupsContext, EditorTabsVisibleContext, IsTopRightEditorGroupContext } from '../../../common/contextkeys.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { getGroupTransferVeto } from './editorTransferVeto.js';
 
 /**
- * The width (in pixels) of the editor card border drawn on every side when the
+ * The width (in pixels) of each visible editor card border when the
  * Modern UI Update experiment is enabled (`modernUI/media/editorBorder.css`).
  * The editor reserves this thickness when laying out its contents so they sit
  * inside the frame instead of overflowing (and being clipped by) the border.
@@ -55,6 +58,33 @@ export interface IEditorPartUIState {
 interface IEditorPartMemento {
 	'editorpart.state'?: IEditorPartUIState;
 	'editorpart.centeredview'?: CenteredViewState;
+}
+
+/**
+ * Why groups merge: a transfer the user asks for is checked before anything moves, so that all editors go into
+ * another part or none (see `EditorPart.vetoGroupTransfer`). Closing a part merges back what can go, as it always
+ * did: each editor is asked as it moves, and one that cannot go stays.
+ */
+/**
+ * The group beside which `receiver.addGroup(location, …)` adds a group: each part that is handed the location resolves it
+ * (see `EditorPart.addGroup`), until one adds the group in its own grid.
+ */
+function resolveAddGroupLocation(receiver: IEditorGroupsView, location: IEditorGroupView): IEditorGroupView {
+	for (let hops = 0; hops < 8; hops++) {
+		const resolved = receiver.getAddGroupLocation(location);
+		if (resolved.groupsView === receiver) {
+			return resolved;
+		}
+		receiver = resolved.groupsView;
+		location = resolved;
+	}
+
+	return location;
+}
+
+const enum GroupMergeReason {
+	Transfer,
+	Close
 }
 
 class GridWidgetView<T extends IView> implements IView {
@@ -225,6 +255,8 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 	private _partOptions: IEditorPartOptions;
 	get partOptions(): IEditorPartOptions { return this._partOptions; }
 
+	get supportsSplitting(): boolean { return true; }
+
 	enforcePartOptions(options: DeepPartial<IEditorPartOptions>): IDisposable {
 		this.enforcedPartOptions.push(options);
 		this.handleChangedPartOptions();
@@ -314,6 +346,13 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 	get hasRestorableState(): boolean {
 		return !!this.workspaceMemento[EditorPart.EDITOR_PART_UI_STATE_STORAGE_KEY];
 	}
+
+	/**
+	 * Whether the part is owned by someone else than the editor parts service:
+	 * it is not restored, not part of working sets and does not affect the
+	 * labels of other parts. Its owner is responsible for its lifecycle.
+	 */
+	get isTransient(): boolean { return false; }
 
 	private _willRestoreState = false;
 	get willRestoreState(): boolean { return this._willRestoreState; }
@@ -514,7 +553,7 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		}
 	}
 
-	applyLayout(layout: EditorGroupLayout): void {
+	applyLayout(layout: EditorGroupLayout): boolean {
 		const restoreFocus = this.shouldRestoreFocus(this.container);
 
 		// Determine how many groups we need overall
@@ -534,13 +573,25 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		let currentGroupViews = this.getGroups(GroupsOrder.GRID_APPEARANCE);
 		if (layoutGroupsCount < currentGroupViews.length) {
 			const lastGroupInLayout = currentGroupViews[layoutGroupsCount - 1];
-			currentGroupViews.forEach((group, index) => {
-				if (index >= layoutGroupsCount) {
-					this.mergeGroup(group, lastGroupInLayout);
+			const groupsToMerge = currentGroupViews.slice(layoutGroupsCount);
+
+			// All editors go, or the groups stay as they are: a group whose editors cannot all move would remain outside of the new grid
+			for (const group of groupsToMerge) {
+				const veto = getGroupTransferVeto(group, lastGroupInLayout.id);
+				if (veto) {
+					this.editorPartsView.showTransferVeto(veto);
+					return false;
 				}
-			});
+			}
+
+			for (const group of groupsToMerge) {
+				this.mergeGroup(group, lastGroupInLayout);
+			}
 
 			currentGroupViews = this.getGroups(GroupsOrder.GRID_APPEARANCE);
+			if (layoutGroupsCount < currentGroupViews.length) {
+				return false; // an editor refused to move after all
+			}
 		}
 
 		const activeGroup = this.activeGroup;
@@ -563,6 +614,8 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		if (restoreFocus) {
 			this._activeGroup.focus();
 		}
+
+		return true;
 	}
 
 	getLayout(): EditorGroupLayout {
@@ -616,8 +669,28 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		return false;
 	}
 
+	getAddGroupLocation(location: IEditorGroupView): IEditorGroupView {
+		return location;
+	}
+
+	getTransferTarget(kind: GroupTransferKind, source: IEditorGroupView | GroupIdentifier, location: IEditorGroupView): IEditorGroupView {
+		const sourceView = this.assertGroupView(source);
+		switch (kind) {
+			case GroupTransferKind.MoveGroup:
+				// Within a part, the group moves in its grid; into another part, that part adds it (see `moveGroup`)
+				return sourceView.groupsView === location.groupsView ? location : resolveAddGroupLocation(location.groupsView, location);
+			case GroupTransferKind.CopyGroup:
+				// The part of the group adds its copy (see `copyGroup`)
+				return resolveAddGroupLocation(sourceView.groupsView, location);
+			case GroupTransferKind.AddGroup:
+				return resolveAddGroupLocation(location.groupsView, location);
+			case GroupTransferKind.Merge:
+				return location;
+		}
+	}
+
 	addGroup(location: IEditorGroupView | GroupIdentifier, direction: GroupDirection, groupToCopy?: IEditorGroupView): IEditorGroupView {
-		const locationView = this.assertGroupView(location);
+		const locationView = this.getAddGroupLocation(this.assertGroupView(location));
 
 		let newGroupView: IEditorGroupView;
 
@@ -882,12 +955,37 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		this._onDidRemoveGroup.fire(groupView);
 	}
 
+	/**
+	 * Whether a transfer of the editors of `sources` into `target` is vetoed, such as by an editor that cannot leave its
+	 * window (see `EditorInput.canMove`), telling the user why when it is. Only transfers into another part are
+	 * checked, before anything changes; within a part, editors move one by one as before.
+	 */
+	protected vetoGroupTransfer(sources: readonly IEditorGroupView[], target: IEditorGroupView, copy: boolean): boolean {
+		for (const source of sources) {
+			if (source === target || source.groupsView === target.groupsView) {
+				continue;
+			}
+			const veto = getGroupTransferVeto(source, target.id, { copy });
+			if (veto) {
+				this.editorPartsView.showTransferVeto(veto);
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	moveGroup(group: IEditorGroupView | GroupIdentifier, location: IEditorGroupView | GroupIdentifier, direction: GroupDirection): IEditorGroupView {
 		const sourceView = this.assertGroupView(group);
 		const targetView = this.assertGroupView(location);
 
 		if (sourceView.id === targetView.id) {
 			throw new Error('Cannot move group into its own');
+		}
+
+		// Into another part, unless an editor cannot go: then the group stays, and nothing changes
+		if (this.vetoGroupTransfer([sourceView], this.getTransferTarget(GroupTransferKind.MoveGroup, sourceView, targetView), false)) {
+			return sourceView;
 		}
 
 		const restoreFocus = this.shouldRestoreFocus(sourceView.element);
@@ -902,8 +1000,10 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		// Different groups view: move via groups view API
 		else {
 			movedView = targetView.groupsView.addGroup(targetView, direction, sourceView);
-			sourceView.closeAllEditors({ force: true });
-			this.removeGroup(sourceView, restoreFocus);
+			sourceView.closeAllEditors({ excludeConfirming: true, force: true });
+			if (!sourceView.disposed /* could have been removed already by closing its last editor via the `workbench.editor.closeEmptyGroups` setting */) {
+				this.removeGroup(sourceView, restoreFocus);
+			}
 		}
 
 		// Restore focus if we had it previously after completing the grid
@@ -926,6 +1026,11 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		const groupView = this.assertGroupView(group);
 		const locationView = this.assertGroupView(location);
 
+		// Into another part, the copy shares the editors of the group (its model is cloned), so all are asked, as for a move
+		if (this.vetoGroupTransfer([groupView], this.getTransferTarget(GroupTransferKind.CopyGroup, groupView, locationView), false)) {
+			return groupView;
+		}
+
 		const restoreFocus = this.shouldRestoreFocus(groupView.element);
 
 		// Copy the group view
@@ -940,8 +1045,17 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 	}
 
 	mergeGroup(group: IEditorGroupView | GroupIdentifier, target: IEditorGroupView | GroupIdentifier, options?: IMergeGroupOptions): boolean {
+		return this.doMergeGroup(group, target, options, GroupMergeReason.Transfer);
+	}
+
+	private doMergeGroup(group: IEditorGroupView | GroupIdentifier, target: IEditorGroupView | GroupIdentifier, options: IMergeGroupOptions | undefined, reason: GroupMergeReason): boolean {
 		const sourceView = this.assertGroupView(group);
 		const targetView = this.assertGroupView(target);
+
+		// Into another part all editors go, or none
+		if (reason === GroupMergeReason.Transfer && this.vetoGroupTransfer([sourceView], targetView, options?.mode === MergeGroupMode.COPY_EDITORS)) {
+			return false;
+		}
 
 		// Collect editors to move/copy
 		const editors: EditorInputWithOptions[] = [];
@@ -972,7 +1086,7 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 				options: {
 					index: actualIndex,
 					inactive,
-					preserveFocus: inactive
+					preserveFocus: inactive || options?.preserveFocus
 				}
 			});
 		}
@@ -994,7 +1108,16 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 	}
 
 	mergeAllGroups(target: IEditorGroupView | GroupIdentifier, options?: IMergeGroupOptions): boolean {
+		return this.doMergeAllGroups(target, options, GroupMergeReason.Transfer);
+	}
+
+	private doMergeAllGroups(target: IEditorGroupView | GroupIdentifier, options: IMergeGroupOptions | undefined, reason: GroupMergeReason): boolean {
 		const targetView = this.assertGroupView(target);
+
+		// Into another part all groups go, or none: a group merged last must not stop after others went
+		if (reason === GroupMergeReason.Transfer && this.vetoGroupTransfer(this.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE), targetView, options?.mode === MergeGroupMode.COPY_EDITORS)) {
+			return false;
+		}
 
 		let result = true;
 		for (const group of this.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE)) {
@@ -1002,10 +1125,51 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 				continue; // keep target
 			}
 
-			const merged = this.mergeGroup(group, targetView, options);
+			const merged = this.doMergeGroup(group, targetView, options, reason);
 			if (!merged) {
 				result = false;
 			}
+		}
+
+		return result;
+	}
+
+	/**
+	 * Merges all editors of this part into the most recently active
+	 * unlocked group of `targetPart` (by default, the main part),
+	 * without changing the editors that are already there.
+	 *
+	 * This is for closing the part, which merges back what can go without
+	 * the check of explicit transfers: each editor is still asked as it
+	 * moves (see `EditorInput.canMove`), and one that cannot go stays.
+	 */
+	protected mergeGroupsToMainPart(targetPart: IEditorGroupsView = this.editorPartsView.mainPart, options?: { preserveFocus?: boolean }): boolean {
+		if (!this.groups.some(group => group.count > 0)) {
+			return true; // skip if we have no editors opened
+		}
+
+		// Find the most recent group that is not locked
+		let targetGroup: IEditorGroupView | undefined = undefined;
+		for (const group of targetPart.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE)) {
+			if (!group.isLocked) {
+				targetGroup = group;
+				break;
+			}
+		}
+
+		if (!targetGroup) {
+			targetGroup = targetPart.addGroup(targetPart.activeGroup, this.partOptions.openSideBySideDirection === 'right' ? GroupDirection.RIGHT : GroupDirection.DOWN);
+		}
+
+		const result = this.doMergeAllGroups(targetGroup, {
+			// Try to reduce the impact of closing this part
+			// as much as possible by not changing existing
+			// editors in the main part.
+			preserveExistingIndex: true,
+			preserveFocus: options?.preserveFocus
+		}, GroupMergeReason.Close);
+		if (!options?.preserveFocus) {
+			targetGroup.focus();
 		}
 
 		return result;
@@ -1452,9 +1616,10 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 			height = Math.max(0, height - top - bottom);
 
 			// Reserve space for the Modern UI editor border (modernUI/media/editorBorder.css) so content doesn't get clipped.
-			const borderTotal = this.getFloatingBorderWidth() * 2;
-			width = Math.max(0, width - borderTotal);
-			height = Math.max(0, height - borderTotal);
+			const borderWidth = this.getFloatingBorderWidth();
+			const leftBorderWidth = this.layoutService.isModernUICompact() && !outerLeft ? 0 : borderWidth;
+			width = Math.max(0, width - (leftBorderWidth + borderWidth));
+			height = Math.max(0, height - borderWidth * 2);
 
 			this.element.classList.toggle('floating-editor-outer-left', outerLeft);
 			this.element.classList.toggle('floating-editor-outer-right', outerRight);
@@ -1518,16 +1683,19 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		};
 	}
 
-	applyState(state: IEditorPartUIState | 'empty', options?: IEditorGroupViewOptions): Promise<void> {
+	/**
+	 * Applies the state. The editors that applying closes report the close context, if any.
+	 */
+	applyState(state: IEditorPartUIState | 'empty', options?: IEditorGroupViewOptions, closeContext?: EditorCloseContext): Promise<void> {
 		if (state === 'empty') {
-			return this.doApplyEmptyState();
+			return this.doApplyEmptyState(closeContext);
 		} else {
-			return this.doApplyState(state, options);
+			return this.doApplyState(state, options, closeContext);
 		}
 	}
 
-	private async doApplyState(state: IEditorPartUIState, options?: IEditorGroupViewOptions): Promise<void> {
-		const groups = await this.doPrepareApplyState();
+	private async doApplyState(state: IEditorPartUIState, options?: IEditorGroupViewOptions, closeContext?: EditorCloseContext): Promise<void> {
+		const survivors = await this.doPrepareApplyState(closeContext);
 
 		// Pause add/remove events for groups during the duration of applying the state
 		// This ensures that we can do this transition atomically with the new state
@@ -1555,24 +1723,76 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 			this._onDidAddGroup.resume();
 		}
 
-		// Restore editors that were not closed before and are now opened now
-		await this.activeGroup.openEditors(
-			groups
-				.flatMap(group => group.editors)
-				.filter(editor => this.editorPartsView.groups.every(groupView => !groupView.contains(editor)))
-				.map(editor => ({
-					editor, options: { pinned: true, preserveFocus: true, inactive: true }
-				}))
-		);
+		await this.restoreSurvivors(survivors);
 	}
 
-	private async doApplyEmptyState(): Promise<void> {
-		await this.doPrepareApplyState();
+	/**
+	 * Every editor that survived the closing pass is either opened again or, when the applied
+	 * state restored an equal editor for it, disposed. The disposed groups do not dispose their
+	 * editors, so a survivor that ends up in no group must not be forgotten.
+	 */
+	private async restoreSurvivors(survivors: readonly EditorInput[]): Promise<void> {
+		const editorsToOpen: EditorInput[] = [];
+		for (const survivor of new Set(survivors)) {
+			if (this.isOpened(survivor)) {
+				continue;
+			}
+
+			const equal = this.findOpenedEqualEditor(survivor);
+			if (!equal) {
+				editorsToOpen.push(survivor);
+			} else if (await this.acquiresDocument(equal.editor)) {
+				survivor.dispose();
+			} else {
+				// The survivor still holds the document, so it takes the place of the equal editor
+				await equal.group.closeEditor(equal.editor, { preserveFocus: true });
+				editorsToOpen.push(survivor);
+			}
+		}
+
+		await this.activeGroup.openEditors(editorsToOpen.map(editor => ({
+			editor, options: { pinned: true, preserveFocus: true, inactive: true }
+		})));
+	}
+
+	private isOpened(editor: EditorInput): boolean {
+		return this.editorPartsView.groups.some(group => group.contains(editor, { strictEquals: true, supportSideBySide: SideBySideEditor.ANY }));
+	}
+
+	private findOpenedEqualEditor(editor: EditorInput): { readonly group: IEditorGroupView; readonly editor: EditorInput } | undefined {
+		for (const group of this.editorPartsView.groups) {
+			const equal = group.editors.find(candidate => candidate.matches(editor));
+			if (equal) {
+				return { group, editor: equal };
+			}
+		}
+
+		return undefined;
+	}
+
+	/**
+	 * Resolves the editor so that it holds its document, before an equal editor releases it.
+	 */
+	private async acquiresDocument(editor: EditorInput): Promise<boolean> {
+		try {
+			await editor.resolve();
+			return true;
+		} catch (error) {
+			onUnexpectedError(error);
+			return false;
+		}
+	}
+
+	private async doApplyEmptyState(closeContext?: EditorCloseContext): Promise<void> {
+		await this.doPrepareApplyState(closeContext);
 
 		this.mergeAllGroups(this.activeGroup);
 	}
 
-	private async doPrepareApplyState(): Promise<IEditorGroupView[]> {
+	/**
+	 * Returns the editors that survived, read before their groups get disposed.
+	 */
+	private async doPrepareApplyState(closeContext?: EditorCloseContext): Promise<EditorInput[]> {
 
 		// Before disposing groups, try to close as many editors as
 		// possible, but skip over those that would trigger a dialog
@@ -1581,10 +1801,10 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 
 		const groups = this.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE);
 		for (const group of groups) {
-			await group.closeAllEditors({ excludeConfirming: true, force: true });
+			await group.closeAllEditors({ excludeConfirming: true, force: true, context: closeContext });
 		}
 
-		return groups;
+		return groups.flatMap(group => group.editors);
 	}
 
 	private doApplyGridState(gridState: ISerializedGrid, activeGroupId: GroupIdentifier, editorGroupViewsToReuse?: IEditorGroupView[], options?: IEditorGroupViewOptions): void {
@@ -1675,5 +1895,10 @@ export class MainEditorPart extends EditorPart {
 		@IContextKeyService contextKeyService: IContextKeyService
 	) {
 		super(editorPartsView, Parts.EDITOR_PART, '', mainWindow.vscodeWindowId, instantiationService, themeService, configurationService, storageService, layoutService, hostService, contextKeyService);
+	}
+
+	// The new tab button shows while its menu has entries, which the `workbench.editor.newTabButton` setting controls.
+	protected override getGroupViewOptions(): IEditorGroupViewOptions | undefined {
+		return { menuIds: { tabsBarAddTab: MenuId.EditorTabsBarAddTab, tabsBarAddTabRecentFirst: true } };
 	}
 }

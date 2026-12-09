@@ -19,7 +19,7 @@ import { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { ISyncedCustomization } from '../../common/agentPluginManager.js';
 import { ClaudePermissionMode } from '../../common/claudeSessionConfigKeys.js';
 import { ClaudeRuntimeEffortLevel, toRuntimeEffortLevel, resolveClaudeEffort } from '../../common/claudeModelConfig.js';
-import { AgentSignal, IAgentSessionProjectInfo, type IAgentChatOwnerRef } from '../../common/agent.js';
+import { AgentPermissionKind, AgentSignal, IAgentSessionProjectInfo, isUserPermissionDecision, type IAgentChatOwnerRef, type IAgentPermissionResponseContext } from '../../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
 import { PendingRequestRegistry } from '../../common/pendingRequestRegistry.js';
@@ -34,7 +34,7 @@ import { buildClientMcpServers, buildOptions, toClaudeMcpServers, type ClaudeDen
 import { claudeTransportForProvider, parseClaudeModelSelection, toClaudeSdkModelId } from './claudeModelSelection.js';
 import { buildServerToolMcpServer, CLAUDE_SERVER_TOOL_MCP_SERVER_NAME, serverToolAllowList } from './claudeServerToolMcpServer.js';
 import { convertToolCallResult } from './clientTools/claudeClientToolResult.js';
-import { readClaudePermissionMode } from './claudeSessionPermissionMode.js';
+import { readClaudePermissionMode, restrictClaudePermissionMode } from './claudeSessionPermissionMode.js';
 import { SessionClientToolsDiff } from './clientTools/claudeSessionClientToolsModel.js';
 import { SessionClientCustomizationsDiff } from './customizations/claudeSessionClientCustomizationsModel.js';
 import { ClaudeCustomizationWatcher, buildDiscoveredCustomizations, createClaudeInternalMcpServerCustomization, resolveClaudeAgentName } from './customizations/claudeSessionCustomizationDiscovery.js';
@@ -42,7 +42,7 @@ import { applyMcpServerEnablement, findMcpChildId, findMcpServerName } from '../
 import { scanClaudeHooks } from './customizations/scan/claudeHookScan.js';
 import { scanClaudeMcpServers } from './customizations/scan/claudeMcpScan.js';
 import { IAgentHostCustomizationEnablementService } from '../agentHostCustomizationEnablementService.js';
-import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
+import { IAgentHostOTelService, type IAgentHostNativeOTelConfig, type IAgentHostTraceContext } from '../../common/otel/agentHostOTelService.js';
 import { isCustomizationEnabled } from '../../common/customizationEnablement.js';
 import { scanClaudeRules } from './customizations/scan/claudeRuleScan.js';
 import { discoverClaudeMultiRootCustomizations } from './customizations/claudeMultiRootCustomizationDiscovery.js';
@@ -53,18 +53,14 @@ import { parsePlugin, type IMcpServerDefinition } from '../../../agentPlugins/co
 import { hasClientPluginMcpDefaultCwds, readClientPluginMcpDefaultCwd } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { ClaudeSdkPipeline, IRematerializer, type ISdkResolvedCustomizations } from './claudeSdkPipeline.js';
 import { SubagentRegistry } from './claudeSubagentRegistry.js';
-import { ClaudePermissionKind } from './claudeToolDisplay.js';
 import { getSdkMcpServerEnablement, isCustomizationSdkEligible, resolveCustomizationEnablement } from '../shared/customizationEnablementGate.js';
 import { McpServerType, type IMcpServerConfiguration } from '../../../mcp/common/mcpPlatformTypes.js';
-import { AgentHostGitHubMcpServerEnabledConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { GITHUB_MCP_SERVER_NAME, resolveGitHubMcpServerConfiguration } from '../shared/githubMcpServer.js';
 import { ICopilotApiService } from '../shared/copilotApiService.js';
 import { IAgentHostAuthenticationService } from '../agentHostAuthenticationService.js';
 import { IAgentHostGitHubEndpointService } from '../agentHostGitHubEndpointService.js';
 import { AGENT_MERGE_GITHUB_TOOL_RESTRICTION, getAgentMergeGitHubToolRestriction, isAgentMergeRestrictedMcpServer } from '../shared/agentMergeToolRestrictions.js';
-
-// Re-export for callers that import IRematerializer from the session.
-export type { IRematerializer } from './claudeSdkPipeline.js';
 
 /**
  * Inputs to {@link ClaudeAgentSession.materialize}. Carries the
@@ -127,7 +123,7 @@ function resolveCurrentPermissionMode(
 	inheritedPermissionMode: ClaudePermissionMode | undefined,
 	permissionModeFallback: ClaudePermissionMode,
 ): ClaudePermissionMode {
-	return readClaudePermissionMode(configurationService, resource, chat) ?? inheritedPermissionMode ?? permissionModeFallback;
+	return restrictClaudePermissionMode(configurationService, readClaudePermissionMode(configurationService, resource, chat) ?? inheritedPermissionMode ?? permissionModeFallback);
 }
 
 function isGitHubMcpServerDefinition(definition: IMcpServerDefinition, gitHubMcpServerConfiguration: IMcpServerConfiguration): boolean {
@@ -155,10 +151,15 @@ function toClaudeMcpToolServerName(serverName: string): string {
  *   • Pending-permission and pending-user-input registries (Phase 7),
  *     surfaced via `requestPermission` / `requestUserInput`.
  */
-export class ClaudeAgentSession extends Disposable {
+export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	private _hostInstructions: readonly string[] | undefined;
 
 	private _pipeline: ClaudeSdkPipeline | undefined;
+	private _rebuildContext: {
+		readonly context: IMaterializeContext;
+		readonly telemetry: IAgentHostNativeOTelConfig | undefined;
+		readonly traceContext: IAgentHostTraceContext | undefined;
+	} | undefined;
 	private _chatChannelUri: URI;
 	private readonly _mcpEnablementSequencer = new Sequencer();
 	private _lastReconciledMcpEnablement: ReadonlyMap<string, boolean> | undefined;
@@ -283,7 +284,9 @@ export class ClaudeAgentSession extends Disposable {
 	 * Phase 7 / S3.2. Tool-permission deferreds parked inside
 	 * {@link Options.canUseTool}. Keyed by SDK `tool_use_id`.
 	 */
-	private readonly _pendingPermissions = new PendingRequestRegistry<boolean>();
+	private readonly _pendingPermissions = new PendingRequestRegistry<boolean, { readonly skippedResult?: string }>();
+	/** Server tool calls a person skipped: their handler returns this result instead of executing the tool. */
+	private readonly _skippedServerToolResults = new Map<string, string>();
 	private _agentMergeTurn = false;
 
 	/**
@@ -470,7 +473,17 @@ export class ClaudeAgentSession extends Disposable {
 		super();
 		this._chatChannelUri = chatChannelUri;
 		this.project = project;
-		this._register(this._configurationService.onDidRootConfigChange(() => this.markMcpConfigurationDirty()));
+		// `onDidRootConfigChange` fires for every root-config key, including transient status values other providers
+		// publish (e.g. Copilot's model catalog status). Only rebuild the SDK for the root inputs of the GitHub MCP server.
+		let gitHubMcpServerEnabled = this._isGitHubMcpServerEnabled();
+		this._register(this._configurationService.onDidRootConfigChange(() => {
+			const enabled = this._isGitHubMcpServerEnabled();
+			if (enabled !== gitHubMcpServerEnabled) {
+				gitHubMcpServerEnabled = enabled;
+				this.markMcpConfigurationDirty();
+			}
+		}));
+		this._register(this._gitHubEndpointService.onDidChange(() => this.markMcpConfigurationDirty()));
 		this._register(this._authenticationService.onDidChangeAuthToken(event => {
 			if (event.resource === this._gitHubEndpointService.getCopilotResource().resource) {
 				this.markMcpConfigurationDirty();
@@ -637,6 +650,7 @@ export class ClaudeAgentSession extends Disposable {
 		this._materializedTransport = ctx.transport;
 
 		const permissionMode = resolveCurrentPermissionMode(this._configurationService, launchOwner, this._chatChannelUri, this._inheritedPermissionMode, this._permissionModeFallback);
+		const launchPolicyRestricted = this._isAutoApprovePolicyRestricted();
 		const plugins = this._desiredClientPluginConfigs(launchOwner);
 		this.clientCustomizationsDiff.consume(plugins.map(plugin => plugin.uri));
 		const mcpLaunchEnablementRevision = this._mcpLaunchEnablementRevision;
@@ -693,7 +707,7 @@ export class ClaudeAgentSession extends Disposable {
 				this.abortController,
 				dbRef,
 				this.subagents,
-				(toolName: string) => this.toolDiff.model.ownerOf(toolName),
+				this.toolDiff.model,
 			));
 		} catch (err) {
 			dbRef.dispose();
@@ -726,6 +740,27 @@ export class ClaudeAgentSession extends Disposable {
 			toRuntimeEffortLevel(resolveClaudeEffort(this._provisionalModel)),
 			permissionMode,
 		);
+		// A managed restriction applies to the running SDK immediately, not just
+		// from the next turn. The baseline is the policy the launch mode was
+		// resolved under, so a change during startup is applied too.
+		let autoApprovePolicyRestricted = launchPolicyRestricted;
+		const applyPolicyChange = () => {
+			const restricted = this._isAutoApprovePolicyRestricted();
+			if (restricted === autoApprovePolicyRestricted) {
+				return;
+			}
+			autoApprovePolicyRestricted = restricted;
+			const mode = resolveCurrentPermissionMode(this._configurationService, ctx.owner.get(), this._chatChannelUri, this._inheritedPermissionMode, this._permissionModeFallback);
+			pipeline.setPermissionMode(mode).catch(err => {
+				this._logService.warn(`[Claude:${this.sessionId}] policy setPermissionMode(${mode}) failed`, err);
+				// Interrupt rather than continue in a mode the policy forbids.
+				if (restricted) {
+					this.abort().catch(abortError => this._logService.warn(`[Claude:${this.sessionId}] interrupt after a failed policy downgrade failed`, abortError));
+				}
+			});
+		};
+		this._register(this._configurationService.onDidRootConfigChange(applyPolicyChange));
+		applyPolicyChange();
 
 		// Final pre-commit abort gate. The first gate above caught aborts
 		// that landed while `sdk.startup()` was in flight; this one catches
@@ -736,93 +771,8 @@ export class ClaudeAgentSession extends Disposable {
 			throw new CancellationError();
 		}
 
-		pipeline.attachRematerializer(async (_reason) => {
-			// One owner for the whole relaunch: the chat's owner at its start.
-			const launchOwner = ctx.owner.get();
-			const liveMode = resolveCurrentPermissionMode(this._configurationService, launchOwner, this._chatChannelUri, this._inheritedPermissionMode, this._permissionModeFallback);
-			const rebuildAbort = new AbortController();
-			let rebuildWarm: WarmQuery | undefined;
-			try {
-				// Pin the transport: prefer the one the agent staged for a deliberate
-				// per-session switch (`_pendingSwitchTransport`, already resolved and
-				// validated at `send` — the session only consumes it, never re-resolves),
-				// else reuse the transport captured at materialize. Reusing it keeps a
-				// runtime host-default flip (config change / Copilot sign-in) from
-				// rerouting a live conversation; an SDK-driven recover with nothing staged
-				// stays put and re-tries the switch on the next send.
-				const rebuildTransport = this._pendingSwitchTransport ?? this._materializedTransport;
-				if (!rebuildTransport) {
-					// Always set once `materialize` has run; a throwing guard (never a
-					// non-null assertion) keeps a rebuild honest rather than crashing on
-					// an impossible null.
-					throw new Error(`Cannot rebuild Claude session ${this.sessionId}: no transport resolved`);
-				}
-				this._watchCustomizations(this.workingDirectories);
-				const rebuildPlugins = this._desiredClientPluginConfigs(launchOwner);
-				this.clientCustomizationsDiff.consume(rebuildPlugins.map(plugin => plugin.uri));
-				const rebuildMcpLaunchEnablementRevision = this._mcpLaunchEnablementRevision;
-				const { mcpServers: rebuildMcp, deniedMcpServers: rebuildDeniedMcpServers, allowedTools: rebuildAllowedTools, agentMergeRestrictedMcpServerNames: rebuildAgentMergeRestrictedMcpServerNames } = await this._buildStartupToolWiring(launchOwner, ctx.serverToolHost);
-				const rebuildAgentName = await resolveClaudeAgentName(this._provisionalAgent, this._fileService, this._logService, this.sessionId);
-				const rebuildOptions = await buildOptions(
-					{
-						sessionId: this.sessionId,
-						workingDirectory: this.workingDirectory!,
-						additionalDirectories: this._desiredAdditionalDirectories,
-						model: this._provisionalModel,
-						abortController: rebuildAbort,
-						permissionMode: liveMode,
-						canUseTool: ctx.canUseTool,
-						onElicitation: ctx.onElicitation,
-						isResume: true,
-						resumeSessionAt: this._pendingResumeSessionAt,
-						mcpServers: rebuildMcp,
-						deniedMcpServers: rebuildDeniedMcpServers,
-						allowedTools: rebuildAllowedTools,
-						plugins: rebuildPlugins,
-						agent: rebuildAgentName,
-						telemetry,
-						traceContext,
-						getUserPromptAdditionalContext: () => this._hostInstructions?.join('\n\n'),
-						onPreToolUse: (toolName, input) => this._restrictAgentMergeGitHubTool(toolName, input, rebuildAgentMergeRestrictedMcpServerNames),
-					},
-					rebuildTransport,
-					data => this._logService.error(`[Claude SDK stderr] ${data}`),
-				);
-				this._logService.info(`[Claude] session ${this.sessionId}: resume rebuild agent=${rebuildOptions.agent ?? '(none)'}`);
-				rebuildWarm = await this._sdkService.startup({ options: rebuildOptions });
-				// Rebuild succeeded with the anchor applied — clear it so it
-				// isn't re-applied. A throw above keeps it staged (handled in the
-				// catch alongside the tool/customization diffs) so the next send
-				// retries the truncation instead of dropping the restore.
-				this._pendingResumeSessionAt = undefined;
-				this._appliedMcpLaunchEnablementRevision = rebuildMcpLaunchEnablementRevision;
-				this._appliedAdditionalDirectories = this._desiredAdditionalDirectories;
-				// Commit the (possibly switched) transport now that the new
-				// subprocess is live, so credit enrichment tracks the running
-				// transport. A throw above leaves everything untouched so the next
-				// send retries.
-				this._transportKind = rebuildTransport.kind;
-				this._materializedTransport = rebuildTransport;
-				if (this._pendingSwitchTransport) {
-					// Only a rebuild that actually consumed a pushed switch transport
-					// resolves the pending switch. An ordinary/SDK-recover rebuild that
-					// reused the materialized transport leaves the flag set so the next
-					// send still performs the deferred switch.
-					this._pendingTransportSwitch = false;
-					this._pendingSwitchTransport = undefined;
-				}
-				this._materializedOwner = launchOwner;
-				// The relaunched process carries the server tools of its owner; advertise them there.
-				ctx.serverToolHost?.advertise(launchOwner.toString());
-				return { warm: rebuildWarm, abortController: rebuildAbort };
-			} catch (err) {
-				rebuildAbort.abort();
-				await rebuildWarm?.[Symbol.asyncDispose]();
-				this.toolDiff.markDirty();
-				this.clientCustomizationsDiff.markDirty();
-				throw err;
-			}
-		});
+		this._rebuildContext = { context: ctx, telemetry, traceContext };
+		pipeline.attachRematerializer(this);
 		await this._reconcileMcpServerEnablement();
 
 		// Advertise the agent host's server tools on this session so the client
@@ -835,6 +785,77 @@ export class ClaudeAgentSession extends Disposable {
 		// client-pushed slice; firing here prompts the workbench to refetch
 		// and pick up the bundled `Discovered in Claude` entry.
 		this._onDidCustomizationsChange.fire();
+	}
+
+	/** Rebuilds the SDK subprocess with the external inputs captured at materialization. */
+	async rematerialize(_reason: 'restart' | 'recover'): Promise<{ readonly warm: WarmQuery; readonly abortController: AbortController }> {
+		if (!this._rebuildContext) {
+			throw new Error(`Cannot rebuild Claude session ${this.sessionId}: not materialized`);
+		}
+		const { context: ctx, telemetry, traceContext } = this._rebuildContext;
+		const pipeline = this._requirePipeline();
+		const launchOwner = ctx.owner.get();
+		const liveMode = resolveCurrentPermissionMode(this._configurationService, launchOwner, this._chatChannelUri, this._inheritedPermissionMode, this._permissionModeFallback);
+		const rebuildAbort = new AbortController();
+		let rebuildWarm: WarmQuery | undefined;
+		try {
+			// Only a staged provider switch may replace the materialized transport.
+			const rebuildTransport = this._pendingSwitchTransport ?? this._materializedTransport;
+			if (!rebuildTransport) {
+				throw new Error(`Cannot rebuild Claude session ${this.sessionId}: no transport resolved`);
+			}
+			this._watchCustomizations(this.workingDirectories);
+			const rebuildPlugins = this._desiredClientPluginConfigs(launchOwner);
+			this.clientCustomizationsDiff.consume(rebuildPlugins.map(plugin => plugin.uri));
+			const rebuildMcpLaunchEnablementRevision = this._mcpLaunchEnablementRevision;
+			const { mcpServers: rebuildMcp, deniedMcpServers: rebuildDeniedMcpServers, allowedTools: rebuildAllowedTools, agentMergeRestrictedMcpServerNames: rebuildAgentMergeRestrictedMcpServerNames } = await this._buildStartupToolWiring(launchOwner, ctx.serverToolHost);
+			const rebuildAgentName = await resolveClaudeAgentName(this._provisionalAgent, this._fileService, this._logService, this.sessionId);
+			const rebuildOptions = await buildOptions(
+				{
+					sessionId: this.sessionId,
+					workingDirectory: this.workingDirectory!,
+					additionalDirectories: this._desiredAdditionalDirectories,
+					model: this._provisionalModel,
+					abortController: rebuildAbort,
+					permissionMode: liveMode,
+					canUseTool: ctx.canUseTool,
+					onElicitation: ctx.onElicitation,
+					isResume: ctx.isResume || pipeline.isResumed,
+					resumeSessionAt: this._pendingResumeSessionAt,
+					mcpServers: rebuildMcp,
+					deniedMcpServers: rebuildDeniedMcpServers,
+					allowedTools: rebuildAllowedTools,
+					plugins: rebuildPlugins,
+					agent: rebuildAgentName,
+					telemetry,
+					traceContext,
+					getUserPromptAdditionalContext: () => this._hostInstructions?.join('\n\n'),
+					onPreToolUse: (toolName, input) => this._restrictAgentMergeGitHubTool(toolName, input, rebuildAgentMergeRestrictedMcpServerNames),
+				},
+				rebuildTransport,
+				data => this._logService.error(`[Claude SDK stderr] ${data}`),
+			);
+			this._logService.info(`[Claude] session ${this.sessionId}: rebuild isResume=${!!rebuildOptions.resume} agent=${rebuildOptions.agent ?? '(none)'}`);
+			rebuildWarm = await this._sdkService.startup({ options: rebuildOptions });
+			this._pendingResumeSessionAt = undefined;
+			this._appliedMcpLaunchEnablementRevision = rebuildMcpLaunchEnablementRevision;
+			this._appliedAdditionalDirectories = this._desiredAdditionalDirectories;
+			this._transportKind = rebuildTransport.kind;
+			this._materializedTransport = rebuildTransport;
+			if (this._pendingSwitchTransport) {
+				this._pendingTransportSwitch = false;
+				this._pendingSwitchTransport = undefined;
+			}
+			this._materializedOwner = launchOwner;
+			ctx.serverToolHost?.advertise(launchOwner.toString());
+			return { warm: rebuildWarm, abortController: rebuildAbort };
+		} catch (err) {
+			rebuildAbort.abort();
+			await rebuildWarm?.[Symbol.asyncDispose]();
+			this.toolDiff.markDirty();
+			this.clientCustomizationsDiff.markDirty();
+			throw err;
+		}
 	}
 
 	/**
@@ -861,7 +882,7 @@ export class ClaudeAgentSession extends Disposable {
 		const clientServers = await buildClientMcpServers(this.toolDiff, this._pendingClientToolCalls, this._sdkService);
 		const serverToolDefinitions = serverToolHost?.getDefinitionsForSession(owner.toString());
 		const serverToolServer = serverToolHost && serverToolDefinitions?.length
-			? await buildServerToolMcpServer(serverToolHost, this._chatChannelUri.toString(), this._sdkService, serverToolDefinitions)
+			? await buildServerToolMcpServer(serverToolHost, this._chatChannelUri.toString(), this._sdkService, serverToolDefinitions, toolUseId => this._takeSkippedServerToolResult(toolUseId))
 			: undefined;
 		const mcpServers = (Object.keys(externalServers.servers).length === 0 && !clientServers && !serverToolServer)
 			? undefined
@@ -888,13 +909,21 @@ export class ClaudeAgentSession extends Disposable {
 		};
 	}
 
+	private _isGitHubMcpServerEnabled(): boolean {
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostGitHubMcpServerEnabledConfigKey) !== false;
+	}
+
+	private _isAutoApprovePolicyRestricted(): boolean {
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true;
+	}
+
 	private async _getGitHubMcpServerConfiguration(): Promise<IMcpServerConfiguration | undefined> {
 		const resource = this._gitHubEndpointService.getCopilotResource();
 		const token = this._authenticationService.getAuthToken({
 			resource: resource.resource,
 			scopes: resource.scopes_supported,
 		});
-		if (!token || this._configurationService.getRootValue(platformRootSchema, AgentHostGitHubMcpServerEnabledConfigKey) === false) {
+		if (!token || !this._isGitHubMcpServerEnabled()) {
 			return undefined;
 		}
 		try {
@@ -1043,10 +1072,6 @@ export class ClaudeAgentSession extends Disposable {
 		this._requirePipeline().seedCurrentConfig(state.model, state.effort, state.permissionMode);
 	}
 
-	attachRematerializer(rematerializer: IRematerializer): void {
-		this._requirePipeline().attachRematerializer(rematerializer);
-	}
-
 	/**
 	 * Send a user prompt. Performs the per-turn pre-flight before
 	 * yielding to the pipeline:
@@ -1086,14 +1111,9 @@ export class ClaudeAgentSession extends Disposable {
 		// New turn: reset the per-turn credit accumulator so proxy reports
 		// for this turn's `/v1/messages` calls sum from zero.
 		this._currentTurnNanoAiu = 0;
-		if (this.toolDiff.hasDifference
-			|| this.clientCustomizationsDiff.hasDifferenceFrom(this._desiredClientPluginPaths(this._owner.get()))
-			|| this._appliedMcpLaunchEnablementRevision !== this._mcpLaunchEnablementRevision
-			|| this._pendingResumeSessionAt !== undefined
-			|| !areAdditionalWorkingDirectoriesEqual(this._appliedAdditionalDirectories, this._desiredAdditionalDirectories)
-			|| this._pendingTransportSwitch
-			// The chat changed owner since its process launched: relaunch with the new owner at this turn boundary.
-			|| (this._materializedOwner !== undefined && !isEqual(this._materializedOwner, this._owner.get()))) {
+		const rebindReason = this._getRebindReason();
+		if (rebindReason) {
+			this._logService.info(`[Claude] session ${this.sessionId}: rebinding before turn ${turnId} for changed ${rebindReason}`);
 			await this._rebindForSyncedState();
 		} else {
 			await pipeline.setPermissionMode(resolveCurrentPermissionMode(this._configurationService, resource, this._chatChannelUri, this._inheritedPermissionMode, this._permissionModeFallback));
@@ -1144,6 +1164,37 @@ export class ClaudeAgentSession extends Disposable {
 	}
 
 	/**
+	 * Returns the first state that differs from what the running Claude
+	 * process was launched with, or `undefined` when the session can keep
+	 * its process for the next turn. Checks stop at the first difference.
+	 */
+	private _getRebindReason(): string | undefined {
+		if (this.toolDiff.hasDifference) {
+			return 'client tools';
+		}
+		if (this.clientCustomizationsDiff.hasDifferenceFrom(this._desiredClientPluginPaths(this._owner.get()))) {
+			return 'client customizations';
+		}
+		if (this._appliedMcpLaunchEnablementRevision !== this._mcpLaunchEnablementRevision) {
+			return 'MCP enablement';
+		}
+		if (this._pendingResumeSessionAt !== undefined) {
+			return 'resume point';
+		}
+		if (!areAdditionalWorkingDirectoriesEqual(this._appliedAdditionalDirectories, this._desiredAdditionalDirectories)) {
+			return 'additional directories';
+		}
+		if (this._pendingTransportSwitch) {
+			return 'transport switch';
+		}
+		// The chat changed owner since its process launched: relaunch with the new owner at this turn boundary.
+		if (this._materializedOwner !== undefined && !isEqual(this._materializedOwner, this._owner.get())) {
+			return 'owner';
+		}
+		return undefined;
+	}
+
+	/**
 	 * Single yield-restart that covers both client-tool and
 	 * customization divergence in one trip. Drains the parked
 	 * client-tool MCP handlers (same as the original tool-only
@@ -1161,17 +1212,15 @@ export class ClaudeAgentSession extends Disposable {
 		this._onDidCustomizationsChange.fire();
 	}
 
-	/**
-	 * Cancel the in-flight SDK turn. Mirrors the production reference;
-	 * see {@link ClaudeSdkPipeline.abort}. Also denies any parked
-	 * permission / user-input requests so the SDK's `canUseTool`
-	 * callback (and any interactive tool waiting on user input) unwinds
-	 * with a deny / cancel result instead of leaving stale UI behind.
-	 */
-	abort(): void {
-		this._pendingPermissions.denyAll(false);
-		this._pendingUserInputs.denyAll({ response: ChatInputResponseKind.Cancel });
-		this._requirePipeline().abort();
+	/** Cancels the SDK turn before releasing any remaining permission or input requests. */
+	async abort(): Promise<void> {
+		try {
+			await this._requirePipeline().abort();
+		} finally {
+			this._pendingPermissions.denyAll(false);
+			this._skippedServerToolResults.clear();
+			this._pendingUserInputs.denyAll({ response: ChatInputResponseKind.Cancel });
+		}
 	}
 
 	/**
@@ -1302,7 +1351,7 @@ export class ClaudeAgentSession extends Disposable {
 
 	/** Live permission-mode change. Forwards to the pipeline; the pipeline remembers it for re-application after a rebind. */
 	setPermissionMode(mode: PermissionMode): Promise<void> {
-		return this._requirePipeline().setPermissionMode(mode);
+		return this._requirePipeline().setPermissionMode(restrictClaudePermissionMode(this._configurationService, mode));
 	}
 
 	setInheritedPermissionMode(mode: ClaudePermissionMode | undefined): Promise<void> {
@@ -1310,7 +1359,7 @@ export class ClaudeAgentSession extends Disposable {
 		if (!this._pipeline) {
 			return Promise.resolve();
 		}
-		return this._pipeline.setPermissionMode(mode ?? this._permissionModeFallback);
+		return this._pipeline.setPermissionMode(restrictClaudePermissionMode(this._configurationService, mode ?? this._permissionModeFallback));
 	}
 
 	// #region Phase 7 / S3.2 — pending state
@@ -1325,28 +1374,72 @@ export class ClaudeAgentSession extends Disposable {
 	requestPermission(args: {
 		readonly toolUseID: string;
 		readonly state: ToolCallPendingConfirmationState;
-		readonly permissionKind: ClaudePermissionKind;
+		readonly permissionKind: AgentPermissionKind;
 		readonly permissionPath?: string;
+		readonly permissionUrl?: string;
+		readonly shellLanguage?: 'bash';
+		readonly shellCommand?: string;
 		/** Phase 12 step 5 — when the confirmation belongs to a subagent context, route it to the subagent session. */
 		readonly parentToolCallId?: string;
+		/** The server tool's result when a person skips this confirmation; the request then resolves as approved. */
+		readonly skippedResult?: string;
 	}): Promise<boolean> {
-		if (!this._pipeline || this._pipeline.isAborted) {
+		const pipeline = this._pipeline;
+		if (!pipeline || pipeline.isAborted) {
 			return Promise.resolve(false);
 		}
-		return this._pendingPermissions.registerAndFire(args.toolUseID, () => {
+		const fire = async () => {
+			let mcpServerName: string | undefined;
+			let mcpToolName: string | undefined;
+			if (args.permissionKind === AgentPermissionKind.Mcp) {
+				try {
+					const serverNames = await pipeline.getMcpServerNames();
+					const matches = [...new Set(serverNames)].filter(name => args.state.toolName.startsWith(`mcp__${toClaudeMcpToolServerName(name)}__`));
+					if (matches.length === 1) {
+						mcpServerName = matches[0];
+						mcpToolName = args.state.toolName.slice(`mcp__${toClaudeMcpToolServerName(mcpServerName)}__`.length);
+					}
+				} catch (error) {
+					this._logService.warn(`[Claude:${this.sessionId}] Failed to resolve MCP permission identity`, error);
+				}
+			}
+			if (!this._pendingPermissions.has(args.toolUseID)) {
+				return;
+			}
 			this._onDidSessionProgress.fire({
 				kind: 'pending_confirmation',
 				chat: this._chatChannelUri,
 				state: args.state,
 				permissionKind: args.permissionKind,
+				...(mcpServerName !== undefined ? { mcpServerName, mcpToolName } : {}),
 				...(args.permissionPath !== undefined ? { permissionPath: args.permissionPath } : {}),
+				...(args.permissionUrl !== undefined ? { permissionUrl: args.permissionUrl } : {}),
+				...(args.shellLanguage !== undefined ? { shellLanguage: args.shellLanguage } : {}),
+				...(args.shellCommand !== undefined ? { shellCommand: args.shellCommand } : {}),
 				...(args.parentToolCallId !== undefined ? { parentToolCallId: args.parentToolCallId } : {}),
 			});
-		});
+		};
+		return this._pendingPermissions.registerAndFire(args.toolUseID, () => { void fire(); }, { skippedResult: args.skippedResult });
 	}
 
-	respondToPermissionRequest(requestId: string, approved: boolean): boolean {
+	respondToPermissionRequest(requestId: string, approved: boolean, context?: IAgentPermissionResponseContext): boolean {
+		const skippedResult = this._pendingPermissions.getMetadata(requestId)?.skippedResult;
+		// A person skipping a server tool that keeps working without it: the call succeeds with the tool's skip result,
+		// so the agent continues the task instead of reading the skip as a denial
+		if (!approved && skippedResult !== undefined && isUserPermissionDecision(context)) {
+			if (!this._pendingPermissions.respond(requestId, true)) {
+				return false;
+			}
+			this._skippedServerToolResults.set(requestId, skippedResult);
+			return true;
+		}
 		return this._pendingPermissions.respond(requestId, approved);
+	}
+
+	private _takeSkippedServerToolResult(toolUseId: string): string | undefined {
+		const result = this._skippedServerToolResults.get(toolUseId);
+		this._skippedServerToolResults.delete(toolUseId);
+		return result;
 	}
 
 	/**
@@ -1684,6 +1777,7 @@ export class ClaudeAgentSession extends Disposable {
 		// Resolve parked deferreds before tearing the pipeline down so the
 		// SDK's canUseTool callback unwinds with a deny and the loop exits.
 		this._pendingPermissions.denyAll(false);
+		this._skippedServerToolResults.clear();
 		this._pendingUserInputs.denyAll({ response: ChatInputResponseKind.Cancel });
 		this._pendingClientToolCalls.rejectAll(new CancellationError());
 		super.dispose();

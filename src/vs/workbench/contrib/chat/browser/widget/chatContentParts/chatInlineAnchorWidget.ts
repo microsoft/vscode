@@ -71,7 +71,7 @@ type InlineAnchorWidgetMetadata = {
 };
 
 export interface IRenderFileWidgetsOptions {
-	readonly openResource?: (resource: URI, editorOptions: ITextEditorOptions) => Promise<boolean>;
+	readonly openResource?: (resource: URI, editorOptions: ITextEditorOptions, openToSide?: boolean) => Promise<boolean>;
 	/** When provided, only render links carrying one of these metadata types. */
 	readonly linkTypes?: readonly string[];
 
@@ -83,7 +83,7 @@ export interface IRenderFileWidgetsOptions {
 }
 
 export function renderFileWidgets(element: HTMLElement, instantiationService: IInstantiationService, chatMarkdownAnchorService: IChatMarkdownAnchorService, disposables: DisposableStore, options?: IRenderFileWidgetsOptions) {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	const links = element.querySelectorAll('a');
 	links.forEach(a => {
 		renderFileAnchor(a, instantiationService, chatMarkdownAnchorService, disposables, options);
@@ -119,9 +119,10 @@ export function renderFileAnchor(anchor: HTMLAnchorElement, instantiationService
 		if (vscodeLinkType) {
 			metadata = { vscodeLinkType, linkText };
 
-			// Presentation metadata must not reach the filesystem provider.
-			searchParams.delete('vscodeLinkType');
-			uri = uri.with({ query: searchParams.toString() });
+			// Strip the presentation field without reserializing the resource's own query.
+			const queryParts = uri.query.split('&');
+			queryParts.splice(queryParts.findIndex(part => new URLSearchParams(part).has('vscodeLinkType')), 1);
+			uri = uri.with({ query: queryParts.join('&') });
 		}
 	}
 
@@ -285,7 +286,7 @@ export class InlineAnchorWidget extends Disposable {
 			}
 		}
 
-		const iconEl = dom.$('span.icon');
+		const iconEl = dom.$('span.icon.monaco-file-icon-wrapper', { 'aria-hidden': 'true' }, dom.$('span.monaco-file-icon'));
 		iconEl.classList.add(...iconClasses);
 		element.replaceChildren(iconEl, dom.$('span.icon-label', {}, ...iconText));
 
@@ -326,7 +327,7 @@ export class InlineAnchorWidget extends Disposable {
 
 			let opened = false;
 			const open = async () => {
-				if (this.options?.openResource && await this.options.openResource(location.uri, editorOptions)) {
+				if (this.options?.openResource && await this.options.openResource(location.uri, editorOptions, e.altKey)) {
 					opened = true;
 					return;
 				}
@@ -341,7 +342,8 @@ export class InlineAnchorWidget extends Disposable {
 
 				opened = await this.openerService.open(location.uri, {
 					fromUserGesture: true,
-					editorOptions
+					editorOptions,
+					...(e.altKey ? { openToSide: true } : undefined),
 				});
 			};
 

@@ -28,6 +28,7 @@ import { getWorkingDirectoryScopeId } from '../../common/agentHostWorkingDirecto
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { buildSessionDbUri } from '../../common/sessionDbUri.js';
 import { ActionType } from '../../common/state/sessionActions.js';
+import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { buildChatUri, buildDefaultChatUri, ChangesetStatus, FileEditKind, MessageKind, SessionStatus, withSessionGitState, type ISessionFileDiff, type ISessionGitState } from '../../common/state/sessionState.js';
 import { AgentConfigurationService, IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostChatContributions } from '../../node/agentHostChatContributionsService.js';
@@ -35,12 +36,14 @@ import { GitRepositoryRootsContribution } from '../../node/chatContributions/git
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { AgentHostChangesetService } from '../../node/agentHostChangesetService.js';
+import { AgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { NullAgentHostWorktreeIsolation } from '../../node/shared/worktreeIsolation.js';
 import { createNoopGitService, createSessionDataService, encodeString, TestDiffComputeService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { createLegacyChatMetadataPersistence, createTestSessionStateStore } from './chatMetadataTestHelpers.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
+import { createTestAgentHostProviderService } from './testAgentHostProviderService.js';
 
 suite('AgentHostChangesetStrategy', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -83,13 +86,8 @@ suite('AgentHostChangesetStrategy', () => {
 	}
 
 	function addTurn(state: AgentHostStateManager, id: string, chat = buildDefaultChatUri(session)): void {
-		state.dispatchServerAction(chat, {
-			type: ActionType.ChatTurnStarted,
-			turnId: id,
-			startedAt: '2026-09-01T00:00:00.000Z',
-			message: { text: 'Edit files', origin: { kind: MessageKind.User } },
-		});
-		state.dispatchServerAction(chat, { type: ActionType.ChatTurnComplete, turnId: id, duration: 1 });
+		state.dispatchServerAction(chat, chatTurnStarted(id, 'Edit files', '2026-09-01T00:00:00.000Z'));
+		state.dispatchServerAction(chat, chatTurnComplete(id, 1));
 	}
 
 	function createFixture(options: {
@@ -181,7 +179,7 @@ suite('AgentHostChangesetStrategy', () => {
 			getSessionGitState: resource => gitStates.get(resource),
 			getMaterializedWorktreeMeta: () => undefined,
 			setFolderGitState: async () => { },
-			resolveSessionBaseBranchName: async () => undefined,
+			resolveSessionBaseBranchRef: async () => undefined,
 			setSessionGitHubState: async () => { },
 			recordSessionMerge: async () => { },
 			attachSessionGitHubPullRequest: async () => { },
@@ -189,6 +187,8 @@ suite('AgentHostChangesetStrategy', () => {
 			{ _serviceBrand: undefined, setRead: async () => { }, setArchived: async () => { }, ...createLegacyChatMetadataPersistence(data) },
 			createTestChatOwnershipService(state),
 			sessionStateStore,
+			createTestAgentHostProviderService(() => undefined),
+			disposables.add(new AgentHostFileEditCoordinator()),
 		));
 		state.createSession({
 			resource: session,
@@ -200,7 +200,7 @@ suite('AgentHostChangesetStrategy', () => {
 			workingDirectories: options.workingDirectories ?? ['file:///repo'],
 			defaultChat: buildDefaultChatUri(session),
 		});
-		state.setSessionChangesets(session, buildDefaultChangesetCatalog(session, false));
+		state.setSessionChangesets(session, buildDefaultChangesetCatalog(session, false, false));
 		state.dispatchServerAction(session, { type: ActionType.SessionReady });
 		setIsolation(state, options.isolation);
 		addTurn(state, turnId);
@@ -344,12 +344,7 @@ suite('AgentHostChangesetStrategy', () => {
 				await refresh(fixture);
 				const chat = owner === 'default' ? buildDefaultChatUri(session) : peer;
 				const activeTurnId = 'active-turn';
-				fixture.state.dispatchServerAction(chat, {
-					type: ActionType.ChatTurnStarted,
-					turnId: activeTurnId,
-					startedAt: '2026-09-01T00:00:01.000Z',
-					message: { text: 'Edit another file', origin: { kind: MessageKind.User } },
-				});
+				fixture.state.dispatchServerAction(chat, chatTurnStarted(activeTurnId, 'Edit another file', '2026-09-01T00:00:01.000Z'));
 				addEdit(owner === 'default' ? fixture.db : peerDb, '/repo/active.txt', activeTurnId, 'active-edit');
 				const published = nextPublication(fixture.state, sessionChangeset);
 				fixture.service.onToolCallEditsApplied(chat, activeTurnId);
@@ -368,7 +363,7 @@ suite('AgentHostChangesetStrategy', () => {
 					completed: fixture.state.getChatState(chat)?.turns.map(turn => turn.id),
 				};
 
-				fixture.state.dispatchServerAction(chat, { type: ActionType.ChatTurnComplete, turnId: activeTurnId, duration: 1 });
+				fixture.state.dispatchServerAction(chat, chatTurnComplete(activeTurnId, 1));
 				fixture.results.git = [gitOnlyDiff];
 				await refresh(fixture);
 				const expectedActive = ready([trackedDiff('/repo/active.txt', owner === 'default' ? session : peer, 'active-edit')]);
@@ -461,12 +456,7 @@ suite('AgentHostChangesetStrategy', () => {
 		fixture.service.refreshSessionChangeset(session, 'git');
 		await started.p;
 		fixture.service.refreshSessionChangeset(session);
-		fixture.state.dispatchServerAction(buildDefaultChatUri(session), {
-			type: ActionType.ChatTurnStarted,
-			turnId: 'active-turn',
-			startedAt: '2026-09-01T00:00:01.000Z',
-			message: { text: 'Edit another file', origin: { kind: MessageKind.User } },
-		});
+		fixture.state.dispatchServerAction(buildDefaultChatUri(session), chatTurnStarted('active-turn', 'Edit another file', '2026-09-01T00:00:01.000Z'));
 		addEdit(fixture.db, '/repo/active.txt', 'active-turn', 'active-edit');
 		await release.complete();
 		await done;
@@ -1022,16 +1012,20 @@ suite('AgentHostChangesetStrategy', () => {
 
 	test('restore and subscription refreshes keep tracked session changes after isolation changes', async () => {
 		const fixture = createFixture();
+		const chat = buildDefaultChatUri(session);
+		const chatTurnChangeset = buildTurnChangesetUri(chat, turnId);
+		fixture.subscriptions.delete(turnChangeset);
+		fixture.subscriptions.add(chatTurnChangeset);
 		addEdit(fixture.db);
 		await refresh(fixture);
-		await fixture.service.computeTurnChangeset(session, turnId);
+		await fixture.service.computeTurnChangeset(chat, turnId);
 		setIsolation(fixture.state, 'folder');
-		const published = Promise.all([nextPublication(fixture.state, sessionChangeset), nextPublication(fixture.state, turnChangeset)]);
+		const published = Promise.all([nextPublication(fixture.state, sessionChangeset), nextPublication(fixture.state, chatTurnChangeset)]);
 		fixture.service.onWorkingDirectoryAvailable(session);
 		await published;
 		assert.deepStrictEqual({
 			session: snapshot(fixture.state, sessionChangeset),
-			turn: snapshot(fixture.state, turnChangeset),
+			turn: snapshot(fixture.state, chatTurnChangeset),
 			gitCalls: fixture.gitCalls.length,
 			reads: [fixture.db.getAllFileEditsCalls, fixture.db.getFileEditsByTurnCalls],
 		}, { session: ready([trackedDiff()]), turn: ready([trackedDiff()]), gitCalls: 1, reads: [2, 1] });
@@ -1040,7 +1034,7 @@ suite('AgentHostChangesetStrategy', () => {
 	test('main branch changes retain the persisted baseline while using the session folder', async () => {
 		const fixture = createFixture();
 		await fixture.db.setMetadata(META_DIFF_BASE_BRANCH, 'release-A');
-		fixture.gitStates.set(buildDefaultChatUri(session), { baseBranchName: 'main' });
+		fixture.gitStates.set(buildDefaultChatUri(session), { baseBranchName: 'main', baseBranchRef: 'refs/remotes/origin/main' });
 		const calls: (string | undefined)[] = [];
 		fixture.git.computeSessionFileDiffs = async (_directory, options) => {
 			calls.push(options?.baseBranch);
@@ -1060,7 +1054,7 @@ suite('AgentHostChangesetStrategy', () => {
 		await fixture.db.setMetadata(META_DIFF_BASE_BRANCH, '');
 		fixture.state.dispatchServerAction(session, { type: ActionType.SessionWorkingDirectoryReplaced, directory: 'file:///repo', replacement: destination });
 		fixture.state.dispatchServerAction(main, { type: ActionType.ChatWorkingDirectorySet, directory: destination });
-		fixture.gitStates.set(main, { baseBranchName: 'main' });
+		fixture.gitStates.set(main, { baseBranchName: 'main', baseBranchRef: 'refs/remotes/origin/main' });
 		const calls: { directory: string; baseBranch: string | undefined }[] = [];
 		fixture.git.computeSessionFileDiffs = async (directory, options) => {
 			calls.push({ directory: directory.toString(), baseBranch: options?.baseBranch });
@@ -1070,7 +1064,7 @@ suite('AgentHostChangesetStrategy', () => {
 		const published = nextPublication(fixture.state, branch);
 		fixture.service.refreshBranchChangeset(main);
 		await published;
-		assert.deepStrictEqual(calls, [{ directory: destination, baseBranch: 'main' }]);
+		assert.deepStrictEqual(calls, [{ directory: destination, baseBranch: 'refs/remotes/origin/main' }]);
 	});
 
 	test('moved peer branch changes use the destination baseline after clearing inherited fork metadata', async () => {
@@ -1087,7 +1081,7 @@ suite('AgentHostChangesetStrategy', () => {
 		fixture.state.dispatchServerAction(session, { type: ActionType.SessionChatUpdated, chat: main, changes: { workingDirectories: [original] } });
 		await fixture.db.setMetadata(META_DIFF_BASE_BRANCH, 'release-A');
 		await peerDb.setMetadata(META_DIFF_BASE_BRANCH, '');
-		fixture.gitStates.set(peer, { baseBranchName: 'main' });
+		fixture.gitStates.set(peer, { baseBranchName: 'main', baseBranchRef: 'refs/remotes/origin/main' });
 		const calls: { directory: string; baseBranch: string | undefined }[] = [];
 		fixture.git.computeSessionFileDiffs = async (directory, options) => {
 			calls.push({ directory: directory.toString(), baseBranch: options?.baseBranch });
@@ -1101,7 +1095,7 @@ suite('AgentHostChangesetStrategy', () => {
 		}
 		assert.deepStrictEqual(calls, [
 			{ directory: original, baseBranch: 'release-A' },
-			{ directory: destination, baseBranch: 'main' },
+			{ directory: destination, baseBranch: 'refs/remotes/origin/main' },
 		]);
 	});
 
@@ -1118,13 +1112,13 @@ suite('AgentHostChangesetStrategy', () => {
 			});
 			await fixture.db.setMetadata(META_DIFF_BASE_BRANCH, 'release-A');
 			await peerDb.setMetadata(META_DIFF_BASE_BRANCH, 'release-A');
-			fixture.state.setSessionMeta(session, withSessionGitState(undefined, { baseBranchName: 'release-A' }));
+			fixture.state.setSessionMeta(session, withSessionGitState(undefined, { baseBranchName: 'release-A', baseBranchRef: 'refs/remotes/origin/release-A' }));
 			fixture.state.dispatchServerAction(main, { type: ActionType.ChatWorkingDirectorySet, directory: destination });
 			fixture.state.dispatchServerAction(session, { type: ActionType.SessionChatUpdated, chat: main, changes: { workingDirectories: [destination] } });
 			if (destinationBase) {
-				fixture.gitStates.set(main, { baseBranchName: destinationBase });
+				fixture.gitStates.set(main, { baseBranchName: destinationBase, baseBranchRef: `refs/remotes/origin/${destinationBase}` });
 			}
-			fixture.gitStates.set(peer, { baseBranchName: 'release-A' });
+			fixture.gitStates.set(peer, { baseBranchName: 'release-A', baseBranchRef: 'refs/remotes/origin/release-A' });
 			const calls: { directory: string; baseBranch: string | undefined }[] = [];
 			fixture.git.computeSessionFileDiffs = async (directory, options) => {
 				calls.push({ directory: directory.toString(), baseBranch: options?.baseBranch });
@@ -1137,8 +1131,8 @@ suite('AgentHostChangesetStrategy', () => {
 				await published;
 			}
 			assert.deepStrictEqual(calls, [
-				{ directory: destination, baseBranch: destinationBase },
-				{ directory: original, baseBranch: 'release-A' },
+				{ directory: destination, baseBranch: destinationBase && `refs/remotes/origin/${destinationBase}` },
+				{ directory: original, baseBranch: 'refs/remotes/origin/release-A' },
 			]);
 		});
 	}
@@ -1536,9 +1530,11 @@ suite('AgentHostChangesetStrategy', () => {
 		});
 	});
 
-	test('branch, uncommitted, and compare-turns computations remain Git-backed', async () => {
+	test('branch and uncommitted computations remain Git-backed, and compare-turns uses tracked edits', async () => {
 		const fixture = createFixture();
-		addEdit(fixture.db);
+		addTurn(fixture.state, turnId);
+		addTurn(fixture.state, 'turn-2');
+		addEdit(fixture.db, trackedPath, 'turn-2', 'edit-2');
 		const workingTreeCalls: string[] = [];
 		fixture.git.computeSessionFileDiffs = async directory => {
 			workingTreeCalls.push(directory.toString());
@@ -1556,12 +1552,10 @@ suite('AgentHostChangesetStrategy', () => {
 			states: [branchUri, uncommittedUri, compareUri].map(uri => snapshot(fixture.state, uri)),
 			workingTreeCalls,
 			checkpointDiffs: fixture.gitCalls,
-			trackedReads: [fixture.db.getAllFileEditsCalls, fixture.db.getFileEditsByTurnCalls],
 		}, {
-			states: [ready([gitOnlyDiff]), ready([gitOnlyDiff]), ready([gitOnlyDiff])],
+			states: [ready([gitOnlyDiff]), ready([gitOnlyDiff]), ready([trackedDiff(trackedPath, session, 'edit-2')])],
 			workingTreeCalls: ['file:///repo', 'file:///repo'],
-			checkpointDiffs: [{ directory: 'file:///repo', fromRef: turnId, toRef: 'turn-2' }],
-			trackedReads: [0, 0],
+			checkpointDiffs: [],
 		});
 	});
 

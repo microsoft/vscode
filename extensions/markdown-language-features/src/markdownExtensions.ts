@@ -23,11 +23,12 @@ function* resolveExtensionResources(extension: vscode.Extension<any>, resourcePa
 	}
 }
 
-import { codeBlockEditorPresentation, type ResolvedCodeBlockEditor } from './preview/markdownEditorProtocol';
+import { codeBlockEditorInsertAction, codeBlockEditorPresentation, type CodeBlockEditorProviderDefinition, type ResolvedCodeBlockEditor } from './preview/markdownEditorProtocol';
 
 export function codeBlockEditorPresentationEqual(a: ResolvedCodeBlockEditor['presentation'], b: ResolvedCodeBlockEditor['presentation']): boolean {
 	return a?.resizable === b?.resizable && a?.fullWidth === b?.fullWidth
-		&& a?.fullView === b?.fullView && a?.minHeight === b?.minHeight;
+		&& a?.fullView === b?.fullView && a?.minHeight === b?.minHeight
+		&& a?.maxAutomaticHeight === b?.maxAutomaticHeight;
 }
 
 export interface MarkdownPreviewScript {
@@ -62,6 +63,7 @@ export interface MarkdownCodeBlockEditorProvider {
 	readonly initialHeight?: number;
 	readonly presentation?: ResolvedCodeBlockEditor['presentation'];
 	readonly sandbox?: MarkdownCodeBlockEditorSandbox;
+	readonly insertAction?: CodeBlockEditorProviderDefinition['insertAction'];
 }
 
 export interface MarkdownContributions {
@@ -115,7 +117,9 @@ export namespace MarkdownContributions {
 				&& x.contentType === y.contentType
 				&& x.initialHeight === y.initialHeight
 				&& codeBlockEditorPresentationEqual(x.presentation, y.presentation)
-				&& sandboxEqual(x.sandbox, y.sandbox));
+				&& sandboxEqual(x.sandbox, y.sandbox)
+				&& x.insertAction?.label === y.insertAction?.label
+				&& x.insertAction?.content === y.insertAction?.content);
 	}
 
 	export function fromExtension(extension: vscode.Extension<any>): MarkdownContributions {
@@ -194,6 +198,7 @@ export namespace MarkdownContributions {
 				|| (provider.contentType !== undefined && provider.contentType !== 'text' && provider.contentType !== 'json')
 				|| (provider.initialHeight !== undefined && !isPositiveNumber(provider.initialHeight))
 				|| (provider.presentation !== undefined && !codeBlockEditorPresentation.safeParse(provider.presentation).success)
+				|| (provider.insertAction !== undefined && !codeBlockEditorInsertAction.safeParse(provider.insertAction).success)
 			) {
 				continue;
 			}
@@ -209,6 +214,7 @@ export namespace MarkdownContributions {
 				initialHeight: provider.initialHeight as number | undefined,
 				presentation: provider.presentation === undefined ? undefined : codeBlockEditorPresentation.parse(provider.presentation),
 				sandbox: readSandbox(provider.sandbox),
+				insertAction: provider.insertAction === undefined ? undefined : codeBlockEditorInsertAction.parse(provider.insertAction),
 			};
 		}
 	}

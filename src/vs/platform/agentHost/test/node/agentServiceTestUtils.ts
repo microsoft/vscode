@@ -30,8 +30,9 @@ import { ISessionDataService } from '../../common/sessionDataService.js';
 import { IAgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { AgentHostFileMonitorService, IAgentHostFileMonitorService } from '../../node/agentHostFileMonitorService.js';
-import { IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
+import { AgentHostProxyResolver, IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
 import { AgentService } from '../../node/agentService.js';
+import type { IAgentHostNextWakePublisher } from '../../node/agentHostNextWake.js';
 import { IAgentSdkDownloader } from '../../node/agentSdkDownloader.js';
 import { IClaudeAgentSdkService } from '../../node/claude/claudeAgentSdkService.js';
 import type { IAgentHostCatalogReconciliationOptions } from '../../node/agentHostCatalogReconciliationService.js';
@@ -40,7 +41,10 @@ import { activateAgentHostContributions } from '../../node/agentHostContribution
 import { createAgentServiceFoundation } from '../../node/agentServiceFoundation.js';
 import { registerAgentHostCoreServices } from '../../node/agentHostServices.js';
 import { ICopilotApiService } from '../../node/shared/copilotApiService.js';
+import { ICopilotUtilityModelService } from '../../node/shared/copilotUtilityModelService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
+import { AgentHostSystemWakeService, IAgentHostSystemWakeService } from '../../node/agentHostSystemWakeService.js';
+import { AgentHostMacAccessibilityTrustService, IAgentHostMacAccessibilityTrustService } from '../../node/agentHostMacAccessibilityTrustService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { IAgentHostStartupPerformance } from '../../node/agentHostStartupPerformance.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
@@ -49,14 +53,17 @@ import { AgentHostLocalTurns, IAgentHostLocalTurns } from '../../node/agentHostL
 import { IAgentHostGitHubService } from '../../node/agentHostGitHubService.js';
 import { IAgentHostWorktreeIsolation, NullAgentHostWorktreeIsolation } from '../../node/shared/worktreeIsolation.js';
 import { IAgentHostWorktreeCleanupService } from '../../node/agentHostWorktreeCleanupService.js';
+import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { IByokLmBridgeRegistry, NullByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
 import { AgentHostUtilityModelService, IAgentHostUtilityModelService } from '../../node/agentHostUtilityModelService.js';
+import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from '../../node/agentHostClientCommandsRegistry.js';
 
 const compositions = new WeakMap<AgentService, IAgentServiceComposition>();
 const chatPersistenceServices = new WeakMap<AgentService, IAgentHostPeerChatPersistenceService>();
 const catalogDatabases = new WeakMap<AgentService, IAgentHostDatabase>();
 const sessionStateStores = new WeakMap<AgentService, IAgentHostSessionStateStore>();
 const worktreeCleanupServices = new WeakMap<AgentService, IAgentHostWorktreeCleanupService>();
+const gitStateServices = new WeakMap<AgentService, IAgentHostGitStateService>();
 const worktreeIsolations = new WeakMap<AgentService, MutableTestAgentHostWorktreeIsolation>();
 
 class MutableTestAgentHostWorktreeIsolation extends Disposable {
@@ -133,6 +140,14 @@ export function getTestWorktreeCleanupService(agentService: AgentService): IAgen
 	return cleanup;
 }
 
+export function getTestGitStateService(agentService: AgentService): IAgentHostGitStateService {
+	const gitStateService = gitStateServices.get(agentService);
+	if (!gitStateService) {
+		throw new Error('AgentService was not created by createTestAgentService');
+	}
+	return gitStateService;
+}
+
 /**
  * Resolves once the session workspace updates that archiving or unarchiving
  * chats queued so far, including their persistence, have completed. They run
@@ -177,15 +192,37 @@ export function createTestAgentHostWorktreeIsolation(overrides: Partial<IAgentHo
 	});
 }
 
+/**
+ * An {@link AgentHostProxyResolver} that ignores the test process's proxy environment variables, such as those of a CI
+ * agent behind a proxy, so that proxies come only from its configuration and clients.
+ */
+export class ProxyEnvironmentIsolatedAgentHostProxyResolver extends AgentHostProxyResolver {
+	protected override _getProxyEnvironment(): NodeJS.ProcessEnv {
+		return {};
+	}
+}
+
 export function createTestAgentHostProxyResolver(fetchFn: typeof globalThis.fetch = globalThis.fetch): IAgentHostProxyResolver {
 	return {
 		_serviceBrand: undefined,
+		clientCertificates: [],
+		registerCertificateProvider: () => Disposable.None,
+		loadClientCertificates: async () => [],
+		setClientCertificates: () => { },
+		loadCertificates: async () => [],
 		onDidRegisterConnection: Event.None,
 		onDidChangeConfiguration: Event.None,
 		register: () => Disposable.None,
+		registerSharedNetworkClient: () => Disposable.None,
+		notifySharedNetworkClientChanged: () => { },
+		lookupClientKerberosAuthorization: async () => undefined,
+		lookupKerberosAuthorization: async () => undefined,
+		lookupBasicAuthorization: async () => undefined,
 		getConfigurationValue: () => undefined,
 		resolveProxy: async () => undefined,
+		resolveProxyByURL: async () => ({ url: undefined, type: 'DIRECT', source: 'remote', result: 'DIRECT' }),
 		fetch: fetchFn,
+		createWebSocket: (url, protocol) => new globalThis.WebSocket(url, protocol),
 	};
 }
 
@@ -210,6 +247,8 @@ export function createTestAgentService(
 	startupPerformance?: IAgentHostStartupPerformance,
 	initialTitleGenerationStrategy: AutomaticTitleGenerationStrategy = 'utility',
 	claudeSdkService?: IClaudeAgentSdkService,
+	copilotUtilityModelService?: ICopilotUtilityModelService,
+	nextWakePublisher?: IAgentHostNextWakePublisher,
 ): AgentService {
 	const effectiveFileMonitorService = fileMonitorService ?? new AgentHostFileMonitorService(fileService, logService);
 	const clientConnectionService = new AgentHostClientConnectionService();
@@ -224,6 +263,8 @@ export function createTestAgentService(
 		[IAgentHostGitService, gitService],
 		[ITelemetryService, telemetryService],
 		[IAgentHostClientConnectionService, clientConnectionService],
+		[IAgentHostSystemWakeService, foundationDisposables.add(new AgentHostSystemWakeService(logService))],
+		[IAgentHostMacAccessibilityTrustService, new AgentHostMacAccessibilityTrustService()],
 	);
 	const options = {
 		rootConfigResource,
@@ -231,6 +272,7 @@ export function createTestAgentService(
 		providerConfigurations,
 		hostLaunchKind,
 		storageResource,
+		nextWakePublisher,
 		orchestratorDatabase,
 		sessionResidencyLimit,
 		sessionReleaseRetryMs,
@@ -254,6 +296,7 @@ export function createTestAgentService(
 		fetchFn,
 		gitHubServiceOptions: foundation.gitHubServiceOptions,
 		copilotApiService,
+		copilotUtilityModelService,
 		hostLaunchKind,
 	});
 	services.set(IAgentHostFileMonitorService, effectiveFileMonitorService);
@@ -273,6 +316,7 @@ export function createTestAgentService(
 	}
 	services.set(IAgentHostWorktreeIsolation, worktreeIsolation.service);
 	services.set(IByokLmBridgeRegistry, new NullByokLmBridgeRegistry());
+	services.set(IAgentHostClientCommandsRegistry, new AgentHostClientCommandsRegistry(false));
 	services.set(IAgentHostUtilityModelService, new SyncDescriptor(AgentHostUtilityModelService, [true]));
 	const instantiationService = new InstantiationService(services, /*strict*/ true);
 	const gitHubService = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostGitHubService));
@@ -315,6 +359,7 @@ export function createTestAgentService(
 		catalogDatabases.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostDatabase)));
 		sessionStateStores.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostSessionStateStore)));
 		worktreeCleanupServices.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostWorktreeCleanupService)));
+		gitStateServices.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostGitStateService)));
 		worktreeIsolations.set(composition.agentService, worktreeIsolation);
 		return composition.agentService;
 	} catch (error) {

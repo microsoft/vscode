@@ -21,11 +21,12 @@ import { IChatAgentService } from '../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IChatSlashCommandService } from '../common/participants/chatSlashCommands.js';
 import { IChatService } from '../common/chatService/chatService.js';
-import { IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, SessionType } from '../common/chatSessionsService.js';
+import { IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, isAgentHostTarget, SessionType } from '../common/chatSessionsService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel } from '../common/constants.js';
 import { getChatSessionType, isUntitledChatSession } from '../common/model/chatUri.js';
 import { ACTION_ID_NEW_CHAT } from './actions/chatActions.js';
 import { ChatSubmitAction, OpenModePickerAction, OpenModelPickerAction } from './actions/chatExecuteActions.js';
+import { parseForkPromptArgument } from './actions/chatForkActions.js';
 import { ManagePluginsAction } from './actions/chatPluginActions.js';
 import { ConfigureToolsAction } from './actions/chatToolActions.js';
 import { IAgentSessionsService } from './agentSessions/agentSessionsService.js';
@@ -34,7 +35,6 @@ import { toAgentHostBackendSessionUri } from './agentSessions/agentHost/agentHos
 import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { CONFIGURE_INSTRUCTIONS_ACTION_ID } from './promptSyntax/attachInstructionsAction.js';
-import { showConfigureHooksQuickPick } from './promptSyntax/hookActions.js';
 import { CONFIGURE_PROMPTS_ACTION_ID } from './promptSyntax/runPromptAction.js';
 import { CONFIGURE_SKILLS_ACTION_ID } from './promptSyntax/skillActions.js';
 import { IChatWidgetService } from './chat.js';
@@ -122,12 +122,8 @@ export class ChatSlashCommandsContribution extends Disposable {
 			silent: true,
 			locations: [ChatAgentLocation.Chat],
 			sessionTypes: [SessionType.Local, SessionType.AgentHostCopilot],
-		}, async (_prompt, _progress, _history, _location, sessionResource) => {
-			if (getChatSessionType(sessionResource) === SessionType.AgentHostCopilot) {
-				await commandService.executeCommand(AICustomizationManagementCommands.OpenEditor, AICustomizationManagementSection.Hooks);
-			} else {
-				await instantiationService.invokeFunction(showConfigureHooksQuickPick);
-			}
+		}, async () => {
+			await commandService.executeCommand(AICustomizationManagementCommands.OpenEditor, AICustomizationManagementSection.Hooks);
 		}));
 		this._store.add(slashCommandService.registerSlashCommand({
 			command: 'models',
@@ -227,13 +223,40 @@ export class ChatSlashCommandsContribution extends Disposable {
 			sortText: 'z2_fork',
 			executeImmediately: true,
 			silent: true,
+			completionVariants: [
+				{ label: '/fork', insertText: '', executeImmediately: true },
+				{ label: '/fork <prompt>', insertText: '/fork ', detail: nls.localize('fork.promptDetail', "Fork conversation and send a prompt"), argumentHint: nls.localize('fork.promptArgumentHint', "prompt") },
+			],
 			locations: [ChatAgentLocation.Chat],
 			when: ContextKeyExpr.or(
 				ChatContextKeys.lockedToCodingAgent.negate(),
 				ChatContextKeys.chatSessionSupportsFork
 			),
-		}, async (_prompt, _progress, _history, _location, sessionResource) => {
+		}, async (prompt, _progress, _history, _location, sessionResource, _token, options, executionContext) => {
+			// The callback normally receives a trimmed remainder. Retain the original
+			// input for the offset used to rebase inline attachment references.
+			const input = executionContext?.input ?? `/fork${prompt ? ` ${prompt}` : ''}`;
+			const commandEnd = input.indexOf('/fork') + '/fork'.length;
+			// Only agent-host chats can send a prompt in the fork; other chats fork without it.
+			const forkPrompt = isAgentHostTarget(getChatSessionType(sessionResource)) ? parseForkPromptArgument(input.slice(commandEnd)) : undefined;
+			if (forkPrompt) {
+				await commandService.executeCommand('workbench.action.chat.forkConversation', sessionResource, {
+					initialMessage: {
+						text: forkPrompt.text,
+						textOffset: commandEnd + forkPrompt.offset,
+						requestOptions: options ? {
+							attachedContext: options.attachedContext,
+							resolvedVariables: options.resolvedVariables,
+						} : undefined,
+					},
+				});
+				// The submitting widget clears this draft once the fork
+				// succeeds; see `captureForkPromptSourceInput`.
+				return { followUp: [], preserveInput: true };
+			}
+
 			await commandService.executeCommand('workbench.action.chat.forkConversation', sessionResource);
+			return undefined;
 		}));
 		this._store.add(slashCommandService.registerSlashCommand({
 			command: 'rename',

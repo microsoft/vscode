@@ -183,7 +183,7 @@ pub struct InvalidTunnelName(pub String);
 
 impl std::fmt::Display for InvalidTunnelName {
 	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-		write!(f, "{}", &self.0)
+		write!(f, "{}", self.0)
 	}
 }
 
@@ -195,7 +195,7 @@ impl std::fmt::Display for TunnelCreationFailed {
 		write!(
 			f,
 			"Could not create tunnel with name: {}\nReason: {}",
-			&self.0, &self.1
+			self.0, self.1
 		)
 	}
 }
@@ -205,7 +205,7 @@ pub struct TunnelHostFailed(pub String);
 
 impl std::fmt::Display for TunnelHostFailed {
 	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-		write!(f, "{}", &self.0)
+		write!(f, "{}", self.0)
 	}
 }
 
@@ -214,7 +214,7 @@ pub struct ExtensionInstallFailed(pub String);
 
 impl std::fmt::Display for ExtensionInstallFailed {
 	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-		write!(f, "Extension install failed: {}", &self.0)
+		write!(f, "Extension install failed: {}", self.0)
 	}
 }
 
@@ -268,7 +268,7 @@ impl std::fmt::Display for InvalidRequestedVersion {
 	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
 		write!(
             f,
-            "The reqested version is invalid, expected one of 'stable', 'insiders', version number (x.y.z), or absolute path.",
+            "The requested version is invalid. Expected 'stable', 'insiders', a version number (x.y.z), or an absolute path.",
         )
 	}
 }
@@ -453,6 +453,8 @@ pub enum CodeError {
 	NoRunningTunnel,
 	#[error("no agent host process is currently running")]
 	NoRunningAgentHost,
+	#[error("could not reserve agent host backend startup: {0}")]
+	AgentHostStartupReservationFailed(std::io::Error),
 	#[error("rpc call failed: {0:?}")]
 	TunnelRpcCallFailed(ResponseError),
 	#[cfg(windows)]
@@ -506,6 +508,10 @@ pub enum CodeError {
 	ServerNotYetDownloaded,
 	#[error("An error was encountered downloading the server, please retry: {0}")]
 	ServerDownloadError(String),
+	#[error("The agent host server failed to start: {0}")]
+	AgentHostServerStartFailed(String),
+	#[error("{0}")]
+	GitHubEnvironmentStopped(String),
 	#[error("Updates are are not available: {0}")]
 	UpdatesNotConfigured(&'static str),
 	// todo: can be specialized when update service is moved to CodeErrors

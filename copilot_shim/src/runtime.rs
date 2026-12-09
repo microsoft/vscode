@@ -48,6 +48,9 @@ pub(crate) trait EnvironmentEffects {
 		None
 	}
 
+	/// Removes `name` from the environment that processes the shim starts inherit.
+	fn remove_environment_variable(&self, _name: &str) {}
+
 	#[cfg(unix)]
 	fn is_root(&self) -> bool {
 		false
@@ -71,6 +74,14 @@ pub(crate) trait UserInteractionEffects {
 	fn can_prompt(&self) -> bool;
 	/// Offers to install GitHub Copilot CLI.
 	fn prompt(&self) -> io::Result<PromptResponse>;
+	/// Whether the user pressed Ctrl+C while the shim was waiting for a process it started.
+	fn cancellation_requested(&self) -> bool {
+		false
+	}
+	/// Shows `message` and waits until the user presses Enter.
+	fn wait_for_enter(&self, _message: &str) -> io::Result<()> {
+		Ok(())
+	}
 
 	fn write_diagnostic(&self, _message: &str) {}
 
@@ -114,16 +125,7 @@ pub(crate) struct NativeRuntime {
 
 impl PolicyEffects for NativeRuntime {
 	fn copilot_cli_command_disabled(&self) -> bool {
-		// Only Windows setup puts the shim on the system PATH. Elsewhere it is reachable from integrated terminals, and
-		// the Copilot extension applies the policy there.
-		#[cfg(windows)]
-		{
-			crate::setup::windows::copilot_cli_command_disabled()
-		}
-		#[cfg(not(windows))]
-		{
-			false
-		}
+		crate::policy::copilot_cli_command_disabled()
 	}
 }
 
@@ -149,6 +151,11 @@ impl EnvironmentEffects for NativeRuntime {
 
 	fn environment_variable(&self, name: &str) -> Option<OsString> {
 		std::env::var_os(name)
+	}
+
+	fn remove_environment_variable(&self, name: &str) {
+		// The shim reads its variables before it starts any thread or process.
+		std::env::remove_var(name);
 	}
 
 	#[cfg(unix)]
@@ -285,6 +292,14 @@ impl UserInteractionEffects for NativeRuntime {
 
 	fn prompt(&self) -> io::Result<PromptResponse> {
 		prompt::native_prompt()
+	}
+
+	fn cancellation_requested(&self) -> bool {
+		platform::is_process_cancellation_requested()
+	}
+
+	fn wait_for_enter(&self, message: &str) -> io::Result<()> {
+		prompt::native_wait_for_enter(message)
 	}
 
 	fn write_diagnostic(&self, message: &str) {

@@ -7,6 +7,7 @@ import assert from 'assert';
 import * as sinon from 'sinon';
 import type Anthropic from '@anthropic-ai/sdk';
 import { DeferredPromise } from '../../../../../base/common/async.js';
+import { Emitter } from '../../../../../base/common/event.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { COPILOT_API_ERROR_STATUS_STREAMING, CopilotApiError, CopilotApiService, type FetchFunction } from '../../../node/shared/copilotApiService.js';
@@ -15,10 +16,20 @@ import { NullLogService } from '../../../../log/common/log.js';
 import { IProductService } from '../../../../product/common/productService.js';
 import product from '../../../../product/common/product.js';
 import { captureCopilotTelemetryContext, toCopilotTelemetryData } from '../../../node/shared/copilotSkuTelemetry.js';
+import { ITelemetryData, ITelemetryService } from '../../../../telemetry/common/telemetry.js';
+import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../telemetry/common/telemetryUtils.js';
 
 // #region Test Helpers
 
 const testProductService: IProductService = { _serviceBrand: undefined, ...product };
+
+class DiscoveryTelemetryService extends NullTelemetryServiceShape {
+	readonly events: { name: string | undefined; data?: ITelemetryData }[] = [];
+
+	override publicLog2(name?: string, data?: ITelemetryData): void {
+		this.events.push({ name, data });
+	}
+}
 
 function sseLines(...lines: string[]): Uint8Array {
 	return new TextEncoder().encode(lines.join('\n') + '\n');
@@ -125,12 +136,254 @@ suite('CopilotApiService', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createService(fetchImpl: FetchFunction, enterpriseUri?: string): CopilotApiService {
-		return disposables.add(new CopilotApiService(fetchImpl, new NullLogService(), testProductService, createTestGitHubEndpointService(enterpriseUri)));
+	function createService(fetchImpl: FetchFunction, enterpriseUri?: string, telemetryService: ITelemetryService = NullTelemetryService): CopilotApiService {
+		return disposables.add(new CopilotApiService(fetchImpl, new NullLogService(), testProductService, createTestGitHubEndpointService(enterpriseUri), telemetryService));
 	}
+
+	suite('discovery telemetry', () => {
+		teardown(() => sinon.restore());
+
+		test('reports actual discovery, trigger, returned metadata and previous cache age without cache-hit events', async () => {
+			const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+			const telemetry = new DiscoveryTelemetryService();
+			let requests = 0;
+			const service = createService(async () => {
+				requests++;
+				clock.tick(25);
+				const response = userResponse({
+					access_type_sku: requests === 1 ? 'no_access' : 'free_limited_copilot',
+					analytics_tracking_id: 'analytics',
+				});
+				response.headers.set('x-github-request-id', 'D3ED:ABCD:1234');
+				return response;
+			}, undefined, telemetry);
+			await service.resolveCopilotSku('private-token');
+			clock.tick(1000);
+			await service.resolveCopilotSku('private-token');
+			await service.refreshCopilotUser('private-token', 'analytics', 'free_limited_copilot');
+			clock.tick(26 * 60 * 1000);
+			await service.resolveCopilotSku('private-token');
+
+			const common = {
+				outcome: 'published', durationMs: 25, httpStatus: 200,
+				gitHubRequestId: 'D3ED:ABCD:1234', copilotTrackingId: 'analytics',
+			};
+			assert.deepStrictEqual({ requests, events: telemetry.events }, {
+				requests: 3,
+				events: [
+					{ name: 'agentHost.copilotAccountDiscovery', data: { ...common, trigger: 'initial', copilotSku: 'no_access' } },
+					{
+						name: 'agentHost.copilotAccountDiscovery', data: {
+							...common, trigger: 'entitlementChange', copilotSku: 'free_limited_copilot', previousSku: 'no_access', cacheAgeMs: 1000,
+						}
+					},
+					{
+						name: 'agentHost.copilotAccountDiscovery', data: {
+							...common, trigger: 'cacheRefresh', copilotSku: 'free_limited_copilot', previousSku: 'free_limited_copilot', cacheAgeMs: 26 * 60 * 1000,
+						}
+					},
+				],
+			});
+		});
+
+		for (const failure of ['http', 'network', 'body']) {
+			test(`reports bounded ${failure} failure metadata without bodies, errors, credentials or invalid request IDs`, async () => {
+				sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+				const telemetry = new DiscoveryTelemetryService();
+				const service = createService(async () => {
+					if (failure === 'network') {
+						throw new Error('private-error-content');
+					}
+					return new Response('private-response-content', {
+						status: failure === 'http' ? 503 : 200,
+						headers: { 'x-github-request-id': failure === 'http' ? 'D3ED:FAILED:1' : 'https://private.example/user' },
+					});
+				}, undefined, telemetry);
+				await assert.rejects(service.resolveCopilotSku('private-token'));
+				assert.deepStrictEqual(telemetry.events, [{
+					name: 'agentHost.copilotAccountDiscovery',
+					data: {
+						trigger: 'initial', outcome: 'failed', durationMs: 0,
+						...(failure !== 'network' ? { httpStatus: failure === 'http' ? 503 : 200 } : {}),
+						...(failure === 'http' ? { gitHubRequestId: 'D3ED:FAILED:1' } : {}),
+					},
+				}]);
+			});
+		}
+
+		test('does not send discovery events after service disposal', async () => {
+			sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+			const telemetry = new DiscoveryTelemetryService();
+			const response = new DeferredPromise<Response>();
+			const started = new DeferredPromise<void>();
+			let requests = 0;
+			const service = createService(async () => {
+				if (++requests === 1) {
+					return userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics' });
+				}
+				started.complete();
+				return response.p;
+			}, undefined, telemetry);
+			await service.resolveCopilotSku('private-token');
+			const refreshing = service.refreshCopilotUser('private-token', 'analytics', 'free');
+			await started.p;
+			service.dispose();
+			response.complete(userResponse({ access_type_sku: 'free', analytics_tracking_id: 'analytics' }));
+			await refreshing;
+			assert.deepStrictEqual(telemetry.events, [{
+				name: 'agentHost.copilotAccountDiscovery',
+				data: { trigger: 'initial', outcome: 'published', durationMs: 0, copilotSku: 'no_access', copilotTrackingId: 'analytics', httpStatus: 200 },
+			}]);
+		});
+	});
 
 	suite('account telemetry context', () => {
 		teardown(() => sinon.restore());
+
+		test('revalidates changed entitlements without copying client values or affecting another token', async () => {
+			let requests = 0;
+			const service = createService(async () => {
+				requests++;
+				return userResponse({ access_type_sku: requests <= 2 ? 'no_access' : 'server-sku', analytics_tracking_id: 'analytics' });
+			});
+			await service.resolveCopilotSku('token-a');
+			await service.resolveCopilotSku('token-b');
+			const read = service.captureCopilotTelemetryContext('token-a');
+			await service.refreshCopilotUser('token-a', 'another-account', 'free');
+			await service.refreshCopilotUser('token-a', 'analytics', 'no_access');
+			const before = { requests, context: read() };
+			await Promise.all([
+				service.refreshCopilotUser('token-a', 'analytics', 'free'),
+				service.refreshCopilotUser('token-a', 'analytics', 'free'),
+			]);
+			assert.deepStrictEqual({ before, requests, context: read(), other: service.getCachedCopilotSku('token-b') }, {
+				before: { requests: 2, context: { copilotSku: 'no_access', copilotTrackingId: 'analytics' } },
+				requests: 3,
+				context: { copilotSku: 'server-sku', copilotTrackingId: 'analytics' },
+				other: 'no_access',
+			});
+		});
+
+		test('keeps identity but clears stale SKU after an entitlement refresh fails', async () => {
+			const refresh = new DeferredPromise<Response>();
+			let requests = 0;
+			const service = createService(async () => ++requests === 1
+				? userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics' })
+				: refresh.p);
+			await service.resolveCopilotSku('token');
+			const read = service.captureCopilotTelemetryContext('token');
+			const work = service.refreshCopilotUser('token', 'analytics', 'free');
+			const pending = await service.resolveCopilotSku('token');
+			refresh.complete(new Response('Unavailable', { status: 503 }));
+			await assert.rejects(work);
+			assert.deepStrictEqual({ pending, after: read() }, {
+				pending: 'no_access', after: { copilotSku: undefined, copilotTrackingId: 'analytics' },
+			});
+		});
+
+		for (const entitlementStartsFirst of [false, true]) {
+			for (const entitlementFinishesFirst of [false, true]) {
+				test(`entitlement cache writes supersede ordinary refresh: starts first ${entitlementStartsFirst}, finishes first ${entitlementFinishesFirst}`, async () => {
+					const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+					const telemetry = new DiscoveryTelemetryService();
+					const normalResponse = new DeferredPromise<Response>();
+					const entitlementResponse = new DeferredPromise<Response>();
+					let requests = 0;
+					const service = createService(async () => {
+						if (++requests === 1) {
+							return userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics' });
+						}
+						return (requests === 2) === entitlementStartsFirst ? entitlementResponse.p : normalResponse.p;
+					}, undefined, telemetry);
+					await service.resolveCopilotSku('token');
+					const read = service.captureCopilotTelemetryContext('token');
+					clock.tick(26 * 60 * 1000);
+					let normal: Promise<string | undefined>;
+					let entitlement: Promise<void>;
+					if (entitlementStartsFirst) {
+						entitlement = service.refreshCopilotUser('token', 'analytics', 'free');
+						normal = service.resolveCopilotSku('token');
+					} else {
+						normal = service.resolveCopilotSku('token');
+						entitlement = service.refreshCopilotUser('token', 'analytics', 'free');
+					}
+					if (entitlementFinishesFirst) {
+						entitlementResponse.complete(userResponse({ access_type_sku: 'free', analytics_tracking_id: 'refreshed-analytics', restricted_telemetry: false }));
+						await entitlement;
+						normalResponse.complete(userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics', restricted_telemetry: true }));
+						await normal;
+					} else {
+						normalResponse.complete(userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics', restricted_telemetry: true }));
+						await normal;
+						entitlementResponse.complete(userResponse({ access_type_sku: 'free', analytics_tracking_id: 'refreshed-analytics', restricted_telemetry: false }));
+						await entitlement;
+					}
+					assert.deepStrictEqual({
+						requests,
+						sku: service.getCachedCopilotSku('token'),
+						trackingId: read()?.copilotTrackingId,
+						restrictedTelemetry: (await service.resolveRestrictedTelemetryContext('token')).restrictedTelemetryEnabled,
+						outcomes: telemetry.events.slice(1).map(event => ({ trigger: event.data?.trigger, outcome: event.data?.outcome, sku: event.data?.copilotSku })),
+					}, {
+						requests: 3,
+						sku: 'free',
+						trackingId: 'refreshed-analytics',
+						restrictedTelemetry: false,
+						outcomes: entitlementFinishesFirst ? [
+							{ trigger: 'entitlementChange', outcome: 'published', sku: 'free' },
+							{ trigger: 'cacheRefresh', outcome: 'superseded', sku: 'no_access' },
+						] : [
+							{ trigger: 'cacheRefresh', outcome: 'superseded', sku: 'no_access' },
+							{ trigger: 'entitlementChange', outcome: 'published', sku: 'free' },
+						],
+					});
+				});
+			}
+		}
+
+		test('superseded ordinary refresh does not return an expired entry while an entitlement refresh is pending', async () => {
+			const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+			try {
+				const normalResponse = new DeferredPromise<Response>();
+				const entitlementResponse = new DeferredPromise<Response>();
+				let requests = 0;
+				const service = createService(async () => {
+					if (++requests === 1) {
+						return userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics' });
+					}
+					return requests === 2 ? entitlementResponse.p : normalResponse.p;
+				});
+				await service.resolveCopilotSku('token');
+				clock.tick(26 * 60 * 1000);
+				const entitlement = service.refreshCopilotUser('token', 'analytics', 'free');
+				const normal = service.resolveCopilotSku('token');
+				// The cached entry expires while both refreshes are in flight.
+				clock.tick(5 * 60 * 1000);
+				normalResponse.complete(userResponse({ access_type_sku: 'business', analytics_tracking_id: 'analytics' }));
+				const normalSku = await normal;
+				entitlementResponse.complete(userResponse({ access_type_sku: 'free', analytics_tracking_id: 'analytics' }));
+				await entitlement;
+				assert.deepStrictEqual({ normalSku, cachedSku: service.getCachedCopilotSku('token') }, { normalSku: 'business', cachedSku: 'free' });
+			} finally {
+				clock.restore();
+			}
+		});
+
+		test('rejected entitlement refresh permanently invalidates the captured account context', async () => {
+			let status = 200;
+			const service = createService(async () => status === 200
+				? userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics' })
+				: new Response('Rejected', { status }));
+			await service.resolveCopilotSku('token');
+			const old = service.captureCopilotTelemetryContext('token');
+			status = 403;
+			await assert.rejects(service.refreshCopilotUser('token', 'analytics', 'free'));
+			status = 200;
+			await service.resolveCopilotSku('token');
+			assert.deepStrictEqual({ old: old(), fresh: service.captureCopilotTelemetryContext('token')() }, {
+				old: undefined, fresh: { copilotSku: 'no_access', copilotTrackingId: 'analytics' },
+			});
+		});
 
 		test('maps account properties only at emission without leaking internal names or refreshing credentials', async () => {
 			let requests = 0;
@@ -176,7 +429,7 @@ suite('CopilotApiService', () => {
 			});
 		});
 
-		test('refreshes SKU and tracking ID together, expires them together, and clears them on disposal', async () => {
+		test('expires SKU without losing account identity and clears both on disposal', async () => {
 			const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
 			let revision = 0;
 			const service = createService(async () => userResponse({
@@ -188,15 +441,215 @@ suite('CopilotApiService', () => {
 			clock.tick(26 * 60 * 1000);
 			await service.resolveCopilotSku('token-a');
 			const refreshed = read();
-			clock.tick(31 * 60 * 1000);
+			clock.tick(30 * 60 * 1000);
 			const expired = read();
+			const expiredSku = service.getCachedCopilotSku('token-a');
+			const requestsAfterRead = revision;
 			await service.resolveCopilotSku('token-a');
 			service.dispose();
-			assert.deepStrictEqual({ first, refreshed, expired, disposed: read() }, {
+			assert.deepStrictEqual({ first, refreshed, expired, expiredSku, requestsAfterRead, disposed: read() }, {
 				first: { copilotSku: 'sku-1', copilotTrackingId: 'analytics-1' },
 				refreshed: { copilotSku: 'sku-2', copilotTrackingId: 'analytics-2' },
-				expired: undefined,
+				expired: { copilotSku: undefined, copilotTrackingId: 'analytics-2' },
+				expiredSku: undefined,
+				requestsAfterRead: 2,
 				disposed: undefined,
+			});
+		});
+
+		test('retains the edit-time identity through expired-cache refresh failure and recovery', async () => {
+			const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+			let unavailable = false;
+			let requests = 0;
+			const service = createService(async () => {
+				requests++;
+				return unavailable ? new Response('Unavailable', { status: 503 })
+					: userResponse({ access_type_sku: 'sku-a', analytics_tracking_id: 'analytics-a' });
+			});
+			const context = captureCopilotTelemetryContext(service, 'token-a', () => true);
+			await service.resolveCopilotSku('token-a');
+			clock.tick(31 * 60 * 1000);
+			const editTrackingId = context.copilotTrackingId;
+			const expired = toCopilotTelemetryData(context);
+			unavailable = true;
+			await assert.rejects(() => service.resolveCopilotSku('token-a'));
+			const failed = toCopilotTelemetryData(context);
+			const failedSku = service.getCachedCopilotSku('token-a');
+			unavailable = false;
+			await service.resolveCopilotSku('token-a');
+			assert.deepStrictEqual({ editTrackingId, expired, failed, failedSku, recovered: toCopilotTelemetryData(context), requests }, {
+				editTrackingId: 'analytics-a',
+				expired: { copilotSku: undefined, 'common.copilotTrackingId': 'analytics-a' },
+				failed: { copilotSku: undefined, 'common.copilotTrackingId': 'analytics-a' },
+				failedSku: undefined,
+				recovered: { copilotSku: 'sku-a', 'common.copilotTrackingId': 'analytics-a' },
+				requests: 3,
+			});
+		});
+
+		for (const trackingId of ['analytics-a', undefined]) {
+			test(`handles expired discovery failure before any telemetry reader is captured (tracking ID: ${trackingId})`, async () => {
+				const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+				let unavailable = false;
+				let requests = 0;
+				const service = createService(async () => {
+					requests++;
+					return unavailable ? new Response('Unavailable', { status: 503 })
+						: userResponse({ access_type_sku: 'sku-a', analytics_tracking_id: trackingId });
+				});
+				await service.resolveCopilotSku('token-a');
+				clock.tick(31 * 60 * 1000);
+				unavailable = true;
+				await assert.rejects(() => service.resolveCopilotSku('token-a'));
+				await assert.rejects(() => service.resolveCopilotSku('token-a'));
+				const retained = hasMapKey(service, 'token-a');
+				const read = service.captureCopilotTelemetryContext('token-a');
+				const afterFailure = read();
+				const requestsAfterRead = requests;
+				unavailable = false;
+				await service.resolveCopilotSku('token-a');
+				assert.deepStrictEqual({ retained, afterFailure, requestsAfterRead, recovered: read() }, {
+					retained: trackingId !== undefined,
+					afterFailure: trackingId ? { copilotSku: undefined, copilotTrackingId: trackingId } : undefined,
+					requestsAfterRead: 3,
+					recovered: trackingId ? { copilotSku: 'sku-a', copilotTrackingId: trackingId } : { copilotSku: 'sku-a' },
+				});
+			});
+		}
+
+		for (const refreshKind of ['cache', 'entitlement'] as const) {
+			for (const replacement of ['none', 'published', 'cleared'] as const) {
+				for (const status of [401, 403]) {
+					test(`attributes deferred CAPI rejection after ${refreshKind} refresh failure (${status}, replacement: ${replacement})`, async () => {
+						const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+						const started = new DeferredPromise<void>();
+						const response = new DeferredPromise<Response>();
+						let discoveryStatus = 200;
+						let trackingId = 'analytics-a';
+						const service = createService(async input => {
+							if (getUrl(input).endsWith('/copilot_internal/user')) {
+								return discoveryStatus === 200
+									? userResponse({ access_type_sku: 'sku-a', analytics_tracking_id: trackingId })
+									: new Response('Unavailable', { status: discoveryStatus });
+							}
+							started.complete();
+							return response.p;
+						});
+						await service.resolveCopilotSku('token-a');
+						const read = service.captureCopilotTelemetryContext('token-a');
+						const rejected = assert.rejects(service.models('token-a'), error => error instanceof CopilotApiError && error.status === status);
+						await started.p;
+						try {
+							discoveryStatus = 503;
+							if (refreshKind === 'cache') {
+								clock.tick(31 * 60 * 1000);
+								await assert.rejects(() => service.resolveCopilotSku('token-a'));
+							} else {
+								await assert.rejects(() => service.refreshCopilotUser('token-a', trackingId, 'sku-b'));
+							}
+							const afterFailure = read();
+							if (replacement !== 'none') {
+								discoveryStatus = 200;
+								trackingId = 'analytics-new';
+								await service.resolveCopilotSku('token-a');
+								if (replacement === 'cleared') {
+									discoveryStatus = 503;
+									clock.tick(31 * 60 * 1000);
+									await assert.rejects(() => service.resolveCopilotSku('token-a'));
+								}
+							}
+							response.complete(new Response('Rejected', { status }));
+							await rejected;
+							const afterRejection = read();
+							discoveryStatus = 200;
+							await service.resolveCopilotSku('token-a');
+							assert.deepStrictEqual({
+								afterFailure, afterRejection, old: read(), fresh: service.captureCopilotTelemetryContext('token-a')(),
+							}, {
+								afterFailure: { copilotSku: undefined, copilotTrackingId: 'analytics-a' },
+								afterRejection: replacement === 'none' ? undefined : {
+									copilotSku: replacement === 'published' ? 'sku-a' : undefined,
+									copilotTrackingId: 'analytics-new',
+								},
+								old: replacement === 'none' ? undefined : { copilotSku: 'sku-a', copilotTrackingId: 'analytics-new' },
+								fresh: { copilotSku: 'sku-a', copilotTrackingId: trackingId },
+							});
+						} finally {
+							response.complete(new Response('Rejected', { status }));
+							await rejected;
+						}
+					});
+				}
+			}
+		}
+
+		for (const status of [401, 403]) {
+			test(`invalidates expired account identity on discovery rejection (${status})`, async () => {
+				const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+				let rejected = false;
+				const service = createService(async () => rejected ? new Response('Rejected', { status })
+					: userResponse({ access_type_sku: 'sku-a', analytics_tracking_id: 'analytics-a' }));
+				await service.resolveCopilotSku('token-a');
+				const read = service.captureCopilotTelemetryContext('token-a');
+				clock.tick(31 * 60 * 1000);
+				rejected = true;
+				await assert.rejects(() => service.resolveCopilotSku('token-a'));
+				rejected = false;
+				await service.resolveCopilotSku('token-a');
+				assert.deepStrictEqual({ old: read(), fresh: service.captureCopilotTelemetryContext('token-a')() }, {
+					old: undefined, fresh: { copilotSku: 'sku-a', copilotTrackingId: 'analytics-a' },
+				});
+			});
+		}
+
+		test('does not retain an old identity when successful rediscovery omits it', async () => {
+			const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+			let trackingId: string | undefined = 'analytics-a';
+			const service = createService(async () => userResponse({ access_type_sku: 'sku-a', analytics_tracking_id: trackingId }));
+			await service.resolveCopilotSku('token-a');
+			const read = service.captureCopilotTelemetryContext('token-a');
+			clock.tick(31 * 60 * 1000);
+			trackingId = undefined;
+			await service.resolveCopilotSku('token-a');
+			const fresh = read();
+			clock.tick(31 * 60 * 1000);
+			assert.deepStrictEqual({ fresh, expired: read() }, { fresh: { copilotSku: 'sku-a' }, expired: undefined });
+		});
+
+		test('credential-generation guards and separate tokens still isolate expired identity', async () => {
+			const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+			let current = true;
+			const service = createService(async () => userResponse({ access_type_sku: 'sku-a', analytics_tracking_id: 'analytics-a' }));
+			const context = captureCopilotTelemetryContext(service, 'token-a', () => current);
+			const other = captureCopilotTelemetryContext(service, 'token-b', () => true);
+			await service.resolveCopilotSku('token-a');
+			clock.tick(31 * 60 * 1000);
+			const expired = toCopilotTelemetryData(context);
+			current = false;
+			assert.deepStrictEqual({ expired, invalidated: toCopilotTelemetryData(context), other: toCopilotTelemetryData(other) }, {
+				expired: { copilotSku: undefined, 'common.copilotTrackingId': 'analytics-a' },
+				invalidated: { copilotSku: undefined },
+				other: { copilotSku: undefined },
+			});
+		});
+
+		test('endpoint changes invalidate expired identity and cannot revive the old reader', async () => {
+			const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+			const changed = disposables.add(new Emitter<void>());
+			let trackingId = 'analytics-a';
+			const service = disposables.add(new CopilotApiService(
+				async () => userResponse({ access_type_sku: 'sku', analytics_tracking_id: trackingId }),
+				new NullLogService(), testProductService,
+				{ ...createTestGitHubEndpointService(), onDidChange: changed.event }, NullTelemetryService,
+			));
+			await service.resolveCopilotSku('token');
+			const read = service.captureCopilotTelemetryContext('token');
+			clock.tick(31 * 60 * 1000);
+			changed.fire();
+			trackingId = 'analytics-b';
+			await service.resolveCopilotSku('token');
+			assert.deepStrictEqual({ old: read(), fresh: service.captureCopilotTelemetryContext('token')() }, {
+				old: undefined, fresh: { copilotSku: 'sku', copilotTrackingId: 'analytics-b' },
 			});
 		});
 
@@ -245,7 +698,7 @@ suite('CopilotApiService', () => {
 					copilotignore_enabled: true,
 					restricted_telemetry: true,
 					analytics_tracking_id: 'tracking-id',
-					organization_login_list: ['microsoft', 'Visual-Studio-Code'],
+					organization_login_list: ['external-org'],
 					endpoints: { api: 'https://api.githubcopilot.com', telemetry: 'https://telemetry.example' },
 				}), { status: 200 });
 			}
@@ -260,13 +713,76 @@ suite('CopilotApiService', () => {
 				restrictedTelemetryEnabled: true,
 				trackingId: 'tracking-id',
 				telemetryEndpoint: 'https://telemetry.example',
-				isInternal: true,
+				isInternal: false,
 				userName: 'octocat',
-				isVscodeTeamMember: true,
+				isVscodeTeamMember: false,
 				copilotIgnoreEnabled: true,
 			},
 			requests: ['/copilot_internal/user'],
 		});
+	});
+
+	test('honors restricted_telemetry for internal and VS Code team accounts', async () => {
+		const service = createService(async input => {
+			const url = getUrl(input);
+			if (url.endsWith('/copilot_internal/user')) {
+				return new Response(JSON.stringify({
+					login: 'octocat',
+					copilotignore_enabled: true,
+					restricted_telemetry: true,
+					analytics_tracking_id: 'tracking-id',
+					organization_login_list: ['microsoft', 'Visual-Studio-Code'],
+					endpoints: { api: 'https://api.githubcopilot.com', telemetry: 'https://telemetry.example' },
+				}), { status: 200 });
+			}
+			throw new Error(`Unexpected request: ${url}`);
+		});
+
+		assert.deepStrictEqual(await service.resolveRestrictedTelemetryContext('gh-token'), {
+			restrictedTelemetryEnabled: true,
+			trackingId: 'tracking-id',
+			telemetryEndpoint: 'https://telemetry.example',
+			isInternal: true,
+			userName: 'octocat',
+			isVscodeTeamMember: true,
+			copilotIgnoreEnabled: true,
+		});
+	});
+
+	test('emits onDidRefreshCopilotUser when discovery cache refreshes', async () => {
+		const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+		try {
+			let restrictedTelemetry = true;
+			const service = createService(async input => {
+				const url = getUrl(input);
+				if (url.endsWith('/copilot_internal/user')) {
+					return userResponse({
+						login: 'octocat',
+						restricted_telemetry: restrictedTelemetry,
+						analytics_tracking_id: 'tracking-id',
+						endpoints: { api: 'https://api.githubcopilot.com', telemetry: 'https://telemetry.example' },
+					});
+				}
+				throw new Error(`Unexpected request: ${url}`);
+			});
+			const refreshed: { githubToken: string; restrictedTelemetryEnabled: boolean }[] = [];
+			disposables.add(service.onDidRefreshCopilotUser(e => refreshed.push({
+				githubToken: e.githubToken,
+				restrictedTelemetryEnabled: e.context?.restrictedTelemetryEnabled === true,
+			})));
+
+			await service.resolveRestrictedTelemetryContext('gh-token');
+			clock.tick(26 * 60 * 1000);
+			restrictedTelemetry = false;
+			await service.resolveRestrictedTelemetryContext('gh-token');
+
+			assert.deepStrictEqual(refreshed, [
+				{ githubToken: 'gh-token', restrictedTelemetryEnabled: true },
+				{ githubToken: 'gh-token', restrictedTelemetryEnabled: false },
+			]);
+		} finally {
+			clock.restore();
+		}
 	});
 
 	test('keeps restricted telemetry disabled when user discovery does not opt in', async () => {
@@ -783,84 +1299,6 @@ suite('CopilotApiService', () => {
 			const body = JSON.parse(captured().init?.body as string);
 
 			assert.strictEqual(body.max_tokens, 8192);
-		});
-
-		test('sends utility maxTokens as max_tokens in the body', async () => {
-			let capturedBody: string | undefined;
-			const service = createService(async (input, init) => {
-				const url = getUrl(input);
-				if (url.includes('/copilot_internal')) {
-					return userResponse();
-				}
-				if (url.endsWith('/models')) {
-					return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-				}
-				capturedBody = init?.body as string;
-				return new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			});
-
-			await service.utilityChatCompletion('gh-tok', {
-				messages: [{ role: 'user', content: 'Generate a title' }],
-				maxTokens: 32,
-			});
-
-			assert.strictEqual(JSON.parse(capturedBody ?? '{}').max_tokens, 32);
-		});
-
-		test('uses the GitHub OAuth token directly for utility completions', async () => {
-			const requests: Array<{ url: string; authorization: string | undefined }> = [];
-			const service = createService(async (input, init) => {
-				const url = getUrl(input);
-				requests.push({ url, authorization: (init?.headers as Record<string, string> | undefined)?.['Authorization'] });
-				if (url.endsWith('/models')) {
-					return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-				}
-				return new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			});
-
-			await service.utilityChatCompletion('gh-oauth-token', {
-				messages: [{ role: 'user', content: 'Generate a title' }],
-			});
-
-			assert.deepStrictEqual(requests.map(request => ({
-				path: new URL(request.url).pathname,
-				authorization: request.authorization,
-			})), [
-				{ path: '/copilot_internal/user', authorization: 'Bearer gh-oauth-token' },
-				{ path: '/models', authorization: 'Bearer gh-oauth-token' },
-				{ path: '/chat/completions', authorization: 'Bearer gh-oauth-token' },
-			]);
-		});
-
-		test('utility auth failure rediscovers endpoints and utility model', async () => {
-			let userCount = 0;
-			let modelsCount = 0;
-			let completionCount = 0;
-			const service = createService(async input => {
-				const url = getUrl(input);
-				if (url.endsWith('/copilot_internal/user')) {
-					userCount++;
-					return userResponse();
-				}
-				if (url.endsWith('/models')) {
-					modelsCount++;
-					return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-				}
-				completionCount++;
-				return completionCount === 1
-					? new Response('Unauthorized', { status: 401, statusText: 'Unauthorized' })
-					: new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			});
-			const request = { messages: [{ role: 'user' as const, content: 'Generate a title' }] };
-
-			await assert.rejects(() => service.utilityChatCompletion('gh-oauth-token', request));
-			await service.utilityChatCompletion('gh-oauth-token', request);
-
-			assert.deepStrictEqual({ userCount, modelsCount, completionCount }, {
-				userCount: 2,
-				modelsCount: 2,
-				completionCount: 2,
-			});
 		});
 
 		test('non-streaming sends stream=false in the body', async () => {

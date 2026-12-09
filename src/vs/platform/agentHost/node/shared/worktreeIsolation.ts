@@ -4,30 +4,31 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as fs from 'fs/promises';
-import { RunOnceScheduler, SequencerByKey } from '../../../../base/common/async.js';
+import { DeferredPromise, Limiter, RunOnceScheduler, SequencerByKey } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { appendEscapedMarkdownInlineCode } from '../../../../base/common/htmlContent.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { basename } from '../../../../base/common/path.js';
-import { getComparisonKey, isEqual } from '../../../../base/common/resources.js';
+import { dirname, extUriBiasedIgnorePathCase, getComparisonKey, isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { createDecorator } from '../../../instantiation/common/instantiation.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentSession, IAgentSessionProjectInfo } from '../../common/agent.js';
-import { Branch, getBranchCompletions, GitRefType, IAgentHostGitService, IBranch, IDetachedHead, IGitRemote, IRemoteBranch, IWorktreeFileProgress, META_DIFF_BASE_BRANCH, tryResolvePrimaryWorktreeRoot } from '../../common/agentHostGitService.js';
+import { Branch, getBranchCompletions, GitRefType, IAgentHostGitService, IGitRemote, IRemoteBranch, IWorktreeFileProgress, META_DIFF_BASE_BRANCH, resolveDefaultBaseBranchRef, tryResolvePrimaryWorktreeRoot, WorktreeAddError } from '../../common/agentHostGitService.js';
 import { AgentSystemNotificationKind, AgentSystemNotificationSeverity, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { ISchemaProperty, schemaProperty } from '../../common/agentHostSchema.js';
 import { ISessionDataService, type ISessionDatabase } from '../../common/sessionDataService.js';
-import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../../common/agentHostSessionStateStore.js';
+import { IAgentHostSessionStateStore, type ISessionStateWorktreeCoOwner, SessionStateMirrorFlush } from '../../common/agentHostSessionStateStore.js';
 import { getSessionPullRequestUrl, SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { DETACHED_WORKTREE_OWNER_SCHEME, DEV_CONTAINER_WORKTREE_DATA_ID_PREFIX, isAgentDevContainerWorktreeHandle } from '../../common/meta/agentDevContainerWorktreeMeta.js';
-import { getRepositoryRootFromWorktree, getWorktreesRoot } from '../../common/worktreePaths.js';
+import { AGENT_BRANCH_PREFIX, getRepositoryRootFromWorktree, getWorktreesRoot } from '../../common/worktreePaths.js';
 import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, ResponsePart, ResponsePartKind, Turn } from '../../common/state/sessionState.js';
-import { AGENT_BRANCH_PREFIX, IAgentBranchNameGenerator } from './agentBranchNameGenerator.js';
-import { IAgentHostPullRequestResolver } from './pullRequestResolver.js';
+import { IAgentBranchNameGenerator } from './agentBranchNameGenerator.js';
+import { IAgentHostPullRequestResolver, type IResolvedPullRequest } from './pullRequestResolver.js';
+import type { IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
 import { ADDITIONAL_WORKTREES_METADATA_KEY, readSessionAdditionalWorktrees } from './sessionAdditionalWorktrees.js';
 import type { WorktreeRemovalMode } from '../agentHostWorktreeRemovalDatabase.js';
 
@@ -65,6 +66,8 @@ export interface IAgentHostWorktreeIsolation extends IAgentHostWorktreePendingSt
 	resolveForWorkspaceConversion(request: IResolveWorkingDirectoryRequest): Promise<URI | undefined>;
 	createDetachedWorktree(request: Omit<IResolveWorkingDirectoryRequest, 'sessionUri' | 'sessionId'>): Promise<{ handle: string; worktree: URI }>;
 	claimDetachedWorktree(handle: string): Promise<void>;
+	/** Worktrees retained by the detached lifecycle, including claims on behalf of another host. */
+	getDetachedWorktreePaths(): Promise<readonly URI[]>;
 	/** Records a detached worktree's archived state on its record. Returns `false` when the record is unavailable. */
 	markDetachedWorktreeArchived(handle: string, archived: boolean): Promise<boolean>;
 	/** Recreates an unarchived detached worktree from its branch when its folder is missing. */
@@ -85,6 +88,20 @@ export interface IAgentHostWorktreeIsolation extends IAgentHostWorktreePendingSt
 	prepareSessionDeletion(sessionUri: URI, sessionId: string): Promise<ISessionWorktree | undefined>;
 	/** Retains the previous checkout under session ownership without using it as the current workspace. */
 	retainSessionWorktree(sessionUri: URI, sessionId: string): Promise<void>;
+	/**
+	 * Prepares handing a session's worktree to the session it moves under (Block 5): records it as a detached
+	 * worktree still owned by `sessionUri`, for the move to list under the target in its transaction. The record's
+	 * lock is held until the returned lease is disposed, so reconciliation never takes it for an interrupted transfer
+	 * before the move commits. It is not claimed until {@link completeWorktreeHandOver}; a refused move deletes it
+	 * ({@link deleteDetachedWorktreeRecord}) before disposing the lease. `undefined` when the session records no worktree.
+	 */
+	prepareWorktreeHandOver(sessionUri: URI, sessionId: string): Promise<IWorktreeHandOver | undefined>;
+	/** Completes a committed hand-over: the target owns the handle's record, and the ended session's worktree cache is dropped. */
+	completeWorktreeHandOver(sessionId: string, handle: string, owner: URI): Promise<void>;
+	/** Records `owner` as the owner of a detached worktree, claimed, after a committed transfer listed it under `owner`. */
+	setDetachedWorktreeOwner(handle: string, owner: URI): Promise<void>;
+	/** Recreates a missing shared worktree folder from the branch its co-owners recorded, under the folder's lock. */
+	recreateSharedWorktree(worktree: IRecordedWorktree): Promise<void>;
 	/** Whether automatic deletion keeps the session worktree's work: its folder is gone or its branch is synced. */
 	canAutomaticallyDeleteArchivedSession(sessionUri: URI): Promise<boolean>;
 	isWorktreeCleanupNeeded(sessionUri: URI): Promise<boolean>;
@@ -115,14 +132,67 @@ export interface IAgentHostWorktreeIsolation extends IAgentHostWorktreePendingSt
 	 * before the folder is removed. Throws when Git fails, so the removal can
 	 * be retried.
 	 */
-	removeRecordedWorktree(key: string, worktree: IRecordedWorktree, mode: WorktreeRemovalMode, canRemove?: () => Promise<boolean>): Promise<WorktreeRemovalOutcome>;
+	removeRecordedWorktree(key: string, worktree: IRecordedWorktree, mode: WorktreeRemovalMode, canRemove?: () => Promise<boolean>, discardChanges?: boolean): Promise<WorktreeRemovalOutcome>;
 	readWorktreeMetadata(sessionUri: URI): Promise<IWorktreeMetadata | undefined>;
 	adoptExistingWorktreeMetadata(sessionUri: URI, workingDirectory: URI): Promise<boolean>;
-	recordAdoptedWorktreeMetadata(sessionUri: URI, metadata: { readonly branchName: string; readonly baseBranch: string | undefined; readonly worktreePath: URI; readonly repositoryRoot: URI }): Promise<void>;
+	recordAdoptedWorktreeMetadata(sessionUri: URI, metadata: { readonly branchName: string; readonly baseBranch: string | undefined; readonly worktreePath: URI; readonly repositoryRoot: URI; readonly managedCleanup?: boolean }): Promise<void>;
 	resolveExternalWorktreeProject(workingDirectory: URI): Promise<IResolvedExternalWorktreeProject | undefined>;
 	recordExternalWorktreeProject(sessionUri: URI, workingDirectory: URI): Promise<IAgentSessionProjectInfo | undefined>;
 	resolveWorktreeProject(sessionUri: URI): Promise<IAgentSessionProjectInfo | undefined>;
 	sessionWorktreeInfo(sessionId: string): IAgentHostSessionWorktreeInfo | undefined;
+	/**
+	 * The local clones of the pull request's repository that the folders are in, each once: those of `chatFolders`
+	 * first, then those of `otherFolders`, in their order. Reads only the repositories' configuration and refs, so that
+	 * it is safe in folders that are not trusted.
+	 */
+	findPullRequestClones(chatFolders: readonly URI[], otherFolders: readonly URI[], pullRequest: IPullRequestRepository): Promise<IPullRequestClones>;
+	/**
+	 * Whether the pull request can be checked out in the clone itself: the clone is on its default branch, has no
+	 * uncommitted or untracked changes, and has no {@link getPullRequestBranchName} branch yet. Reads the working tree,
+	 * which can run commands the repository configures, so the clone must be trusted.
+	 */
+	canCheckOutPullRequestInPlace(clone: IPullRequestClone, pullRequestNumber: number): Promise<boolean>;
+	/**
+	 * Checks the pull request out in the clone itself, on a new {@link getPullRequestBranchName} branch tracking the
+	 * pull request's head branch. Throws, without changing the clone, when it can no longer be checked out in place.
+	 * The clone must be trusted.
+	 */
+	checkOutPullRequestInPlace(clone: IPullRequestClone, pullRequest: IResolvedPullRequest): Promise<IPullRequestInPlaceCheckout>;
+}
+
+/** The local clones of a pull request's repository found among folders. */
+export interface IPullRequestClones {
+	readonly clones: readonly IPullRequestClone[];
+	/** The first of {@link clones} that one of the chat's own folders is in. */
+	readonly chatClone: IPullRequestClone | undefined;
+}
+
+/** A pull request checked out in a clone itself. */
+export interface IPullRequestInPlaceCheckout {
+	readonly branchName: string;
+	/** The pull request's base branch, as a remote-tracking ref, which the checkout is reviewed against. */
+	readonly baseBranch: string;
+	/**
+	 * While the clone is still on {@link branchName} as it was checked out, without commits or changes since, checks the
+	 * branch it was on out again and deletes {@link branchName}.
+	 */
+	restore(): Promise<void>;
+}
+
+/** The repository and number of a pull request. */
+export interface IPullRequestRepository {
+	readonly webHost: string;
+	readonly owner: string;
+	readonly repo: string;
+	readonly number: number;
+}
+
+/** A local clone of a pull request's repository. */
+export interface IPullRequestClone {
+	/** The clone's primary checkout, which worktrees are created from. */
+	readonly repositoryRoot: URI;
+	/** The remote the clone fetches the pull request's repository from. */
+	readonly remote: IGitRemote;
 }
 
 /**
@@ -135,11 +205,14 @@ export interface IAgentHostWorktreeIsolation extends IAgentHostWorktreePendingSt
  * is already scoped by session, so there is no cross-agent collision.
  */
 const WORKTREE_META_BRANCH = 'copilot.worktree.branchName';
+const WORKTREE_META_MANAGED_CLEANUP = 'copilot.worktree.managedCleanup';
 export const WORKTREE_META_PATH = 'copilot.worktree.path';
+
 export const WORKTREE_META_REPOSITORY_ROOT = 'copilot.worktree.repositoryRoot';
 const WORKTREE_META_SYMLINK_PATTERNS = 'copilot.worktree.symlinkPatterns';
 const WORKTREE_META_SYMLINK_SOURCE_ROOT = 'copilot.worktree.symlinkSourceRoot';
 const WORKTREE_META_CREATION_FAILURE = 'copilot.worktree.creationFailure';
+const WORKTREE_META_GIT_LFS_POINTER_FILES = 'copilot.worktree.gitLfsPointerFiles';
 const DETACHED_WORKTREE_SCOPE = 'vscode.devContainerWorktree.scope';
 const DETACHED_WORKTREE_CREATED_AT = 'vscode.devContainerWorktree.createdAt';
 const DETACHED_WORKTREE_CLAIMED = 'vscode.devContainerWorktree.claimed';
@@ -150,6 +223,11 @@ const DETACHED_WORKTREE_RECONCILE_GRACE_MS = 24 * 60 * 60 * 1000;
 // TODO@roblourens: Remove after ~November 2026, when pre-July 2026 sessions no longer need their worktree path/root reconstructed from this legacy key.
 const LEGACY_WORKTREE_META_WORKING_DIRECTORY = 'copilot.workingDirectory';
 const MAX_WORKTREE_FAILURE_DIAGNOSTIC_LENGTH = 200;
+/** How many numbered names a pull request worktree tries when an earlier checkout already took its branch name. */
+const MAX_PULL_REQUEST_BRANCH_ATTEMPTS = 100;
+/** Bounds the Git work of looking for clones of a pull request's repository among many folders. */
+const MAX_PULL_REQUEST_CLONE_CANDIDATES = 100;
+const PULL_REQUEST_CLONE_SEARCH_CONCURRENCY = 8;
 
 /** Reads worktree metadata keys. */
 type WorktreeMetadataReader = Pick<ISessionDatabase, 'getMetadataObject'>;
@@ -194,6 +272,13 @@ export interface ISessionWorktree {
 	readonly worktree: URI;
 }
 
+/** A session's worktree prepared to be handed to the session it moves under; disposing releases its record's lock. */
+export interface IWorktreeHandOver extends IDisposable {
+	readonly handle: string;
+	readonly workingDirectory: string;
+	readonly repositoryRoot: string;
+}
+
 /**
  * `removed`: the folder is gone. `skipped`: the folder was kept for now, such
  * as an unsynced branch for a `synced` removal, and is worth another try
@@ -211,6 +296,8 @@ export interface IReadWorktreeForRemovalOptions {
 /** A worktree as recorded for its owner, enough to remove it without opening the owner's database. */
 export interface IRecordedWorktree extends ISessionWorktree {
 	readonly branchName: string;
+	/** Cleanup adoption must retain managed-path guards and a checkout-scoped removal owner on subsequent archives. */
+	readonly managedCleanup?: boolean;
 }
 
 export interface IAgentHostSessionWorktreeInfo {
@@ -225,6 +312,8 @@ export interface IWorktreeMetadata {
 	readonly repositoryRoot?: URI;
 	readonly symlinkPatterns?: readonly string[];
 	readonly symlinkSourceRoot?: URI;
+	/** Git LFS files in the worktree are pointer files, because `git-lfs` could not be run when it was checked out. */
+	readonly gitLfsPointerFiles?: boolean;
 }
 
 /**
@@ -261,6 +350,11 @@ export function getPullRequestSessionBranchName(pullRequestNumber: number, sessi
 	return `${branchPrefix}${AGENT_BRANCH_PREFIX}pr-${pullRequestNumber}-${getSessionWorktreeSuffix(sessionId)}`;
 }
 
+/** The branch a pull request is checked out on in a clone itself, rather than in a worktree of its own. */
+export function getPullRequestBranchName(pullRequestNumber: number): string {
+	return `pr-${pullRequestNumber}`;
+}
+
 /**
  * Builds the localized "Created isolated worktree for branch X" markdown shown
  * at the top of the first response in worktree-isolated sessions. The branch
@@ -295,6 +389,22 @@ export function buildWorktreeFailureNotification(diagnostic?: string): Extract<R
 		content,
 		_meta: toAgentSystemNotificationMeta({
 			kind: AgentSystemNotificationKind.WorktreeCreationFailure,
+			severity: AgentSystemNotificationSeverity.Warning,
+		}),
+	};
+}
+
+/** Builds the warning shown when a worktree was checked out with Git LFS pointer files. */
+export function buildWorktreeGitLfsNotification(): Extract<ResponsePart, { kind: ResponsePartKind.SystemNotification }> {
+	return {
+		kind: ResponsePartKind.SystemNotification,
+		content: localize(
+			'agentHost.worktreeGitLfsUnavailable',
+			"Git LFS isn't installed or can't be found on the PATH, so files stored with Git LFS are pointer files in this worktree. Changes to those files can't be committed. Install Git LFS, then run {0} in the worktree to get their contents.",
+			appendEscapedMarkdownInlineCode('git lfs pull')
+		),
+		_meta: toAgentSystemNotificationMeta({
+			kind: AgentSystemNotificationKind.WorktreeGitLfsUnavailable,
 			severity: AgentSystemNotificationSeverity.Warning,
 		}),
 	};
@@ -421,7 +531,7 @@ export function prependAnnouncementToFirstTurn(turns: readonly Turn[], announcem
 	return result;
 }
 
-function prependWorktreeFailureToFirstTurn(turns: readonly Turn[], diagnostic: string | undefined): readonly Turn[] {
+function prependPartsToFirstTurn(turns: readonly Turn[], parts: readonly ResponsePart[]): readonly Turn[] {
 	if (turns.length === 0) {
 		return turns;
 	}
@@ -429,7 +539,7 @@ function prependWorktreeFailureToFirstTurn(turns: readonly Turn[], diagnostic: s
 	const first = result[0];
 	result[0] = {
 		...first,
-		responseParts: [buildWorktreeFailureNotification(diagnostic), ...first.responseParts],
+		responseParts: [...parts, ...first.responseParts],
 	};
 	return result;
 }
@@ -438,10 +548,15 @@ function prependWorktreeFailureToFirstTurn(turns: readonly Turn[], diagnostic: s
 export interface IResolveIsolationConfigRequest {
 	readonly workingDirectory: URI | undefined;
 	readonly config: Record<string, unknown> | undefined;
+	/**
+	 * Number of folders the session starts with, or `undefined` when it is not known yet (a session not yet created).
+	 * `worktreeFolders` is offered unless the session is known to start with fewer than two folders.
+	 */
+	readonly folderCount?: number;
 }
 
 interface IIsolationGitInfo {
-	readonly headRef: IBranch | IDetachedHead;
+	readonly headName: string;
 	readonly defaultBranch: Branch | undefined;
 }
 
@@ -472,6 +587,8 @@ export interface IIsolationConfigContribution {
 	 * support pull request sessions.
 	 */
 	readonly pullRequestUrlProperty: ISchemaProperty<string>;
+	/** Which folders a worktree session isolates; declared only for a Git folder. */
+	readonly worktreeFoldersProperty?: ISchemaProperty<'primary' | 'all'>;
 	readonly isolationValue: 'folder' | 'worktree';
 	readonly branchDefault: string | undefined;
 	readonly branchValue: string | undefined;
@@ -480,11 +597,18 @@ export interface IIsolationConfigContribution {
 /** Parameters for {@link WorktreeIsolation.resolveWorkingDirectory}. */
 export interface IResolveWorkingDirectoryRequest {
 	readonly sessionUri: URI;
+	readonly credentialSource?: IAgentHostCredentialSource;
 	readonly sessionId: string;
 	readonly workingDirectory: URI | undefined;
 	readonly config: Record<string, unknown> | undefined;
 	readonly prompt?: string;
 	readonly githubToken?: string;
+	/**
+	 * The agent session a detached worktree is created for, used to attribute
+	 * its branch-name model call in telemetry. A detached worktree's
+	 * {@link sessionUri} is its own record, not an agent session.
+	 */
+	readonly ownerSession?: URI;
 	/**
 	 * Receives localized activity labels while the worktree is being created,
 	 * so callers can surface live progress. Only called for sessions that
@@ -620,7 +744,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				}
 				return resolved;
 			} catch (error) {
-				const diagnostic = normalizeWorktreeFailureDiagnostic(errorMessage(error));
+				const diagnostic = error instanceof WorktreeAddError ? error.message : normalizeWorktreeFailureDiagnostic(errorMessage(error));
 				const failure = new Error(localize('agentHost.worktreeSessionFailed', "Couldn't create the isolated worktree. This session cannot continue. Start a new session to try again.\n\n{0}", diagnostic ?? errorMessage(error)));
 				this._creationErrors.set(request.sessionId, failure);
 				throw failure;
@@ -714,6 +838,28 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		} finally {
 			ref.dispose();
 		}
+	}
+
+	async getDetachedWorktreePaths(): Promise<readonly URI[]> {
+		const paths: URI[] = [];
+		const dataIds = await this._sessionDataService.listSessionDataIds?.(DEV_CONTAINER_WORKTREE_DATA_ID_PREFIX) ?? [];
+		for (const dataId of dataIds) {
+			const handle = dataId.substring(DEV_CONTAINER_WORKTREE_DATA_ID_PREFIX.length);
+			if (isAgentDevContainerWorktreeHandle(handle)) {
+				const ref = await this._sessionDataService.tryOpenDatabase(detachedWorktreeRecordUri(handle));
+				if (ref) {
+					try {
+						const path = (await readWorktreeMetadataFields(ref.object))[WORKTREE_META_PATH];
+						if (path) {
+							paths.push(URI.parse(path));
+						}
+					} finally {
+						ref.dispose();
+					}
+				}
+			}
+		}
+		return paths;
 	}
 
 	async markDetachedWorktreeArchived(handle: string, archived: boolean): Promise<boolean> {
@@ -870,11 +1016,36 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 	 */
 	private async _reconcileOwnedDetachedWorktree(handle: string, record: URI, owner: string, claimed: boolean): Promise<boolean> {
 		const ownerUri = URI.parse(owner, true);
-		// Cheap path first: a listed handle needs no git probing of the record or owner.
-		if ((await readSessionAdditionalWorktrees(this._sessionStateStore, ownerUri)).some(worktree => worktree.handle === handle)) {
+		// The live sessions whose central list names the handle, read first: a session that ended by a move still lists
+		// it in its own database, which is never rewritten after the move.
+		const centrallyListedBy = await this._sessionStateStore.findAdditionalWorktreeOwners(handle);
+		// Cheap path: a listed handle needs no git probing of the record or owner.
+		if (centrallyListedBy.some(session => session.toString() === owner)
+			|| (centrallyListedBy.length === 0 && (await readSessionAdditionalWorktrees(this._sessionStateStore, ownerUri)).some(worktree => worktree.handle === handle))) {
 			if (!claimed) {
 				await this.claimDetachedWorktree(handle);
 			}
+			return true;
+		}
+		// A transfer to another session (a moved chat's own worktree, or a session that moved under another one) commits
+		// centrally before the record names its new owner: the session whose central list names the handle owns it.
+		const listedBy = centrallyListedBy.filter(session => session.toString() !== owner);
+		if (listedBy.length > 0) {
+			const target = listedBy[0];
+			// In the order older builds rely on, as the transfer: the target's copy lists the handle (acknowledged, or this
+			// throws and the record is kept for the next repair), then the record names the target, then the source's
+			// copy drops it, unless the source ended.
+			await this._sessionStateStore.update(target, ADDITIONAL_WORKTREES_METADATA_KEY, value => value ?? null, SessionStateMirrorFlush.Acknowledged);
+			const ref = this._sessionDataService.openDatabase(record);
+			try {
+				await ref.object.setMetadataValues({ [DETACHED_WORKTREE_OWNER]: target.toString(), [DETACHED_WORKTREE_CLAIMED]: 'true', [DETACHED_WORKTREE_LAST_SEEN_AT]: String(Date.now()) });
+			} finally {
+				ref.dispose();
+			}
+			if (await this._sessionStateStore.isSessionLive(ownerUri)) {
+				await this._sessionStateStore.update(ownerUri, ADDITIONAL_WORKTREES_METADATA_KEY, value => value ?? null, SessionStateMirrorFlush.Immediate);
+			}
+			this._logService.info(`[${this._logLabel}:${handle}] Re-owned detached worktree to ${target.toString()}, which lists it`);
 			return true;
 		}
 		const transferred = await this._readDetachedWorktreeMetadata(record);
@@ -901,12 +1072,12 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 	/**
 	 * Builds the `isolation` / `branch` schema contribution for
 	 * `resolveSessionConfig`. When {@link IResolveIsolationConfigRequest.workingDirectory}
-	 * is not a git repository (or has no commits yet) isolation is forced to
+	 * is not a git repository with a resolvable HEAD name, isolation is forced to
 	 * `folder` and no branch property is offered.
 	 */
 	async resolveIsolationConfig(request: IResolveIsolationConfigRequest): Promise<IIsolationConfigContribution> {
 		const gitInfo = request.workingDirectory
-			? await this._getGitInfo(request.workingDirectory)
+			? await this._getGitInfo(request.workingDirectory, request.config?.[SessionConfigKey.Isolation] !== 'folder' || getSessionPullRequestUrl(request.config) !== undefined)
 			: undefined;
 
 		const isolationProperty = schemaProperty<'folder' | 'worktree'>({
@@ -959,6 +1130,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		let worktreeBranchPrefixProperty: ISchemaProperty<string> | undefined;
 		let worktreeIncludeFilesProperty: ISchemaProperty<readonly string[]> | undefined;
 		let worktreeSymlinkFoldersProperty: ISchemaProperty<readonly string[]> | undefined;
+		let worktreeFoldersProperty: ISchemaProperty<'primary' | 'all'> | undefined;
 
 		if (gitInfo) {
 			if (isolationValue === 'worktree') {
@@ -968,11 +1140,11 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				} else if (gitInfo.defaultBranch?.kind === GitRefType.RemoteHead) {
 					branchDefault = gitInfo.defaultBranch.name;
 				} else {
-					branchDefault = gitInfo.headRef.name;
+					branchDefault = gitInfo.headName;
 				}
 			} else {
 				// Folder
-				branchDefault = gitInfo.headRef.name;
+				branchDefault = gitInfo.headName;
 			}
 
 			branchValue = typeof request.config?.[SessionConfigKey.Branch] === 'string'
@@ -1033,7 +1205,26 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			});
 		}
 
-		return { isolationProperty, branchProperty, worktreeBranchPrefixProperty, worktreeIncludeFilesProperty, worktreeSymlinkFoldersProperty, pullRequestUrlProperty, isolationValue, branchDefault, branchValue };
+		if (gitInfo && (request.folderCount === undefined || request.folderCount > 1)) {
+			worktreeFoldersProperty = schemaProperty<'primary' | 'all'>({
+				type: 'string',
+				title: localize('agentHost.sessionConfig.worktreeFolders', "Worktree Folders"),
+				description: localize('agentHost.sessionConfig.worktreeFoldersDescription', "Which folders of the session get a Git worktree of their own"),
+				enum: ['primary', 'all'],
+				enumLabels: [
+					localize('agentHost.sessionConfig.worktreeFolders.primary', "Main Folder"),
+					localize('agentHost.sessionConfig.worktreeFolders.all', "All Folders"),
+				],
+				enumDescriptions: [
+					localize('agentHost.sessionConfig.worktreeFolders.primaryDescription', "Create a worktree for the main folder; the agent asks before changing another folder"),
+					localize('agentHost.sessionConfig.worktreeFolders.allDescription', "Create a worktree for the main folder and for every other Git repository the session starts with; the agent asks before changing a Git folder without a worktree"),
+				],
+				default: 'primary',
+				sessionMutable: false,
+			});
+		}
+
+		return { isolationProperty, branchProperty, worktreeBranchPrefixProperty, worktreeIncludeFilesProperty, worktreeSymlinkFoldersProperty, worktreeFoldersProperty, pullRequestUrlProperty, isolationValue, branchDefault, branchValue };
 	}
 
 	/**
@@ -1069,11 +1260,15 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 	 */
 	async resolveWorkingDirectory(request: IResolveWorkingDirectoryRequest): Promise<URI | undefined> {
 		const { config, workingDirectory, sessionId, prompt, githubToken, onProgress } = request;
+		if (workingDirectory && workingDirectory.scheme !== Schemas.file) {
+			return workingDirectory;
+		}
 
 		// Pull request session
 		const pullRequestUrl = getSessionPullRequestUrl(config);
 		if (pullRequestUrl !== undefined) {
-			return this._resolvePullRequestWorkingDirectory(request, pullRequestUrl);
+			const credentialSource = this._pullRequestResolver.captureSessionCredentialSource(request.sessionUri.toString(), request.credentialSource);
+			return this._resolvePullRequestWorkingDirectory({ ...request, credentialSource }, pullRequestUrl);
 		}
 
 		if (
@@ -1111,30 +1306,21 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			? config[SessionConfigKey.WorktreeBranchPrefix] as string
 			: undefined;
 
-		// Get the default branch, preferring its upstream ref when available
-		const defaultBranch = await this._gitService.getDefaultBranch2(repositoryRoot);
-		const baseBranch = defaultBranch?.kind === GitRefType.Head
-			? defaultBranch.upstream?.name ?? defaultBranch.name
-			: defaultBranch?.kind === GitRefType.RemoteHead
-				? defaultBranch.name
-				: selectedBranch;
+		// The base is the default branch, preferring its upstream ref when available, else the selected branch
+		const baseBranch = await resolveDefaultBaseBranchRef(this._gitService, repositoryRoot, selectedBranch);
 
-		const { worktreePath, branchName } = await this._worktreeCreationSequencer.queue(repositoryRoot.toString(), async () => {
+		const { worktreePath, branchName, gitLfsPointerFiles } = await this._worktreeCreationSequencer.queue(repositoryRoot.toString(), async () => {
 			const worktreesRoot = getWorktreesRoot(repositoryRoot);
 
 			onProgress?.(buildWorktreeProgressText(WorktreeCreationPhase.NamingBranch));
+			const telemetrySession = request.ownerSession ?? (request.sessionUri.scheme === DETACHED_WORKTREE_OWNER_SCHEME ? undefined : request.sessionUri);
 			const newBranchName = await this._branchNameGenerator.generateBranchName({
 				sessionId,
+				agentSessionId: telemetrySession ? AgentSession.id(telemetrySession) : undefined,
 				message: prompt,
 				githubToken,
 				branchPrefix: worktreeBranchPrefix,
-				branchNameCollides: async candidate => {
-					if (await this._gitService.branchExists(repositoryRoot, candidate).catch(() => true)) {
-						return true;
-					}
-					const candidateWorktree = URI.joinPath(worktreesRoot, getWorktreeName(candidate, worktreeBranchPrefix));
-					return fileExists(candidateWorktree.fsPath);
-				},
+				branchNameCollides: candidate => this._branchNameCollides(repositoryRoot, candidate, worktreeBranchPrefix),
 			});
 
 			// Git suppresses progress for the first couple of seconds, so name
@@ -1155,19 +1341,37 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				}
 			}
 
-			await withPercentProgress(WorktreeCreationPhase.CheckingOut, onProgress, progress =>
+			let commitish = selectedBranch;
+			if (!branch) {
+				const [head, currentBranch] = await Promise.all([
+					this._gitService.getHEAD(repositoryRoot),
+					this._gitService.getCurrentBranch(repositoryRoot),
+				]);
+				if (!head && currentBranch === selectedBranch) {
+					const tree = await this._gitService.captureWorkingTreeAsTree(repositoryRoot);
+					const snapshotCommit = tree
+						? await this._gitService.commitTree(repositoryRoot, tree, undefined, 'Initialize isolated worktree', { useInternalIdentity: true })
+						: undefined;
+					if (!snapshotCommit) {
+						throw new Error(localize('agentHost.worktree.unbornSnapshotFailed', "Couldn't capture the workspace files for the isolated worktree."));
+					}
+					commitish = snapshotCommit;
+				}
+			}
+
+			const { gitLfsPointerFiles } = await withPercentProgress(WorktreeCreationPhase.CheckingOut, onProgress, progress =>
 				this._gitService.addWorktree(repositoryRoot, {
 					path: worktreePath,
-					commitish: selectedBranch,
+					commitish,
 					newBranchName,
 					track: false,
 					onProgress: progress,
 				}));
 
-			return { branchName: newBranchName, worktreePath };
+			return { branchName: newBranchName, worktreePath, gitLfsPointerFiles };
 		});
 
-		return this._completeWorktreeCreation(request, { checkoutRoot, repositoryRoot, worktreePath, branchName, baseBranch });
+		return this._completeWorktreeCreation(request, { checkoutRoot, repositoryRoot, worktreePath, branchName, baseBranch, gitLfsPointerFiles });
 	}
 
 	/**
@@ -1198,7 +1402,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 
 		onProgress?.(buildWorktreeProgressText(WorktreeCreationPhase.FetchingPullRequest));
 
-		const pullRequest = await this._pullRequestResolver.resolve(pullRequestUrl);
+		const pullRequest = await this._pullRequestResolver.resolve(pullRequestUrl, request.credentialSource, request.credentialSource ? request.sessionUri.toString() : undefined);
 		const remotes = await this._gitService.getFetchRemotes(repositoryRoot) ?? [];
 		const remote = findRemoteForRepository(remotes, pullRequest.webHost, pullRequest.owner, pullRequest.repo);
 		if (!remote) {
@@ -1207,9 +1411,9 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		const worktreeBranchPrefix = typeof request.config?.[SessionConfigKey.WorktreeBranchPrefix] === 'string'
 			? request.config[SessionConfigKey.WorktreeBranchPrefix] as string
 			: undefined;
-		const branchName = getPullRequestSessionBranchName(pullRequest.number, sessionId, worktreeBranchPrefix);
-		const baseBranch = `${remote.name}/${pullRequest.baseRef}`;
-		const worktreePath = await this._worktreeCreationSequencer.queue(repositoryRoot.toString(), async () => {
+		const preferredBranchName = getPullRequestSessionBranchName(pullRequest.number, sessionId, worktreeBranchPrefix);
+		const baseBranch = `refs/remotes/${remote.name}/${pullRequest.baseRef}`;
+		const { worktreePath, branchName, gitLfsPointerFiles } = await this._worktreeCreationSequencer.queue(repositoryRoot.toString(), async () => {
 			try {
 				await this._gitService.fetch(repositoryRoot, toRemoteBranch(remote.name, pullRequest.headRef), { timeout: 60_000 });
 			} catch (error) {
@@ -1222,25 +1426,186 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			}
 
 			const worktreesRoot = getWorktreesRoot(repositoryRoot);
+			// A session that checked this pull request out before keeps that worktree and its branch, so another checkout takes another name.
+			let branchName = preferredBranchName;
+			for (let attempt = 2; await this._branchNameCollides(repositoryRoot, branchName, worktreeBranchPrefix); attempt++) {
+				if (attempt > MAX_PULL_REQUEST_BRANCH_ATTEMPTS) {
+					throw new Error(localize('agentHost.pullRequest.branchNameTaken', "Couldn't find a free branch name for pull request #{0}: '{1}' and its numbered variants already exist.", pullRequest.number, preferredBranchName));
+				}
+				branchName = `${preferredBranchName}-${attempt}`;
+			}
 			const worktreePath = URI.joinPath(worktreesRoot, getWorktreeName(branchName, worktreeBranchPrefix));
 			onProgress?.(buildWorktreeProgressText(WorktreeCreationPhase.CheckingOut));
 			await request.onWillCreate?.({ repositoryRoot, worktreePath, baseBranch, branchName });
 			await fs.mkdir(worktreesRoot.fsPath, { recursive: true });
 			// Git's default `branch.autoSetupMerge` makes a branch started from a
 			// remote-tracking branch track it, whatever the local branch is named.
-			await withPercentProgress(WorktreeCreationPhase.CheckingOut, onProgress, progress =>
+			const { gitLfsPointerFiles } = await withPercentProgress(WorktreeCreationPhase.CheckingOut, onProgress, progress =>
 				this._gitService.addWorktree(repositoryRoot, {
 					path: worktreePath,
-					commitish: `${remote.name}/${pullRequest.headRef}`,
+					commitish: toRemoteBranch(remote.name, pullRequest.headRef).ref,
 					newBranchName: branchName,
 					track: true,
 					onProgress: progress,
 				}));
-			return worktreePath;
+			return { worktreePath, branchName, gitLfsPointerFiles };
 		});
 		this._logService.info(`[${this._logLabel}:${sessionId}] Checked out pull request #${pullRequest.number} ('${pullRequest.headRef}') on '${branchName}' at '${worktreePath.fsPath}'`);
 
-		return this._completeWorktreeCreation(request, { checkoutRoot, repositoryRoot, worktreePath, branchName, baseBranch });
+		return this._completeWorktreeCreation(request, { checkoutRoot, repositoryRoot, worktreePath, branchName, baseBranch, gitLfsPointerFiles });
+	}
+
+	/** Whether a branch named `branchName`, or its worktree folder, already exists. */
+	private async _branchNameCollides(repositoryRoot: URI, branchName: string, worktreeBranchPrefix: string | undefined): Promise<boolean> {
+		if (await this._gitService.branchExists(repositoryRoot, branchName).catch(() => true)) {
+			return true;
+		}
+		return fileExists(URI.joinPath(getWorktreesRoot(repositoryRoot), getWorktreeName(branchName, worktreeBranchPrefix)).fsPath);
+	}
+
+	async findPullRequestClones(chatFolders: readonly URI[], otherFolders: readonly URI[], pullRequest: IPullRequestRepository): Promise<IPullRequestClones> {
+		const seenFolders = new Set<string>();
+		const candidates = [
+			...chatFolders.map(folder => ({ folder, ofChat: true })),
+			...otherFolders.map(folder => ({ folder, ofChat: false })),
+		].filter(({ folder }) => {
+			const key = extUriBiasedIgnorePathCase.getComparisonKey(folder);
+			if (folder.scheme !== Schemas.file || seenFolders.has(key)) {
+				return false;
+			}
+			seenFolders.add(key);
+			return true;
+		}).slice(0, MAX_PULL_REQUEST_CLONE_CANDIDATES);
+		const limiter = new Limiter<IPullRequestClone | undefined>(PULL_REQUEST_CLONE_SEARCH_CONCURRENCY);
+		let found: (IPullRequestClone | undefined)[];
+		try {
+			found = await Promise.all(candidates.map(({ folder }) => limiter.queue(() => this._findPullRequestClone(folder, pullRequest).catch(() => undefined))));
+		} finally {
+			limiter.dispose();
+		}
+		const clones = new Map<string, IPullRequestClone>();
+		let chatClone: IPullRequestClone | undefined;
+		found.forEach((clone, index) => {
+			if (!clone) {
+				return;
+			}
+			const key = extUriBiasedIgnorePathCase.getComparisonKey(clone.repositoryRoot);
+			if (!clones.has(key)) {
+				clones.set(key, clone);
+			}
+			if (candidates[index].ofChat) {
+				chatClone ??= clones.get(key);
+			}
+		});
+		return { clones: [...clones.values()], chatClone };
+	}
+
+	private async _findPullRequestClone(folder: URI, pullRequest: IPullRequestRepository): Promise<IPullRequestClone | undefined> {
+		const checkoutRoot = await this._gitService.getRepositoryRoot(folder, { refreshIfNone: true });
+		if (!checkoutRoot) {
+			return undefined;
+		}
+		const repositoryRoot = await this._resolvePrimaryWorktreeRoot(checkoutRoot, checkoutRoot);
+		const remote = findRemoteForRepository(await this._gitService.getFetchRemotes(repositoryRoot) ?? [], pullRequest.webHost, pullRequest.owner, pullRequest.repo);
+		return remote ? { repositoryRoot, remote } : undefined;
+	}
+
+	async canCheckOutPullRequestInPlace(clone: IPullRequestClone, pullRequestNumber: number): Promise<boolean> {
+		return await this._getInPlaceCheckoutBase(clone, pullRequestNumber) !== undefined;
+	}
+
+	/**
+	 * The default branch the clone is on when the pull request can be checked out in it (see
+	 * {@link canCheckOutPullRequestInPlace}), else `undefined`.
+	 */
+	private async _getInPlaceCheckoutBase({ repositoryRoot, remote }: IPullRequestClone, pullRequestNumber: number): Promise<string | undefined> {
+		try {
+			// Refs first: the working tree is only read for a clone that could otherwise check out in place.
+			const [currentBranch, defaultBranch, branchExists] = await Promise.all([
+				this._gitService.getCurrentBranch(repositoryRoot),
+				// A remote added after cloning, such as the upstream of a fork, has no default branch; the clone's own then.
+				this._gitService.getDefaultBranch2(repositoryRoot, remote.name).then(branch => branch ?? this._gitService.getDefaultBranch2(repositoryRoot)),
+				this._gitService.branchExists(repositoryRoot, getPullRequestBranchName(pullRequestNumber)),
+			]);
+			return currentBranch !== undefined && defaultBranch?.kind === GitRefType.Head && defaultBranch.name === currentBranch && !branchExists
+				&& !await this._gitService.hasUncommittedChanges(repositoryRoot, { strict: true })
+				? currentBranch
+				: undefined;
+		} catch (error) {
+			this._logService.warn(`[${this._logLabel}] Could not check whether a pull request can be checked out in '${repositoryRoot.fsPath}': ${errorMessage(error)}`);
+			return undefined;
+		}
+	}
+
+	async checkOutPullRequestInPlace(clone: IPullRequestClone, pullRequest: IResolvedPullRequest): Promise<IPullRequestInPlaceCheckout> {
+		const { repositoryRoot, remote } = clone;
+		const branchName = getPullRequestBranchName(pullRequest.number);
+		const baseBranch = toRemoteBranch(remote.name, pullRequest.baseRef);
+		const cannotCheckOut = () => new Error(localize('agentHost.pullRequest.cannotCheckOutInPlace', "Pull request #{0} can no longer be checked out in '{1}': it must be on its default branch with no uncommitted changes, and without a branch named '{2}'.", pullRequest.number, repositoryRoot.fsPath, branchName));
+		// Serialized with worktree creation in the same repository, which fetches into it too.
+		const checkedOut = await this._worktreeCreationSequencer.queue(repositoryRoot.toString(), async () => {
+			// The clone may have changed since it was inspected.
+			const previous = await this._getInPlaceCheckoutBase(clone, pullRequest.number);
+			if (previous === undefined) {
+				throw cannotCheckOut();
+			}
+			const headBranch = toRemoteBranch(remote.name, pullRequest.headRef);
+			try {
+				await this._gitService.fetch(repositoryRoot, headBranch, { timeout: 60_000 });
+			} catch (error) {
+				throw new Error(localize('agentHost.pullRequest.fetchFailed', "Couldn't fetch branch '{0}' of pull request #{1} from remote '{2}': {3}", pullRequest.headRef, pullRequest.number, remote.name, errorMessage(error)));
+			}
+			// Branch Changes compare against the base, which a failed fetch only leaves stale, as for a worktree of the pull request.
+			try {
+				await this._gitService.fetch(repositoryRoot, baseBranch, { timeout: 60_000 });
+			} catch (error) {
+				this._logService.warn(`[${this._logLabel}] Failed to fetch base branch '${pullRequest.baseRef}' of pull request #${pullRequest.number}: ${errorMessage(error)}`);
+			}
+			// The user can keep working in the clone while the fetch runs.
+			if (await this._getInPlaceCheckoutBase(clone, pullRequest.number) !== previous) {
+				throw cannotCheckOut();
+			}
+			try {
+				await this._gitService.createBranch(repositoryRoot, branchName, { checkout: true, startPoint: headBranch.ref, track: true });
+			} catch (error) {
+				// Git can fail after it switched, such as when a post-checkout hook fails.
+				try {
+					await this._restorePullRequestCheckout(repositoryRoot, branchName, previous, await this._gitService.revParse(repositoryRoot, `refs/heads/${branchName}`));
+				} catch (restoreError) {
+					this._logService.warn(`[${this._logLabel}] Could not restore '${repositoryRoot.fsPath}' after checking out pull request #${pullRequest.number} failed: ${errorMessage(restoreError)}`);
+				}
+				throw error;
+			}
+			return { previous, head: await this._gitService.revParse(repositoryRoot, 'HEAD') };
+		});
+		this._logService.info(`[${this._logLabel}] Checked out pull request #${pullRequest.number} ('${pullRequest.headRef}') on '${branchName}' in '${repositoryRoot.fsPath}'`);
+		return {
+			branchName,
+			baseBranch: baseBranch.ref,
+			restore: () => this._worktreeCreationSequencer.queue(repositoryRoot.toString(), () => this._restorePullRequestCheckout(repositoryRoot, branchName, checkedOut.previous, checkedOut.head)),
+		};
+	}
+
+	/**
+	 * Checks out `previous` again and deletes `branchName`, only while the clone is still on `branchName` at `head`,
+	 * as the in-place checkout left it, with nothing committed to it or changed since.
+	 */
+	private async _restorePullRequestCheckout(repositoryRoot: URI, branchName: string, previous: string, head: string | undefined): Promise<void> {
+		if (head === undefined
+			|| await this._gitService.getCurrentBranch(repositoryRoot) !== branchName
+			|| await this._gitService.revParse(repositoryRoot, 'HEAD') !== head
+			|| await this._gitService.hasUncommittedChanges(repositoryRoot, { strict: true })) {
+			return;
+		}
+		try {
+			await this._gitService.checkout(repositoryRoot, previous);
+		} catch (error) {
+			// A failing post-checkout hook fails the checkout after it switched.
+			if (await this._gitService.getCurrentBranch(repositoryRoot) !== previous) {
+				throw error;
+			}
+		}
+		await this._gitService.deleteRefs(repositoryRoot, [`refs/heads/${branchName}`]);
 	}
 
 	/**
@@ -1250,10 +1615,10 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 	 */
 	private async _completeWorktreeCreation(
 		request: IResolveWorkingDirectoryRequest,
-		worktree: { readonly checkoutRoot: URI; readonly repositoryRoot: URI; readonly worktreePath: URI; readonly branchName: string; readonly baseBranch: string | undefined },
+		worktree: { readonly checkoutRoot: URI; readonly repositoryRoot: URI; readonly worktreePath: URI; readonly branchName: string; readonly baseBranch: string | undefined; readonly gitLfsPointerFiles: boolean },
 	): Promise<URI> {
 		const { config, sessionId, sessionUri, onProgress } = request;
-		const { checkoutRoot, repositoryRoot, worktreePath, branchName, baseBranch } = worktree;
+		const { checkoutRoot, repositoryRoot, worktreePath, branchName, baseBranch, gitLfsPointerFiles } = worktree;
 		const worktreeIncludeFiles = readStringArray(config?.[SessionConfigKey.WorktreeIncludeFiles]);
 		const worktreeSymlinkFolders = readStringArray(config?.[SessionConfigKey.WorktreeSymlinkFolders]);
 		let createdSymlinkFolders: readonly string[] = [];
@@ -1284,7 +1649,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		try {
 			await this._writeWorktreeMetadata(
 				sessionUri,
-				{ repositoryRoot, worktreePath, baseBranch, branchName },
+				{ repositoryRoot, worktreePath, baseBranch, branchName, gitLfsPointerFiles },
 				{ sourceRoot: checkoutRoot, patterns: worktreeSymlinkFolders ?? [] },
 			);
 		} catch (error) {
@@ -1312,13 +1677,17 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 
 		const storedMetadata = await this._readWorktreeMetadata(sessionUri).catch(() => undefined);
 		const meta = isEqual(storedMetadata?.worktreePath, workingDirectory) ? storedMetadata : undefined;
+		// A folder shared since a chat moved, or one inside it, is recorded by its original owner: its co-owners recorded
+		// its branch and repository (Block 5). Read before the archived case, which resumes for history from its repository.
+		const shared = meta ? undefined : await this._findSharedWorktree(workingDirectory);
 		const archived = await this._isSessionArchived(sessionUri);
 		if (archived) {
-			if (meta?.repositoryRoot) {
+			const repositoryRoot = meta?.repositoryRoot ?? (shared && URI.parse(shared.repositoryRoot));
+			if (repositoryRoot) {
 				try {
-					await fs.access(meta.repositoryRoot.fsPath);
-					this._logService.info(`[${this._logLabel}:${sessionId}] Archived session working directory '${workingDirectory.fsPath}' is missing; resuming against repository root '${meta.repositoryRoot.fsPath}' for history`);
-					return meta.repositoryRoot;
+					await fs.access(repositoryRoot.fsPath);
+					this._logService.info(`[${this._logLabel}:${sessionId}] Archived session working directory '${workingDirectory.fsPath}' is missing; resuming against repository root '${repositoryRoot.fsPath}' for history`);
+					return repositoryRoot;
 				} catch {
 					// Fall through when the repository root is also gone.
 				}
@@ -1328,6 +1697,17 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		}
 
 		let recreateFailureReason: string | undefined;
+		if (shared) {
+			// Its checkout root is recreated under the folder's lock; the chat resumes in its own folder inside it.
+			const root = URI.parse(shared.worktreePath);
+			const worktree = { worktree: root, repositoryRoot: URI.parse(shared.repositoryRoot), branchName: shared.branch };
+			const recreated = await this._sequencer.queue(root.toString(), async () => await fileExists(root.fsPath) ? { ok: true as const } : this._recreateSharedWorktree(worktree));
+			if (recreated.ok) {
+				this._logService.info(`[${this._logLabel}:${sessionId}] Recreated missing shared worktree '${root.fsPath}' on resume`);
+				return workingDirectory;
+			}
+			recreateFailureReason = recreated.reason;
+		}
 		if (meta?.worktreePath && meta.repositoryRoot) {
 			const recreated = await this._recreateWorktree(sessionId, {
 				branchName: meta.branchName,
@@ -1335,7 +1715,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				repositoryRoot: meta.repositoryRoot,
 				symlinkPatterns: meta.symlinkPatterns,
 				symlinkSourceRoot: meta.symlinkSourceRoot,
-			});
+			}, sessionUri);
 			if (recreated.ok) {
 				this._logService.info(`[${this._logLabel}:${sessionId}] Recreated missing worktree '${meta.worktreePath.fsPath}' for a live session on resume`);
 				return meta.worktreePath;
@@ -1345,6 +1725,24 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 
 		this._logService.warn(`[${this._logLabel}:${sessionId}] Cannot resume: working directory '${workingDirectory.fsPath}' is missing and its worktree could not be recreated${recreateFailureReason ? `: ${recreateFailureReason}` : ''}`);
 		throw new SessionWorkingDirectoryMissingError(workingDirectory, recreateFailureReason);
+	}
+
+	/**
+	 * The shared worktree recorded at `directory` or the innermost one containing it, from its co-owner rows (Block 5).
+	 * Read only when a folder is missing on resume: one lookup per ancestor until a recorded worktree is found.
+	 */
+	private async _findSharedWorktree(directory: URI): Promise<ISessionStateWorktreeCoOwner | undefined> {
+		for (let candidate = directory; ;) {
+			const shared = (await this._sessionStateStore.readWorktreeCoOwners(candidate.toString()))[0];
+			if (shared) {
+				return shared;
+			}
+			const parent = dirname(candidate);
+			if (isEqual(parent, candidate)) {
+				return undefined;
+			}
+			candidate = parent;
+		}
 	}
 
 	/**
@@ -1406,25 +1804,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				const handle = existing?.handle ?? generateUuid();
 				await this._sequencer.queue(handle, async () => {
 					if (!existing) {
-						const record = detachedWorktreeRecordUri(handle);
-						const ref = this._sessionDataService.openDatabase(record);
-						try {
-							await ref.object.setMetadataValues({
-								[DETACHED_WORKTREE_OWNER]: sessionUri.toString(),
-								[DETACHED_WORKTREE_CREATED_AT]: String(Date.now()),
-								[DETACHED_WORKTREE_CLAIMED]: 'false',
-								[WORKTREE_META_BRANCH]: metadata.branchName,
-								[WORKTREE_META_PATH]: worktreePath.toString(),
-								[WORKTREE_META_REPOSITORY_ROOT]: repositoryRoot.toString(),
-								...(baseBranch ? { [META_DIFF_BASE_BRANCH]: baseBranch } : {}),
-								...(metadata.symlinkPatterns && metadata.symlinkSourceRoot ? {
-									[WORKTREE_META_SYMLINK_PATTERNS]: JSON.stringify(metadata.symlinkPatterns),
-									[WORKTREE_META_SYMLINK_SOURCE_ROOT]: metadata.symlinkSourceRoot.toString(),
-								} : {}),
-							});
-						} finally {
-							ref.dispose();
-						}
+						await this._writeDetachedRecord(handle, sessionUri, { ...metadata, worktreePath, repositoryRoot }, baseBranch);
 						values[ADDITIONAL_WORKTREES_METADATA_KEY] = JSON.stringify([...worktrees, {
 							handle, workingDirectory: worktreePath.toString(), repositoryRoot: repositoryRoot.toString(),
 						}]);
@@ -1446,6 +1826,103 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			this._worktreeDeletionRetries.delete(sessionId);
 			this.clearPending(sessionId);
 		});
+	}
+
+	async prepareWorktreeHandOver(sessionUri: URI, sessionId: string): Promise<IWorktreeHandOver | undefined> {
+		return this._sequencer.queue(sessionId, async () => {
+			const metadata = await this._readWorktreeMetadata(sessionUri);
+			const worktreePath = metadata?.worktreePath;
+			const repositoryRoot = metadata?.repositoryRoot;
+			if (!metadata || !worktreePath || !repositoryRoot) {
+				return undefined;
+			}
+			const handle = generateUuid();
+			const baseBranch = await this._sessionStateStore.readBaseBranchWithoutImport(sessionUri, undefined);
+			const written = new DeferredPromise<void>();
+			const lease = new DeferredPromise<void>();
+			// Owned by the source until the move commits: an interrupted hand-over is discarded by reconciliation.
+			void this._sequencer.queue(handle, async () => {
+				try {
+					await this._writeDetachedRecord(handle, sessionUri, { ...metadata, worktreePath, repositoryRoot }, baseBranch);
+					written.complete();
+				} catch (error) {
+					written.error(error);
+					return;
+				}
+				await lease.p;
+			});
+			await written.p;
+			return { handle, workingDirectory: worktreePath.toString(), repositoryRoot: repositoryRoot.toString(), dispose: () => lease.complete() };
+		});
+	}
+
+	async completeWorktreeHandOver(sessionId: string, handle: string, owner: URI): Promise<void> {
+		await this.setDetachedWorktreeOwner(handle, owner);
+		await this._sequencer.queue(sessionId, async () => {
+			this._materializedWorktrees.delete(sessionId);
+			this.takePendingAnnouncement(sessionId);
+			this._creationErrors.delete(sessionId);
+			this._worktreeDeletionRetries.delete(sessionId);
+			this.clearPending(sessionId);
+		});
+	}
+
+	async setDetachedWorktreeOwner(handle: string, owner: URI): Promise<void> {
+		await this._sequencer.queue(handle, async () => {
+			const ref = await this._sessionDataService.tryOpenDatabase(detachedWorktreeRecordUri(handle));
+			if (!ref) {
+				throw new Error(`Unknown detached worktree handle: ${handle}`);
+			}
+			try {
+				await ref.object.setMetadataValues({
+					[DETACHED_WORKTREE_OWNER]: owner.toString(),
+					[DETACHED_WORKTREE_CLAIMED]: 'true',
+					[DETACHED_WORKTREE_LAST_SEEN_AT]: String(Date.now()),
+				});
+			} finally {
+				ref.dispose();
+			}
+		});
+	}
+
+	async recreateSharedWorktree(worktree: IRecordedWorktree): Promise<void> {
+		await this._sequencer.queue(worktree.worktree.toString(), async () => {
+			if (await fileExists(worktree.worktree.fsPath)) {
+				return;
+			}
+			await this._recreateSharedWorktree(worktree);
+		});
+	}
+
+	/** Recreates a shared worktree folder; the caller holds its lock. Not cached as any session's worktree. */
+	private async _recreateSharedWorktree(worktree: IRecordedWorktree): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+		const key = worktree.worktree.toString();
+		const result = await this._recreateWorktree(key, { branchName: worktree.branchName, worktreePath: worktree.worktree, repositoryRoot: worktree.repositoryRoot });
+		this._materializedWorktrees.delete(key);
+		return result;
+	}
+
+	/** Writes a detached worktree record for a session's worktree, owned by `owner` and not claimed yet. The caller holds the handle's lock. */
+	private async _writeDetachedRecord(handle: string, owner: URI, metadata: IWorktreeMetadata & { readonly worktreePath: URI; readonly repositoryRoot: URI }, baseBranch: string | undefined): Promise<void> {
+		const ref = this._sessionDataService.openDatabase(detachedWorktreeRecordUri(handle));
+		try {
+			await ref.object.setMetadataValues({
+				[DETACHED_WORKTREE_OWNER]: owner.toString(),
+				[DETACHED_WORKTREE_CREATED_AT]: String(Date.now()),
+				[DETACHED_WORKTREE_CLAIMED]: 'false',
+				[WORKTREE_META_BRANCH]: metadata.branchName,
+				[WORKTREE_META_PATH]: metadata.worktreePath.toString(),
+				[WORKTREE_META_REPOSITORY_ROOT]: metadata.repositoryRoot.toString(),
+				...(baseBranch ? { [META_DIFF_BASE_BRANCH]: baseBranch } : {}),
+				...(metadata.gitLfsPointerFiles ? { [WORKTREE_META_GIT_LFS_POINTER_FILES]: 'true' } : {}),
+				...(metadata.symlinkPatterns && metadata.symlinkSourceRoot ? {
+					[WORKTREE_META_SYMLINK_PATTERNS]: JSON.stringify(metadata.symlinkPatterns),
+					[WORKTREE_META_SYMLINK_SOURCE_ROOT]: metadata.symlinkSourceRoot.toString(),
+				} : {}),
+			});
+		} finally {
+			ref.dispose();
+		}
 	}
 
 	/** Resolves the worktree to remove before the session database is deleted. */
@@ -1530,6 +2007,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		await this.removeSessionWorktree(sessionId, worktree);
 		const keys = [
 			WORKTREE_META_BRANCH,
+			WORKTREE_META_MANAGED_CLEANUP,
 			WORKTREE_META_PATH,
 			WORKTREE_META_REPOSITORY_ROOT,
 			WORKTREE_META_SYMLINK_PATTERNS,
@@ -1568,8 +2046,9 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 	}
 
 	async readSessionWorktreeForRemoval(sessionUri: URI, options?: IReadWorktreeForRemovalOptions): Promise<IRecordedWorktree | undefined> {
-		const values = await this._sessionStateStore.readWithoutImport(sessionUri, [WORKTREE_META_BRANCH, WORKTREE_META_PATH, WORKTREE_META_REPOSITORY_ROOT, LEGACY_WORKTREE_META_WORKING_DIRECTORY]);
-		return recordedWorktree(values.get(WORKTREE_META_BRANCH), values.get(WORKTREE_META_PATH) ?? values.get(LEGACY_WORKTREE_META_WORKING_DIRECTORY), values.get(WORKTREE_META_REPOSITORY_ROOT))
+		const values = await this._sessionStateStore.readWithoutImport(sessionUri, [WORKTREE_META_BRANCH, WORKTREE_META_PATH, WORKTREE_META_REPOSITORY_ROOT, LEGACY_WORKTREE_META_WORKING_DIRECTORY, WORKTREE_META_MANAGED_CLEANUP]);
+		const recorded = recordedWorktree(values.get(WORKTREE_META_BRANCH), values.get(WORKTREE_META_PATH) ?? values.get(LEGACY_WORKTREE_META_WORKING_DIRECTORY), values.get(WORKTREE_META_REPOSITORY_ROOT));
+		return (recorded && values.get(WORKTREE_META_MANAGED_CLEANUP) === 'true' ? { ...recorded, managedCleanup: true } : recorded)
 			?? (options?.includeUnpersisted ? this._knownWorktree(AgentSession.id(sessionUri)) : undefined);
 	}
 
@@ -1585,8 +2064,16 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		return worktree && { worktree: worktree.worktree, repositoryRoot: worktree.repositoryRoot, branchName: this._materializedWorktrees.get(key)?.branchName ?? '' };
 	}
 
-	async removeRecordedWorktree(key: string, recorded: IRecordedWorktree, mode: WorktreeRemovalMode, canRemove?: () => Promise<boolean>): Promise<WorktreeRemovalOutcome> {
+	async removeRecordedWorktree(key: string, recorded: IRecordedWorktree, mode: WorktreeRemovalMode, canRemove?: () => Promise<boolean>, discardChanges = false): Promise<WorktreeRemovalOutcome> {
 		const { worktree, branchName } = recorded;
+		if (discardChanges) {
+			if (canRemove && !await canRemove()) {
+				return 'inUse';
+			}
+			await this._gitService.removeWorktree(recorded.repositoryRoot, worktree, { force: true, discardChanges: true });
+			this._forgetRemovedWorktree(key);
+			return 'removed';
+		}
 		if (!await fileExists(worktree.fsPath)) {
 			// Prune its registration, so the branch is free and unarchive can recreate the folder.
 			if (await fileExists(recorded.repositoryRoot.fsPath)) {
@@ -1596,11 +2083,24 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			return 'removed';
 		}
 		const repositoryRoot = await this._resolvePrimaryWorktreeRoot(worktree, recorded.repositoryRoot);
+		if (!await this._gitService.isWorktreeRegistered(repositoryRoot, worktree)) {
+			// A previous removal released the checkout. Do not run status/commit in residue:
+			// Git could discover a containing repository instead of the original worktree.
+			if (canRemove && !await canRemove()) {
+				return 'inUse';
+			}
+			await this._gitService.removeWorktree(repositoryRoot, worktree, { force: true });
+			this._forgetRemovedWorktree(key);
+			return 'removed';
+		}
 		if (mode === 'delete') {
-			// A deleted owner cannot recreate it: force-remove.
+			// A deleted owner cannot recreate it: force-remove after the Git service preserves dirty work.
 			this._creationErrors.delete(key);
 			this.clearPending(key);
 		} else {
+			if (!await fileExists(URI.joinPath(worktree, '.git').fsPath)) {
+				throw new Error(`Cannot preserve registered worktree '${worktree.fsPath}': its .git file is missing`);
+			}
 			// Without the branch the folder could not be recreated on unarchive, so leave it intact.
 			if (!await this._gitService.branchExists(repositoryRoot, branchName).catch(() => false)) {
 				this._logService.info(`[${this._logLabel}:${key}] Skipping worktree cleanup: branch '${branchName}' is missing`);
@@ -1608,7 +2108,11 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			}
 			if (mode === 'commit') {
 				if (await this._gitService.hasUncommittedChanges(worktree).catch(() => true)) {
-					await this._gitService.commitAll(worktree, localize('worktreeIsolation.commitMessage', "Saving uncommitted changes before archiving session"));
+					if (canRemove && !await canRemove()) {
+						return 'inUse';
+					}
+					// This commit only preserves work, so it must not prompt for a signing passphrase in the background.
+					await this._gitService.commit(worktree, localize('worktreeIsolation.commitMessage', "Saving uncommitted changes before archiving session"), { all: true, noVerify: true, signCommit: false });
 				}
 			} else if (!await this._isBranchUpToDateWithRemote(worktree, branchName, key)) {
 				return 'skipped';
@@ -1664,24 +2168,30 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		if (!meta?.worktreePath || !meta.repositoryRoot) {
 			return;
 		}
-		// Skip if the worktree directory already exists — nothing to do.
-		try {
-			await fs.access(meta.worktreePath.fsPath);
-			return;
-		} catch {
-			// expected when the worktree was cleaned up on archive
-		}
+		const { worktreePath, repositoryRoot } = meta;
+		// Also under the folder's lock (inside the owner's, as removals and resume take them): a co-owner's removal of a
+		// shared worktree holds only that lock, and may still be removing a folder that exists now (Block 5).
+		await this._sequencer.queue(worktreePath.toString(), async () => {
+			// Skip if the worktree directory already exists — nothing to do.
+			try {
+				await fs.access(worktreePath.fsPath);
+				return;
+			} catch {
+				// expected when the worktree was cleaned up on archive
+			}
 
-		await this._recreateWorktree(sessionId, {
-			branchName: meta.branchName,
-			worktreePath: meta.worktreePath,
-			repositoryRoot: meta.repositoryRoot,
-			symlinkPatterns: meta.symlinkPatterns,
-			symlinkSourceRoot: meta.symlinkSourceRoot,
+			await this._recreateWorktree(sessionId, {
+				branchName: meta.branchName,
+				worktreePath,
+				repositoryRoot,
+				symlinkPatterns: meta.symlinkPatterns,
+				symlinkSourceRoot: meta.symlinkSourceRoot,
+			}, sessionUri);
 		});
 	}
 
-	private async _recreateWorktree(sessionId: string, meta: { readonly branchName: string; readonly worktreePath: URI; readonly repositoryRoot: URI; readonly symlinkPatterns?: readonly string[]; readonly symlinkSourceRoot?: URI }): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+	/** Re-adds a worktree for its branch; `metadataResource`, when given, records whether the new checkout has Git LFS pointer files. */
+	private async _recreateWorktree(sessionId: string, meta: { readonly branchName: string; readonly worktreePath: URI; readonly repositoryRoot: URI; readonly symlinkPatterns?: readonly string[]; readonly symlinkSourceRoot?: URI }, metadataResource?: URI): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
 		const { branchName, worktreePath, repositoryRoot, symlinkPatterns, symlinkSourceRoot } = meta;
 		const branchPresent = await this._gitService.branchExists(repositoryRoot, branchName).catch(() => false);
 		if (!branchPresent) {
@@ -1691,7 +2201,14 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		}
 		try {
 			await fs.mkdir(URI.joinPath(worktreePath, '..').fsPath, { recursive: true });
-			await this._gitService.addExistingWorktree(repositoryRoot, worktreePath, branchName);
+			const { gitLfsPointerFiles } = await this._gitService.addExistingWorktree(repositoryRoot, worktreePath, branchName);
+			if (metadataResource) {
+				try {
+					await this._writeMetadata(metadataResource, { [WORKTREE_META_GIT_LFS_POINTER_FILES]: gitLfsPointerFiles ? 'true' : null }, SessionStateMirrorFlush.Immediate);
+				} catch (error) {
+					this._logService.warn(`[${this._logLabel}:${sessionId}] Failed to persist Git LFS state of recreated worktree '${worktreePath.fsPath}': ${errorMessage(error)}`);
+				}
+			}
 			if (symlinkSourceRoot && symlinkPatterns?.length) {
 				try {
 					await this._gitService.symlinkWorktreeFolders(symlinkSourceRoot, worktreePath, symlinkPatterns, sessionId);
@@ -1744,7 +2261,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 	 * gone (resume recreates it) and when it still exists but the predecessor recorded
 	 * a base branch that could not otherwise be recovered without a remote (#333642).
 	 */
-	async recordAdoptedWorktreeMetadata(sessionUri: URI, metadata: { readonly branchName: string; readonly baseBranch: string | undefined; readonly worktreePath: URI; readonly repositoryRoot: URI }): Promise<void> {
+	async recordAdoptedWorktreeMetadata(sessionUri: URI, metadata: { readonly branchName: string; readonly baseBranch: string | undefined; readonly worktreePath: URI; readonly repositoryRoot: URI; readonly managedCleanup?: boolean }): Promise<void> {
 		this._logService.info(`[${this._logLabel}:${AgentSession.id(sessionUri)}] Recorded adopted worktree metadata: worktree='${metadata.worktreePath.fsPath}' branch='${metadata.branchName}' base='${metadata.baseBranch ?? '(none)'}' repo='${metadata.repositoryRoot.fsPath}'`);
 		await this._writeWorktreeMetadata(sessionUri, metadata);
 	}
@@ -1785,7 +2302,8 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		if (!primaryRoot || isEqual(primaryRoot, worktreeRoot)) {
 			return undefined;
 		}
-		const baseBranch = (await this._gitService.getDefaultBranch(primaryRoot).catch(() => undefined))?.name;
+		// The base is the default branch's upstream when it has one, like the base a new worktree records.
+		const baseBranch = await resolveDefaultBaseBranchRef(this._gitService, primaryRoot, undefined).catch(() => undefined);
 		return { worktreeRoot, primaryRoot, baseBranch };
 	}
 
@@ -1832,8 +2350,8 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		} : undefined;
 	}
 
-	private _getGitInfo(workingDirectory: URI): Promise<IIsolationGitInfo | undefined> {
-		const key = workingDirectory.toString();
+	private _getGitInfo(workingDirectory: URI, resolveDefaultBranch: boolean): Promise<IIsolationGitInfo | undefined> {
+		const key = JSON.stringify([workingDirectory.toString(), resolveDefaultBranch]);
 		const pending = this._pendingGitInfo.get(key);
 		if (pending) {
 			return pending;
@@ -1841,36 +2359,31 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 
 		// Overlapping callers share one best-effort read, including changes made
 		// while it is in flight. Once settled, the next caller reads Git afresh.
-		const request = this._readGitInfo(workingDirectory)
+		const request = this._readGitInfo(workingDirectory, resolveDefaultBranch)
 			.finally(() => this._pendingGitInfo.delete(key));
 		this._pendingGitInfo.set(key, request);
 
 		return request;
 	}
 
-	private async _readGitInfo(workingDirectory: URI): Promise<IIsolationGitInfo | undefined> {
+	private async _readGitInfo(workingDirectory: URI, resolveDefaultBranch: boolean): Promise<IIsolationGitInfo | undefined> {
 		const repositoryRoot = await this._gitService.getRepositoryRoot(workingDirectory, { refreshIfNone: true });
 		if (!repositoryRoot) {
 			return undefined;
 		}
 
-		// Worktree creation requires a valid commit and fails for an unborn HEAD.
-		const headCommit = await this._gitService.revParse(repositoryRoot, 'HEAD').catch(() => undefined);
-		if (!headCommit) {
-			return undefined;
-		}
-
-		// Get HEAD and default branch in parallel
 		const [headRef, defaultBranch] = await Promise.all([
-			this._gitService.getHEAD(repositoryRoot),
-			this._gitService.getDefaultBranch2(repositoryRoot),
+			this._gitService.getHEAD(repositoryRoot, { nameOnly: !resolveDefaultBranch }),
+			resolveDefaultBranch ? this._gitService.getDefaultBranch2(repositoryRoot) : undefined,
 		]);
 
 		if (!headRef) {
-			return undefined;
+			// Unborn branches use a working-tree snapshot when creating the isolated worktree.
+			const headName = await this._gitService.getCurrentBranch(repositoryRoot);
+			return headName ? { headName, defaultBranch: undefined } : undefined;
 		}
 
-		return { headRef, defaultBranch };
+		return { headName: headRef.name, defaultBranch };
 	}
 
 	/**
@@ -1899,13 +2412,15 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 
 	private async _writeWorktreeMetadata(
 		sessionUri: URI,
-		metadata: { branchName: string; baseBranch: string | undefined; worktreePath: URI; repositoryRoot: URI },
+		metadata: { branchName: string; baseBranch: string | undefined; worktreePath: URI; repositoryRoot: URI; managedCleanup?: boolean; gitLfsPointerFiles?: boolean },
 		symlinkSetup?: { readonly sourceRoot: URI; readonly patterns: readonly string[] },
 	): Promise<void> {
 		const values: Record<string, string | null> = {
 			[WORKTREE_META_BRANCH]: metadata.branchName,
 			[WORKTREE_META_PATH]: metadata.worktreePath.toString(),
 			[WORKTREE_META_REPOSITORY_ROOT]: metadata.repositoryRoot.toString(),
+			[WORKTREE_META_GIT_LFS_POINTER_FILES]: metadata.gitLfsPointerFiles ? 'true' : null,
+			...(metadata.managedCleanup ? { [WORKTREE_META_MANAGED_CLEANUP]: 'true' } : {}),
 		};
 		if (metadata.baseBranch) {
 			values[META_DIFF_BASE_BRANCH] = metadata.baseBranch;
@@ -1996,6 +2511,7 @@ export class NullAgentHostWorktreeIsolation implements IAgentHostWorktreeIsolati
 	async resolveForWorkspaceConversion(_request: IResolveWorkingDirectoryRequest): Promise<URI | undefined> { return undefined; }
 	async createDetachedWorktree(_request: Omit<IResolveWorkingDirectoryRequest, 'sessionUri' | 'sessionId'>): Promise<{ handle: string; worktree: URI }> { throw new Error('Worktree isolation is not supported.'); }
 	async claimDetachedWorktree(_handle: string): Promise<void> { }
+	async getDetachedWorktreePaths(): Promise<readonly URI[]> { return []; }
 	async markDetachedWorktreeArchived(_handle: string, _archived: boolean): Promise<boolean> { return false; }
 	async recreateDetachedWorktreeOnUnarchive(_handle: string): Promise<void> { }
 	async canAutomaticallyDeleteDetachedWorktree(_handle: string): Promise<boolean> { return true; }
@@ -2021,12 +2537,19 @@ export class NullAgentHostWorktreeIsolation implements IAgentHostWorktreeIsolati
 	async readDetachedWorktreeForRemoval(_handle: string, _options?: IReadWorktreeForRemovalOptions): Promise<IRecordedWorktree | undefined> { return undefined; }
 	async removeRecordedWorktree(_key: string, _worktree: IRecordedWorktree, _mode: WorktreeRemovalMode, _canRemove?: () => Promise<boolean>): Promise<WorktreeRemovalOutcome> { return 'removed'; }
 	async readWorktreeMetadata(_sessionUri: URI): Promise<IWorktreeMetadata | undefined> { return undefined; }
+	async prepareWorktreeHandOver(_sessionUri: URI, _sessionId: string): Promise<IWorktreeHandOver | undefined> { return undefined; }
+	async completeWorktreeHandOver(_sessionId: string, _handle: string, _owner: URI): Promise<void> { }
+	async setDetachedWorktreeOwner(_handle: string, _owner: URI): Promise<void> { }
+	async recreateSharedWorktree(_worktree: IRecordedWorktree): Promise<void> { }
 	async adoptExistingWorktreeMetadata(_sessionUri: URI, _workingDirectory: URI): Promise<boolean> { return false; }
 	async recordAdoptedWorktreeMetadata(_sessionUri: URI, _metadata: { readonly branchName: string; readonly baseBranch: string | undefined; readonly worktreePath: URI; readonly repositoryRoot: URI }): Promise<void> { }
 	async resolveExternalWorktreeProject(_workingDirectory: URI): Promise<IResolvedExternalWorktreeProject | undefined> { return undefined; }
 	async recordExternalWorktreeProject(_sessionUri: URI, _workingDirectory: URI): Promise<IAgentSessionProjectInfo | undefined> { return undefined; }
 	async resolveWorktreeProject(_sessionUri: URI): Promise<IAgentSessionProjectInfo | undefined> { return undefined; }
 	sessionWorktreeInfo(_sessionId: string): IAgentHostSessionWorktreeInfo | undefined { return undefined; }
+	async findPullRequestClones(_chatFolders: readonly URI[], _otherFolders: readonly URI[], _pullRequest: IPullRequestRepository): Promise<IPullRequestClones> { return { clones: [], chatClone: undefined }; }
+	async canCheckOutPullRequestInPlace(_clone: IPullRequestClone, _pullRequestNumber: number): Promise<boolean> { return false; }
+	async checkOutPullRequestInPlace(_clone: IPullRequestClone, _pullRequest: IResolvedPullRequest): Promise<IPullRequestInPlaceCheckout> { throw new Error('Worktree isolation is not supported.'); }
 }
 
 /**
@@ -2138,25 +2661,29 @@ export async function readPersistedWorktreeMetadata(source: WorktreeMetadataSour
 export async function applySavedWorktreeAnnouncement(source: WorktreeMetadataSource, sessionUri: URI, turns: readonly Turn[]): Promise<readonly Turn[]> {
 	const notice = await readPersistedWorktreeNotice(source, sessionUri).catch(() => undefined);
 	if (notice?.kind === 'failure') {
-		return prependWorktreeFailureToFirstTurn(turns, notice.diagnostic);
+		return prependPartsToFirstTurn(turns, [buildWorktreeFailureNotification(notice.diagnostic)]);
 	}
 	if (notice?.kind !== 'success') {
 		return turns;
 	}
-	return prependAnnouncementToFirstTurn(turns, buildWorktreeAnnouncementText(notice.branchName));
+	const announcement = buildWorktreeAnnouncementText(notice.branchName);
+	if (notice.gitLfsPointerFiles) {
+		return prependPartsToFirstTurn(turns, [{ kind: ResponsePartKind.Markdown, id: generateUuid(), content: announcement }, buildWorktreeGitLfsNotification()]);
+	}
+	return prependAnnouncementToFirstTurn(turns, announcement);
 }
 
-async function readPersistedWorktreeNotice(source: WorktreeMetadataSource, sessionUri: URI): Promise<{ kind: 'success'; branchName: string } | { kind: 'failure'; diagnostic?: string } | undefined> {
+async function readPersistedWorktreeNotice(source: WorktreeMetadataSource, sessionUri: URI): Promise<{ kind: 'success'; branchName: string; gitLfsPointerFiles: boolean } | { kind: 'failure'; diagnostic?: string } | undefined> {
 	const opened = await source(sessionUri);
 	if (!opened) {
 		return undefined;
 	}
 	try {
-		const values = await opened.reader.getMetadataObject({ [WORKTREE_META_BRANCH]: true, [WORKTREE_META_CREATION_FAILURE]: true });
+		const values = await opened.reader.getMetadataObject({ [WORKTREE_META_BRANCH]: true, [WORKTREE_META_CREATION_FAILURE]: true, [WORKTREE_META_GIT_LFS_POINTER_FILES]: true });
 		const branchName = values[WORKTREE_META_BRANCH];
 		const failureRaw = values[WORKTREE_META_CREATION_FAILURE];
 		if (branchName) {
-			return { kind: 'success', branchName };
+			return { kind: 'success', branchName, gitLfsPointerFiles: values[WORKTREE_META_GIT_LFS_POINTER_FILES] === 'true' };
 		}
 		if (!failureRaw) {
 			return undefined;
@@ -2178,15 +2705,20 @@ async function readPersistedWorktreeNotice(source: WorktreeMetadataSource, sessi
 	}
 }
 
-async function readWorktreeMetadataValues(reader: WorktreeMetadataReader, sessionUri: URI, logService: ILogService): Promise<IWorktreeMetadata | undefined> {
-	const values = await reader.getMetadataObject({
+function readWorktreeMetadataFields(reader: WorktreeMetadataReader) {
+	return reader.getMetadataObject({
 		[WORKTREE_META_BRANCH]: true,
 		[WORKTREE_META_PATH]: true,
 		[WORKTREE_META_REPOSITORY_ROOT]: true,
 		[WORKTREE_META_SYMLINK_PATTERNS]: true,
 		[WORKTREE_META_SYMLINK_SOURCE_ROOT]: true,
+		[WORKTREE_META_GIT_LFS_POINTER_FILES]: true,
 		[LEGACY_WORKTREE_META_WORKING_DIRECTORY]: true,
 	});
+}
+
+async function readWorktreeMetadataValues(reader: WorktreeMetadataReader, sessionUri: URI, logService: ILogService): Promise<IWorktreeMetadata | undefined> {
+	const values = await readWorktreeMetadataFields(reader);
 	const branchName = values[WORKTREE_META_BRANCH];
 	const worktreePathRaw = values[WORKTREE_META_PATH];
 	const repositoryRootRaw = values[WORKTREE_META_REPOSITORY_ROOT];
@@ -2217,5 +2749,8 @@ async function readWorktreeMetadataValues(reader: WorktreeMetadataReader, sessio
 			logService.warn(`[WorktreeIsolation] Failed to read worktree symlink metadata for '${sessionUri.toString()}': ${errorMessage(error)}`);
 		}
 	}
-	return { branchName, worktreePath, repositoryRoot, symlinkPatterns, symlinkSourceRoot };
+	return {
+		branchName, worktreePath, repositoryRoot, symlinkPatterns, symlinkSourceRoot,
+		...(values[WORKTREE_META_GIT_LFS_POINTER_FILES] === 'true' ? { gitLfsPointerFiles: true } : {}),
+	};
 }

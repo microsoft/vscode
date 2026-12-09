@@ -9,7 +9,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import type { McpServerSource } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
-import { CustomizationType, McpServerStatus, type ChildCustomization, type Customization } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { CustomizationType, McpServerStatus, type ChildCustomization, type Customization, type PluginCustomization } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
@@ -21,7 +21,7 @@ import { IChatChangeEvent, IChatModel, IChatRequestModel } from '../../../common
 import { CustomizationsTelemetryContribution, CustomizationsTelemetryService, ICustomizationsTelemetryService } from '../../../browser/aiCustomization/customizationsTelemetryService.js';
 
 suite('CustomizationsTelemetryService', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('reports source counts once from the completed session snapshot', () => {
 		const customizationService = new class extends mock<IAgentHostCustomizationService>() {
@@ -33,6 +33,9 @@ suite('CustomizationsTelemetryService', () => {
 			override getWorkingDirectories() {
 				return ['file:///workspace'];
 			}
+			override getClientPluginUri(_session: URI, plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined {
+				return plugin.clientId === 'vscode' ? URI.parse(plugin.uri) : undefined;
+			}
 			override getCustomizations(): readonly Customization[] {
 				return [
 					plugin('file:///plugin', [
@@ -41,7 +44,10 @@ suite('CustomizationsTelemetryService', () => {
 					plugin('vscode-synced-customization:/bundle', [
 						child(CustomizationType.Agent, 'file:///host/agents/extension.agent.md'),
 						child(CustomizationType.Skill, 'file:///host/skills/builtin/SKILL.md'),
-					]),
+					], 'vscode'),
+					plugin('vscode-synced-customization:/foreign-bundle', [
+						child(CustomizationType.Agent, 'file:///foreign/agents/extension.agent.md'),
+					], 'foreign'),
 					directory([
 						child(CustomizationType.Rule, 'file:///workspace/.github/instructions/workspace.instructions.md'),
 						child(CustomizationType.Hook, 'file:///user/hooks/hooks.json'),
@@ -100,7 +106,7 @@ suite('CustomizationsTelemetryService', () => {
 		}, {
 			errors: [],
 			events: [
-				event('agent', { extensionCount: 1 }),
+				event('agent', { extensionCount: 1, pluginCount: 1 }),
 				event('instructions', { workspaceCount: 1 }),
 				event('prompt', { pluginCount: 1 }),
 				event('skill', { builtinCount: 1 }),
@@ -111,6 +117,33 @@ suite('CustomizationsTelemetryService', () => {
 		});
 	});
 
+	test('stops waiting when a new session is disposed', () => {
+		const requests = disposables.add(new Emitter<IChatRequestAcceptedEvent>());
+		const changes = disposables.add(new Emitter<IChatChangeEvent>());
+		const disposed = disposables.add(new Emitter<void>());
+		const request = new class extends mock<IChatRequestModel>() { override readonly id = 'first'; }();
+		const model = new class extends mock<IChatModel>() {
+			override readonly onDidChange = changes.event;
+			override readonly onDidDispose = disposed.event;
+			override readonly lastRequest = request;
+		}();
+		const reported: string[] = [];
+		const contribution = disposables.add(new CustomizationsTelemetryContribution(new class extends mock<IChatService>() {
+			override readonly onDidAcceptRequest = requests.event;
+			override getSession(): IChatModel { return model; }
+		}(), new class extends mock<ICustomizationsTelemetryService>() {
+			override reportNewSession(resource: URI): void { reported.push(resource.toString()); }
+		}()));
+
+		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/disposed'), isNewSession: true });
+		disposed.fire();
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify the pending entry is released without exposing a test-only API.
+		const listening = { changes: changes.hasListeners(), disposed: disposed.hasListeners(), pending: contribution['_pendingReports'].size };
+		changes.fire({ kind: 'completedRequest', request });
+
+		assert.deepStrictEqual({ listening, reported }, { listening: { changes: false, disposed: false, pending: 0 }, reported: [] });
+	});
+
 	test('reports after the first accepted request for a new session completes', () => {
 		const requests = new Emitter<IChatRequestAcceptedEvent>();
 		const reported: string[] = [];
@@ -118,13 +151,17 @@ suite('CustomizationsTelemetryService', () => {
 		const secondRequest = new class extends mock<IChatRequestModel>() { override readonly id = 'second'; }();
 		const firstModelChanges = new Emitter<IChatChangeEvent>();
 		const secondModelChanges = new Emitter<IChatChangeEvent>();
+		const firstModelDisposed = disposables.add(new Emitter<void>());
+		const secondModelDisposed = disposables.add(new Emitter<void>());
 		const models = new Map<string, IChatModel>([
 			['agent-host-copilotcli:/one', new class extends mock<IChatModel>() {
 				override readonly onDidChange = firstModelChanges.event;
+				override readonly onDidDispose = firstModelDisposed.event;
 				override readonly lastRequest = firstRequest;
 			}()],
 			['agent-host-claude:/two', new class extends mock<IChatModel>() {
 				override readonly onDidChange = secondModelChanges.event;
+				override readonly onDidDispose = secondModelDisposed.event;
 				override readonly lastRequest = secondRequest;
 			}()],
 		]);
@@ -142,19 +179,29 @@ suite('CustomizationsTelemetryService', () => {
 		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/one'), isNewSession: true });
 		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/one'), isNewSession: false });
 		requests.fire({ chatSessionResource: URI.parse('agent-host-claude:/two'), isNewSession: true });
-		assert.deepStrictEqual(reported, []);
+		const reportedBeforeCompletion = [...reported];
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify pending entries without exposing a test-only API.
+		const pendingBeforeCompletion = contribution['_pendingReports'].size;
 
 		firstModelChanges.fire({ kind: 'completedRequest', request: firstRequest });
 		secondModelChanges.fire({ kind: 'completedRequest', request: secondRequest });
+		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/one'), isNewSession: false });
+		firstModelChanges.fire({ kind: 'completedRequest', request: firstRequest });
+		const listening = [firstModelChanges, secondModelChanges, firstModelDisposed, secondModelDisposed].map(emitter => emitter.hasListeners());
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify pending entries without exposing a test-only API.
+		const pendingAfterCompletion = contribution['_pendingReports'].size;
 		contribution.dispose();
 		requests.dispose();
 		firstModelChanges.dispose();
 		secondModelChanges.dispose();
 
-		assert.deepStrictEqual(reported, [
-			'agent-host-copilotcli:/one',
-			'agent-host-claude:/two',
-		]);
+		assert.deepStrictEqual({ reportedBeforeCompletion, pendingBeforeCompletion, reported, listening, pendingAfterCompletion }, {
+			reportedBeforeCompletion: [],
+			pendingBeforeCompletion: 2,
+			reported: ['agent-host-copilotcli:/one', 'agent-host-claude:/two'],
+			listening: [false, false, false, false],
+			pendingAfterCompletion: 0,
+		});
 	});
 });
 
@@ -167,11 +214,12 @@ function child(type: ChildCustomization['type'], uri: string): ChildCustomizatio
 	} as ChildCustomization;
 }
 
-function plugin(uri: string, children: ChildCustomization[]): Customization {
+function plugin(uri: string, children: ChildCustomization[], clientId?: string): Customization {
 	return {
 		id: uri,
 		uri,
 		type: CustomizationType.Plugin,
+		clientId,
 		name: uri,
 		children,
 	};

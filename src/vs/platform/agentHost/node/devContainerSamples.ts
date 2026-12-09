@@ -5,16 +5,19 @@
 
 import { createHash, randomUUID } from 'crypto';
 import { readFile, rename, rm, writeFile } from 'fs/promises';
+import { isCancellationError } from '../../../base/common/errors.js';
 import { ParseError, parse } from '../../../base/common/json.js';
 import { join } from '../../../base/common/path.js';
+import { vLiteral, vObj, vOptionalProp, vString } from '../../../base/common/validation.js';
 import { localize } from '../../../nls.js';
 import { DevContainerSample, getDevContainerSampleFolder, getDevContainerSampleUrl, IDevContainerRepository } from '../common/devContainerSamples.js';
 import { prepareOwnerOnlyDirectory } from './localAgentHostMetadata.js';
 import { shellEscape } from './sshRemoteAgentHostHelpers.js';
 import { devContainerServerCacheMount } from './devContainerServerCache.js';
 import { devContainerSandboxRunArgs } from './devContainerSandbox.js';
+import { devContainerStateFallbackTarget, getDevContainerStateMount, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, isDevContainerRunning, isDevContainerStateVolumeFor } from './devContainerState.js';
 
-interface ICommandResult {
+export interface ICommandResult {
 	readonly stdout: string;
 	readonly stderr: string;
 	readonly code: number;
@@ -25,6 +28,14 @@ interface ISampleCommands {
 	readonly devcontainer: (args: readonly string[]) => Promise<ICommandResult>;
 	readonly readSource: () => Promise<{ readonly commitSha: string; readonly content: string }>;
 	readonly onContainerStarted: (containerId: string) => void;
+	/**
+	 * Links user state folders if the container has a state volume, which containers created with the setting on keep.
+	 * `selectorArgs` select the container for the Dev Containers CLI, which applies `configuration`.
+	 * `keepExistingFolders` is whether the container was running before `up`, so its processes may be using the folders.
+	 */
+	readonly linkUserState?: (containerId: string, remoteUser: string, selectorArgs: readonly string[], configuration: Record<string, unknown>, keepExistingFolders: boolean) => Promise<void>;
+	/** Reports that the state volume was added, or the error adding it. */
+	readonly reportUserStateMount?: (error?: unknown) => void;
 }
 
 export interface IPreparedDevContainerSample {
@@ -47,6 +58,11 @@ function getExtensionRepositoryUrl(sample: DevContainerSample): string {
 	return `https://github.com/Microsoft/${getDevContainerSampleFolder(sample)}`;
 }
 
+/** The label of the volumes that a sample is cloned into, by this host or the Dev Containers extension. */
+export function getDevContainerSampleVolumeLabel(sample: DevContainerSample): string {
+	return `vsch.local.repository=${getExtensionRepositoryUrl(sample)}`;
+}
+
 export function getDevContainerSampleLabels(repository: IDevContainerRepository): readonly string[] {
 	return [
 		`vsch.local.repository=${repository.repositoryPath}`,
@@ -56,7 +72,7 @@ export function getDevContainerSampleLabels(repository: IDevContainerRepository)
 	];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -76,7 +92,7 @@ export function parseDevContainerSampleConfiguration(content: string): Record<st
 	return { ...config, image: config.image };
 }
 
-async function writeAtomic(path: string, content: string): Promise<void> {
+export async function writeAtomic(path: string, content: string): Promise<void> {
 	const temporaryPath = `${path}.${randomUUID()}`;
 	try {
 		await writeFile(temporaryPath, content, { mode: 0o600, flag: 'wx' });
@@ -86,14 +102,58 @@ async function writeAtomic(path: string, content: string): Promise<void> {
 	}
 }
 
-function checked(result: ICommandResult, operation: string): string {
+export function checked(result: ICommandResult, operation: string): string {
 	if (result.code !== 0) {
 		throw new Error(localize('devContainerSample.commandFailed', "{0} failed (exit {1}): {2}", operation, result.code, result.stderr || result.stdout));
 	}
 	return result.stdout;
 }
 
-export async function prepareDevContainerSample(sample: DevContainerSample, cacheDirectory: string, commands: ISampleCommands, sandboxEnabled = false): Promise<IPreparedDevContainerSample> {
+const devContainerErrorResultValidator = vObj({
+	outcome: vLiteral('error'),
+	description: vOptionalProp(vString()),
+	message: vOptionalProp(vString()),
+});
+
+/** The error result a failed Dev Container CLI command wrote to stdout. */
+export function parseDevContainerErrorResult(stdout: string): { readonly description?: string; readonly message?: string } | undefined {
+	for (const line of stdout.trim().split('\n').reverse()) {
+		try {
+			const { content, error } = devContainerErrorResultValidator.validate(JSON.parse(line));
+			if (!error) {
+				return content;
+			}
+		} catch {
+			// Continue scanning earlier output lines.
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Describes a failed Dev Container CLI command with its error result, e.g., which lifecycle command failed and its
+ * command line, for the user. The command's log, which the Dev Container output shows, is too long for that.
+ */
+export function getDevContainerCliErrorResultMessage(stdout: string): string | undefined {
+	const result = parseDevContainerErrorResult(stdout);
+	const description = result?.description?.trim();
+	const message = result?.message?.trim();
+	if (description && message && message !== description) {
+		return localize({ key: 'devContainerSample.cliErrorResult', comment: ['{0} is the Dev Container CLI\'s description of a failure, e.g., "postCreateCommand from devcontainer.json failed.", and {1} its error message, e.g., "Command failed: /bin/sh -c exit 7".'] }, "{0} {1}", description, message);
+	}
+	return description || message || undefined;
+}
+
+/** Like {@link checked}, but reports a failed Dev Container CLI command's error result instead of its log. */
+export function checkedDevContainer(result: ICommandResult, operation: string): string {
+	const message = result.code !== 0 ? getDevContainerCliErrorResultMessage(result.stdout) : undefined;
+	if (message) {
+		throw new Error(message);
+	}
+	return checked(result, operation);
+}
+
+export async function prepareDevContainerSample(sample: DevContainerSample, cacheDirectory: string, commands: ISampleCommands, sandboxEnabled = false, persistUserState = false): Promise<IPreparedDevContainerSample> {
 	await prepareOwnerOnlyDirectory(cacheDirectory);
 	const sourcePath = join(cacheDirectory, 'source.json');
 	let sourceContent: string | undefined;
@@ -141,13 +201,38 @@ export async function prepareDevContainerSample(sample: DevContainerSample, cach
 	}));
 	await writeConfig(config);
 	const cliArgs = ['--override-config', configPath, ...getDevContainerSampleLabels(repository).flatMap(label => ['--id-label', label])];
-	const up = await commands.devcontainer(['up', '--log-level', 'debug', ...cliArgs, '--skip-post-create', '--mount', devContainerServerCacheMount]);
+	const userStateMountArgs: string[] = [];
+	if (persistUserState) {
+		const idLabels = getDevContainerSampleLabels(repository);
+		const stateVolumeName = getDevContainerStateVolumeName(idLabels);
+		try {
+			if (!existingVolumes.includes(stateVolumeName)) {
+				checked(await commands.docker(['volume', 'create', ...getDevContainerStateVolumeLabels(idLabels).flatMap(label => ['--label', label]), stateVolumeName]), 'docker volume create');
+			} else if (!isDevContainerStateVolumeFor(JSON.parse(checked(await commands.docker(['volume', 'inspect', '--format', '{{json .Labels}}', stateVolumeName]), 'docker volume inspect')), idLabels)) {
+				throw new Error(localize('devContainerSample.stateVolumeConflict', "The Docker volume '{0}' is not the state volume of this sample.", stateVolumeName));
+			}
+		} catch (error) {
+			if (!isCancellationError(error)) {
+				commands.reportUserStateMount?.(error);
+			}
+			throw error;
+		}
+		commands.reportUserStateMount?.();
+		// The repository volume is mounted at /workspaces.
+		userStateMountArgs.push('--mount', getDevContainerStateMount(idLabels, devContainerStateFallbackTarget));
+	}
+	let keepExistingFolders = true;
+	if (commands.linkUserState) {
+		const existing = await commands.docker(['ps', '-a', '--format', '{{.State}}', ...getDevContainerSampleLabels(repository).flatMap(label => ['--filter', `label=${label}`])]);
+		keepExistingFolders = existing.code !== 0 || existing.stdout.split(/\r?\n/).some(isDevContainerRunning);
+	}
+	const up = await commands.devcontainer(['up', '--log-level', 'debug', ...cliArgs, '--skip-post-create', '--mount', devContainerServerCacheMount, ...userStateMountArgs]);
 	const errors: ParseError[] = [];
 	const result: unknown = parse(up.stdout.trim().split(/\r?\n/).at(-1) ?? '', errors);
 	if (isRecord(result) && typeof result.containerId === 'string' && result.containerId) {
 		commands.onContainerStarted(result.containerId);
 	}
-	checked(up, 'devcontainer up');
+	checkedDevContainer(up, 'devcontainer up');
 	if (errors.length || !isRecord(result) || result.outcome !== 'success' || typeof result.containerId !== 'string' || !result.containerId || typeof result.remoteUser !== 'string' || !result.remoteUser || result.remoteWorkspaceFolder !== workspace) {
 		throw new Error(localize('devContainerSample.invalidUpResult', "The Dev Container CLI returned an invalid sample container."));
 	}
@@ -178,7 +263,9 @@ fi`;
 	}
 	await writeConfig(actualConfig);
 	await writeAtomic(sourcePath, JSON.stringify({ commit: source.commit, content: actualContent }));
-	const lifecycleOutput = checked(await commands.devcontainer(['run-user-commands', '--log-level', 'debug', ...cliArgs, '--container-id', result.containerId]), 'devcontainer run-user-commands');
+	// Link once the checkout's configuration is in the override, so its remoteEnv selects the home folder.
+	await commands.linkUserState?.(result.containerId, result.remoteUser, cliArgs, actualConfig, keepExistingFolders);
+	const lifecycleOutput = checkedDevContainer(await commands.devcontainer(['run-user-commands', '--log-level', 'debug', ...cliArgs, '--container-id', result.containerId]), 'devcontainer run-user-commands');
 	const lifecycleResult: unknown = JSON.parse(lifecycleOutput.trim().split(/\r?\n/).at(-1)!);
 	if (!isRecord(lifecycleResult) || lifecycleResult.outcome !== 'success') {
 		throw new Error(localize('devContainerSample.lifecycleFailed', "The sample's Dev Container lifecycle commands failed: {0}", lifecycleOutput));

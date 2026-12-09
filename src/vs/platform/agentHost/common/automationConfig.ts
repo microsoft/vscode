@@ -4,12 +4,24 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../nls.js';
+import { ConfigurationScope, IConfigurationPropertySchema } from '../../configuration/common/configurationRegistry.js';
 import { createSchema, migrateLegacyAutopilotConfig, schemaProperty } from './agentHostSchema.js';
 import { KNOWN_MODE_VALUES, SessionConfigKey } from './sessionConfigKeys.js';
 
 export const AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY = 'automationsEnabled';
-export const AGENT_HOST_AUTOMATION_RUN_TIMEOUT_MINUTES_CONFIG_KEY = 'automationRunTimeoutMinutes';
-export const DEFAULT_AGENT_HOST_AUTOMATION_RUN_TIMEOUT_MINUTES = 30;
+export const AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY = 'automationsRunInBackground';
+export const CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING = 'chat.automations.runInBackground';
+
+export const automationBackgroundConfigurationProperties = {
+	[CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: {
+		type: 'boolean',
+		default: false,
+		scope: ConfigurationScope.MACHINE,
+		tags: ['experimental'],
+		description: localize('chat.automations.runInBackground', "Allows scheduled automations to run in the background on supported Agent Hosts, using cached authentication when available. Disabling does not stop connected automations or manual runs."),
+		agentHost: { key: AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY },
+	},
+} satisfies Record<string, IConfigurationPropertySchema>;
 
 export const automationRootConfigSchema = createSchema({
 	[AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: schemaProperty<boolean>({
@@ -18,11 +30,11 @@ export const automationRootConfigSchema = createSchema({
 		description: localize('agentHost.automationsEnabled.description', "Whether this Agent Host may run automations."),
 		default: false,
 	}),
-	[AGENT_HOST_AUTOMATION_RUN_TIMEOUT_MINUTES_CONFIG_KEY]: schemaProperty<number>({
-		type: 'number',
-		title: localize('agentHost.automationRunTimeout', "Automation Run Timeout"),
-		description: localize('agentHost.automationRunTimeout.description', "Maximum duration of an automation run, in minutes."),
-		default: DEFAULT_AGENT_HOST_AUTOMATION_RUN_TIMEOUT_MINUTES,
+	[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.automationsRunInBackground', "Run Automations in Background"),
+		description: localize('agentHost.automationsRunInBackground.description', "Whether this Agent Host can restart for scheduled automations and reuse cached authentication without a connected client."),
+		default: false,
 	}),
 });
 

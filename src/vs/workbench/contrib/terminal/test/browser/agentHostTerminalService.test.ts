@@ -4,31 +4,43 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable, DisposableStore, IReference } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { isWeb } from '../../../../../base/common/platform.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { AgentHostClientConnectionKind } from '../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
+import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/protocol/actions.js';
-import { TerminalClaimKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
-import type { ClientAnnotationsAction, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../platform/agentHost/common/state/sessionActions.js';
+import { TerminalClaimKind, type TerminalContentPart } from '../../../../../platform/agentHost/common/state/protocol/state.js';
+import type { ActionEnvelope, ClientAnnotationsAction, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
-import { IShellLaunchConfig, ITerminalChildProcess } from '../../../../../platform/terminal/common/terminal.js';
+import { IExtensionTerminalProfile, IShellLaunchConfig, ITerminalChildProcess } from '../../../../../platform/terminal/common/terminal.js';
 import { AgentHostPty } from '../../browser/agentHostPty.js';
 import { AgentHostTerminalService } from '../../browser/agentHostTerminalService.js';
 import { ICreateTerminalOptions, ITerminalChatService, ITerminalInstance, ITerminalService } from '../../browser/terminal.js';
-import { ITerminalProfileService } from '../../common/terminal.js';
+import { ITerminalProfileProvider, ITerminalProfileService } from '../../common/terminal.js';
+
+let nextTestInstanceId = 1;
 
 class TestTerminalInstance extends mock<ITerminalInstance>() {
+	override readonly instanceId = nextTestInstanceId++;
 	override readonly store = new DisposableStore();
 	private readonly _onDisposed = this.store.add(new Emitter<ITerminalInstance>());
 	override readonly onDisposed = this._onDisposed.event;
 	override readonly onWillData = Event.None;
 	private _isDisposed = false;
 	override get isDisposed(): boolean { return this._isDisposed; }
+
+	constructor(override readonly shellLaunchConfig: IShellLaunchConfig = {}) {
+		super();
+	}
 
 	override dispose(): void {
 		if (this._isDisposed) {
@@ -42,8 +54,10 @@ class TestTerminalInstance extends mock<ITerminalInstance>() {
 
 class TestTerminalService extends mock<ITerminalService>() {
 	private readonly _ptyFactories: NonNullable<IShellLaunchConfig['customPtyImplementation']>[] = [];
+	readonly createdConfigs: IShellLaunchConfig[] = [];
 	failNextCreation = false;
 	disposeInstanceOnCreation = false;
+	onCreatingInstance: ((instance: ITerminalInstance) => void) | undefined;
 
 	constructor(private readonly _store: Pick<DisposableStore, 'add'>) {
 		super();
@@ -55,11 +69,13 @@ class TestTerminalService extends mock<ITerminalService>() {
 		const factory = (config as IShellLaunchConfig).customPtyImplementation;
 		assert.ok(factory);
 		this._ptyFactories.push(factory);
+		this.createdConfigs.push(config as IShellLaunchConfig);
 		if (this.failNextCreation) {
 			this.failNextCreation = false;
 			throw new Error('terminal creation failed');
 		}
-		const instance = this._store.add(new TestTerminalInstance());
+		const instance = this._store.add(new TestTerminalInstance(config as IShellLaunchConfig));
+		this.onCreatingInstance?.(instance);
 		if (this.disposeInstanceOnCreation) {
 			instance.dispose();
 		}
@@ -74,11 +90,16 @@ class TestTerminalService extends mock<ITerminalService>() {
 }
 
 class TestAgentConnection extends mock<IAgentConnection>() {
-	override readonly clientId = 'test-client';
 	createTerminalCallCount = 0;
 	disposeTerminalCallCount = 0;
 	disposedSubscriptions = 0;
+	/** The terminal history the host's snapshot replays when a pty attaches or reconnects. */
+	terminalContent: TerminalContentPart[] = [];
 	readonly dispatchedActions: (SessionAction | TerminalAction | ClientAnnotationsAction | IRootConfigChangedAction)[] = [];
+
+	constructor(override readonly clientId = 'test-client', override readonly clientConnectionKind: AgentHostClientConnectionKind = AgentHostClientConnectionKind.Local) {
+		super();
+	}
 
 	override async createTerminal(): Promise<void> {
 		this.createTerminalCallCount++;
@@ -93,16 +114,28 @@ class TestAgentConnection extends mock<IAgentConnection>() {
 	}
 
 	override getSubscription<T>(): IReference<IAgentSubscription<T>> {
+		const onDidApplyAction = this._onDidApplyAction;
 		return {
 			object: {
-				value: { title: 'Test Terminal', content: [], claim: { kind: TerminalClaimKind.Client, clientId: this.clientId } },
+				value: { title: 'Test Terminal', content: this.terminalContent, claim: { kind: TerminalClaimKind.Client, clientId: this.clientId } },
 				verifiedValue: undefined,
 				onDidChange: Event.None,
 				onWillApplyAction: Event.None,
-				onDidApplyAction: Event.None,
+				onDidApplyAction: onDidApplyAction.event,
 			} as IAgentSubscription<T>,
 			dispose: () => { this.disposedSubscriptions++; },
 		};
+	}
+
+	private readonly _onDidApplyAction = new Emitter<ActionEnvelope>();
+
+	/** Delivers an action the host applied to a terminal, such as the end of a command its shell reported. */
+	fireTerminalAction(action: TerminalAction): void {
+		this._onDidApplyAction.fire({ channel: '', action, serverSeq: 1, origin: undefined });
+	}
+
+	disposeEmitters(): void {
+		this._onDidApplyAction.dispose();
 	}
 }
 
@@ -110,21 +143,129 @@ suite('AgentHostTerminalService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let terminalService: TestTerminalService;
 	let connection: TestAgentConnection;
+	let profileProviders: Map<string, ITerminalProfileProvider>;
+	let contributedProfiles: IExtensionTerminalProfile[];
+	let remoteHosts: IRemoteAgentHostConnectionInfo[];
 	let service: AgentHostTerminalService;
 
 	setup(() => {
 		terminalService = new TestTerminalService(store);
 		connection = new TestAgentConnection();
+		store.add({ dispose: () => connection.disposeEmitters() });
+		profileProviders = new Map();
+		contributedProfiles = [];
+		remoteHosts = [];
 		service = store.add(new AgentHostTerminalService(
 			terminalService,
 			new class extends mock<ITerminalChatService>() {
 				override registerAhpCommandSource() { return Disposable.None; }
 				override registerTerminalInstanceWithToolSession() { }
 			},
-			new class extends mock<ITerminalProfileService>() { },
+			// Like the real service, providers are keyed by id.
+			new class extends mock<ITerminalProfileService>() {
+				override registerTerminalProfileProvider(_extensionIdentifier: string, id: string, provider: ITerminalProfileProvider): IDisposable {
+					profileProviders.set(id, provider);
+					return toDisposable(() => profileProviders.delete(id));
+				}
+				override registerInternalContributedProfile(profile: IExtensionTerminalProfile): IDisposable {
+					contributedProfiles.push(profile);
+					return toDisposable(() => contributedProfiles.splice(contributedProfiles.indexOf(profile), 1));
+				}
+			},
 			new class extends mock<IQuickInputService>() { },
 			new class extends NullLogService { readonly _logBrand = undefined; },
+			new class extends mock<IRemoteAgentHostService>() { override readonly connections = remoteHosts; },
 		));
+	});
+
+	test('terminals are titled by their process with the default icon unless named, like local terminals, and name a remote host by its current name and mark its pty as remote', async () => {
+		store.add(service.registerEntry({ name: 'This Computer', address: '__local__', getConnection: () => connection }));
+
+		await service.createTerminal(connection);
+		await service.createTerminal(connection, { name: 'Task: build' });
+		await profileProviders.get('__local__')!.createContributedTerminalProfile({});
+		await service.reviveTerminal(connection, URI.parse('agenthost-terminal:/tool-terminal'), 'tool-session');
+
+		// Like a chat session in a regular window, which has no entry for the remote host it runs on.
+		const remote = new TestAgentConnection('remote-client', AgentHostClientConnectionKind.SSH);
+		remoteHosts.push({ address: 'ssh://devbox', name: 'devbox', clientId: remote.clientId, status: RemoteAgentHostConnectionStatus.connected });
+		await service.createTerminal(remote);
+		// The host is renamed while it stays connected.
+		remoteHosts[0] = { ...remoteHosts[0], name: 'buildbox' };
+		await service.reviveTerminal(remote, URI.parse('agenthost-terminal:/remote-tool-terminal'), 'remote-tool-session');
+
+		// The host is named on desktop only.
+		assert.deepStrictEqual(terminalService.createdConfigs.map(({ name, icon, hostLabel, isRemotePty }) => ({ name, icon, hostLabel, isRemotePty })), [
+			{ name: undefined, icon: undefined, hostLabel: undefined, isRemotePty: false },
+			{ name: 'Task: build', icon: undefined, hostLabel: undefined, isRemotePty: false },
+			{ name: undefined, icon: undefined, hostLabel: undefined, isRemotePty: false },
+			{ name: undefined, icon: ThemeIcon.fromId(Codicon.chatSparkle.id), hostLabel: undefined, isRemotePty: false },
+			{ name: undefined, icon: undefined, hostLabel: isWeb ? undefined : 'devbox', isRemotePty: true },
+			{ name: undefined, icon: ThemeIcon.fromId(Codicon.chatSparkle.id), hostLabel: isWeb ? undefined : 'buildbox', isRemotePty: true },
+		]);
+	});
+
+	test('reports the exit code of the command that starts after subscribing, not of commands in the history the terminal attaches with', async () => {
+		const otherConnection = new TestAgentConnection('other-client');
+		store.add({ dispose: () => otherConnection.disposeEmitters() });
+		connection.terminalContent = [{ type: 'command', commandId: 'earlier', commandLine: 'ls', output: '', timestamp: 0, isComplete: true, exitCode: 1 }];
+		const instance = await service.createTerminal(connection);
+		const other = await service.createTerminal(otherConnection);
+		const finished: (number | undefined)[] = [];
+		const otherFinished: (number | undefined)[] = [];
+		store.add(service.onDidFinishCommand(instance)!(exitCode => finished.push(exitCode)));
+		store.add(service.onDidFinishCommand(other)!(exitCode => otherFinished.push(exitCode)));
+		await terminalService.createPty(0).start();
+		await terminalService.createPty(1).start();
+
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'install', commandLine: 'sudo apt-get install -y bubblewrap', timestamp: 1 });
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandFinished, commandId: 'install', exitCode: 100, durationMs: 5 });
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'next', commandLine: 'echo next', timestamp: 2 });
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandFinished, commandId: 'next', exitCode: 0, durationMs: 1 });
+
+		assert.deepStrictEqual({ finished, otherFinished, notAgentHost: service.onDidFinishCommand(store.add(new TestTerminalInstance())) }, {
+			finished: [100],
+			otherFinished: [],
+			notAgentHost: undefined,
+		});
+	});
+
+	test('ignores replayed completions of earlier commands after a reconnect and reports the command that finished meanwhile', async () => {
+		const instance = await service.createTerminal(connection);
+		const pty = terminalService.createPty(0);
+		await pty.start();
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'install', commandLine: 'sudo apt-get install -y slirp4netns', timestamp: 1 });
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandFinished, commandId: 'install', exitCode: 0, durationMs: 5 });
+		const finished: (number | undefined)[] = [];
+		store.add(service.onDidFinishCommand(instance)!(exitCode => finished.push(exitCode)));
+		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'modprobe', commandLine: 'sudo modprobe nf_conntrack', timestamp: 2 });
+
+		const reconnected = new TestAgentConnection('reconnected-client');
+		store.add({ dispose: () => reconnected.disposeEmitters() });
+		reconnected.terminalContent = [
+			{ type: 'command', commandId: 'install', commandLine: 'sudo apt-get install -y slirp4netns', output: '', timestamp: 1, isComplete: true, exitCode: 0, durationMs: 5 },
+			{ type: 'command', commandId: 'modprobe', commandLine: 'sudo modprobe nf_conntrack', output: '', timestamp: 2, isComplete: true, exitCode: 1, durationMs: 3 },
+		];
+		assert.strictEqual(await pty.reconnect(reconnected), true);
+
+		assert.deepStrictEqual(finished, [1]);
+	});
+
+	test('a renamed host renames its profile, which still opens a terminal on it', async () => {
+		const registration = store.add(service.registerEntry({ name: 'quick-ocean-0ns5qbp', address: 'tunnel:quick-ocean-0ns5qbp', getConnection: () => connection }));
+
+		registration.setName('agents-3');
+		await profileProviders.get('tunnel:quick-ocean-0ns5qbp')?.createContributedTerminalProfile({});
+
+		assert.deepStrictEqual({
+			contributed: contributedProfiles.map(profile => profile.title),
+			profiles: service.profiles.get().map(profile => profile.title),
+			createdTerminals: terminalService.createdConfigs.length,
+		}, {
+			contributed: ['Agent Host (agents-3)'],
+			profiles: ['Agent Host (agents-3)'],
+			createdTerminals: 1,
+		});
 	});
 
 	test('instance disposal locally disposes a created PTY without deleting the host terminal', async () => {
@@ -220,6 +361,21 @@ suite('AgentHostTerminalService', () => {
 			hostDisposeCallCount: 0,
 			reconnectResult: { recovered: 0, total: 0 },
 		});
+	});
+
+	test('knows the host and the requested cwd of a terminal from the moment the terminal service creates its instance', async () => {
+		store.add(service.registerEntry({ name: 'devbox', address: 'ssh://devbox', getConnection: () => connection }));
+		const cwd = URI.file('/workspace');
+		const known: [string | undefined, string | undefined][] = [];
+		const read = (instance: ITerminalInstance) => known.push([service.getAgentHostAddress(instance), service.getRequestedCwd(instance)?.fsPath]);
+		terminalService.onCreatingInstance = read;
+
+		const instance = await service.createTerminal(connection, { cwd });
+		read(instance);
+		// Another terminal launched with the same settings is not that terminal.
+		read(store.add(new TestTerminalInstance({ ...instance.shellLaunchConfig })));
+
+		assert.deepStrictEqual(known, [['ssh://devbox', cwd.fsPath], ['ssh://devbox', cwd.fsPath], [undefined, undefined]]);
 	});
 
 	test('a failed terminal creation disposes the PTY registration', async () => {

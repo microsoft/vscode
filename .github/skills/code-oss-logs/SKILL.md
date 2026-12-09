@@ -9,10 +9,10 @@ Find and display logs from the most recent Code OSS or Agents app dev run.
 
 ## Log Root Directories
 
-| App | Default User Data Dir | Logs Path |
+| Launch | Default User Data Dir | Logs Path |
 |-----|-----------------------|-----------|
-| Code OSS | `$HOME/.vscode-oss-dev` | `$HOME/.vscode-oss-dev/logs/` |
-| Agents app | `$HOME/.vscode-oss-dev` | `$HOME/.vscode-oss-dev/logs/` |
+| `scripts/code.sh` | `code-oss-dev` in the platform app-data dir (`~/Library/Application Support` on macOS, `~/.config` on Linux, `%APPDATA%` on Windows) | `<dir>/logs/` |
+| `.vscode/launch.json` | `$HOME/.vscode-oss-dev` | `$HOME/.vscode-oss-dev/logs/` |
 
 If Code OSS was launched with `--user-data-dir=<dir>`, use `<dir>/logs/` instead of the defaults above. Launch and debugging helpers often create temporary user data dirs under `.build/`; always prefer the exact user data dir from the launch command when it is known.
 
@@ -23,8 +23,6 @@ Each run creates a timestamped folder like `20260330T163430`. The most recent fo
 1. **Identify which app** the user is asking about: Code OSS or Agents app. If unclear, check both.
 2. **Find the most recent log folder**:
     ```bash
-    ls -lt "$HOME/.vscode-oss-dev/logs" | head -5
-    # or for a custom user data dir:
     ls -lt "<user-data-dir>/logs" | head -5
     ```
 3. **Navigate into the most recent folder** and list contents.
@@ -38,7 +36,6 @@ Each timestamped log folder has this structure:
 <timestamp>/
 ├── main.log                    # Electron main process (app lifecycle, window management)
 ├── agenthost.log               # Agent host process (Copilot agent, model listing, agent sessions)
-├── mcpGateway.log              # MCP gateway/server coordination
 ├── sharedprocess.log           # Shared process (extensions gallery, global services)
 ├── telemetry.log               # Telemetry events
 ├── terminal.log                # Terminal/pty activity
@@ -87,7 +84,7 @@ Follow the returned `clientId` through `[WebPubSubRelayTransport]` and `[RemoteA
 | Extension issues | `window1/exthost/exthost.log`, `window1/exthost/<publisher.ext>/` |
 | Copilot / agent issues | `agenthost.log`, `window1/exthost/GitHub.copilot-chat/` |
 | Agent host IPC (Agents app) | `window1/output_<timestamp>/agenthost.*.log` |
-| MCP server problems | `mcpGateway.log`, `window1/mcpServer.*.log` |
+| MCP server problems | `window1/mcpServer.*.log` |
 | Terminal problems | `terminal.log`, `ptyhost.log` |
 | Network / auth issues | `network-shared.log`, `window1/network.log` |
 | Settings sync | `userDataSync.log` |

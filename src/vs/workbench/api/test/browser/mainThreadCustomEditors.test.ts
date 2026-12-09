@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError, errorHandler, setUnexpectedErrorHandler } from '../../../../base/common/errors.js';
@@ -171,7 +171,16 @@ suite('MainThreadCustomEditors', () => {
 		instantiationService.stub(IEditorService, { activeEditor: undefined });
 		instantiationService.stub(IUriIdentityService, { asCanonicalUri: (uri: URI) => uri });
 		instantiationService.stub(IUntitledTextEditorService, { get: () => undefined });
-		instantiationService.stub(IFileService, { onDidFilesChange: Event.None, onDidChangeFileSystemProviderRegistrations: Event.None, onDidChangeFileSystemProviderCapabilities: Event.None });
+		const copies: string[] = [];
+		instantiationService.stub(IFileService, {
+			onDidFilesChange: Event.None,
+			onDidChangeFileSystemProviderRegistrations: Event.None,
+			onDidChangeFileSystemProviderCapabilities: Event.None,
+			copy: async (source: URI, target: URI, overwrite?: boolean) => {
+				copies.push(`copy(${source.path}, ${target.path}, overwrite: ${overwrite})`);
+				return undefined!;
+			},
+		});
 		instantiationService.stub(ILabelService, { onDidChangeFormatters: Event.None, getUriLabel: (uri: URI) => uri.path });
 		instantiationService.stub(IThemeService, new TestThemeService());
 		instantiationService.stub(IFilesConfigurationService, { onDidChangeReadonly: Event.None, isReadonly: () => false });
@@ -239,7 +248,7 @@ suite('MainThreadCustomEditors', () => {
 			return { input };
 		}
 
-		return { calls, models, resolvers, createInput, createDiffInput, customEditors, outlineChanges: () => outlineChanges };
+		return { calls, copies, models, resolvers, createInput, createDiffInput, customEditors, outlineChanges: () => outlineChanges };
 	}
 
 	test('custom text navigation resolves only after its editor and invalidates Outline capability on disposal', async () => {
@@ -262,6 +271,23 @@ suite('MainThreadCustomEditors', () => {
 		assert.deepStrictEqual(unexpectedErrors, []);
 	});
 
+	test('only custom text editors restore documents independently of retained webviews', async () => {
+		const text = createCustomEditors({ createCustomDocument: async () => ({ editable: false }), textEditor: true });
+		const textInput = text.createInput().input;
+		await textInput.resolve();
+		const binary = createCustomEditors({ createCustomDocument: async () => ({ editable: false }) });
+		const binaryInput = binary.createInput().input;
+		await binaryInput.resolve();
+		assert.deepStrictEqual({
+			text: textInput.webview.options.canRestoreOnRestart,
+			binary: binaryInput.webview.options.canRestoreOnRestart,
+		}, { text: true, binary: false });
+		textInput.dispose();
+		binaryInput.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(unexpectedErrors, []);
+	});
+
 	test('unregistering a text provider removes navigation from still-open panels', async () => {
 		const fixture = createCustomEditors({ createCustomDocument: async () => ({ editable: false }), textEditor: true, capabilities: { supportsNavigation: true } });
 		const first = fixture.createInput().input;
@@ -277,24 +303,22 @@ suite('MainThreadCustomEditors', () => {
 	});
 
 	test('navigation resolution is canceled when its panel closes before completion', async () => {
-		let pendingToken: CancellationToken | undefined;
-		let complete: (() => void) | undefined;
+		const navigationRequested = new DeferredPromise<CancellationToken>();
+		const navigation = new DeferredPromise<{ selection: undefined }>();
 		const fixture = createCustomEditors({
 			createCustomDocument: async () => ({ editable: false }), textEditor: true, capabilities: { supportsNavigation: true },
 			resolveNavigation: (_handle, token) => {
-				pendingToken = token;
-				return new Promise(resolve => { complete = () => resolve({ selection: undefined }); });
+				navigationRequested.complete(token);
+				return navigation.p;
 			}
 		});
 		const { input } = fixture.createInput();
 		const resolution = input.resolve();
-		while (!complete) {
-			await timeout(0);
-		}
+		const pendingToken = await navigationRequested.p;
 		input.dispose();
-		assert.strictEqual(pendingToken?.isCancellationRequested, true);
+		assert.strictEqual(pendingToken.isCancellationRequested, true);
 		await resolution;
-		complete();
+		navigation.complete({ selection: undefined });
 		assert.strictEqual(input.navigation, undefined);
 		assert.strictEqual(fixture.outlineChanges(), 0);
 		assert.deepStrictEqual(unexpectedErrors, []);
@@ -329,23 +353,21 @@ suite('MainThreadCustomEditors', () => {
 	});
 
 	test('selection notifications during navigation resolution supersede its initial snapshot', async () => {
-		let publish: (() => void) | undefined;
-		let panelHandle: string | undefined;
+		const navigationRequested = new DeferredPromise<string>();
+		const navigation = new DeferredPromise<{ selection: undefined }>();
 		const fixture = createCustomEditors({
 			createCustomDocument: async () => ({ editable: false }), textEditor: true, capabilities: { supportsNavigation: true },
 			resolveNavigation: (handle) => {
-				panelHandle = handle;
-				return new Promise(resolve => { publish = () => resolve({ selection: undefined }); });
+				navigationRequested.complete(handle);
+				return navigation.p;
 			}
 		});
 		const { input } = fixture.createInput();
 		const resolution = input.resolve();
-		while (!publish) {
-			await timeout(0);
-		}
+		const panelHandle = await navigationRequested.p;
 		const selection = { selectionStartLineNumber: 1, selectionStartColumn: 1, positionLineNumber: 1, positionColumn: 3 };
-		fixture.customEditors.$onDidChangeCustomTextEditorSelection(panelHandle!, selection);
-		publish();
+		fixture.customEditors.$onDidChangeCustomTextEditorSelection(panelHandle, selection);
+		navigation.complete({ selection: undefined });
 		await resolution;
 		assert.strictEqual(input.navigation?.selection, selection);
 		input.dispose();
@@ -416,6 +438,24 @@ suite('MainThreadCustomEditors', () => {
 				'$resolveCustomEditor(/workspace/file.custom, webview#1)',
 				'$disposeCustomDocument(/workspace/file.custom)',
 			],
+			unexpectedErrors: [],
+		});
+	});
+
+	test('saves a readonly document as another file by copying it, replacing an existing file', async () => {
+		const customEditors = createCustomEditors({ createCustomDocument: async () => ({ editable: false }) });
+
+		const { input } = customEditors.createInput();
+		await input.resolve();
+		const model = await customEditors.models.get(resource, viewType);
+		const saved = await model?.saveCustomEditorAs(resource, URI.file('/workspace/copy.custom'));
+		input.dispose();
+		await timeout(0);
+
+		assert.deepStrictEqual({ saved, copies: customEditors.copies, unexpectedErrors }, {
+			saved: true,
+			// The save dialog already asked whether to replace an existing file
+			copies: ['copy(/workspace/file.custom, /workspace/copy.custom, overwrite: true)'],
 			unexpectedErrors: [],
 		});
 	});

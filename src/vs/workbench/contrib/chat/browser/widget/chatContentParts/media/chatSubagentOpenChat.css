@@ -8,6 +8,51 @@
 	max-width: 100%;
 }
 
+/* A model router's pill is a response part of its own, spaced like the routing line it replaces. */
+.interactive-item-container > .value .chat-model-router-decision {
+	margin-bottom: var(--vscode-spacing-size160);
+}
+
+/* It replaces a full-width routing line, so it uses the response's width rather than the subagent pill's cap. */
+.chat-model-router-decision.chat-subagent-open-chat-toolbar {
+	width: auto;
+}
+
+/* Its title is a sentence that ends with the model, so it wraps rather than truncating the model away. */
+.chat-model-router-decision.chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget {
+	.chat-subagent-pill-content {
+		align-items: flex-start;
+	}
+
+	.chat-subagent-pill-icon {
+		height: 1.4em;
+	}
+
+	.chat-subagent-pill-label {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}
+
+.chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline {
+	display: inline-flex;
+	width: auto;
+	vertical-align: middle;
+}
+
+.chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline .monaco-toolbar,
+.chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline .monaco-action-bar,
+.chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline .actions-container,
+.chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline .actions-container .action-item.chat-subagent-pill-widget {
+	width: auto;
+}
+
+.chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline .monaco-action-bar .actions-container,
+.chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline .monaco-action-bar .action-item {
+	margin: 0;
+	padding: 0;
+}
+
 .chat-subagent-open-chat-toolbar .monaco-toolbar,
 .chat-subagent-open-chat-toolbar .monaco-action-bar,
 .chat-subagent-open-chat-toolbar .actions-container {
@@ -59,6 +104,28 @@
 
 .chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget.disabled .chat-subagent-pill-content {
 	cursor: default;
+}
+
+.chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline .action-item.chat-subagent-pill-widget {
+	font-size: var(--vscode-chat-font-size-body-s);
+	line-height: 1.2em;
+}
+
+.chat-subagent-open-chat-toolbar.chat-subagent-open-chat-inline .action-item.chat-subagent-pill-widget .chat-subagent-pill-content {
+	padding: 0 var(--vscode-spacing-size40);
+}
+
+.chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget .chat-subagent-pill-failure {
+	flex-shrink: 0;
+	color: var(--vscode-errorForeground);
+}
+
+.chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget .chat-subagent-pill-failure.hidden {
+	display: none;
+}
+
+.chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget.chat-subagent-failed .chat-subagent-pill-open-icon {
+	color: var(--vscode-errorForeground);
 }
 
 .chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget .chat-subagent-pill-label,
@@ -144,23 +211,31 @@
 }
 
 .chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget .chat-subagent-pill-model {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
 	flex: 0 1 auto;
 	min-width: 0;
-	max-width: 120px;
 	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 	color: var(--vscode-descriptionForeground);
-	opacity: 0.7;
 }
 
 .chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget .chat-subagent-pill-model::before {
 	content: '\00b7';
-	margin-right: var(--vscode-spacing-size40);
+	opacity: 0.7;
 }
 
 .chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget .chat-subagent-pill-model.hidden {
 	display: none;
+}
+
+.chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget .chat-subagent-pill-model-name {
+	min-width: 0;
+	max-width: 112px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	opacity: 0.7;
 }
 
 .chat-subagent-open-chat-toolbar .action-item.chat-subagent-pill-widget .chat-subagent-pill-active-tool {
@@ -171,7 +246,8 @@
 	min-width: 0;
 	min-height: var(--vscode-spacing-size240);
 	overflow: hidden;
-	margin-top: var(--vscode-spacing-size40);
+	/* Padding instead of margin keeps the raised connector inside the clipped padding box. */
+	padding-top: var(--vscode-spacing-size40);
 	margin-left: var(--vscode-spacing-size80);
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-body2);
@@ -221,68 +297,6 @@
 
 	.chat-subagent-pill-active-tool-icon {
 		margin-right: calc(var(--vscode-spacing-size240) - var(--chat-persistent-icon-left) - var(--vscode-codiconFontSize-compact));
-	}
-}
-
-@supports ((background-clip: text) or (-webkit-background-clip: text)) {
-	.monaco-enable-motion .chat-subagent-pill-active-tool-label.chat-subagent-tool-fade-out,
-	.monaco-enable-motion .chat-subagent-pill-active-tool-label.chat-subagent-tool-fade-in {
-		-webkit-mask-repeat: no-repeat;
-		mask-repeat: no-repeat;
-		-webkit-mask-size: 300% 100%;
-		mask-size: 300% 100%;
-	}
-
-	.monaco-enable-motion .chat-subagent-pill-active-tool-label.chat-subagent-tool-fade-out {
-		-webkit-mask-image: linear-gradient(90deg, transparent 0%, transparent 33%, #000 66%, #000 100%);
-		mask-image: linear-gradient(90deg, transparent 0%, transparent 33%, #000 66%, #000 100%);
-		animation: chat-subagent-tool-fade-out 220ms ease-in forwards;
-	}
-
-	.monaco-enable-motion .chat-subagent-pill-active-tool-label.chat-subagent-tool-fade-in {
-		-webkit-mask-image: linear-gradient(90deg, #000 0%, #000 33%, transparent 66%, transparent 100%);
-		mask-image: linear-gradient(90deg, #000 0%, #000 33%, transparent 66%, transparent 100%);
-		background: linear-gradient(90deg,
-				var(--vscode-descriptionForeground) 0%,
-				var(--vscode-descriptionForeground) 30%,
-				var(--vscode-foreground) 50%,
-				var(--vscode-descriptionForeground) 70%,
-				var(--vscode-descriptionForeground) 100%);
-		background-size: 250% 100%;
-		background-clip: text;
-		-webkit-background-clip: text;
-		-webkit-text-fill-color: transparent;
-		animation: chat-subagent-tool-fade-in 480ms ease-out forwards;
-	}
-}
-
-@keyframes chat-subagent-tool-fade-out {
-	from {
-		-webkit-mask-position: 100% 0;
-		mask-position: 100% 0;
-		opacity: 1;
-	}
-
-	to {
-		-webkit-mask-position: 0% 0;
-		mask-position: 0% 0;
-		opacity: 0;
-	}
-}
-
-@keyframes chat-subagent-tool-fade-in {
-	from {
-		-webkit-mask-position: 100% 0;
-		mask-position: 100% 0;
-		background-position: 120% 0;
-		opacity: 0;
-	}
-
-	to {
-		-webkit-mask-position: 0% 0;
-		mask-position: 0% 0;
-		background-position: -20% 0;
-		opacity: 1;
 	}
 }
 
