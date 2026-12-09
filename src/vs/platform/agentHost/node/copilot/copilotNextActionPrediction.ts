@@ -15,7 +15,7 @@ import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } fro
 import { withNextActionPredictionSteer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { MessageKind, ResponsePartKind, type Message, type ResponsePart } from '../../common/state/sessionState.js';
-import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, AgentHostNextActionPredictionSuggestRepliesConfigKey, AgentHostNextActionPredictionSuggestSteersConfigKey, AgentHostNextActionPredictionSuggestRedraftsConfigKey, AgentHostNextActionPredictionSuggestAnswersConfigKey, AgentHostNextActionPredictionSuggestPlanReviewsConfigKey } from '../../common/agentHostSchema.js';
 import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion, IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
 
 /** A root `user.message` that is a steer Next Action Prediction applied: the runtime's only agent-authored `autopilot` message. */
@@ -76,18 +76,24 @@ export class AutomaticAnswers {
 export const ATTRIBUTION_REPORT_TIMEOUT_MS = 1000;
 
 const nextActionPredictionOptionSettings = [
-	{ key: AgentHostNextActionPredictionEnabledConfigKey, option: 'enabled' },
-	{ key: AgentHostNextActionPredictionWorkIqConfigKey, option: 'workIq' },
-	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, option: 'answerQuestions' },
-	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, option: 'applySteers' },
-] as const satisfies readonly { readonly key: string; readonly option: keyof NextActionPredictionOptions }[];
+	{ key: AgentHostNextActionPredictionEnabledConfigKey, option: 'enabled', default: false },
+	{ key: AgentHostNextActionPredictionWorkIqConfigKey, option: 'workIq', default: false },
+	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, option: 'answerQuestions', default: false },
+	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, option: 'applySteers', default: false },
+	// Each kind of automatic suggestion is on unless the user turned it off, as in the runtime.
+	{ key: AgentHostNextActionPredictionSuggestRepliesConfigKey, option: 'suggestReplies', default: true },
+	{ key: AgentHostNextActionPredictionSuggestSteersConfigKey, option: 'suggestSteers', default: true },
+	{ key: AgentHostNextActionPredictionSuggestRedraftsConfigKey, option: 'suggestRedrafts', default: true },
+	{ key: AgentHostNextActionPredictionSuggestAnswersConfigKey, option: 'suggestAnswers', default: true },
+	{ key: AgentHostNextActionPredictionSuggestPlanReviewsConfigKey, option: 'suggestPlanReviews', default: true },
+] as const satisfies readonly { readonly key: string; readonly option: keyof NextActionPredictionOptions; readonly default: boolean }[];
 
 export type NextActionPredictionOptionConfigKey = typeof nextActionPredictionOptionSettings[number]['key'];
 
 export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => unknown): NextActionPredictionOptions {
 	const options: NextActionPredictionOptions = {};
-	for (const { key, option } of nextActionPredictionOptionSettings) {
-		options[option] = configured(key) === true;
+	for (const { key, option, default: fallback } of nextActionPredictionOptionSettings) {
+		options[option] = (configured(key) ?? fallback) === true;
 	}
 	return options;
 }
@@ -97,9 +103,9 @@ export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionO
 		return now;
 	}
 	const update: NextActionPredictionOptions = {};
-	for (const { option } of nextActionPredictionOptionSettings) {
-		if ((applied[option] ?? false) !== (now[option] ?? false)) {
-			update[option] = now[option] ?? false;
+	for (const { option, default: fallback } of nextActionPredictionOptionSettings) {
+		if ((applied[option] ?? fallback) !== (now[option] ?? fallback)) {
+			update[option] = now[option] ?? fallback;
 		}
 	}
 	return Object.keys(update).length ? update : undefined;

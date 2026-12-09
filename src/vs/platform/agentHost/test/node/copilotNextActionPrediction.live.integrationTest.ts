@@ -520,7 +520,7 @@ class LiveHost {
 		test('create sends VS Code\'s opt-in, and the host serves the session', async () => {
 			a = await host.createChat('a', model);
 			const created = host.agent.observer.latest(a.sdkSessionId)!;
-			assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { enabled: true, workIq: false, answerQuestions: false, applySteers: false });
+			assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { enabled: true, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true });
 			await until('the served chat', () => host.publishedFor(a.chat).some(s => s.served), 30_000, () => host.agent.observer.summary());
 			assert.strictEqual(host.publishedFor(a.chat).at(-1)?.session, a.context.resource.toString(), 'The agent service names the chat\'s session');
 		});
@@ -615,7 +615,7 @@ class LiveHost {
 			const resumed = host.agent.observer.opened.slice(opened).find(o => o.kind === 'resume');
 			assert.ok(resumed, 'The chat resumed its SDK session');
 			// The reset returns enablement to VS Code's default, not the runtime's rollout.
-			assert.deepStrictEqual(await until('the options VS Code asks for', () => resumed.asked[0], 30_000), { enabled: false, workIq: false, answerQuestions: false, applySteers: false });
+			assert.deepStrictEqual(await until('the options VS Code asks for', () => resumed.asked[0], 30_000), { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true });
 
 			// Another client of the session turns NAP on: VS Code shows what the runtime then offers.
 			const before = host.agent.observer.changes(a.sdkSessionId).reduce((best, c) => isAfter(c, best) ? c : best, { epoch: -1, revision: -1 });
@@ -662,7 +662,7 @@ class LiveHost {
 			const runOnce = async (attempt: number) => {
 				const c = await host.createChat(`c${attempt}`, model);
 				const created = host.agent.observer.latest(c.sdkSessionId)!;
-				assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { enabled: false, workIq: false, answerQuestions: true, applySteers: true });
+				assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { enabled: false, workIq: false, answerQuestions: true, applySteers: true, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true });
 				await host.send(c.chat, c.context, [
 					'I want a tiny hello-world script in this folder.',
 					'Before writing anything, use the ask_user tool to ask me which language to use, offering exactly two choices: Python and Go.',

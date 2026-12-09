@@ -1185,7 +1185,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 				const wrapper = store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 				sent.push({ opened: fixture.captured?.execution, updated: fixture.nextActionPrediction, launched: wrapper.launchNextActionPrediction });
 			}
-			const off = { enabled: false, workIq: false, answerQuestions: false, applySteers: false };
+			const off = { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true };
 			assert.deepStrictEqual(sent, [
 				{ opened: undefined, updated: [off], launched: off },
 				{ opened: undefined, updated: [off], launched: off },
@@ -4063,7 +4063,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 
 		const wrapper = await launcher.launch(plan, testRuntime);
 		try {
-			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }, { execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false } } }]);
+			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }, { execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true } } }]);
 		} finally {
 			wrapper.dispose();
 			await launcher.disposeByokProxyHandle();
@@ -4130,7 +4130,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 				assert.deepStrictEqual(updates, [
 					{ permissions: { sandbox: { enabled: false } } },
 					{ inference: { verbosity: 'medium' } },
-					{ execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false } } },
+					{ execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true } } },
 				]);
 			} finally {
 				wrapper.dispose();

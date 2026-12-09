@@ -29,7 +29,7 @@ import { IAgentHostProviderService } from '../../node/agentHostProviderService.j
 import type { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { AgentServiceNextActionPrediction, NextActionPredictionChannelProvider, type IAgentServiceNextActionPredictionSessions } from '../../node/agentServiceNextActionPrediction.js';
 import { answerText, NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
-import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, ATTRIBUTION_REPORT_TIMEOUT_MS } from '../../node/copilot/copilotNextActionPrediction.js';
+import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, ATTRIBUTION_REPORT_TIMEOUT_MS } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 /** A contribution's other services, for tests that keep no reply. */
@@ -116,6 +116,14 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, { enabled: true, answerQuestions: true }), { enabled: true, answerQuestions: true });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, {}), {});
 		assert.strictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true, workIq: true }), undefined);
+	});
+
+	test('each kind of automatic suggestion is on until the user turns it off, and turning it on again says so', () => {
+		const off = nextActionPredictionOptions(key => key === 'nextActionPredictionSuggestSteers' ? false : undefined);
+		assert.deepStrictEqual(off, { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: false, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(off, nextActionPredictionOptions(() => undefined)), { suggestSteers: true });
+		// An option the runtime was never sent is on there too.
+		assert.strictEqual(nextActionPredictionOptionsUpdate({ enabled: true }, { enabled: true, suggestReplies: true }), undefined);
 	});
 
 	test('runtime option updates, including harness options and reset, do not grant sharing', async () => {
