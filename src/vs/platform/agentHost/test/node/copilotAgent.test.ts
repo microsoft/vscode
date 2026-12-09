@@ -26,12 +26,12 @@ import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { DeferredPromise, raceTimeout, Throttler, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError, getErrorCode, isCancellationError } from '../../../../base/common/errors.js';
-import { Disposable, DisposableStore, MutableDisposable, toDisposable, type IDisposable, type IReference } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable, type IDisposable, type IReference } from '../../../../base/common/lifecycle.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { equals as objectsEqual } from '../../../../base/common/objects.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { isEqual, isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
+import { basename as resourceBasename, isEqual, isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
 import { autorun, observableValue, waitForState } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Promises } from '../../../../base/node/pfs.js';
@@ -127,7 +127,7 @@ import { TestAgentHostGitService as BaseTestAgentHostGitService } from '../commo
 import { IAgentHostTerminalManager } from '../../node/agentHostTerminalManager.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { AgentHostCompletions, IAgentHostCompletions } from '../../node/agentHostCompletions.js';
-import { COPILOT_AGENT_HOST_SYSTEM_MESSAGE, CopilotAgent, getCopilotManagedSettingsDiagnostics, mapDiscoveredCustomizations, type CopilotAutoTierMetadata, rebaseUnder, REFRESH_DEBOUNCE_MS, resolveCopilotOtlpMetricsEndpoint } from '../../node/copilot/copilotAgent.js';
+import { COPILOT_AGENT_HOST_SYSTEM_MESSAGE, CopilotAgent, getAutoUpdatingMarketplaces, getCopilotManagedSettingsDiagnostics, mapDiscoveredCustomizations, type CopilotAutoTierMetadata, rebaseUnder, REFRESH_DEBOUNCE_MS, resolveCopilotOtlpMetricsEndpoint } from '../../node/copilot/copilotAgent.js';
 import { buildCopilotBuiltinAgents, buildCopilotBuiltinAgentsContainer, COPILOT_BUILTIN_AGENTS, COPILOT_BUILTIN_AGENT_NAMES, getCopilotBuiltinAgentUri } from '../../node/copilot/copilotBuiltinAgents.js';
 import { buildCopilotBuiltinSkillsContainer } from '../../node/copilot/copilotBuiltinSkills.js';
 import { ICopilotChatDiscoveryScan } from '../../node/copilot/copilotChatDiscovery.js';
@@ -765,7 +765,7 @@ interface ITestCopilotModelInfo {
 
 interface ITestCopilotClient extends Pick<CopilotClient, 'start' | 'stop' | 'listSessions' | 'createSession' | 'resumeSession' | 'getSessionMetadata' | 'deleteSession'> {
 	readonly rpc: {
-		readonly user: { readonly settings: Pick<CopilotClient['rpc']['user']['settings'], 'get'> };
+		readonly user: { readonly settings: Pick<CopilotClient['rpc']['user']['settings'], 'get' | 'set'> };
 		readonly agents: CopilotAgentDiscovery;
 		readonly instructions: CopilotInstructionDiscovery;
 		readonly skills: CopilotSkillDiscovery;
@@ -779,7 +779,7 @@ interface ITestCopilotClient extends Pick<CopilotClient, 'start' | 'stop' | 'lis
 		readonly models: { readonly list: CopilotModelsList };
 		readonly decisions?: Pick<CopilotClient['rpc']['decisions'], 'ask'>;
 		readonly managedSettings: Pick<CopilotClient['rpc']['managedSettings'], 'resolve'>;
-		readonly plugins: Pick<CopilotPlugins, 'install' | 'uninstall' | 'list' | 'enable' | 'disable'> & {
+		readonly plugins: Pick<CopilotPlugins, 'install' | 'uninstall' | 'list' | 'enable' | 'disable' | 'update'> & {
 			readonly marketplaces: Pick<CopilotPluginMarketplaces, 'list' | 'add' | 'browse' | 'remove' | 'refresh'>;
 		};
 		readonly extensions: {
@@ -947,9 +947,25 @@ class TestCopilotClient implements ITestCopilotClient {
 				throw new Error('No decision model');
 			},
 		},
-		user: { settings: { get: async () => this.userSettings } },
+		user: {
+			settings: {
+				get: async () => this.userSettings,
+				set: async params => {
+					this.userSettingsSetRequests.push(params);
+				},
+			}
+		},
 		plugins: {
 			list: async () => ({ plugins: this.pluginInstallations }),
+			update: async params => {
+				this.pluginUpdateRequests.push(params);
+				await this.pluginUpdateGate?.();
+				const error = this.pluginUpdateErrors.get(params.name);
+				if (error) {
+					throw error;
+				}
+				return { previousVersion: '1.0.0', newVersion: '2.0.0', skillsInstalled: 0, changed: true };
+			},
 			enable: async ({ names }) => {
 				for (const plugin of this.pluginInstallations) {
 					if (names.includes(plugin.directSourceId ?? `${plugin.name}@${plugin.marketplace}`)) {
@@ -1031,6 +1047,11 @@ class TestCopilotClient implements ITestCopilotClient {
 	readonly pluginMarketplaceRemoveRequests: Parameters<CopilotPluginMarketplaces['remove']>[0][] = [];
 	pluginMarketplaceRefreshResults: Awaited<ReturnType<CopilotPluginMarketplaces['refresh']>>['results'] = [];
 	readonly pluginMarketplaceRefreshRequests: Parameters<CopilotPluginMarketplaces['refresh']>[0][] = [];
+	readonly userSettingsSetRequests: Parameters<CopilotClient['rpc']['user']['settings']['set']>[0][] = [];
+	readonly pluginUpdateRequests: Parameters<CopilotPlugins['update']>[0][] = [];
+	readonly pluginUpdateErrors = new Map<string, Error>();
+	/** Awaited by each `plugins.update` call before it answers. */
+	pluginUpdateGate: (() => Promise<void>) | undefined;
 	readonly modelListErrors: Error[] = [];
 	/** When set, `decisions.ask` records its request then blocks on this, and fails once it resolves. */
 	decisionsGate: Promise<void> | undefined;
@@ -3589,6 +3610,27 @@ suite('CopilotAgent', () => {
 		}
 	});
 
+	test('watches the stable install root instead of runtime-replaced plugin directories', async () => {
+		const fileService = createInMemoryFileService(disposables, Schemas.file);
+		const installRoot = URI.file('/copilot-home/installed-plugins');
+		const plugins = [URI.joinPath(installRoot, 'market', 'first'), URI.joinPath(installRoot, '_direct', 'second'), URI.file('/elsewhere/third')];
+		for (const root of plugins) {
+			await fileService.writeFile(URI.joinPath(root, '.plugin', 'plugin.json'), VSBuffer.fromString(`{"name":"${resourceBasename(root)}"}`));
+		}
+		const watching = spy(fileService, 'watch');
+		const client = new TestCopilotClient([]);
+		client.pluginInstallations = plugins.map(root => ({ name: resourceBasename(root), marketplace: 'test', enabled: true, rootPath: root.fsPath }));
+		const agent = createTestAgent(disposables, { fileService, copilotClient: client, copilotHome: '/copilot-home' });
+		afterTest(() => disposeAgent(agent));
+		try {
+			const controller = agent['_getOrCreateActiveClient'](AgentSession.uri('copilotcli', 'install-root-watch'), URI.file('/workspace')).pluginController;
+			await controller.getCustomizationsSettled();
+			assert.deepStrictEqual(watching.args.map(([resource]) => resource.path).filter(path => path.startsWith('/copilot-home/installed-plugins') || path.startsWith('/elsewhere')).sort(), ['/copilot-home/installed-plugins', '/elsewhere/third']);
+		} finally {
+			watching.restore();
+		}
+	});
+
 	test('publishes shared content revisions through customizations and preserves them across enablement', async () => {
 		const fileService = createInMemoryFileService(disposables, Schemas.file);
 		const root = URI.file('/sdk-installed/native');
@@ -3847,6 +3889,527 @@ suite('CopilotAgent', () => {
 				refresh: [],
 			},
 		});
+	});
+
+	test('reports plugin update availability from the live chat and treats unknown availability as an error', async () => {
+		const session = URI.parse('agent-host-copilotcli:/update-session');
+		const chat = URI.parse('agent-host-copilotcli:/update-session#peer');
+		const liveSession = {
+			resourceUri: chat,
+			ownerSessionUri: session,
+			listInstalledPlugins: async () => [
+				{ name: 'current', marketplace: 'mp', version: '1.0.0' },
+				{ name: 'stale', marketplace: 'mp', version: '1.0.0' },
+				{ name: 'unfetched', marketplace: 'mp', version: '1.0.0' },
+				{ name: 'failing', marketplace: 'mp', version: '1.0.0' },
+				{ name: 'direct', marketplace: '', version: '1.0.0' },
+				{ name: 'reloaded', marketplace: 'mp', version: '1.0.0' },
+				{ name: 'teamPlugin', marketplace: 'team-mp', version: '1.0.0' },
+			],
+			checkPluginUpdate: async (name: string) => {
+				switch (name) {
+					case 'current': return { updateAvailable: false, installedVersion: '1.0.0', latestVersion: '1.0.0' };
+					case 'stale': return { updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' };
+					case 'reloaded': return { updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' };
+					case 'teamPlugin': return { updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' };
+					case 'unfetched': return { updateAvailable: false, notFetched: true };
+					default: throw new Error('catalog unavailable');
+				}
+			},
+		} as unknown as CopilotAgentSession;
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [{ name: 'mp', source: 'GitHub: owner/mp' }];
+		// The user inventory already has the update that this chat's stale inventory doesn't show yet.
+		client.pluginInstallations = ['current', 'stale', 'unfetched', 'failing', 'reloaded', 'teamPlugin'].map(name => ({
+			name, marketplace: name === 'teamPlugin' ? 'team-mp' : 'mp', version: name === 'reloaded' ? '2.0.0' : '1.0.0', enabled: true,
+		}));
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		chatEntriesBySdkId(agent).set('live-update-peer', { chatSession: liveSession, dispose() { } });
+		chatBackings(agent).set(chat.toString(), { sdkSessionId: 'live-update-peer' });
+		afterTest(() => disposeAgent(agent));
+
+		const checks = await agent.checkPluginUpdates(session, chat);
+		await assert.rejects(agent.checkPluginUpdates(URI.parse('agent-host-copilotcli:/other-session'), chat), /requires an active Copilot chat/);
+		(chatEntriesBySdkId(agent) as unknown as DisposableMap<string>).deleteAndDispose('live-update-peer');
+		const inactive = await agent.checkPluginUpdates(session, chat).then(() => 'resolved', (error: Error) => error.message);
+		await assert.rejects(agent.updatePlugins(['stale@mp'], session, chat), /selected Copilot chat is no longer active/);
+
+		const expected = [
+			{ name: 'current', marketplace: 'mp', updateAvailable: false, installedVersion: '1.0.0', latestVersion: '1.0.0' },
+			{ name: 'stale', marketplace: 'mp', updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' },
+			{ name: 'unfetched', marketplace: 'mp', updateAvailable: false, installedVersion: '1.0.0', latestVersion: undefined, error: 'The marketplace catalog has not been fetched yet.' },
+			{ name: 'failing', marketplace: 'mp', updateAvailable: false, installedVersion: '1.0.0', error: 'catalog unavailable' },
+			{ name: 'reloaded', marketplace: 'mp', updateAvailable: false, installedVersion: '2.0.0', latestVersion: '2.0.0' },
+		];
+		assert.deepStrictEqual({ checks, inactive, requests: client.pluginUpdateRequests }, {
+			checks: expected,
+			inactive: 'Checking for plugin updates requires an active Copilot chat. Send a message in a chat, then try again.',
+			requests: [],
+		});
+	});
+
+	test('uses the selected chat rather than another live chat for plugin update ownership', async () => {
+		const session = URI.parse('agent-host-copilotcli:/update-session');
+		const chat = session.with({ fragment: 'peer' });
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [{ name: 'mp', source: 'GitHub: owner/mp' }];
+		client.pluginInstallations = ['local', 'team'].map(name => ({ name, marketplace: 'mp', enabled: true }));
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		for (const [sessionId, teamPlugin] of [['other', 'local'], ['selected', 'team']]) {
+			const liveSession = {
+				sessionId, resourceUri: sessionId === 'selected' ? chat : session, ownerSessionUri: session,
+				listInstalledPlugins: async () => [{ name: teamPlugin, marketplace: 'mp', team: true }],
+				checkPluginUpdate: async () => ({ updateAvailable: true }),
+				reloadPlugins: async () => { },
+			} as unknown as CopilotAgentSession;
+			chatEntriesBySdkId(agent).set(sessionId, { chatSession: liveSession, dispose() { } });
+		}
+		chatBackings(agent).set(chat.toString(), { sdkSessionId: 'selected' });
+
+		const checks = await agent.checkPluginUpdates(session, chat);
+		const results = await agent.updatePlugins(['local@mp', 'team@mp'], session, chat);
+		assert.deepStrictEqual({ checks: checks.map(check => check.name), success: results.map(result => result.success), requests: client.pluginUpdateRequests }, {
+			checks: ['local'],
+			success: [true, false],
+			requests: [{ name: 'local@mp' }],
+		});
+	});
+
+	test('updates selected or all locally updatable plugins and reloads live chats only after a successful update', async () => {
+		const client = new TestCopilotClient([]);
+		client.pluginUpdateErrors.set('broken@mp', new Error('update failed'));
+		client.pluginMarketplaces = [{ name: 'mp', source: 'GitHub: owner/mp' }, { name: 'team-mp', source: 'GitHub: org/team', team: true }];
+		client.pluginInstallations = [
+			{ name: 'broken', marketplace: 'mp', enabled: true },
+			{ name: 'all', marketplace: 'mp', enabled: true },
+			{ name: 'direct', marketplace: '', enabled: true },
+			{ name: 'policy', marketplace: 'mp', enabled: true, managed: true },
+			{ name: 'teamPlugin', marketplace: 'team-mp', enabled: true },
+			{ name: 'orgPlugin', marketplace: 'unregistered', enabled: false },
+			{ name: 'bundled', marketplace: 'mp', enabled: true, source: 'builtin' },
+			{ name: 'not-installed', marketplace: 'mp', enabled: false, installed: false },
+		];
+		const reloads: string[] = [];
+		const liveSession = {
+			sessionId: 'live-update-reload',
+			reloadPlugins: async (reason: string) => { reloads.push(reason); },
+			listInstalledPlugins: async () => undefined,
+		} as unknown as CopilotAgentSession;
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		chatEntriesBySdkId(agent).set('live-update-reload', { chatSession: liveSession, dispose() { } });
+		afterTest(() => disposeAgent(agent));
+
+		const failed = await agent.updatePlugins(['broken@mp']);
+		const reloadsAfterFailure = [...reloads];
+		const selected = await agent.updatePlugins(['all@mp', 'all', 'missing@mp', 'bundled@mp', 'not-installed@mp']);
+		const organizationOwned = await agent.updatePlugins(['teamPlugin@team-mp', 'policy@mp']);
+		const all = await agent.updatePlugins();
+
+		const updated = { success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined };
+		assert.deepStrictEqual({ failed, reloadsAfterFailure, selected, organizationOwned, all, requests: client.pluginUpdateRequests, reloads }, {
+			failed: [{ name: 'broken', marketplace: 'mp', success: false, error: 'update failed' }],
+			reloadsAfterFailure: [],
+			selected: [
+				{ name: 'all', marketplace: 'mp', ...updated },
+				...['all', 'missing@mp', 'bundled@mp', 'not-installed@mp'].map(spec => ({
+					name: spec.split('@')[0], marketplace: spec.includes('@') ? 'mp' : '', success: false, error: `Plugin '${spec}' is not an updatable local installation.`,
+				})),
+			],
+			organizationOwned: [
+				{ name: 'teamPlugin', marketplace: 'team-mp', success: false, error: 'Plugin \'teamPlugin\' is updated by your organization, not on this machine.' },
+				{ name: 'policy', marketplace: 'mp', success: false, error: 'Plugin \'policy\' is updated by your organization, not on this machine.' },
+			],
+			all: [{ name: 'broken', marketplace: 'mp', success: false, error: 'update failed' }, { name: 'all', marketplace: 'mp', ...updated }, { name: 'direct', marketplace: '', ...updated }],
+			requests: [{ name: 'broken@mp' }, { name: 'all@mp' }, { name: 'broken@mp' }, { name: 'all@mp' }, { name: 'direct' }],
+			reloads: ['update', 'update'],
+		});
+	});
+
+	test('shares an in-flight bulk plugin update and sequences selected updates behind it', async () => {
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [{ name: 'mp', source: 'GitHub: owner/mp' }];
+		client.pluginInstallations = [{ name: 'docs', marketplace: 'mp', enabled: true }];
+		const pending = new DeferredPromise<void>();
+		const started = new DeferredPromise<void>();
+		client.pluginUpdateGate = async () => {
+			if (client.pluginUpdateRequests.length === 1) {
+				void started.complete();
+				await pending.p;
+			}
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+
+		const first = agent.updatePlugins();
+		await started.p;
+		const second = agent.updatePlugins();
+		const selected = agent.updatePlugins(['docs@mp']);
+		const requestsWhilePending = [...client.pluginUpdateRequests];
+		await pending.complete();
+		await Promise.all([first, second, selected]);
+		const [original, joined] = await Promise.all([first, second]);
+		await agent.updatePlugins();
+
+		assert.deepStrictEqual({ joined, requestsWhilePending, requests: client.pluginUpdateRequests }, {
+			joined: original,
+			requestsWhilePending: [{ name: 'docs@mp' }],
+			requests: [{ name: 'docs@mp' }, { name: 'docs@mp' }, { name: 'docs@mp' }],
+		});
+	});
+
+	test('queues install, uninstall, and marketplace refresh behind an in-flight plugin update', async () => {
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [{ name: 'mp', source: 'GitHub: owner/mp' }];
+		client.pluginInstallations = [{ name: 'docs', marketplace: 'mp', enabled: true }];
+		const started = new DeferredPromise<void>();
+		const pending = new DeferredPromise<void>();
+		client.pluginUpdateGate = async () => {
+			started.complete();
+			await pending.p;
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+
+		const update = agent.updatePlugins();
+		await started.p;
+		const install = agent.installPlugin({ source: 'new@mp' });
+		const uninstall = agent.uninstallPlugin({ name: 'old', marketplace: 'mp' });
+		const refresh = agent.refreshPluginMarketplaces(URI.parse('agent-host-copilotcli:/update-session'), 'mp');
+		await timeout(0);
+		const whileUpdating = {
+			install: [...client.pluginInstallRequests],
+			uninstall: [...client.pluginUninstallRequests],
+			refresh: [...client.pluginMarketplaceRefreshRequests],
+		};
+		pending.complete();
+		await Promise.all([update, install, uninstall, refresh]);
+
+		assert.deepStrictEqual({ whileUpdating, install: client.pluginInstallRequests, uninstall: client.pluginUninstallRequests, refresh: client.pluginMarketplaceRefreshRequests }, {
+			whileUpdating: { install: [], uninstall: [], refresh: [] },
+			install: [{ source: 'new@mp' }],
+			uninstall: [{ name: 'old@mp', directSourceId: undefined }],
+			refresh: [{ name: 'mp' }],
+		});
+	});
+
+	test('reloads plugin chats sequentially after updating and still attempts later chats after a reload failure', async () => {
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [{ name: 'mp', source: 'GitHub: owner/mp' }];
+		client.pluginInstallations = [{ name: 'docs', marketplace: 'mp', enabled: true }];
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const started = new DeferredPromise<void>();
+		const pending = new DeferredPromise<void>();
+		const reloads: string[] = [];
+		for (const sessionId of ['first', 'second']) {
+			const liveSession = {
+				sessionId,
+				listInstalledPlugins: async () => undefined,
+				reloadPlugins: async () => {
+					reloads.push(sessionId);
+					if (sessionId === 'first') {
+						started.complete();
+						await pending.p;
+						throw new Error('reload failed');
+					}
+				},
+			} as unknown as CopilotAgentSession;
+			chatEntriesBySdkId(agent).set(sessionId, { chatSession: liveSession, dispose() { } });
+		}
+		const update = agent.updatePlugins(['docs@mp']);
+		const rejected = assert.rejects(update, /Could not reload plugins in all active chats: reload failed/);
+		await started.p;
+		const beforeRelease = [...reloads];
+		pending.complete();
+		await rejected;
+
+		assert.deepStrictEqual({ beforeRelease, reloads }, { beforeRelease: ['first'], reloads: ['first', 'second'] });
+	});
+
+	test('reads and writes auto-update only for user-registered marketplaces', async () => {
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [
+			{ name: 'auto', source: 'GitHub: owner/auto' },
+			{ name: 'manual', source: 'GitHub: owner/manual' },
+			{ name: 'builtin', source: 'GitHub: owner/builtin', isDefault: true },
+		];
+		client.userSettings = {
+			settings: {
+				extraKnownMarketplaces: {
+					value: {
+						auto: { source: { source: 'github', repo: 'owner/auto' }, autoUpdate: true },
+						manual: { source: { source: 'github', repo: 'owner/manual' } },
+					},
+					default: {},
+					isDefault: false,
+				},
+			}
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+
+		const listed = await agent.listPluginMarketplaces();
+		await agent.setPluginMarketplaceAutoUpdate('manual', true);
+		await agent.setPluginMarketplaceAutoUpdate('auto', false);
+		const builtin = await agent.setPluginMarketplaceAutoUpdate('builtin', true).then(() => 'resolved', (error: Error) => error.message);
+		client.userSettings = { settings: { ...client.userSettings.settings, autoUpdate: { value: false, default: true, isDefault: false } } };
+		const globallyOff = { listed: (await agent.listPluginMarketplaces()).map(marketplace => [marketplace.name, marketplace.autoUpdate]), enable: await agent.setPluginMarketplaceAutoUpdate('manual', true).then(() => 'resolved', (error: Error) => error.message) };
+
+		assert.deepStrictEqual({ autoUpdate: listed.map(marketplace => [marketplace.name, marketplace.autoUpdate]), writes: client.userSettingsSetRequests, builtin, globallyOff }, {
+			autoUpdate: [['auto', true], ['manual', false], ['builtin', false]],
+			writes: [
+				{
+					settings: {
+						extraKnownMarketplaces: {
+							auto: { source: { source: 'github', repo: 'owner/auto' }, autoUpdate: true },
+							manual: { source: { source: 'github', repo: 'owner/manual' }, autoUpdate: true },
+						}
+					}
+				},
+				{
+					settings: {
+						extraKnownMarketplaces: {
+							auto: { source: { source: 'github', repo: 'owner/auto' } },
+							manual: { source: { source: 'github', repo: 'owner/manual' } },
+						}
+					}
+				},
+			],
+			builtin: 'Auto-update can only be changed for marketplaces you added.',
+			globallyOff: { listed: [['auto', false], ['manual', false], ['builtin', false]], enable: 'Auto-update is turned off in your Copilot settings.' },
+		});
+	});
+
+	test('reports the environment auto-update override without attributing it to enterprise policy', async () => {
+		const previous = process.env['COPILOT_AUTO_UPDATE'];
+		afterTest(async () => {
+			if (previous === undefined) {
+				delete process.env['COPILOT_AUTO_UPDATE'];
+			} else {
+				process.env['COPILOT_AUTO_UPDATE'] = previous;
+			}
+		});
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [
+			{ name: 'awesome-copilot', source: 'GitHub: github/awesome-copilot', isDefault: true },
+			{ name: 'mine', source: 'GitHub: owner/mine' },
+		];
+		client.userSettings = {
+			settings: { extraKnownMarketplaces: { value: { mine: { source: { source: 'github', repo: 'owner/mine' }, autoUpdate: true } }, default: {}, isDefault: false } }
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const list = async () => (await agent.listPluginMarketplaces()).map(({ name, autoUpdate, autoUpdateManaged }) => [name, autoUpdate, autoUpdateManaged]);
+		process.env['COPILOT_AUTO_UPDATE'] = 'false';
+		const disabled = await list();
+		process.env['COPILOT_AUTO_UPDATE'] = 'true';
+		assert.deepStrictEqual({ disabled, enabled: await list() }, {
+			disabled: [['awesome-copilot', false, undefined], ['mine', false, undefined]],
+			enabled: [['awesome-copilot', true, undefined], ['mine', true, undefined]],
+		});
+	});
+
+	test('reports and protects auto-update that managed settings determine', async () => {
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [
+			{ name: 'managed-on', source: 'GitHub: org/on' },
+			{ name: 'managed-default', source: 'GitHub: org/default' },
+			{ name: 'mine', source: 'GitHub: owner/mine' },
+			{ name: 'builtin', source: 'GitHub: owner/builtin', isDefault: true },
+			{ name: 'team', source: 'GitHub: org/team', team: true },
+		];
+		client.userSettings = {
+			settings: { extraKnownMarketplaces: { value: { mine: { source: { source: 'github', repo: 'owner/mine' }, autoUpdate: true } }, default: {}, isDefault: false } }
+		};
+		const managedMarketplaces = {
+			'managed-on': { source: { source: 'github', repo: 'org/on' }, autoUpdate: true },
+			'managed-default': { source: { source: 'github', repo: 'org/default' } },
+		};
+		const setPolicy = (settings: typeof client.managedSettingsResolution.resolved.settings, failClosed = false) => {
+			client.managedSettingsResolution = { ...client.managedSettingsResolution, resolved: { ...client.managedSettingsResolution.resolved, failClosed, settings } };
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const list = async () => (await agent.listPluginMarketplaces()).map(({ name, autoUpdate, autoUpdateManaged }) => [name, autoUpdate, autoUpdateManaged]);
+		const set = (name: string) => agent.setPluginMarketplaceAutoUpdate(name, false).then(() => 'written', (error: Error) => error.message);
+
+		setPolicy({ extraKnownMarketplaces: managedMarketplaces });
+		const perMarketplace = { listed: await list(), managed: await set('managed-on'), mine: await set('mine') };
+		setPolicy({ extraKnownMarketplaces: managedMarketplaces, autoUpdate: false });
+		const policyOff = { listed: await list(), mine: await set('mine') };
+		setPolicy({}, true);
+		const failClosed = { listed: await list(), mine: await set('mine') };
+
+		const managedMessage = 'Auto-update for this marketplace is managed by your admin.';
+		assert.deepStrictEqual({ perMarketplace, policyOff, failClosed, writes: client.userSettingsSetRequests.length }, {
+			perMarketplace: {
+				listed: [['managed-on', true, true], ['managed-default', false, true], ['mine', true, undefined], ['builtin', false, undefined], ['team', undefined, undefined]],
+				managed: managedMessage,
+				mine: 'written',
+			},
+			policyOff: {
+				listed: [['managed-on', false, true], ['managed-default', false, true], ['mine', false, true], ['builtin', false, true], ['team', undefined, undefined]],
+				mine: managedMessage,
+			},
+			failClosed: {
+				listed: [['managed-on', undefined, undefined], ['managed-default', undefined, undefined], ['mine', false, true], ['builtin', false, true], ['team', undefined, undefined]],
+				mine: managedMessage,
+			},
+			writes: 1,
+		});
+	});
+
+	test('selects auto-updating marketplaces with the runtime precedence rules', () => {
+		const marketplaces = [
+			{ name: 'awesome-copilot', isDefault: true },
+			{ name: 'other-default', isDefault: true },
+			{ name: 'user-on' },
+			{ name: 'user-off' },
+			{ name: 'managed-on' },
+			{ name: 'managed-replaces-user' },
+		];
+		const userSettings = {
+			extraKnownMarketplaces: {
+				value: {
+					'user-on': { autoUpdate: true },
+					'user-off': {},
+					'managed-replaces-user': { autoUpdate: true },
+					'other-default': { autoUpdate: true },
+				},
+				default: {},
+				isDefault: false,
+			},
+		};
+		const managedSettings = { extraKnownMarketplaces: { 'managed-on': { autoUpdate: true }, 'managed-replaces-user': {} } };
+
+		assert.deepStrictEqual({
+			enabled: [...getAutoUpdatingMarketplaces(marketplaces, userSettings, managedSettings)],
+			userOff: [...getAutoUpdatingMarketplaces(marketplaces, { ...userSettings, autoUpdate: { value: false, default: true, isDefault: false } }, managedSettings)],
+			managedOff: [...getAutoUpdatingMarketplaces(marketplaces, userSettings, { ...managedSettings, autoUpdate: false })],
+		}, {
+			enabled: ['awesome-copilot', 'user-on', 'managed-on'],
+			userOff: [],
+			managedOff: [],
+		});
+	});
+
+	test('auto-updates only eligible plugins with an available update when a session starts, at most once an hour', async () => {
+		const client = new TestCopilotClient([]);
+		client.userSettings = {
+			settings: {
+				extraKnownMarketplaces: { value: { auto: { autoUpdate: true }, manual: {} }, default: {}, isDefault: false },
+			}
+		};
+		const refreshed: (string | undefined)[] = [];
+		let refreshing = 0;
+		let maxRefreshing = 0;
+		const reloads: string[] = [];
+		// The user inventory includes disabled plugins; Team-provided plugins update through the team.
+		client.pluginInstallations = [
+			{ name: 'feed', marketplace: 'awesome-copilot', enabled: true },
+			{ name: 'current', marketplace: 'auto', enabled: true },
+			{ name: 'stale', marketplace: 'auto', enabled: false },
+			{ name: 'team-stale', marketplace: 'auto', enabled: true, team: true },
+			{ name: 'manual-stale', marketplace: 'manual', enabled: true },
+			{ name: 'direct', marketplace: '', enabled: true },
+		];
+		client.pluginMarketplaces = [{ name: 'awesome-copilot', source: 'GitHub: github/awesome-copilot', isDefault: true }, { name: 'auto', source: 'GitHub: owner/auto' }, { name: 'manual', source: 'GitHub: owner/manual' }];
+		const liveSession = {
+			sessionId: 'live-auto-update',
+			listInstalledPlugins: async () => client.pluginInstallations,
+			listPluginMarketplaces: async () => [
+				{ name: 'awesome-copilot', isDefault: true },
+				{ name: 'auto' },
+				{ name: 'manual' },
+			],
+			refreshPluginMarketplaces: async (name?: string) => {
+				refreshed.push(name);
+				maxRefreshing = Math.max(maxRefreshing, ++refreshing);
+				await timeout(0);
+				refreshing--;
+				return [{ name, success: true }];
+			},
+			checkPluginUpdate: async (name: string) => ({ updateAvailable: name !== 'current' }),
+			reloadPlugins: async (reason: string) => { reloads.push(reason); },
+		} as unknown as CopilotAgentSession;
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		chatEntriesBySdkId(agent).set('live-auto-update', { chatSession: liveSession, dispose() { } });
+		afterTest(() => disposeAgent(agent));
+		const autoUpdate = agent as unknown as { _schedulePluginAutoUpdate(session: CopilotAgentSession): void; _pluginAutoUpdate: Promise<void> | undefined };
+
+		autoUpdate._schedulePluginAutoUpdate(liveSession);
+		await autoUpdate._pluginAutoUpdate;
+		autoUpdate._schedulePluginAutoUpdate(liveSession);
+		const throttled = autoUpdate._pluginAutoUpdate === undefined;
+
+		assert.deepStrictEqual({ refreshed: refreshed.sort(), maxRefreshing, requests: client.pluginUpdateRequests, reloads, throttled }, {
+			refreshed: ['auto', 'awesome-copilot'],
+			maxRefreshing: 1,
+			requests: [{ name: 'feed@awesome-copilot' }, { name: 'stale@auto' }],
+			reloads: ['update'],
+			throttled: true,
+		});
+	});
+
+	test('skips an available automatic update when the marketplace was switched off during its check', async () => {
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [{ name: 'mp', source: 'GitHub: owner/mp' }];
+		client.pluginInstallations = [{ name: 'docs', marketplace: 'mp', enabled: true }];
+		client.userSettings = {
+			settings: { extraKnownMarketplaces: { value: { mp: { autoUpdate: true } }, default: {}, isDefault: false } },
+		};
+		const checking = new DeferredPromise<void>();
+		const finishCheck = new DeferredPromise<void>();
+		const liveSession = {
+			sessionId: 'live-auto-update',
+			listInstalledPlugins: async () => client.pluginInstallations,
+			listPluginMarketplaces: async () => client.pluginMarketplaces,
+			refreshPluginMarketplaces: async () => [{ name: 'mp', success: true }],
+			checkPluginUpdate: async () => {
+				void checking.complete();
+				await finishCheck.p;
+				return { updateAvailable: true };
+			},
+		} as unknown as CopilotAgentSession;
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const autoUpdate = agent as unknown as { _autoUpdatePlugins(session: CopilotAgentSession): Promise<void> };
+
+		const update = autoUpdate._autoUpdatePlugins(liveSession);
+		await checking.p;
+		try {
+			await agent.setPluginMarketplaceAutoUpdate('mp', false);
+			assert.deepStrictEqual(client.userSettingsSetRequests, [{ settings: { extraKnownMarketplaces: { mp: {} } } }]);
+			client.userSettings = {
+				settings: { extraKnownMarketplaces: { value: { mp: {} }, default: {}, isDefault: false } },
+			};
+		} finally {
+			await finishCheck.complete();
+		}
+		await update;
+		assert.deepStrictEqual(client.pluginUpdateRequests, []);
+	});
+
+	test('skips plugin auto-update while managed settings are undetermined', async () => {
+		const client = new TestCopilotClient([]);
+		client.managedSettingsResolution = { ...client.managedSettingsResolution, resolved: { ...client.managedSettingsResolution.resolved, failClosed: true } };
+		const refreshed: (string | undefined)[] = [];
+		const liveSession = {
+			sessionId: 'live-fail-closed',
+			listInstalledPlugins: async () => [{ name: 'feed', marketplace: 'awesome-copilot' }],
+			listPluginMarketplaces: async () => [{ name: 'awesome-copilot', isDefault: true }],
+			refreshPluginMarketplaces: async (name?: string) => { refreshed.push(name); return [{ name, success: true }]; },
+			checkPluginUpdate: async () => ({ updateAvailable: true }),
+		} as unknown as CopilotAgentSession;
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const autoUpdate = agent as unknown as { _schedulePluginAutoUpdate(session: CopilotAgentSession): void; _pluginAutoUpdate: Promise<void> | undefined };
+
+		autoUpdate._schedulePluginAutoUpdate(liveSession);
+		await autoUpdate._pluginAutoUpdate;
+
+		assert.deepStrictEqual({ refreshed, requests: client.pluginUpdateRequests }, { refreshed: [], requests: [] });
 	});
 
 	test('retries managed plugins only in the exact live chat of the session', async () => {

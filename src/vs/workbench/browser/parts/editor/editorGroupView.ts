@@ -337,6 +337,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 						};
 						listeners.add(this.modelService.onModelAdded(updateIfUntitledModel));
 						listeners.add(this.modelService.onModelLanguageChanged(e => updateIfUntitledModel(e.model)));
+						listeners.add(activeEditor.onDidChangeCapabilities(() => {
+							applyAvailableEditorIds(groupActiveEditorAvailableEditorIds, activeEditor, this.editorResolverService, this.modelService);
+						}));
 					}
 				} else {
 					groupActiveEditorCanSplitInGroupContext.set(false);

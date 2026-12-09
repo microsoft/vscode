@@ -11,7 +11,7 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { type MarkedExtension, type Token, type Tokens } from '../../../../../base/common/marked/marked.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { IMarkdownRenderer, IMarkdownRendererService, openLinkFromMarkdown } from '../../../../../platform/markdown/browser/markdownRenderer.js';
+import { getMarkdownLinkOpenOptions, IMarkdownRenderer, IMarkdownRendererService, openLinkFromMarkdown } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -181,7 +181,7 @@ export class ChatContentMarkdownRenderer implements IMarkdownRenderer {
 	constructor(
 		@ILanguageService languageService: ILanguageService,
 		@IOpenerService private readonly openerService: IOpenerService,
-		@IConfigurationService configurationService: IConfigurationService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
 		@ILabelService private readonly labelService: ILabelService,
@@ -197,7 +197,14 @@ export class ChatContentMarkdownRenderer implements IMarkdownRenderer {
 		if (!options.actionHandler) {
 			// Links open with the opener of the renderer's scope, such as of the window that shows the chat, not the global one.
 			const openerService = this.openerService;
-			options = { ...options, actionHandler: (link, markdownString, event) => openLinkFromMarkdown(openerService, link, markdownString.isTrusted, undefined, event?.altKey) };
+			const configurationService = this.configurationService;
+			options = {
+				...options,
+				actionHandler: (link, markdownString, event) => {
+					const { openToSide, openInModal } = getMarkdownLinkOpenOptions(event, configurationService);
+					return openLinkFromMarkdown(openerService, link, markdownString.isTrusted, undefined, openToSide, openInModal);
+				}
+			};
 		}
 
 		const mdWithBody: IMarkdownString = (markdown && markdown.supportHtml) ?

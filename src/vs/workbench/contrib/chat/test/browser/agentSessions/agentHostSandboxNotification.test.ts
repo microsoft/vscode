@@ -55,7 +55,6 @@ import { workbenchInstantiationService } from '../../../../../test/browser/workb
 import { AgentHostSandboxNotification } from '../../../browser/agentSessions/agentHost/agentHostSandboxNotification.js';
 import { IAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
 import { TerminalAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/terminalAgentHostSandboxRepairService.js';
-import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { CustomizationType, McpServerStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { InstallTrustedCAAction, ManageTrustedCAAction, RemoveTrustedCAAction, RotateTrustedCAAction } from '../../../browser/actions/chatDeveloperActions.js';
 import { IPickOptions, IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../../platform/quickinput/common/quickInput.js';
@@ -111,7 +110,6 @@ suite('AgentHostSandboxNotification', () => {
 		configurationService = new TestConfigurationService();
 		instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
-		instantiationService.stub(IAgentHostCustomizationService, new NullAgentHostCustomizationService());
 		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
 		instantiationService.stub(IProductService, { applicationName: 'code' });
 		instantiationService.stub(IDialogService, {
@@ -311,39 +309,16 @@ suite('AgentHostSandboxNotification', () => {
 		}
 	}
 
-	test('shows the reported MCP error in the affected chat and opens its server output', async () => {
-		const resource = URI.parse('agent-host-copilotcli:///session-a');
-		const shown: [URI, string][] = [];
-		instantiationService.stub(IAgentHostCustomizationService, new class extends NullAgentHostCustomizationService {
-			override async showMcpServerLog(session: URI, serverId: string): Promise<void> { shown.push([session, serverId]); }
-		}());
+	test('MCP startup failures and retries do not notify chat', () => {
 		const subscription = store.add(new TestSubscription());
 		subscription.setValue();
 		const service = new NotificationService();
-		createNotification(resource, subscription, service);
-		const server = { type: CustomizationType.McpServer, id: 'opaque/server', uri: 'custom://source', name: 'context7' } as const;
-		for (const message of ['sandbox network host rules deny host mcp.context7.com', 'Connection closed before initialization completed.']) {
+		createNotification(URI.parse('agent-host-copilotcli:///session-a'), subscription, service);
+		const server = { type: CustomizationType.McpServer, id: 'server', uri: 'custom://source', name: 'example' } as const;
+		for (const message of ['Package not found', 'Package not found on retry']) {
+			subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Starting } }]);
 			subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } }]);
-			const [notice] = service.notifications.values();
-			assert.deepStrictEqual([notice.message, notice.description, notice.sessionResources], ['MCP server \'context7\' failed', message, [resource]]);
-			const action = notice.actions[0];
-			assert.ok(action.kind === ChatInputNotificationActionKind.Command);
-			const command = CommandsRegistry.getCommand(action.commandId);
-			assert.ok(command);
-			await instantiationService.invokeFunction(command.handler, ...action.commandArgs ?? []);
-		}
-		subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Ready } }]);
-		assert.deepStrictEqual({ remaining: service.notifications.size, shown }, { remaining: 0, shown: [[resource, '/opaque/server'], [resource, '/opaque/server']] });
-	});
-
-	test('does not show the local Copilot MCP warning for cloud, remote or other harnesses', () => {
-		for (const scheme of ['cloud-sandbox-task', 'remote-ssh-copilotcli', 'agent-host-claude']) {
-			const subscription = store.add(new TestSubscription());
-			subscription.setValue();
-			const service = new NotificationService();
-			createNotification(URI.from({ scheme, path: '/session' }), subscription, service);
-			subscription.setCustomizations([{ type: CustomizationType.McpServer, id: 'server', uri: 'custom://source', name: 'context7', state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: 'sandbox network host rules deny host mcp.context7.com' } } }]);
-			assert.strictEqual(service.notifications.size, 0, scheme);
+			assert.strictEqual(service.notifications.size, 0);
 		}
 	});
 

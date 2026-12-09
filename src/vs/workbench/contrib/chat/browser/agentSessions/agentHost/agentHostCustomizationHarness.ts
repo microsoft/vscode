@@ -56,6 +56,8 @@ export interface IAgentHostCustomizationManagement {
 	remove(sessionResource: URI, name: string, force?: boolean): Promise<IAgentPluginMarketplaceRemoveResult>;
 	refresh(sessionResource: URI, name?: string): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
 	queryMarketplace(sessionResource: URI, marketplace: IAgentPluginMarketplace, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage>;
+	/** Turns automatic plugin updates from one marketplace on or off. */
+	setAutoUpdate?(name: string, enabled: boolean): Promise<void>;
 
 	listPluginInstallations(sessionResource: URI, token: CancellationToken): Promise<readonly IAgentPluginInstallation[]>;
 	installFromSource(sessionResource: URI, source: string): Promise<void>;
@@ -230,6 +232,14 @@ class AgentHostMarketplaceOperations extends Disposable implements ICustomizatio
 		}
 		return this._management.queryMarketplace(this._sessionResource, toAgentPluginMarketplace(marketplace), query, token);
 	}
+
+	async setAutoUpdate(marketplaceId: string, enabled: boolean): Promise<void> {
+		if (!this._management.setAutoUpdate) {
+			throw new Error(localize('agentHost.marketplaceAutoUpdate.unsupported', "The selected agent does not support marketplace auto-update."));
+		}
+		await this._management.setAutoUpdate(marketplaceId, enabled);
+		await this._loader.refresh();
+	}
 }
 
 function toMarketplace(marketplace: IAgentPluginMarketplace): ICustomizationMarketplace {
@@ -241,6 +251,8 @@ function toMarketplace(marketplace: IAgentPluginMarketplace): ICustomizationMark
 		managed: marketplace.managed,
 		available: marketplace.available,
 		...(marketplace.team !== undefined ? { teamProvided: marketplace.team } : {}),
+		...(marketplace.autoUpdate !== undefined ? { autoUpdate: marketplace.autoUpdate } : {}),
+		...(marketplace.autoUpdateManaged !== undefined ? { autoUpdateManaged: marketplace.autoUpdateManaged } : {}),
 	};
 }
 
@@ -252,6 +264,8 @@ function toAgentPluginMarketplace(marketplace: ICustomizationMarketplace): IAgen
 		managed: marketplace.managed,
 		available: marketplace.available,
 		...(marketplace.teamProvided !== undefined ? { team: marketplace.teamProvided } : {}),
+		...(marketplace.autoUpdate !== undefined ? { autoUpdate: marketplace.autoUpdate } : {}),
+		...(marketplace.autoUpdateManaged !== undefined ? { autoUpdateManaged: marketplace.autoUpdateManaged } : {}),
 	};
 }
 
