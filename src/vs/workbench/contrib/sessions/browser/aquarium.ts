@@ -29,7 +29,7 @@ export interface IAquariumService {
 	 */
 	mountToggle(parent: HTMLElement): IMountedToggleHandle;
 
-	/** Toggles and persists the aquarium action visibility. */
+	/** Toggles and persists the aquarium action visibility. The aquarium is off while its action is hidden. */
 	toggleActionVisibility(): boolean;
 
 	/**

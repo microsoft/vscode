@@ -15,14 +15,16 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/runWithFakedTimers.js';
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
+import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
-import { InMemoryStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IHostService } from '../../../../../workbench/services/host/browser/host.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { AquariumService, SESSIONS_DEVELOPER_JOY_ENABLED_SETTING } from '../../browser/aquariumOverlay.js';
+import { SessionsAquariumActiveContext } from '../../../../common/agentsWindowContextKeys.js';
 import { disposeSharedFishDefs, Fish, FishSpecies } from '../../browser/fish.js';
 import { registerTestIframe } from '../../../../../base/test/browser/testWindow.js';
 
@@ -156,6 +158,133 @@ suite('AquariumService', () => {
 			afterShow: { visible: true, display: '' },
 		});
 	});
+
+	/** Sets up a window whose sessions part can host a running aquarium. */
+	function createAquariumWindow(storageService: InMemoryStorageService) {
+		const mainContainer = document.createElement('div');
+		mainContainer.className = 'monaco-workbench';
+		const sessionsContainer = document.createElement('div');
+		sessionsContainer.className = 'part sessionspart';
+		const toggleContainer = document.createElement('div');
+		mainContainer.append(sessionsContainer, toggleContainer);
+		document.body.appendChild(mainContainer);
+		store.add(toDisposable(() => mainContainer.remove()));
+
+		const layoutService = new class extends mock<IWorkbenchLayoutService>() {
+			override readonly mainContainer = mainContainer;
+			override getContainer(_targetWindow: Window, part?: Parts): HTMLElement {
+				return part === Parts.SESSIONS_PART ? sessionsContainer : mainContainer;
+			}
+			override isVisible(): boolean {
+				return true;
+			}
+		}();
+		const configurationService = new TestConfigurationService({ [SESSIONS_DEVELOPER_JOY_ENABLED_SETTING]: true });
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const contextKeyService = new MockContextKeyService();
+		const service = store.add(new AquariumService(
+			layoutService,
+			contextKeyService,
+			{ ...NullHoverService },
+			storageService,
+			configurationService,
+			new TestAccessibilityService(),
+			new NullTelemetryServiceShape(),
+			new TestHostService(),
+		));
+		store.add(service.mountToggle(toggleContainer));
+		const button = toggleContainer.querySelector<HTMLButtonElement>('.agents-aquarium-toggle')!;
+		return {
+			service,
+			button,
+			setFeatureEnabled: async (enabled: boolean) => {
+				await configurationService.setUserConfiguration(SESSIONS_DEVELOPER_JOY_ENABLED_SETTING, enabled);
+				configurationService.onDidChangeConfigurationEmitter.fire({
+					source: ConfigurationTarget.USER,
+					affectedKeys: new Set([SESSIONS_DEVELOPER_JOY_ENABLED_SETTING]),
+					change: { keys: [SESSIONS_DEVELOPER_JOY_ENABLED_SETTING], overrides: [] },
+					affectsConfiguration: key => key === SESSIONS_DEVELOPER_JOY_ENABLED_SETTING,
+				});
+			},
+			state: () => ({
+				running: sessionsContainer.classList.contains('aquarium-active'),
+				water: sessionsContainer.querySelectorAll('.agents-aquarium-water').length,
+				contextKey: contextKeyService.getContextKeyValue(SessionsAquariumActiveContext.key) === true,
+				storedOn: storageService.getBoolean('sessions.developerJoy.enabled', StorageScope.APPLICATION, false),
+				toggleShown: button.style.display !== 'none',
+				togglePressed: button.getAttribute('aria-pressed'),
+			}),
+		};
+	}
+
+	const AQUARIUM_EXIT_MS = 900;
+	const off = { running: false, water: 0, contextKey: false, storedOn: false, togglePressed: 'false' };
+	const on = { running: true, water: 1, contextKey: true, storedOn: true, toggleShown: true, togglePressed: 'true' };
+
+	test('hiding the aquarium action turns a running aquarium off, and showing it brings back only the toggle', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { service, button, state } = createAquariumWindow(store.add(new InMemoryStorageService()));
+
+		button.click();
+		const turnedOn = state();
+		service.toggleActionVisibility();
+		await timeout(AQUARIUM_EXIT_MS);
+		const afterHide = state();
+		service.toggleActionVisibility();
+		const afterShow = state();
+		button.click();
+		const turnedOnAgain = state();
+
+		assert.deepStrictEqual({ turnedOn, afterHide, afterShow, turnedOnAgain }, {
+			turnedOn: on,
+			afterHide: { ...off, toggleShown: false },
+			afterShow: { ...off, toggleShown: true },
+			turnedOnAgain: on,
+		});
+	}));
+
+	test('an aquarium whose action is hidden stays off across a reload and the feature setting', async () => {
+		// The state an earlier version could leave behind: aquarium on, action hidden.
+		const storageService = store.add(new InMemoryStorageService());
+		storageService.store('sessions.developerJoy.enabled', true, StorageScope.APPLICATION, StorageTarget.USER);
+		storageService.store('sessions.aquarium.action.visible', false, StorageScope.APPLICATION, StorageTarget.USER);
+
+		const { service, setFeatureEnabled, state } = createAquariumWindow(storageService);
+		const afterReload = state().running;
+		await setFeatureEnabled(false);
+		await setFeatureEnabled(true);
+		const afterSettingOffAndOn = state().running;
+		service.toggleActionVisibility();
+		const afterShow = state();
+		const afterShowAndReload = createAquariumWindow(storageService).state();
+
+		assert.deepStrictEqual({ afterReload, afterSettingOffAndOn, afterShow, afterShowAndReload }, {
+			afterReload: false,
+			afterSettingOffAndOn: false,
+			afterShow: { ...off, toggleShown: true },
+			afterShowAndReload: { ...off, toggleShown: true },
+		});
+	});
+
+	test('hiding the aquarium action in one window turns the aquarium off in another', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const first = createAquariumWindow(storageService);
+		const second = createAquariumWindow(storageService);
+
+		first.button.click();
+		second.button.click();
+		const turnedOn = [first.state(), second.state()];
+		first.service.toggleActionVisibility();
+		await timeout(AQUARIUM_EXIT_MS);
+		const afterHide = [first.state(), second.state()];
+		first.service.toggleActionVisibility();
+		const afterShow = [first.state(), second.state()];
+
+		assert.deepStrictEqual({ turnedOn, afterHide, afterShow }, {
+			turnedOn: [on, on],
+			afterHide: [{ ...off, toggleShown: false }, { ...off, toggleShown: false }],
+			afterShow: [{ ...off, toggleShown: true }, { ...off, toggleShown: true }],
+		});
+	}));
 
 	test('layers the aquarium below sessions content', () => {
 		const mainContainer = document.createElement('div');
