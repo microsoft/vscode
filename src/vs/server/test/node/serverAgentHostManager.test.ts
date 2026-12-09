@@ -6,13 +6,13 @@
 import assert from 'assert';
 import { mkdir, mkdtemp, realpath, rm } from 'fs/promises';
 import { tmpdir } from 'os';
-import { DeferredPromise } from '../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { join, parse, win32 } from '../../../base/common/path.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
-import { IChannel, IChannelClient } from '../../../base/parts/ipc/common/ipc.js';
+import { IChannel, IChannelClient, ProxyChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { IAgentHostConnection, IAgentHostStarter } from '../../../platform/agentHost/common/agent.js';
 import { AgentHostIpcChannels } from '../../../platform/agentHost/common/agentService.js';
 import { AgentHostRestartRequestedExitCode } from '../../../platform/agentHost/common/agentHostProcessExit.js';
@@ -72,6 +72,8 @@ class MockAgentHostStarter implements IAgentHostStarter {
 	readonly agentHostChannel = new MockChannel();
 	readonly loggerChannel: MockChannel;
 	readonly connectionTrackerChannel = new MockChannel();
+	/** Replaces {@link connectionTrackerChannel} for tests that need the real proxy channel's event handling. */
+	connectionTrackerOverride: IChannel | undefined;
 	readonly managementChannel = new MockChannel();
 
 	constructor() {
@@ -97,7 +99,7 @@ class MockAgentHostStarter implements IAgentHostStarter {
 					case AgentHostIpcChannels.Logger:
 						return this.loggerChannel as unknown as T;
 					case AgentHostIpcChannels.ConnectionTracker:
-						return this.connectionTrackerChannel as unknown as T;
+						return (this.connectionTrackerOverride ?? this.connectionTrackerChannel) as unknown as T;
 					case AgentHostIpcChannels.Management:
 						return this.managementChannel as unknown as T;
 					default:
@@ -577,6 +579,33 @@ suite('ServerAgentHostManager', () => {
 		fireScheduledWork(true);
 		states.push(lifetimeService.hasActiveConsumers);
 		assert.deepStrictEqual(states, [true, false, true]);
+	});
+
+	test('scheduled Automation work a host reports before the server subscribes keeps the server alive until it ends', async () => {
+		// The host reports its state as soon as it registers the channel, before the server subscribes.
+		const scheduledWork = ds.add(new Emitter<boolean>());
+		const tracker = {
+			onDidChangeConnectionCount: Event.None,
+			onDidChangeGitHubEnvironmentRegistered: Event.None,
+			onDidChangeScheduledWork: scheduledWork.event,
+			onDidWithdrawGitHubEnvironmentForPolicy: Event.None,
+			waitForConfiguredWebSocketServer: async () => { },
+		};
+		const serverChannel = ProxyChannel.fromService(tracker, ds.add(new DisposableStore()));
+		starter.connectionTrackerOverride = {
+			call: <T>(command: string, arg?: unknown) => serverChannel.call(undefined, command, arg) as Promise<T>,
+			listen: <T>(event: string, arg?: unknown) => serverChannel.listen(undefined, event, arg) as Event<T>,
+		};
+		scheduledWork.fire(true);
+
+		const manager = createManager({ startMode: 'lazy' });
+		await manager.ensureStarted();
+		// The channel replays earlier reports on a timeout after the first listener.
+		await timeout(0);
+		const states = [lifetimeService.hasActiveConsumers];
+		scheduledWork.fire(false);
+		states.push(lifetimeService.hasActiveConsumers);
+		assert.deepStrictEqual(states, [true, false]);
 	});
 
 	test('a host that reports scheduled Automation work and then fails startup does not keep the server alive', async () => {
