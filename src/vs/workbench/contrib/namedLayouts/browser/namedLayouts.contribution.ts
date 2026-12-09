@@ -18,11 +18,13 @@ import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '.
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { hasNativeContextMenu, MenuSettings } from '../../../../platform/window/common/window.js';
 import { ToggleSidebarVisibilityAction } from '../../../browser/actions/layoutActions.js';
@@ -32,10 +34,12 @@ import { TogglePanelAction } from '../../../browser/parts/panel/panelActions.js'
 import { workbenchConfigurationNodeBase } from '../../../common/configuration.js';
 import { IsAuxiliaryWindowContext, LayoutModeContext, PanelVisibleContext, SecondarySideBarVisibleContext, SideBarVisibleContext } from '../../../common/contextkeys.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { IWorkbenchConfigurationService } from '../../../services/configuration/common/configuration.js';
 import { LayoutSettings } from '../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService } from '../../../services/panecomposite/browser/panecomposite.js';
+import { LayoutSettingsFileSystemProvider, LAYOUT_SETTINGS_SCHEME } from './layoutSettingsFileSystemProvider.js';
 import { ActiveNamedLayoutContext, DEFAULT_NAMED_LAYOUT_ID, HasNamedLayoutsContext, INamedLayout, INamedLayoutsService, NAMED_LAYOUTS_ENABLED_SETTING, NamedLayoutsEnabledContext } from './namedLayouts.js';
-import { NamedLayoutsService, shareProfilePinnedViewContainersUnlessNamedLayoutActive } from './namedLayoutsService.js';
+import { applyNamedLayoutSettingsAtStartup, NamedLayoutSettingsStore, NamedLayoutsService, shareProfilePinnedViewContainersUnlessNamedLayoutActive } from './namedLayoutsService.js';
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	...workbenchConfigurationNodeBase,
@@ -44,7 +48,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			tags: ['experimental'],
-			markdownDescription: localize('namedLayouts.enabled', "Controls whether the layout of a window can be saved as a named layout, and whether a window can switch between named layouts. A named layout contains the arrangement of the side bars, the panel and the editor groups, and the views pinned to them. Changes made while a named layout is active are saved into that layout. While enabled, the layout control in the title bar is a single button with a menu of the layouts, in place of what `#workbench.layoutControl.type#` configures.")
+			markdownDescription: localize('namedLayouts.enabled', "Controls whether the layout of a window can be saved as a named layout, and whether a window can switch between named layouts. A named layout contains the arrangement of the side bars, the panel and the editor groups, the views pinned to them, and the layout settings that it changes, such as whether editors show tabs. Changes made while a named layout is active are saved into that layout. While enabled, the layout control in the title bar is a single button with a menu of the layouts, in place of what `#workbench.layoutControl.type#` configures.")
 		}
 	}
 });
@@ -204,18 +208,33 @@ registerWorkbenchContribution2(NamedLayoutsContribution.ID, NamedLayoutsContribu
 
 /**
  * Gives up the window's own pinned view containers before the bars read them, unless a named layout is active (see
- * {@link shareProfilePinnedViewContainersUnlessNamedLayoutActive}). The named layouts service is created only after the window restored.
+ * {@link shareProfilePinnedViewContainersUnlessNamedLayoutActive}), and gives the window the settings of the active named layout. Serves
+ * the settings of the named layouts as files, which the configuration service reads and the Settings editor writes. The named layouts
+ * service is created only after the window restored.
  */
-class NamedLayoutsStartupContribution implements IWorkbenchContribution {
+class NamedLayoutsStartupContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.namedLayoutsStartup';
 
 	constructor(
 		@IStorageService storageService: IStorageService,
-		@IConfigurationService configurationService: IConfigurationService,
+		@IWorkbenchConfigurationService configurationService: IWorkbenchConfigurationService,
 		@IPaneCompositePartService paneCompositePartService: IPaneCompositePartService,
+		@IFileService fileService: IFileService,
+		@ILogService logService: ILogService,
 	) {
+		super();
+
+		const settingsProvider = this._register(new LayoutSettingsFileSystemProvider(new NamedLayoutSettingsStore(storageService)));
+		this._register(fileService.registerProvider(LAYOUT_SETTINGS_SCHEME, settingsProvider));
+		this._register(storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, this._store)(e => {
+			if (NamedLayoutSettingsStore.isSettingsStorageKey(e.key)) {
+				settingsProvider.refresh();
+			}
+		}));
+
 		shareProfilePinnedViewContainersUnlessNamedLayoutActive(storageService, configurationService, paneCompositePartService);
+		applyNamedLayoutSettingsAtStartup(configurationService, storageService, logService);
 	}
 }
 
@@ -379,8 +398,8 @@ registerAction2(class extends Action2 {
 			metadata: { description: localize2('saveLayout.description', "Saves the changes of the active layout right away. They are also saved periodically, and when the window switches to another layout or closes.") },
 			category: Categories.View,
 			precondition: NamedLayoutActiveContext,
+			// The active layout saves its changes periodically, so the command is only in the Command Palette, to save them right away
 			f1: true,
-			menu: { id: NamedLayoutsMenu, group: NamedLayoutsMenuGroup.Manage, order: 1, when: NamedLayoutActiveContext }
 		});
 	}
 

@@ -1678,6 +1678,7 @@ export class SettingsEditor2 extends EditorPane {
 			}
 
 			this.refreshTOCTree();
+			this.selectCategoryWithSettings();
 			this.renderTree(undefined, forceRefresh);
 
 			if (anchorId) {
@@ -1739,6 +1740,7 @@ export class SettingsEditor2 extends EditorPane {
 						this.tocTree.setSelection([firstCategory]);
 					}
 				}
+				this.selectCategoryWithSettings();
 
 				this.refreshTree();
 				this.tocTree.collapseAll();
@@ -1852,6 +1854,39 @@ export class SettingsEditor2 extends EditorPane {
 		if (this.isVisible()) {
 			this.tocTreeModel.update();
 			this.tocTree.setChildren(null, createTOCIterator(this.tocTreeModel, this.tocTree));
+		}
+	}
+
+	/**
+	 * Selects the first category of the table of contents that has settings when the selected category has none in the settings
+	 * target, such as Commonly Used in the Layout tab, which only has the settings that a named layout can define. The table of
+	 * contents hides such a category, and the settings list would be empty.
+	 */
+	private selectCategoryWithSettings(): void {
+		const categoryFilter = this.viewState.categoryFilter;
+		if (!categoryFilter || !this.isVisible()) {
+			return;
+		}
+
+		const groups = (children: readonly SettingsTreeElement[]) => children.filter((child): child is SettingsTreeGroupElement => child instanceof SettingsTreeGroupElement);
+		const find = (children: readonly SettingsTreeElement[]): SettingsTreeGroupElement | undefined => {
+			for (const group of groups(children)) {
+				const found = group.id === categoryFilter.id ? group : find(group.children);
+				if (found) {
+					return found;
+				}
+			}
+			return undefined;
+		};
+		if (find(this.tocTreeModel.children)?.count) {
+			return;
+		}
+
+		const firstCategory = groups(this.tocTreeModel.children).find(group => group.count);
+		if (firstCategory) {
+			this.viewState.categoryFilter = firstCategory;
+			this.tocTree.setFocus([firstCategory]);
+			this.tocTree.setSelection([firstCategory]);
 		}
 	}
 
