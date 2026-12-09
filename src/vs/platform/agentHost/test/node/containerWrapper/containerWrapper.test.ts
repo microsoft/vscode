@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { ContainerDetails, DockerCommand, DockerCondition, DockerConditions, DockerConditionsOf, DockerEvent, DockerJoinedOption, DockerOptionName, DockerOptionValue, DockerUsageKey, ImageDetails } from '../../../node/containerWrapper/dockerCLITypes.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AppleErrorTranslator, translateAppleErrors, type IAppleContainerCli, type ICommandResult, type IPassthroughOptions } from '../../../node/containerWrapper/appleContainerCli.js';
-import { IContainerWrapperHost, runContainerWrapper, toDockerEvent } from '../../../node/containerWrapper/containerWrapper.js';
-import { toDockerContainer, toDockerImage, type IAppleContainer, type IAppleImage, type IAppleVolume } from '../../../node/containerWrapper/dockerModel.js';
+import { IContainerWrapperHost, runContainerWrapper } from '../../../node/containerWrapper/containerWrapper.js';
+import type { DevContainersCliUnsentKey } from '../../../node/containerWrapper/devContainersCli.js';
+import type { DockerCommand, DockerJoinedOption, DockerOptionName, DockerOptionValue, DockerUsageKey } from '../../../node/containerWrapper/dockerCLITypes.js';
+import type { IAppleContainer, IAppleImage, IAppleVolume } from '../../../node/containerWrapper/dockerModel.js';
 import { GoTemplate } from '../../../node/containerWrapper/goTemplate.js';
 import { getDefaultResources, toAppleBuildCommand, toAppleExecCommand, toAppleRunCommand } from '../../../node/containerWrapper/translateArgs.js';
 
@@ -99,22 +100,11 @@ const devContainersCliSamples = {
 	'pull': { args: ['alpine'], options: {} },
 } as const satisfies DevContainersCliSamples;
 
-/** Whether the wrapper meets the Dev Containers CLI's conditions: it reports itself as Docker without BuildKit and GPUs, on macOS. */
-const conditionsMet = {
-	podman: false, notPodman: true, wslc: false, notWslc: true, linux: false, selinux: false, buildkit: false, gpu: false,
-	// `devcontainer features test` runs `docker` from the `PATH` rather than the wrapper.
-	featuresTest: false,
-} as const satisfies Record<DockerCondition, boolean>;
-
-type UnmetCondition = { [Condition in DockerCondition]: typeof conditionsMet[Condition] extends false ? Condition : never }[DockerCondition];
-
-/** What the Dev Containers CLI never sends to the wrapper, as `DockerUsageKey`s. */
-type UnsentKey = { [Key in keyof DockerConditions]: [Extract<DockerConditionsOf<Key>, UnmetCondition>] extends [never] ? never : Key }[keyof DockerConditions];
-
+/** What the Dev Containers CLI never sends to the wrapper, see `devContainersCliConditions`. */
 const unsentKeys: ReadonlySet<string> = new Set(Object.keys({
 	'info -f {{.Host.Security.SELinuxEnabled}}': true, 'buildx build': true, 'buildx build --security-opt': true, 'run -v': true, 'run --userns': true, 'run --gpus': true,
 	'events --format json': true, 'ps --format': true,
-} satisfies Record<UnsentKey, true>));
+} satisfies Record<DevContainersCliUnsentKey, true>));
 
 /** Options that the Dev Containers CLI passes as `name=value`, as `command option` keys. */
 const joinedOptions: ReadonlySet<string> = new Set(Object.keys({ 'run --sig-proxy': true, 'run --userns': true } satisfies Record<DockerJoinedOption, true>));
@@ -378,13 +368,7 @@ suite('Container wrapper', () => {
 				}
 			}
 		}
-		// The Docker objects that the Dev Containers CLI reads; fails to compile when it reads a field that they lack.
-		const outputs: { readonly container: ContainerDetails; readonly image: ImageDetails; readonly event: DockerEvent } = {
-			container: toDockerContainer(container('project', 'running', {}, '2026-11-30T09:30:02Z')),
-			image: toDockerImage(image, 'arm64'),
-			event: toDockerEvent('start', container('project', 'running', {}, '2026-11-30T09:30:02Z'), Date.parse('2026-11-30T09:40:02Z')),
-		};
-		assert.deepStrictEqual({ allSampled, outcomes, read: { state: outputs.container.State.Status, os: outputs.image.Os, action: outputs.event.Action } }, {
+		assert.deepStrictEqual({ allSampled, outcomes }, {
 			allSampled: true,
 			outcomes: {
 				// The Dev Containers CLI then builds without BuildKit.
@@ -393,7 +377,6 @@ suite('Container wrapper', () => {
 				'run --privileged alpine true': 'Ignoring --privileged (added all capabilities instead), which Apple container does not support.',
 				'run --security-opt seccomp=unconfined alpine true': 'Ignoring --security-opt, which Apple container does not support.',
 			},
-			read: { state: 'running', os: 'linux', action: 'start' },
 		});
 	});
 

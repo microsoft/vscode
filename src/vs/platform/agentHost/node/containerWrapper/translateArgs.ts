@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { devContainersCliOptions } from './devContainersCli.js';
 import { flagOptions, getValue, hasFlag, isFlagSet, parseArgs, UsageError, valueOptions, withLastFlags } from './dockerArgs.js';
 
 /** Resources of the host that new containers get a share of, see {@link getDefaultResources}. */
@@ -25,7 +26,7 @@ export interface IAppleRunCommand extends IAppleCommand {
 	readonly sigProxy: boolean;
 }
 
-const runOptions = [
+const runOptions = devContainersCliOptions('run', [
 	...valueOptions('--add-host', '--annotation', ['--attach', '-a'], '--blkio-weight', '--blkio-weight-device', '--cap-add', '--cap-drop', '--cgroup-parent', '--cgroupns',
 		'--cidfile', '--cpu-period', '--cpu-quota', '--cpu-rt-period', '--cpu-rt-runtime', ['--cpu-shares', '-c'], '--cpus', '--cpuset-cpus', '--cpuset-mems', '--detach-keys',
 		'--device', '--device-cgroup-rule', '--device-read-bps', '--device-read-iops', '--device-write-bps', '--device-write-iops', '--dns', '--dns-option', '--dns-search',
@@ -37,7 +38,7 @@ const runOptions = [
 		'--tmpfs', '--ulimit', ['--user', '-u'], '--userns', '--uts', ['--volume', '-v'], '--volume-driver', '--volumes-from', ['--workdir', '-w']),
 	...flagOptions(['--detach', '-d'], '--disable-content-trust', '--init', ['--interactive', '-i'], '--no-healthcheck', '--oom-kill-disable', '--privileged',
 		['--publish-all', '-P'], ['--quiet', '-q'], '--read-only', '--rm', '--sig-proxy', ['--tty', '-t'], '--use-api-socket'),
-];
+]);
 
 /** Options that Apple's CLI takes with the same name and meaning. */
 const sameRunOptions = new Set(['--cap-add', '--cap-drop', '--cidfile', '--dns', '--dns-option', '--dns-search', '--entrypoint', '--env', '--env-file', '--label', '--memory',
@@ -223,10 +224,10 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 	};
 }
 
-const execOptions = [
+const execOptions = devContainersCliOptions('exec', [
 	...valueOptions('--detach-keys', ['--env', '-e'], '--env-file', ['--user', '-u'], ['--workdir', '-w']),
 	...flagOptions(['--detach', '-d'], ['--interactive', '-i'], '--privileged', ['--tty', '-t']),
-];
+]);
 
 /** Converts the arguments of `docker exec` to those of `container exec`. */
 export function toAppleExecCommand(dockerArgs: readonly string[]): IAppleCommand & { readonly interactive: boolean } {
@@ -251,13 +252,13 @@ export function toAppleExecCommand(dockerArgs: readonly string[]): IAppleCommand
 	return { args, ignored, interactive: hasFlag(parsed, '--interactive') };
 }
 
-const buildOptions = [
+const buildOptions = devContainersCliOptions('build', [
 	...valueOptions('--add-host', '--allow', '--annotation', '--attest', '--build-arg', '--build-context', '--builder', '--cache-from', '--cache-to', '--call', '--cgroup-parent',
 		['--cpu-shares', '-c'], '--cpuset-cpus', ['--file', '-f'], '--iidfile', '--isolation', '--label', ['--memory', '-m'], '--memory-swap', '--metadata-file', '--network',
 		'--no-cache-filter', ['--output', '-o'], '--platform', '--progress', '--provenance', '--sbom', '--secret', '--security-opt', '--shm-size', '--ssh', ['--tag', '-t'],
 		'--target', '--ulimit'),
 	...flagOptions('--check', '--compress', ['--debug', '-D'], '--force-rm', '--load', '--no-cache', '--pull', '--push', ['--quiet', '-q'], '--rm', '--squash'),
-];
+]);
 
 const sameBuildOptions = new Set(['--build-arg', '--file', '--label', '--no-cache', '--output', '--platform', '--pull', '--quiet', '--secret', '--ssh', '--tag', '--target']);
 const buildFlags = new Set(['--no-cache', '--pull', '--quiet']);

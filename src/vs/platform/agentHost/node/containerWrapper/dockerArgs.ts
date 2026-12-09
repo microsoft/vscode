@@ -4,9 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 /** A Docker CLI option: its names, the first one canonical, and whether it takes a value. */
-export interface IOptionSpec {
-	readonly names: readonly string[];
-	readonly value: boolean;
+export interface IOptionSpec<Name extends string = string, Value extends boolean = boolean> {
+	readonly names: readonly Name[];
+	readonly value: Value;
 }
 
 export interface IParsedOption {
@@ -25,13 +25,13 @@ export interface IParsedArgs {
 
 export class UsageError extends Error { }
 
-/** Creates the specs of options that take a value. */
-export function valueOptions(...names: (string | readonly string[])[]): IOptionSpec[] {
+/** Creates the specs of options that take a value, with an option's aliases in an array. */
+export function valueOptions<const Name extends string>(...names: (Name | readonly Name[])[]): IOptionSpec<Name, true>[] {
 	return names.map(name => ({ names: typeof name === 'string' ? [name] : name, value: true }));
 }
 
-/** Creates the specs of boolean options. */
-export function flagOptions(...names: (string | readonly string[])[]): IOptionSpec[] {
+/** Creates the specs of boolean options, with an option's aliases in an array. */
+export function flagOptions<const Name extends string>(...names: (Name | readonly Name[])[]): IOptionSpec<Name, false>[] {
 	return names.map(name => ({ names: typeof name === 'string' ? [name] : name, value: false }));
 }
 

@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { IAppleContainerCli, ICommandResult } from './appleContainerCli.js';
+import { devContainersCliCommands, devContainersCliOptions } from './devContainersCli.js';
+import type { DockerEvent } from './dockerCLITypes.js';
 import { flagOptions, getValue, getValues, hasFlag, IParsedArgs, parseArgs, UsageError, valueOptions } from './dockerArgs.js';
 import { getContainerStartedDate, getContainerState, IAppleContainer, IAppleImage, IAppleVolume, toDockerContainer, toDockerContainerSummary, toDockerImage, toDockerImageName, toDockerVolume } from './dockerModel.js';
 import { DockerFormat, GoTemplate, parseDockerFormat, TemplateError } from './goTemplate.js';
@@ -78,35 +80,44 @@ export async function runContainerWrapper(args: readonly string[], host: IContai
 	}
 }
 
+type CommandHandler = (args: readonly string[], host: IContainerWrapperHost) => Promise<number>;
+
+/** The Docker commands that the wrapper runs, which include all that the Dev Containers CLI sends it. */
+const commands = devContainersCliCommands({
+	version,
+	info,
+	ps,
+	inspect,
+	run: (args, host) => run('run', args, host),
+	create: (args, host) => run('create', args, host),
+	start,
+	stop,
+	rm: remove,
+	kill: signal,
+	exec,
+	logs,
+	events,
+	pull,
+	tag,
+	build,
+	images,
+	rmi: removeImages,
+	volume,
+	buildx: async () => {
+		// The Dev Containers CLI then builds without BuildKit's named build contexts, which Apple's builder lacks.
+		throw new CommandError(`docker buildx is not supported by the ${containerWrapperName}.`);
+	},
+	compose: async () => {
+		throw new CommandError(`Docker Compose is not supported by the ${containerWrapperName}.`);
+	},
+} satisfies Record<string, CommandHandler>);
+
 async function runCommand(command: string, args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	switch (command) {
-		case 'version': return version(args, host);
-		case 'info': return info(args, host);
-		case 'ps': return ps(args, host);
-		case 'inspect': return inspect(args, host);
-		case 'run':
-		case 'create': return run(command, args, host);
-		case 'start': return start(args, host);
-		case 'stop': return stop(args, host);
-		case 'rm': return remove(args, host);
-		case 'kill': return signal(args, host);
-		case 'exec': return exec(args, host);
-		case 'logs': return logs(args, host);
-		case 'events': return events(args, host);
-		case 'pull': return pull(args, host);
-		case 'tag': return tag(args, host);
-		case 'build': return build(args, host);
-		case 'images': return images(args, host);
-		case 'rmi': return removeImages(args, host);
-		case 'volume': return volume(args, host);
-		case 'buildx':
-			// The Dev Containers CLI then builds without BuildKit's named build contexts, which Apple's builder lacks.
-			throw new CommandError(`docker buildx is not supported by the ${containerWrapperName}.`);
-		case 'compose':
-			throw new CommandError(`Docker Compose is not supported by the ${containerWrapperName}.`);
-		default:
-			throw new UsageError(`'docker ${command}' is not supported by the ${containerWrapperName}.`);
+	const handler: CommandHandler | undefined = Object.prototype.hasOwnProperty.call(commands, command) ? commands[command as keyof typeof commands] : undefined;
+	if (!handler) {
+		throw new UsageError(`'docker ${command}' is not supported by the ${containerWrapperName}.`);
 	}
+	return handler(args, host);
 }
 
 function checked(result: ICommandResult): string {
@@ -178,7 +189,7 @@ function parseFormat(parsed: IParsedArgs): DockerFormat | undefined {
 }
 
 async function version(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, valueOptions(['--format', '-f']));
+	const parsed = parseArgs(args, devContainersCliOptions('version', valueOptions(['--format', '-f'])));
 	const appleVersion = await getAppleVersion(host);
 	const object = {
 		Client: { Platform: { Name: containerWrapperName }, Version: containerWrapperVersion, Os: 'darwin', Arch: host.resources.architecture },
@@ -194,7 +205,7 @@ async function version(args: readonly string[], host: IContainerWrapperHost): Pr
 }
 
 async function info(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, valueOptions(['--format', '-f']));
+	const parsed = parseArgs(args, devContainersCliOptions('info', valueOptions(['--format', '-f'])));
 	const containers = await listContainers(host);
 	const object = {
 		Name: 'Apple container',
@@ -250,10 +261,10 @@ const containerSummaryHeaders = {
 };
 
 async function ps(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, [
+	const parsed = parseArgs(args, devContainersCliOptions('ps', [
 		...flagOptions(['--all', '-a'], ['--quiet', '-q'], '--no-trunc', ['--size', '-s'], ['--latest', '-l']),
 		...valueOptions(['--filter', '-f'], '--format', ['--last', '-n']),
-	]);
+	]));
 	const filters = parseFilters(parsed, ['label', 'status', 'id', 'name']);
 	const last = hasFlag(parsed, '--latest') ? 1 : Number(getValue(parsed, '--last') ?? -1);
 	const all = hasFlag(parsed, '--all') || filters.has('status') || last > 0;
@@ -298,7 +309,7 @@ async function inspectImage(name: string, host: IContainerWrapperHost): Promise<
 }
 
 async function inspect(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, [...valueOptions(['--format', '-f'], '--type'), ...flagOptions(['--size', '-s'])]);
+	const parsed = parseArgs(args, devContainersCliOptions('inspect', [...valueOptions(['--format', '-f'], '--type'), ...flagOptions(['--size', '-s'])]));
 	const type = getValue(parsed, '--type');
 	if (type !== undefined && !['container', 'image', 'volume'].includes(type)) {
 		throw new UsageError(`"${type}" is not a valid value for --type`);
@@ -379,19 +390,19 @@ async function eachContainer(command: string, names: readonly string[], appleOpt
 }
 
 async function start(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, [...flagOptions(['--attach', '-a'], ['--interactive', '-i']), ...valueOptions('--detach-keys')]);
+	const parsed = parseArgs(args, devContainersCliOptions('start', [...flagOptions(['--attach', '-a'], ['--interactive', '-i']), ...valueOptions('--detach-keys')]));
 	return eachContainer('start', parsed.positionals, [], host);
 }
 
 async function stop(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, valueOptions(['--time', '-t', '--timeout'], ['--signal', '-s']));
+	const parsed = parseArgs(args, devContainersCliOptions('stop', valueOptions(['--time', '-t', '--timeout'], ['--signal', '-s'])));
 	const time = getValue(parsed, '--time');
 	const signal = getValue(parsed, '--signal');
 	return eachContainer('stop', parsed.positionals, [...time !== undefined ? ['--time', time] : [], ...signal ? ['--signal', signal] : []], host);
 }
 
 async function remove(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, flagOptions(['--force', '-f'], ['--volumes', '-v'], ['--link', '-l']));
+	const parsed = parseArgs(args, devContainersCliOptions('rm', flagOptions(['--force', '-f'], ['--volumes', '-v'], ['--link', '-l'])));
 	const force = hasFlag(parsed, '--force');
 	return eachContainer('delete', parsed.positionals, force ? ['--force'] : [], host, force);
 }
@@ -417,9 +428,9 @@ async function logs(args: readonly string[], host: IContainerWrapperHost): Promi
 }
 
 /** A Docker event of a container, as `docker events --format '{{json .}}'` prints it. */
-export function toDockerEvent(action: string, container: IAppleContainer, now: number) {
+function toDockerEvent(action: string, container: IAppleContainer, now: number) {
 	const image = toDockerImageName(container.configuration.image?.reference ?? '');
-	return {
+	const event = {
 		status: action,
 		id: container.id,
 		from: image,
@@ -430,6 +441,8 @@ export function toDockerEvent(action: string, container: IAppleContainer, now: n
 		time: Math.floor(now / 1000),
 		timeNano: now * 1e6,
 	};
+	// The Dev Containers CLI reads these fields, so this fails to compile when it reads one that is missing.
+	return event satisfies DockerEvent;
 }
 
 /**
@@ -437,7 +450,7 @@ export function toDockerEvent(action: string, container: IAppleContainer, now: n
  * `create`, `start`, `die` and `destroy` events of their changes. It runs until it is stopped.
  */
 async function events(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, valueOptions(['--filter', '-f'], '--format', '--since', '--until'));
+	const parsed = parseArgs(args, devContainersCliOptions('events', valueOptions(['--filter', '-f'], '--format', '--since', '--until')));
 	const filters = parseFilters(parsed, ['event', 'container', 'label', 'type', 'image']);
 	const format = getValue(parsed, '--format');
 	const template = format && format !== 'json' ? new GoTemplate(format) : undefined;
@@ -506,7 +519,7 @@ async function events(args: readonly string[], host: IContainerWrapperHost): Pro
 }
 
 async function pull(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, [...flagOptions(['--all-tags', '-a'], ['--quiet', '-q'], '--disable-content-trust'), ...valueOptions('--platform')]);
+	const parsed = parseArgs(args, devContainersCliOptions('pull', [...flagOptions(['--all-tags', '-a'], ['--quiet', '-q'], '--disable-content-trust'), ...valueOptions('--platform')]));
 	if (parsed.positionals.length !== 1) {
 		throw new UsageError('"docker pull" requires exactly 1 argument.');
 	}
@@ -515,7 +528,7 @@ async function pull(args: readonly string[], host: IContainerWrapperHost): Promi
 }
 
 async function tag(args: readonly string[], host: IContainerWrapperHost): Promise<number> {
-	const parsed = parseArgs(args, []);
+	const parsed = parseArgs(args, devContainersCliOptions('tag', []));
 	if (parsed.positionals.length !== 2) {
 		throw new UsageError('"docker tag" requires exactly 2 arguments.');
 	}

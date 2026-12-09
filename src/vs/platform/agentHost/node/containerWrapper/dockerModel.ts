@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ContainerDetails, ImageDetails } from './dockerCLITypes.js';
 import type { TemplateMethod } from './goTemplate.js';
 
 /** A container of `container inspect` and `container list --format json`, as far as the wrapper reads it. */
@@ -164,7 +165,7 @@ export function toDockerContainer(container: IAppleContainer) {
 	const state = getContainerState(container);
 	const process = configuration.initProcess;
 	const network = status.networks?.[0];
-	return {
+	const inspected = {
 		Id: container.id,
 		Created: configuration.creationDate ?? zeroTime,
 		Path: process?.executable ?? '',
@@ -224,6 +225,8 @@ export function toDockerContainer(container: IAppleContainer) {
 			}])),
 		},
 	};
+	// The Dev Containers CLI reads these fields, so this fails to compile when it reads one that is missing.
+	return inspected satisfies ContainerDetails;
 }
 
 function formatDuration(milliseconds: number): string {
@@ -282,7 +285,7 @@ export function toDockerImage(image: IAppleImage, architecture: string) {
 	const config = variant?.config;
 	const name = image.configuration.name;
 	const repository = name.replace(/(?::[^:/@]+)?(?:@.*)?$/, '');
-	return {
+	const inspected = {
 		Id: `sha256:${image.id}`,
 		RepoTags: [toDockerImageName(name)],
 		RepoDigests: image.configuration.descriptor?.digest ? [`${toDockerImageName(repository)}@${image.configuration.descriptor.digest}`] : [],
@@ -302,6 +305,8 @@ export function toDockerImage(image: IAppleImage, architecture: string) {
 		},
 		RootFS: { Type: 'layers', Layers: config?.rootfs?.diff_ids ?? [] },
 	};
+	// The Dev Containers CLI reads these fields, so this fails to compile when it reads one that is missing.
+	return inspected satisfies ImageDetails;
 }
 
 /** Converts a volume to the object of `docker volume inspect` and `docker volume ls --format`. */
