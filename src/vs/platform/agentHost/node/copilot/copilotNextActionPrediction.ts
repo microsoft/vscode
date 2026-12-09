@@ -164,6 +164,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	/** The latest `user.message` ids: a send's event can come before its id. */
 	private readonly _recorded: string[] = [];
 	private _taken: { readonly id: string; readonly steer: boolean } | undefined;
+	get taken() {
+		return this._taken;
+	}
 	/** What a released runtime session of the chat last offered: shown until this one offers its own or the chat moves on. */
 	private _kept: readonly IAgentHostNextActionSuggestion[] = [];
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
@@ -225,11 +228,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	/** Takes on what the chat's released runtime session showed, as of its last publish, and what the user took there. */
-	adopt(released: IAgentNextActionPredictionChange, previous: CopilotNextActionPredictionBridge | undefined): void {
+	adopt(released: IAgentNextActionPredictionChange, taken: CopilotNextActionPredictionBridge['taken']): void {
 		this._snapshot.epoch = released.epoch;
 		this._snapshot.revision = released.revision;
 		this._kept = released.suggestions;
-		this._taken = previous?._taken;
+		this._taken = taken;
 	}
 
 	private _moveOn(): void {
@@ -500,8 +503,8 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	private readonly _presenceByClient = new Map<string, readonly IAgentHostNextActionPredictionPresence[]>();
 	private readonly _focusedAt = new Map<string, number>();
 	private readonly _released = new ResourceMap<IAgentNextActionPredictionChange>();
-	/** A released chat's last runtime session, and what the user did with its suggestion until the chat resumes. */
-	private readonly _carried = new ResourceMap<{ readonly previous: CopilotNextActionPredictionBridge; readonly reports: IAgentHostNextActionPredictionReport[] }>();
+	/** What the user took of a released chat's suggestions, and did with them until the chat resumes. */
+	private readonly _carried = new ResourceMap<{ readonly taken: CopilotNextActionPredictionBridge['taken']; readonly reports: IAgentHostNextActionPredictionReport[] }>();
 	private readonly _inputs = new ResourceMap<Map<string, AgentHostNextActionPredictionInput>>();
 	private _readSessions: (() => Promise<readonly IAgentHostNextActionReportedSession[]>) | undefined;
 
@@ -520,7 +523,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		this._released.delete(chat);
 		this._carried.delete(chat);
 		if (released && bridge.served) {
-			bridge.adopt(released, carried?.previous);
+			bridge.adopt(released, carried?.taken);
 		}
 		if (!bridge.served) {
 			this._inputs.delete(chat);
@@ -553,7 +556,10 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				const released: IAgentNextActionPredictionChange = { chat: chat.toString(), epoch, revision, suggestions: suggestions.filter(s => s.kind === 'reply' && !s.answers), served, kept: true };
 				if (served) {
 					this._released.set(chat, released);
-					this._carried.set(chat, { previous: bridge, reports: [] });
+					const taken = bridge.taken;
+					if (released.suggestions.length || taken) {
+						this._carried.set(chat, { taken, reports: [] });
+					}
 				}
 				this._onDidChange.fire(released);
 			}

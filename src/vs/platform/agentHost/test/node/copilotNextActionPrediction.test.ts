@@ -327,6 +327,23 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(hub.snapshots(), []);
 	});
 
+	test('a released chat keeps only what the user took of it, not its runtime session, and nothing when it offers nothing', () => {
+		const hub = disposables.add(new CopilotNextActionPredictionHub());
+		const release = (chat: string, suggestions: NextActionSuggestion[], take?: string) => {
+			const { bridge, changed } = createBridge(new FakeSession(), { chat: URI.parse(chat) });
+			bridge.start();
+			const registration = hub.register(bridge);
+			changed.fire({ epoch: 1, revision: 1, suggestions });
+			if (take) {
+				bridge.report({ suggestionId: take, action: 'accepted' });
+			}
+			registration.dispose();
+		};
+		release('ahp-chat:/kept', [suggestion('r')], 'r');
+		release('ahp-chat:/empty', []);
+		assert.deepStrictEqual([...(hub as unknown as { readonly _carried: Map<unknown, unknown> })._carried.values()], [{ taken: { id: 'r', steer: false }, reports: [] }]);
+	});
+
 	test('a kept reply survives a host restart, offered again on its chat\'s channel with its id, until it is sent', async () => {
 		const chat = URI.parse('ahp-chat:/kept');
 		const metadata = new Map<string, string>();
