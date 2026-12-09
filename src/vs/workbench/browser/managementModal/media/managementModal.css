@@ -515,7 +515,7 @@
 :where(.management-modal) .management-modal-cell {
 	display: block;
 	height: 100%;
-	line-height: 32px;
+	line-height: inherit;
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;

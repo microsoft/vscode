@@ -6,6 +6,20 @@
 import { expect, test } from '@playwright/test';
 import { openFixture } from './utils.js';
 
+test('segment radios respond to vertical arrow keys', async ({ page }) => {
+	await openFixture(page, 'managementModal/Default/Dark', '.management-modal-segments');
+	const all = page.getByRole('radio', { name: /All/ });
+	const enabled = page.getByRole('radio', { name: /Enabled/ });
+	await all.focus();
+	expect(await page.evaluate(() => document.hasFocus())).toBe(true);
+	await page.keyboard.press('ArrowDown');
+	await expect(enabled).toBeFocused();
+	await expect(enabled).toHaveAttribute('aria-checked', 'true');
+	await page.keyboard.press('ArrowUp');
+	await expect(all).toBeFocused();
+	await expect(all).toHaveAttribute('aria-checked', 'true');
+});
+
 test('keyboard users can enter and scroll text-only management details', async ({ page }) => {
 	await openFixture(page, 'managementModal/DetailsOpen/Dark', '.management-modal-detail');
 	const content = page.locator('.management-modal-detail-content');

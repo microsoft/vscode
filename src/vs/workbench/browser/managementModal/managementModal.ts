@@ -105,7 +105,7 @@ export type ManagementModalFilterBarItem =
 	| { readonly kind: 'facet'; readonly id: string; readonly allLabel: string }
 	| { readonly kind: 'notices' }
 	| { readonly kind: 'search'; readonly placeholder: string; readonly ariaLabel: string }
-	| { readonly kind: 'custom'; render(container: HTMLElement, instantiationService: IInstantiationService): void };
+	| { readonly kind: 'custom'; render(container: HTMLElement, instantiationService: IInstantiationService): IDisposable | void };
 
 export interface IManagementModalTableOptions<T> {
 	/** The table's accessible name, such as "Automations. Columns: Name, Schedule." */
@@ -205,27 +205,40 @@ export interface IManagementModalFormOptions {
 	canClose?(): Promise<boolean>;
 }
 
-/** Lets cell renderers register the focusable controls they render, by row, so focus can follow a control across updates. */
+/** Lets cell renderers register focusable controls by row and stable control ID, so focus can follow them across updates. */
 export class ManagementModalRowControls {
-	private readonly controls = new Map<string, HTMLElement>();
-	private readonly rows = new WeakMap<HTMLElement, string>();
+	private readonly controls = new Map<string, Map<string, HTMLElement>>();
+	private readonly identities = new WeakMap<HTMLElement, { readonly rowId: string; readonly controlId: string }>();
 
-	register(rowId: string, element: HTMLElement): IDisposable {
-		this.controls.set(rowId, element);
-		this.rows.set(element, rowId);
+	/** Use a distinct, stable control ID for each control in a row; the default is suitable for a single control. */
+	register(rowId: string, element: HTMLElement, controlId = ''): IDisposable {
+		let row = this.controls.get(rowId);
+		if (!row) {
+			row = new Map();
+			this.controls.set(rowId, row);
+		}
+		row.set(controlId, element);
+		const identity = { rowId, controlId };
+		this.identities.set(element, identity);
 		return toDisposable(() => {
-			if (this.controls.get(rowId) === element) {
-				this.controls.delete(rowId);
+			if (this.identities.get(element) === identity) {
+				this.identities.delete(element);
+			}
+			if (row.get(controlId) === element) {
+				row.delete(controlId);
+				if (!row.size && this.controls.get(rowId) === row) {
+					this.controls.delete(rowId);
+				}
 			}
 		});
 	}
 
-	get(rowId: string | undefined): HTMLElement | undefined {
-		return rowId === undefined ? undefined : this.controls.get(rowId);
+	get(rowId: string | undefined, controlId = ''): HTMLElement | undefined {
+		return rowId === undefined ? undefined : this.controls.get(rowId)?.get(controlId);
 	}
 
-	getRowId(element: Element | null): string | undefined {
-		return dom.isHTMLElement(element) ? this.rows.get(element) : undefined;
+	getIdentity(element: Element | null): { readonly rowId: string; readonly controlId: string } | undefined {
+		return dom.isHTMLElement(element) ? this.identities.get(element) : undefined;
 	}
 }
 
@@ -493,9 +506,13 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 					}));
 					break;
 				}
-				case 'custom':
-					item.render(this.filterBar, scopedInstantiationService);
+				case 'custom': {
+					const disposable = item.render(this.filterBar, scopedInstantiationService);
+					if (disposable) {
+						this._register(disposable);
+					}
 					break;
+				}
 			}
 		}
 
@@ -834,7 +851,8 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => this.setSegment(segment.id)));
 			this._register(dom.addDisposableListener(element, dom.EventType.KEY_DOWN, event => {
 				const keyboardEvent = new StandardKeyboardEvent(event);
-				const step = keyboardEvent.keyCode === KeyCode.RightArrow ? 1 : keyboardEvent.keyCode === KeyCode.LeftArrow ? -1 : 0;
+				const step = keyboardEvent.keyCode === KeyCode.RightArrow || keyboardEvent.keyCode === KeyCode.DownArrow ? 1
+					: keyboardEvent.keyCode === KeyCode.LeftArrow || keyboardEvent.keyCode === KeyCode.UpArrow ? -1 : 0;
 				if (step) {
 					dom.EventHelper.stop(event, true);
 					const next = this.segments[(index + step + this.segments.length) % this.segments.length];
@@ -997,8 +1015,8 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		const activeElement = dom.getActiveElement();
 		const inHeader = this.sortHeaders.some(header => header.button === activeElement);
 		const hadFocus = !!activeElement && !inHeader && this.table.getHTMLElement().contains(activeElement);
-		const controlId = table.rowControls?.getRowId(activeElement);
-		const focusedId = controlId ?? this.table.getFocusedElements().map(row => table.getId(row))[0];
+		const control = table.rowControls?.getIdentity(activeElement);
+		const focusedId = control?.rowId ?? this.table.getFocusedElements().map(row => table.getId(row))[0];
 		this.rows = this.sortRows(rows);
 		this.table.splice(0, this.table.length, this.rows);
 		this.updateSortHeaders();
@@ -1009,16 +1027,16 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		const selected = this.rows.findIndex(row => table.getId(row) === this.selected);
 		this.table.setSelection(selected >= 0 ? [selected] : []);
 		if (hadFocus) {
-			const control = table.rowControls?.get(controlId);
-			if (control && control.isConnected && !control.hasAttribute('disabled')) {
-				control.focus();
+			const replacement = table.rowControls?.get(control?.rowId, control?.controlId);
+			if (replacement && replacement.isConnected && !replacement.hasAttribute('disabled')) {
+				replacement.focus();
 			} else if (this.rows.length) {
 				this.table.domFocus();
 				if (focus < 0) {
 					this.table.focusFirst();
 				}
 			} else {
-				this.focusSearch();
+				this.focus();
 			}
 		}
 		this.renderDetails();
@@ -1341,7 +1359,14 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		} else if (!wasShown) {
 			this.layoutPanel();
 		}
-		this.restoreDetailsFocus(focusKey);
+		const active = dom.getActiveElement();
+		if (hadDetailFocus && (!active || active === active.ownerDocument.body)) {
+			if (focusKey) {
+				this.restoreDetailsFocus(focusKey);
+			} else {
+				this.closeDetailButton.focus();
+			}
+		}
 	}
 
 	// --- Draft form
@@ -1389,7 +1414,11 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 					}
 					if (dom.isHTMLElement(opener) && opener.isConnected && this.domNode.contains(opener) && !saved) {
 						opener.focus();
-					} else if (this.showsCollection) {
+						if (dom.getActiveElement() === opener) {
+							return;
+						}
+					}
+					if (this.showsCollection) {
 						this.table.domFocus();
 					} else {
 						this.focus();

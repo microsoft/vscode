@@ -51,6 +51,9 @@ class TestCellRenderer implements ITableRenderer<IItem, ICellTemplate> {
 			const button = dom.append(template.cell, dom.$<HTMLButtonElement>('button.test-control', { type: 'button' }));
 			button.textContent = item.kind;
 			template.store.add(this.controls.register(item.id, button));
+			const other = dom.append(template.cell, dom.$<HTMLButtonElement>('button.test-control-other', { type: 'button' }));
+			other.textContent = `Other ${item.kind}`;
+			template.store.add(this.controls.register(item.id, other, 'other'));
 			return;
 		}
 		template.cell.textContent = String(item[this.column]);
@@ -69,12 +72,12 @@ function press(element: Element, keyCode: number): void {
 	element.dispatchEvent(event);
 }
 
-const enum Key { Enter = 13, Space = 32, End = 35, Home = 36, Left = 37, Right = 39, Down = 40 }
+const enum Key { Enter = 13, Space = 32, End = 35, Home = 36, Left = 37, Up = 38, Right = 39, Down = 40 }
 
 suite('ManagementModalWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function create(overrides: Partial<IManagementModalOptions<IItem>> = {}, width = 1000, nameMinimumWidth = 120, kindMinimumWidth = 80) {
+	function create(overrides: Partial<IManagementModalOptions<IItem>> = {}, width = 1000, nameMinimumWidth = 120, kindMinimumWidth = 80, rowHeight?: number) {
 		const container = dom.append(dom.getActiveDocument().body, dom.$('div'));
 		container.style.width = `${width}px`;
 		container.style.height = '500px';
@@ -114,6 +117,7 @@ suite('ManagementModalWidget', () => {
 			},
 			table: {
 				ariaLabel: 'Items',
+				rowHeight,
 				columnHeadersLabel: 'Item columns',
 				defaultSort: { column: 'name', descending: false },
 				columns: [
@@ -258,6 +262,25 @@ suite('ManagementModalWidget', () => {
 			label: 'Filter: b',
 			staleCleared: undefined,
 		});
+	});
+
+	test('segment radios navigate with Up and Down as well as Left and Right', () => {
+		const { container, widget } = create();
+		const segments = [...container.querySelectorAll<HTMLElement>('.management-modal-segment')];
+		segments[0].focus();
+		press(segments[0], Key.Up);
+		const up = widget.segmentId;
+		press(segments[2], Key.Down);
+		assert.deepStrictEqual({ up, down: widget.segmentId, focused: dom.getActiveElement() === segments[0] }, { up: 'small', down: 'all', focused: true });
+	});
+
+	test('custom filter resources are disposed with the widget', () => {
+		let disposed = false;
+		const { widget } = create({
+			filterBar: { ariaLabel: 'Filters', items: [{ kind: 'custom', render: () => toDisposable(() => { disposed = true; }) }] },
+		});
+		widget.dispose();
+		assert.strictEqual(disposed, true);
 	});
 
 	test('Down Arrow from search enters the table at its first row', () => {
@@ -483,6 +506,33 @@ suite('ManagementModalWidget', () => {
 		assert.deepStrictEqual({ focused: dom.getActiveElement()?.textContent, key: widget.getDetailsFocusKey() }, { focused: 'Open Alpha', key: 'open' });
 	});
 
+	test('a re-render restores lost untracked details focus without stealing deliberate focus', () => {
+		let moveFocus = false;
+		const { widget } = create({
+			details: {
+				ariaLabel: 'Item details',
+				getTitle: item => item.name,
+				getIcon: () => Codicon.listFlat,
+				render: () => {
+					dom.clearNode(widget.detailsContent);
+					if (moveFocus) {
+						widget.getNavigationElement('a')!.focus();
+					}
+					dom.append(widget.detailsContent, dom.$<HTMLButtonElement>('button.test-untracked', { type: 'button' }));
+				},
+			},
+		});
+		widget.openDetails('one');
+		widget.detailsContent.querySelector<HTMLElement>('.test-untracked')!.focus();
+		widget.refreshDetails();
+		const closeFocused = dom.getActiveElement()?.getAttribute('aria-label');
+		const moved = widget.getNavigationElement('a')!;
+		widget.detailsContent.querySelector<HTMLElement>('.test-untracked')!.focus();
+		moveFocus = true;
+		widget.refreshDetails();
+		assert.deepStrictEqual({ closeFocused, moved: dom.getActiveElement() === moved }, { closeFocused: 'Close Details', moved: true });
+	});
+
 	test('closing the form returns focus to its opener when cancelled, to the table when saved, and stays put once focus moved on', async () => {
 		const { container, widget } = create();
 		const opener = container.querySelector<HTMLElement>('.management-modal-nav-item')!;
@@ -516,6 +566,18 @@ suite('ManagementModalWidget', () => {
 		form.done(true);
 		await timeout(0);
 		assert.strictEqual(dom.getActiveElement(), widget.getNavigationElement('history'));
+	});
+
+	test('a hidden form opener falls back to the table when cancelled', async () => {
+		const { container, widget } = create();
+		const opener = container.querySelector<HTMLElement>('.management-modal-nav-item')!;
+		opener.focus();
+		const form = widget.openForm('Edit')!;
+		dom.append(form.container, dom.$<HTMLInputElement>('input')).focus();
+		opener.style.visibility = 'hidden';
+		form.done(false);
+		await timeout(0);
+		assert.strictEqual(widget.table.getHTMLElement().contains(dom.getActiveElement()), true);
 	});
 
 	test('a form protecting a draft is asked before Escape, Close or another destination discards it', async () => {
@@ -600,11 +662,28 @@ suite('ManagementModalWidget', () => {
 		});
 	});
 
-	test('focus stays on a control in a row while the rows update', () => {
+	test('focus stays on each registered control in a row while the rows update', () => {
 		const { widget, controls, setRows } = create();
 		controls.get('one')!.focus();
 		setRows(items.map(item => ({ ...item })));
-		assert.deepStrictEqual({ focused: dom.getActiveElement() === controls.get('one'), text: dom.getActiveElement()?.textContent, focus: widget.table.getFocus() }, { focused: true, text: 'b', focus: [0] });
+		const first = dom.getActiveElement() === controls.get('one');
+		const text = dom.getActiveElement()?.textContent;
+		controls.get('one', 'other')!.focus();
+		setRows(items.map(item => ({ ...item })));
+		assert.deepStrictEqual({ first, text, second: dom.getActiveElement() === controls.get('one', 'other'), focus: widget.table.getFocus() }, { first: true, text: 'b', second: true, focus: [0] });
+	});
+
+	test('focus falls back to navigation when a row disappears without a search box', () => {
+		const { widget, controls, setRows } = create({ filterBar: { ariaLabel: 'Filters', items: [] } });
+		controls.get('one')!.focus();
+		setRows([]);
+		assert.strictEqual(dom.getActiveElement(), widget.getNavigationElement('all'));
+	});
+
+	test('cell text inherits the configured row height', () => {
+		const { container } = create({}, 1000, 120, 80, 48);
+		const cell = container.querySelector<HTMLElement>('.management-modal-cell')!;
+		assert.strictEqual(dom.getWindow(container).getComputedStyle(cell).lineHeight, '48px');
 	});
 
 	test('row actions run without opening details, focus their row, and stay disabled when they can\'t run', () => {
