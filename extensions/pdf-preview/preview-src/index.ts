@@ -545,7 +545,7 @@ window.addEventListener('blur', () => {
 	// Leaving the preview cancels moving the focus to the text of a section, and so does using it
 	sectionFocus?.abort();
 });
-for (const type of ['pointerdown', 'keydown', 'wheel']) {
+for (const type of ['pointerdown', 'keydown', 'wheel', 'click']) {
 	window.addEventListener(type, () => sectionFocus?.abort(), true);
 }
 
