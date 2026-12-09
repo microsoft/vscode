@@ -532,6 +532,12 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			if (this.collectionScrollable.getScrollPosition().scrollLeft !== viewport.scrollLeft) {
 				this.collectionScrollable.setScrollPosition({ scrollLeft: viewport.scrollLeft });
 			}
+			this.updateCoveredControls();
+		}));
+		this._register(this.collectionScrollable.onScroll(event => {
+			if (event.scrollLeftChanged) {
+				this.updateCoveredControls();
+			}
 		}));
 		this.collectionMessage = dom.append(this.content, dom.$('.management-modal-collection-message'));
 		this.collectionMessage.hidden = true;
@@ -600,7 +606,41 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.closeDetailButton.label = `$(${Codicon.close.id})`;
 		this._register(this.hoverService.setupDelayedHover(this.closeDetailButton.element, { content: closeDetailsLabel, style: HoverStyle.Pointer }, this.panelHovers));
 		this._register(this.closeDetailButton.onDidClick(() => this.closeDetails()));
-		this.detailsContent = dom.append(this.detailLayer, dom.$('.management-modal-detail-content'));
+		this.detailsContent = dom.append(this.detailLayer, dom.$('.management-modal-detail-content', { role: 'region', 'aria-label': localize('managementModal.detailsContent', "{0} content", options.details.ariaLabel) }));
+		const detailScrollUpdate = this._register(new MutableDisposable());
+		const updateDetailScrollability = () => {
+			detailScrollUpdate.value = disposableTimeout(() => {
+				if (this.detailsContent.scrollHeight > this.detailsContent.clientHeight || this.detailsContent.scrollWidth > this.detailsContent.clientWidth) {
+					this.detailsContent.tabIndex = 0;
+				} else if (dom.getActiveElement() === this.detailsContent) {
+					this.detailsContent.tabIndex = -1;
+				} else {
+					this.detailsContent.removeAttribute('tabindex');
+				}
+			}, 0);
+		};
+		this._register(dom.addDisposableListener(this.detailsContent, dom.EventType.BLUR, event => {
+			if (event.relatedTarget && this.detailsContent.tabIndex === -1) {
+				this.detailsContent.removeAttribute('tabindex');
+			}
+		}));
+		this._register(dom.addDisposableListener(this.domNode, dom.EventType.FOCUS_IN, event => {
+			if (event.target !== this.detailsContent && this.detailsContent.getAttribute('tabindex') === '-1') {
+				this.detailsContent.removeAttribute('tabindex');
+			}
+		}));
+		const detailResizeObserver = this._register(new dom.DisposableResizeObserver('ManagementModalDetails', updateDetailScrollability, dom.getWindow(this.domNode)));
+		this._register(detailResizeObserver.observe(this.detailsContent));
+		const detailChildren = this._register(new DisposableStore());
+		const observeDetailChildren = () => {
+			detailChildren.clear();
+			for (const child of this.detailsContent.children) {
+				detailChildren.add(detailResizeObserver.observe(child));
+			}
+			updateDetailScrollability();
+		};
+		this._register(dom.sharedMutationObserver.observe(this.detailsContent, this._store, { childList: true, subtree: true, characterData: true })(observeDetailChildren));
+		observeDetailChildren();
 		this.formLayer = dom.append(this.detail, dom.$('.management-modal-panel-layer.form'));
 		const formHeader = dom.append(this.formLayer, dom.$('.management-modal-panel-header'));
 		dom.append(formHeader, renderIcon(options.form.icon ?? Codicon.edit)).classList.add('management-modal-panel-icon');
@@ -659,6 +699,10 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		}));
 		const resizeObserver = this._register(new dom.DisposableResizeObserver('ManagementModal', () => this.layout(), dom.getWindow(this.domNode)));
 		this._register(resizeObserver.observe(this.domNode));
+		const headerResizeObserver = this._register(new dom.DisposableResizeObserver('ManagementModalHeaders', () => this.updateCoveredControls(), dom.getWindow(this.domNode)));
+		for (const header of this.headerCells) {
+			this._register(headerResizeObserver.observe(header));
+		}
 		this.updateNavigation();
 	}
 
@@ -692,12 +736,13 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 
 	/** Someone chose a destination: a form protecting a draft is asked first. */
 	private chooseNavigation(id: string): void {
-		if (!this.form?.options?.canClose) {
+		const form = this.form;
+		if (!form?.options?.canClose) {
 			this.selectNavigation(id);
 			return;
 		}
 		void this.closeForm().then(closed => {
-			if (closed && !this._store.isDisposed) {
+			if (closed && !this._store.isDisposed && (!this.form || this.form === form)) {
 				this.selectNavigation(id);
 			}
 		});
@@ -1146,6 +1191,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 	}
 
 	private updateSortHeaders(): void {
+		this.updateSortHeaderTabStop();
 		for (const { column: columnId, header, button, icon } of this.sortHeaders) {
 			const column = this.options.table.columns.find(candidate => candidate.id === columnId)!;
 			const active = columnId === this.sortColumn;
@@ -1155,9 +1201,19 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			} else {
 				header.removeAttribute('aria-sort');
 			}
-			button.tabIndex = active ? 0 : -1;
 			button.setAttribute('aria-description', this.sortHeaderDescription(column));
 			icon.className = `management-modal-sort-icon ${ThemeIcon.asClassName(active && this.sortDescending ? Codicon.arrowDown : Codicon.arrowUp)}`;
+		}
+	}
+
+	private updateSortHeaderTabStop(): void {
+		const tabStop = this.sortHeaders.find(entry => entry.column === this.sortColumn && !this.coveredControls.has(entry.header))
+			?? this.sortHeaders.find(entry => !this.coveredControls.has(entry.header));
+		for (const entry of this.sortHeaders) {
+			const tabIndex = entry === tabStop ? 0 : -1;
+			if (entry.button.tabIndex !== tabIndex) {
+				entry.button.tabIndex = tabIndex;
+			}
 		}
 	}
 
@@ -1362,7 +1418,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		if (this.form === form) {
 			form.cancellation.cancel();
 		}
-		return true;
+		return !this.form || this.form === form;
 	}
 
 	/** Escape closes the form on top first, then the details. */
@@ -1498,6 +1554,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			}
 			this.coveredControls.clear();
 			this.setCoveredColumns([]);
+			this.updateSortHeaderTabStop();
 			return;
 		}
 		if (!this.coverUpdateScheduled) {
@@ -1553,6 +1610,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			}
 		}
 		this.setCoveredColumns(columns);
+		this.updateSortHeaderTabStop();
 	}
 
 	/** Hides the table cells of the given columns, which sit fully under the details. */

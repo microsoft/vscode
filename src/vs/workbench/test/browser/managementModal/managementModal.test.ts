@@ -74,7 +74,7 @@ const enum Key { Enter = 13, Space = 32, End = 35, Home = 36, Left = 37, Right =
 suite('ManagementModalWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function create(overrides: Partial<IManagementModalOptions<IItem>> = {}, width = 1000) {
+	function create(overrides: Partial<IManagementModalOptions<IItem>> = {}, width = 1000, nameMinimumWidth = 120, kindMinimumWidth = 80) {
 		const container = dom.append(dom.getActiveDocument().body, dom.$('div'));
 		container.style.width = `${width}px`;
 		container.style.height = '500px';
@@ -117,9 +117,9 @@ suite('ManagementModalWidget', () => {
 				columnHeadersLabel: 'Item columns',
 				defaultSort: { column: 'name', descending: false },
 				columns: [
-					{ id: 'name', label: 'Name', weight: 0.5, minimumWidth: 120, renderer: new TestCellRenderer('name'), sort: { compare: (a, b, descending) => (descending ? -1 : 1) * a.name.localeCompare(b.name), ascendingLabel: 'A to Z', descendingLabel: 'Z to A' } },
+					{ id: 'name', label: 'Name', weight: 0.5, minimumWidth: nameMinimumWidth, renderer: new TestCellRenderer('name'), sort: { compare: (a, b, descending) => (descending ? -1 : 1) * a.name.localeCompare(b.name), ascendingLabel: 'A to Z', descendingLabel: 'Z to A' } },
 					{ id: 'size', label: 'Size', weight: 0.3, minimumWidth: 80, renderer: new TestCellRenderer('size'), sort: { compare: (a, b, descending) => (descending ? b.size - a.size : a.size - b.size), ascendingLabel: 'smallest first', descendingLabel: 'largest first', defaultDescending: true } },
-					{ id: 'kind', label: 'Kind', weight: 0.2, minimumWidth: 80, renderer: new TestCellRenderer('kind', controls) },
+					{ id: 'kind', label: 'Kind', weight: 0.2, minimumWidth: kindMinimumWidth, renderer: new TestCellRenderer('kind', controls) },
 				],
 				getId: item => item.id,
 				getAriaLabel: item => `${item.name}, size ${item.size}`,
@@ -374,6 +374,73 @@ suite('ManagementModalWidget', () => {
 		});
 	});
 
+	test('a visible sort header remains tabbable when the sorted header is covered', async () => {
+		const { widget, header, sortButton } = create({}, 800);
+		sortButton('Size').click();
+		widget.openDetails('one');
+		await timeout(50);
+		const covered = { sortedInert: header('Size').inert, nameTab: sortButton('Name').tabIndex, sizeTab: sortButton('Size').tabIndex };
+		widget.closeDetails();
+		assert.deepStrictEqual({ covered, restored: [sortButton('Name').tabIndex, sortButton('Size').tabIndex] }, {
+			covered: { sortedInert: true, nameTab: 0, sizeTab: -1 },
+			restored: [-1, 0],
+		});
+	});
+
+	test('coverage updates as the collection scrolls and columns resize', async () => {
+		const { container, widget, header } = create({}, 1000, 500, 450);
+		const viewport = container.querySelector<HTMLElement>('.management-modal-collection-viewport')!;
+		const sizeCoverage = () => ({
+			header: header('Size').inert,
+			cell: dom.getWindow(container).getComputedStyle(container.querySelector<HTMLElement>('.monaco-table-td[data-col-index="1"]')!).visibility,
+		});
+		widget.openDetails('one');
+		await timeout(50);
+		const before = sizeCoverage();
+		viewport.scrollLeft = viewport.scrollWidth;
+		viewport.dispatchEvent(new Event('scroll'));
+		await timeout(50);
+		const scrolled = sizeCoverage();
+		viewport.scrollLeft = 0;
+		viewport.dispatchEvent(new Event('scroll'));
+		await timeout(50);
+		const restored = sizeCoverage();
+		const resizedWidget = create({}, 800);
+		resizedWidget.widget.openDetails('one');
+		await timeout(50);
+		const beforeResize = resizedWidget.header('Size').inert;
+		resizedWidget.widget.table.resizeColumn(0, 20);
+		await timeout(50);
+		assert.deepStrictEqual({ before, scrolled, restored, beforeResize, resized: resizedWidget.header('Size').inert }, {
+			before: { header: true, cell: 'hidden' },
+			scrolled: { header: false, cell: 'visible' },
+			restored: { header: true, cell: 'hidden' },
+			beforeResize: true,
+			resized: false,
+		});
+	});
+
+	test('text-only overflowing details expose a named scroll region, and remove its tab stop when content shrinks', async () => {
+		const { widget } = create();
+		widget.openDetails('one');
+		dom.clearNode(widget.detailsContent);
+		const text = dom.append(widget.detailsContent, dom.$('p'));
+		text.textContent = 'Long details '.repeat(2000);
+		await timeout(50);
+		const overflowing = {
+			overflow: widget.detailsContent.scrollHeight > widget.detailsContent.clientHeight,
+			tabIndex: widget.detailsContent.tabIndex,
+			role: widget.detailsContent.getAttribute('role'),
+			label: widget.detailsContent.getAttribute('aria-label'),
+		};
+		text.textContent = 'Short details';
+		await timeout(50);
+		assert.deepStrictEqual({ overflowing, shortTabIndex: widget.detailsContent.getAttribute('tabindex') }, {
+			overflowing: { overflow: true, tabIndex: 0, role: 'region', label: 'Item details content' },
+			shortTabIndex: null,
+		});
+	});
+
 	test('a control in a row scrolled partly out of view brings the row into view when it gets keyboard focus, not pointer focus', () => {
 		const { container, widget, setRows } = create();
 		setRows(Array.from({ length: 40 }, (_, index): IItem => ({ id: `item-${index}`, name: `Item ${String(index).padStart(2, '0')}`, size: index, kind: 'a' })));
@@ -470,6 +537,38 @@ suite('ManagementModalWidget', () => {
 			asked: 4,
 			kept: { cancelled: false, form: true, navigation: 'all' },
 			discarded: { cancelled: true, navigation: 'a' },
+		});
+	});
+
+	test('navigation does not discard a replacement form while the previous form asks to close', async () => {
+		const { widget } = create();
+		let approve!: (value: boolean) => void;
+		const first = widget.openForm('First', { canClose: () => new Promise(resolve => { approve = resolve; }) })!;
+		widget.getNavigationElement('a')!.click();
+		const replacement = widget.openForm('Replacement', { canClose: async () => false })!;
+		approve(true);
+		await timeout(0);
+		assert.deepStrictEqual({ firstCancelled: first.token.isCancellationRequested, replacementCancelled: replacement.token.isCancellationRequested, navigation: widget.navigationId }, {
+			firstCancelled: true, replacementCancelled: false, navigation: 'all',
+		});
+	});
+
+	test('navigation rechecks the form after cancellation before changing destination', async () => {
+		const { widget } = create();
+		const first = widget.openForm('First', { canClose: async () => true })!;
+		const replacements: NonNullable<ReturnType<typeof widget.openForm>>[] = [];
+		store.add(first.token.onCancellationRequested(() => {
+			queueMicrotask(() => {
+				const replacement = widget.openForm('Replacement', { canClose: async () => false });
+				if (replacement) {
+					replacements.push(replacement);
+				}
+			});
+		}));
+		widget.getNavigationElement('a')!.click();
+		await timeout(0);
+		assert.deepStrictEqual({ replacementOpen: replacements.length === 1, replacementCancelled: replacements[0]?.token.isCancellationRequested, navigation: widget.navigationId }, {
+			replacementOpen: true, replacementCancelled: false, navigation: 'all',
 		});
 	});
 

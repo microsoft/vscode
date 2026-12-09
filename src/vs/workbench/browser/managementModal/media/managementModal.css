@@ -677,6 +677,16 @@
 	overflow-wrap: anywhere;
 }
 
+:where(.management-modal) .management-modal-detail-content:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.management-modal .management-modal-detail-content:focus:not(:focus-visible),
+.monaco-workbench .management-modal .management-modal-detail-content:focus:not(:focus-visible) {
+	outline: 0;
+}
+
 :where(.management-modal) .management-modal-form-host {
 	display: flex;
 	flex: 1 1 auto;
