@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { flagOptions, getValue, hasFlag, isFlagSet, parseArgs, UsageError, valueOptions } from './dockerArgs.js';
+import { flagOptions, getValue, hasFlag, isFlagSet, parseArgs, UsageError, valueOptions, withLastFlags } from './dockerArgs.js';
 
 /** Resources of the host that new containers get a share of, see {@link getDefaultResources}. */
 export interface IHostResources {
@@ -144,7 +144,7 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 	}
 	const args: string[] = [command];
 	const ignored: string[] = [];
-	for (const { name, value } of parsed.options) {
+	for (const { name, value } of withLastFlags(parsed)) {
 		if (consumedRunOptions.has(name)) {
 			continue;
 		}
@@ -236,7 +236,7 @@ export function toAppleExecCommand(dockerArgs: readonly string[]): IAppleCommand
 	}
 	const args: string[] = ['exec'];
 	const ignored: string[] = [];
-	for (const { name, value } of parsed.options) {
+	for (const { name, value } of withLastFlags(parsed)) {
 		if (name === '--privileged') {
 			ignored.push(name);
 		} else if (name === '--detach' || name === '--interactive' || name === '--tty') {
@@ -278,7 +278,7 @@ export function toAppleBuildCommand(dockerArgs: readonly string[]): IAppleComman
 	}
 	const args: string[] = ['build'];
 	const ignored: string[] = [];
-	for (const { name, value } of parsed.options) {
+	for (const { name, value } of withLastFlags(parsed)) {
 		if (name === '--build-context' || name === '--push') {
 			throw new UsageError(`${name} is not supported by Apple container.`);
 		}

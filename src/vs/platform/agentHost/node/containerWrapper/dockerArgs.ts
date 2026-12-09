@@ -14,6 +14,8 @@ export interface IParsedOption {
 	readonly name: string;
 	/** The option's value, or a boolean option's explicit value like `false` of `--sig-proxy=false`. */
 	readonly value: string | undefined;
+	/** Whether it is a boolean option, which its last occurrence decides. */
+	readonly flag: boolean;
 }
 
 export interface IParsedArgs {
@@ -61,14 +63,14 @@ export function parseArgs(args: readonly string[], specs: readonly IOptionSpec[]
 				throw new UsageError(`unknown flag: ${name}`);
 			}
 			if (equals !== -1) {
-				options.push({ name: spec.names[0], value: arg.slice(equals + 1) });
+				options.push({ name: spec.names[0], value: arg.slice(equals + 1), flag: !spec.value });
 			} else if (spec.value) {
 				if (i + 1 >= args.length) {
 					throw new UsageError(`flag needs an argument: ${name}`);
 				}
-				options.push({ name: spec.names[0], value: args[++i] });
+				options.push({ name: spec.names[0], value: args[++i], flag: false });
 			} else {
-				options.push({ name: spec.names[0], value: undefined });
+				options.push({ name: spec.names[0], value: undefined, flag: true });
 			}
 			continue;
 		}
@@ -80,7 +82,7 @@ export function parseArgs(args: readonly string[], specs: readonly IOptionSpec[]
 					throw new UsageError(`unknown shorthand flag: '${arg[j]}' in ${arg}`);
 				}
 				if (!spec.value) {
-					options.push({ name: spec.names[0], value: undefined });
+					options.push({ name: spec.names[0], value: undefined, flag: true });
 					continue;
 				}
 				let value = arg.slice(j + 1);
@@ -93,7 +95,7 @@ export function parseArgs(args: readonly string[], specs: readonly IOptionSpec[]
 					}
 					value = args[++i];
 				}
-				options.push({ name: spec.names[0], value });
+				options.push({ name: spec.names[0], value, flag: false });
 				break;
 			}
 			continue;
@@ -116,6 +118,14 @@ export function getValues(parsed: IParsedArgs, name: string): string[] {
 export function getValue(parsed: IParsedArgs, name: string): string | undefined {
 	const values = getValues(parsed, name);
 	return values.length ? values[values.length - 1] : undefined;
+}
+
+/**
+ * The options in order, with only the last occurrence of each boolean option, which decides it as in Docker's CLI, e.g.
+ * `--rm=false` after `--rm`. Options with values keep every occurrence.
+ */
+export function withLastFlags(parsed: IParsedArgs): readonly IParsedOption[] {
+	return parsed.options.filter((option, i) => !option.flag || !parsed.options.some((later, j) => j > i && later.name === option.name));
 }
 
 /** Whether a boolean option with this value is set, considering an explicit `=false`. */
