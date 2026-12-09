@@ -72,6 +72,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 		getTreatment?: () => string | undefined;
 	} = {}) {
 		const events: IChatModelFeedbackSurveyTelemetryEvent[] = [];
+		const publicEvents: { readonly eventName: string; readonly data: Partial<IChatModelFeedbackSurveyTelemetryEvent> }[] = [];
 		const instantiationService = disposables.add(new TestInstantiationService());
 
 		const configurationService = new TestConfigurationService();
@@ -89,7 +90,10 @@ suite('ChatModelFeedbackSurveyService', () => {
 		} satisfies IWorkbenchAssignmentService);
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
-		instantiationService.stub(ITelemetryService, { telemetryLevel: TelemetryLevel.USAGE } as ITelemetryService);
+		instantiationService.stub(ITelemetryService, {
+			telemetryLevel: TelemetryLevel.USAGE,
+			publicLog2: (eventName: string, data: Partial<IChatModelFeedbackSurveyTelemetryEvent>) => { publicEvents.push({ eventName, data }); },
+		} as unknown as ITelemetryService);
 		instantiationService.stub(ICommandService, {
 			executeCommand: async (_id: string, event: IChatModelFeedbackSurveyTelemetryEvent) => { events.push(event); },
 		} as unknown as ICommandService);
@@ -101,7 +105,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 
 		const service = disposables.add(instantiationService.createInstance(ChatModelFeedbackSurveyService));
 		await new Promise(resolve => setTimeout(resolve, 0)); // let the treatment resolve
-		return { service, events, disposeSession, configurationService };
+		return { service, events, publicEvents, disposeSession, configurationService };
 	}
 
 	test('offers a matching response one stable survey and reports it as shown once', async () => {
@@ -153,6 +157,33 @@ suite('ChatModelFeedbackSurveyService', () => {
 			{ kind: 'step', stepId: 'comments', answerId: undefined, comment: 'some thoughts' },
 			{ kind: 'dismissed', stepId: undefined, answerId: undefined, comment: undefined },
 		]);
+	});
+
+	test('mirrors the multiple choice funnel to VS Code telemetry without free text', async () => {
+		const { service, publicEvents } = await createService();
+		const response = createResponse('req-1');
+		service.getSurvey(response);
+
+		service.toggle(response);
+		service.answerChoice(response, 'routing', 'yes');
+		service.setCommentDraft(response, 'some thoughts');
+		service.submit(response, 'some thoughts');
+
+		assert.deepStrictEqual({
+			names: [...new Set(publicEvents.map(e => e.eventName))],
+			// The comment step is free text, so it only reaches restricted telemetry.
+			events: publicEvents.map(({ data }) => ({ kind: data.kind, stepId: data.stepId, answerId: data.answerId, modelId: data.modelId })),
+			leakedComment: publicEvents.some(({ data }) => data.comment !== undefined),
+		}, {
+			names: ['chatModelFeedbackSurvey'],
+			events: [
+				{ kind: 'shown', stepId: undefined, answerId: undefined, modelId: 'copilot|auto' },
+				{ kind: 'opened', stepId: undefined, answerId: undefined, modelId: 'copilot|auto' },
+				{ kind: 'step', stepId: 'routing', answerId: 'yes', modelId: 'copilot|auto' },
+				{ kind: 'submitted', stepId: undefined, answerId: undefined, modelId: 'copilot|auto' },
+			],
+			leakedComment: false,
+		});
 	});
 
 	test('ignores answers that are not configured options', async () => {

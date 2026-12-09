@@ -124,6 +124,43 @@ interface IMutableSurveyState {
 
 type IChatModelFeedbackSurveyDimensions = Pick<IChatModelFeedbackSurveyTelemetryEvent, 'modelId' | 'resolvedModelId' | 'modeId' | 'harness' | 'sessionType'>;
 
+/** The survey event as mirrored to VS Code telemetry, which never carries free text. */
+type ChatModelFeedbackSurveyPublicEvent = {
+	kind: ChatModelFeedbackSurveyEventKind;
+	surveyId: string;
+	surveyInstanceId: string;
+	stepCount: number;
+	trigger: ChatModelFeedbackSurveyOpenTrigger | undefined;
+	stepId: string | undefined;
+	stepIndex: number | undefined;
+	answerId: string | undefined;
+	modelId: string | undefined;
+	resolvedModelId: string | undefined;
+	modeId: string | undefined;
+	harness: string | undefined;
+	sessionType: string | undefined;
+	requestId: string;
+};
+
+type ChatModelFeedbackSurveyPublicClassification = {
+	kind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the survey was shown, opened, answered, submitted, or dismissed.' };
+	surveyId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The identifier of the experiment-configured survey.' };
+	surveyInstanceId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'A random identifier linking events for one survey instance.' };
+	stepCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of questions in the survey.' };
+	trigger: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What opened the survey: the user, the prompting chance, or switching away from the surveyed model.' };
+	stepId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The configured identifier of the answered multiple choice question.' };
+	stepIndex: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The zero-based index of the answered or abandoned question.' };
+	answerId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The selected predefined option identifier. Never contains free text.' };
+	modelId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The model selected for the surveyed request.' };
+	resolvedModelId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The model the surveyed request was resolved to, for example by Auto.' };
+	modeId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The chat mode of the surveyed request.' };
+	harness: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The Agent Host harness of the surveyed session, when applicable.' };
+	sessionType: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The chat session type of the surveyed session.' };
+	requestId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The identifier of the surveyed request.' };
+	owner: 'lramos15';
+	comment: 'Tracks the inline model feedback survey funnel and its multiple choice answers. Free text is only ever sent to GitHub restricted telemetry.';
+};
+
 /** Whether the user is part way through answering, as opposed to done or not started. */
 function isInProgress(state: IMutableSurveyState): boolean {
 	return state.status === ChatModelFeedbackSurveyStatus.Open && !state.isSubmitted;
@@ -672,5 +709,33 @@ export class ChatModelFeedbackSurveyService extends Disposable implements IChatM
 		// Best effort: the survey must never interfere with the chat session.
 		this.commandService.executeCommand(CHAT_MODEL_FEEDBACK_SURVEY_TELEMETRY_COMMAND_ID, event)
 			.catch(err => this.logService.trace(`[chatModelFeedbackSurvey] failed to report '${kind}': ${err}`));
+
+		// A step event with a comment holds only free text, so there is nothing to mirror.
+		if (event.comment === undefined) {
+			this.reportPublic(event);
+		}
+	}
+
+	/**
+	 * Mirrors an event that carries no free text to VS Code telemetry. Fields are copied one by
+	 * one rather than spread so a field added to the restricted payload is never public by default.
+	 */
+	private reportPublic(event: IChatModelFeedbackSurveyTelemetryEvent): void {
+		this.telemetryService.publicLog2<ChatModelFeedbackSurveyPublicEvent, ChatModelFeedbackSurveyPublicClassification>('chatModelFeedbackSurvey', {
+			kind: event.kind,
+			surveyId: event.surveyId,
+			surveyInstanceId: event.surveyInstanceId,
+			stepCount: event.stepCount,
+			trigger: event.trigger,
+			stepId: event.stepId,
+			stepIndex: event.stepIndex,
+			answerId: event.answerId,
+			modelId: event.modelId,
+			resolvedModelId: event.resolvedModelId,
+			modeId: event.modeId,
+			harness: event.harness,
+			sessionType: event.sessionType,
+			requestId: event.requestId,
+		});
 	}
 }
