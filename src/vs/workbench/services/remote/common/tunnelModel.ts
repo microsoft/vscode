@@ -856,9 +856,9 @@ export class TunnelModel extends Disposable {
 				// Retrieve port attributes from configuration
 				const attributes = this.configPortsAttributes.getAttributes(tunnel.remoteAddress.port, tunnel.remoteAddress.host, matchingCandidate?.detail);
 				// Determine protocol: tunnel descriptor takes precedence, then attributes, then default to Http
-				const protocol = tunnel.protocol ? 
-					(tunnel.protocol === 'https' ? TunnelProtocol.Https : TunnelProtocol.Http) :
-					(attributes?.protocol ?? TunnelProtocol.Http);
+				const protocol = tunnel.protocol
+					? (tunnel.protocol === 'https' ? TunnelProtocol.Https : TunnelProtocol.Http)
+					: (attributes?.protocol ?? TunnelProtocol.Http);
 				this.detected.set(makeAddress(tunnel.remoteAddress.host, tunnel.remoteAddress.port), {
 					remoteHost: tunnel.remoteAddress.host,
 					remotePort: tunnel.remoteAddress.port,
