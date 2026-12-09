@@ -304,6 +304,10 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 	}
 
 	private getTargetToInspect(setting: ISetting): SettingsTarget {
+		// The Layout tab shows the values of the active named layout, also of settings that apply to all profiles
+		if (this.settingsTarget === ConfigurationTarget.LAYOUT) {
+			return ConfigurationTarget.LAYOUT;
+		}
 		if (!this.userDataProfileService.currentProfile.isDefault && !this.userDataProfileService.currentProfile.useDefaultFlags?.settings) {
 			if (setting.scope === ConfigurationScope.APPLICATION) {
 				return ConfigurationTarget.APPLICATION;

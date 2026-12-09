@@ -273,8 +273,8 @@ suite('SettingsTree layout settings', () => {
 	suiteSetup(() => registry.registerConfiguration(configurationNode));
 	suiteTeardown(() => registry.deregisterConfigurations([configurationNode]));
 
-	function read(settingsTarget: SettingsTarget) {
-		// The user settings and the active layout define the layout setting
+	function read(settingsTarget: SettingsTarget, scope = ConfigurationScope.WINDOW) {
+		// The user settings and the active layout define the layout setting, in a profile with its own settings
 		const configuration = new class extends TestConfigurationService {
 			readonly layoutSettings = { name: 'Debug', resource: URI.file('/layouts/debug/settings.json') };
 			isSettingAppliedForAllProfiles(): boolean { return false; }
@@ -301,7 +301,7 @@ suite('SettingsTree layout settings', () => {
 					override key = key;
 					override type = 'string';
 					override description = [];
-					override scope = ConfigurationScope.WINDOW;
+					override scope = scope;
 				}(),
 				matches: [], matchType: SettingMatchType.None, keyMatchScore: 0, score: 0,
 			})),
@@ -314,12 +314,14 @@ suite('SettingsTree layout settings', () => {
 		return { shown: elements.map(candidate => candidate.setting.key), value: element.value, configured: element.isConfigured, alsoModifiedIn: element.overriddenScopeList };
 	}
 
-	test('the Layout tab shows the settings a layout can define, the other tabs show that the layout also defines a value', () => {
+	test('the Layout tab shows the settings a layout can define, also those that apply to all profiles, the other tabs show that the layout also defines a value', () => {
 		assert.deepStrictEqual({
 			layout: read(ConfigurationTarget.LAYOUT),
+			layoutAllProfiles: read(ConfigurationTarget.LAYOUT, ConfigurationScope.APPLICATION),
 			user: read(ConfigurationTarget.USER_LOCAL),
 		}, {
 			layout: { shown: [layoutSetting], value: 'layoutValue', configured: true, alsoModifiedIn: ['user:'] },
+			layoutAllProfiles: { shown: [layoutSetting], value: 'layoutValue', configured: true, alsoModifiedIn: ['user:'] },
 			user: { shown: [layoutSetting, otherSetting], value: 'userValue', configured: true, alsoModifiedIn: ['layout:'] },
 		});
 	});
