@@ -965,15 +965,12 @@ class FakeQuery implements AsyncGenerator<SDKMessage, void> {
 	}
 	getContextUsage(): never { throw new Error('FakeQuery: getContextUsage not modeled'); }
 	usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(): never { throw new Error('FakeQuery: usage_EXPERIMENTAL not modeled'); }
-	/** Phase 11 — programmable tool-name snapshot returned by `reloadPlugins()`. */
-	reloadPluginsResults: readonly string[][] = [];
+	/** Counts `reloadPlugins()` calls so tests can pin that a plugin change restarts the Query instead of reloading in place. */
 	reloadPluginsCallCount = 0;
 	reloadPlugins(): never {
 		this.reloadPluginsCallCount++;
-		const idx = Math.min(this.reloadPluginsCallCount - 1, this.reloadPluginsResults.length - 1);
-		const names = this.reloadPluginsResults[idx] ?? [];
 		return Promise.resolve({
-			commands: names.map(name => ({ name, description: '', argumentHint: '' })),
+			commands: [],
 			agents: [],
 			plugins: [],
 			mcpServers: [],
@@ -4831,9 +4828,9 @@ suite('ClaudeAgent', () => {
 		// downgraded to default mode mid-chat.
 		//
 		// The fix: only forward `setPermissionMode` when the live config
-		// actually carries a value, leaving the session's seeded
-		// bijective state (set via `seedBijectiveState` at resume time)
-		// authoritative otherwise.
+		// actually carries a value, leaving the pipeline's seeded config
+		// (set via `seedCurrentConfig` at materialize time) authoritative
+		// otherwise.
 		//
 		// Setup: stage the per-session DB with `claude.permissionMode='plan'`,
 		// then run two turns. Turn 1 picks up the mode via
