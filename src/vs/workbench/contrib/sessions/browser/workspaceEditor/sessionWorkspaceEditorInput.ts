@@ -56,7 +56,7 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 
 	/**
 	 * Set by the editor while it shows this input: whether it has changes that are not saved, what to do with them before
-	 * the editor closes, which every way to close it but the editor's own Cancel asks, and how to discard them.
+	 * the editor closes, and how to discard them.
 	 */
 	changesCloseHandler: ISessionWorkspaceEditorChanges | undefined;
 

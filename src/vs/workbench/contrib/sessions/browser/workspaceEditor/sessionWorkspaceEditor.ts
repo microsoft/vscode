@@ -230,8 +230,8 @@ class AddFolderActionViewItem extends ActionViewItem {
 /**
  * The Workspace editor's contents, as the Profiles editor shows a profile: the workspace's Name, with its Icon and Color
  * at the start of the Name field, and Folders. Nothing is saved until the user chooses Create, for a new workspace, or
- * Save, for an existing one, once it is valid: it has a name and a folder. Cancel discards the changes; closing the editor
- * any other way, such as with Close or Escape, first asks whether to save them.
+ * Save, for an existing one, once it is valid: it has a name and a folder. Closing the editor, such as with Cancel, Close
+ * or Escape, first asks whether to save unsaved changes.
  */
 export class SessionWorkspaceEditorWidget extends Disposable {
 
@@ -256,8 +256,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly initial: ISessionWorkspaceDraft;
 	/** Whether the name was the user's when the editor opened, rather than following a new workspace's default folder. */
 	private readonly initialNameEdited: boolean;
-	/** Whether the user chose Cancel, which discards their changes without asking. */
-	private discarding = false;
 	/** The custom color that the system's color panel previews until the user picks it. */
 	private previewColor: string | undefined;
 	/** The workspace as last saved, `undefined` until a new workspace is created. */
@@ -548,7 +546,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		cancel.label = localize('workspaceEditor.cancel', "Cancel");
 		this._register(cancel.onDidClick(() => {
 			if (!this.submitting) {
-				this.discarding = true;
 				this._onDidRequestClose.fire();
 			}
 		}));
@@ -619,10 +616,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 
 	/**
 	 * Whether the user changed what the editor edits since it opened, or since they saved it last, which closing the editor
-	 * asks about first; not once they chose Cancel, nor while Create or Save writes, which closing waits for.
+	 * asks about first; not while Create or Save writes, which closing waits for.
 	 */
 	get hasUnsavedChanges(): boolean {
-		return !this.discarding && !this.submitting && this.model.hasChanges(this.applied ?? this.initial);
+		return !this.submitting && this.model.hasChanges(this.applied ?? this.initial);
 	}
 
 	/**
@@ -1477,7 +1474,7 @@ export class SessionWorkspaceEditor extends EditorPane {
 		bindings.add(widget.onDidApplyGroup(group => input.didApplyGroup(group)));
 		bindings.add(widget.onDidRequestClose(() => void this.group.closeEditor(input)));
 		bindings.add(widget.onDidChangeContentHeight(() => this.measure()));
-		// Closing the editor, other than with its Cancel, first asks whether to save the changes the user made
+		// Closing the editor first asks whether to save the changes the user made
 		const changesCloseHandler: ISessionWorkspaceEditorChanges = {
 			showConfirm: () => widget.hasUnsavedChanges,
 			confirm: () => widget.confirmClose(input.getName()),

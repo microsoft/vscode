@@ -1695,7 +1695,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('closing the editor with unsaved changes asks once whether to save them, by Close, Escape or a click outside it, but not by Cancel; Save saves them, or keeps the editor open on the field it still needs', async () => {
+	test('closing the editor with unsaved changes asks once whether to save them, including by Cancel, Close, Escape or a click outside it; Save saves them, or keeps the editor open on the field it still needs', async () => {
 		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
 		/** Opens the editor in an editor group, as the modal does, whose Close closes it, and Escape and a click outside it close all its editors. */
 		const open = async (target: SessionWorkspaceEditorTarget) => {
@@ -1716,11 +1716,16 @@ suite('SessionWorkspaceEditor', () => {
 				nameInput.value = value;
 				nameInput.dispatchEvent(new Event('input'));
 			};
+			const addFolder = async () => {
+				container.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')!.click();
+				await timeout(0);
+			};
 			const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
 			const focused = () => {
 				const active = mainWindow.document.activeElement;
 				return active === nameInput ? 'Name' : container.querySelector('.session-workspace-editor-add-folder')?.contains(active) ? 'Add Folder' : 'elsewhere';
 			};
+			const outcomes = () => context.actions().map(action => (action as { outcome: string }).outcome);
 			/** What happened, after which the editor closes, without saving, and lets go of its widget. */
 			const result = async () => {
 				const state = { asked: [...context.saveConfirms], open: group.contains(input), name: group.contains(input) ? nameInput.value : undefined, calls: [...context.calls] };
@@ -1731,7 +1736,7 @@ suite('SessionWorkspaceEditor', () => {
 				await input.whenClosed();
 				return state;
 			};
-			return { ...context, group, input, typeName, button, focused, result, closeAll };
+			return { ...context, group, input, typeName, addFolder, button, focused, outcomes, result, closeAll };
 		};
 		const scenarios = {
 			// Opening and closing asks nothing, also a new workspace with nothing typed
@@ -1743,6 +1748,21 @@ suite('SessionWorkspaceEditor', () => {
 			cleanNew: async () => {
 				const { group, result } = await open({ kind: 'new' });
 				await group.closeAllEditors();
+				return result();
+			},
+			// Clicking Cancel with no changes closes immediately without asking
+			cancelCleanNew: async () => {
+				const { group, button, result } = await open({ kind: 'new' });
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				return result();
+			},
+			cancelCleanEdit: async () => {
+				const { group, button, result } = await open({ kind: 'edit', workspace: agents });
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
 				return result();
 			},
 			// Cancel in the question keeps the editor open, with what the user changed
@@ -1765,13 +1785,113 @@ suite('SessionWorkspaceEditor', () => {
 				await closing;
 				return result();
 			},
-			// Cancel in the editor discards the changes without asking
-			cancel: async () => {
-				const { group, typeName, button, result } = await open({ kind: 'edit', workspace: agents });
+			// Cancel in the editor asks whether to save unsaved changes, just as Close and Escape do
+			cancelEditKeep: async () => {
+				const { typeName, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'edit', workspace: agents });
 				typeName('Platform');
+				const answer = new DeferredPromise<ConfirmResult>();
+				answerSaveConfirm(answer.p);
+				button('Cancel').click();
+				await timeout(0);
+				answer.complete(ConfirmResult.CANCEL);
+				await timeout(0);
+				const loggedWhileOpen = outcomes();
+				return { ...await result(), loggedWhileOpen };
+			},
+			cancelEditDiscard: async () => {
+				const { group, typeName, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				answerSaveConfirm(ConfirmResult.DONT_SAVE);
 				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
 				button('Cancel').click();
 				await closed;
+				const state = await result();
+				return { ...state, logged: outcomes() };
+			},
+			cancelEditSave: async () => {
+				const { group, typeName, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				answerSaveConfirm(ConfirmResult.SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				const state = await result();
+				return { ...state, logged: outcomes() };
+			},
+			cancelNewKeep: async () => {
+				const { typeName, addFolder, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'new' });
+				typeName('Platform');
+				await addFolder();
+				const answer = new DeferredPromise<ConfirmResult>();
+				answerSaveConfirm(answer.p);
+				button('Cancel').click();
+				await timeout(0);
+				answer.complete(ConfirmResult.CANCEL);
+				await timeout(0);
+				const loggedWhileOpen = outcomes();
+				return { ...await result(), loggedWhileOpen };
+			},
+			cancelNewDiscard: async () => {
+				const { group, typeName, addFolder, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'new' });
+				typeName('Platform');
+				await addFolder();
+				answerSaveConfirm(ConfirmResult.DONT_SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				const state = await result();
+				return { ...state, logged: outcomes() };
+			},
+			cancelNewSave: async () => {
+				const { group, typeName, addFolder, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'new' });
+				typeName('Platform');
+				await addFolder();
+				answerSaveConfirm(ConfirmResult.SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				const state = await result();
+				return { ...state, logged: outcomes() };
+			},
+			cancelNewFolderOnlySave: async () => {
+				const { group, addFolder, button, answerSaveConfirm, result } = await open({ kind: 'new' });
+				await addFolder();
+				answerSaveConfirm(ConfirmResult.SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				return result();
+			},
+			cancelNewSaveWithoutFolder: async () => {
+				const { typeName, button, answerSaveConfirm, focused, result } = await open({ kind: 'new' });
+				typeName('Platform');
+				const answer = new DeferredPromise<ConfirmResult>();
+				answerSaveConfirm(answer.p);
+				button('Cancel').click();
+				await timeout(0);
+				answer.complete(ConfirmResult.SAVE);
+				await timeout(0);
+				const focus = focused();
+				return { ...await result(), focused: focus };
+			},
+			cancelNewGroupDiscard: async () => {
+				const { group, typeName, button, answerSaveConfirm, result } = await open({ kind: 'newGroup' });
+				typeName('Ops');
+				answerSaveConfirm(ConfirmResult.DONT_SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				return result();
+			},
+			cancelEditGroupKeep: async () => {
+				const { typeName, button, answerSaveConfirm, result } = await open({ kind: 'group', group: release });
+				typeName('Release work');
+				const answer = new DeferredPromise<ConfirmResult>();
+				answerSaveConfirm(answer.p);
+				button('Cancel').click();
+				await timeout(0);
+				answer.complete(ConfirmResult.CANCEL);
+				await timeout(0);
 				return result();
 			},
 			save: async () => {
@@ -1854,9 +1974,20 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual(results, {
 			clean: { asked: [], open: false, name: undefined, calls: [] },
 			cleanNew: { asked: [], open: false, name: undefined, calls: [] },
+			cancelCleanNew: { asked: [], open: false, name: undefined, calls: [] },
+			cancelCleanEdit: { asked: [], open: false, name: undefined, calls: [] },
 			keep: { asked: ['Agents'], open: true, name: 'Platform', calls: [] },
 			discard: { asked: ['Agents'], open: false, name: undefined, calls: [] },
-			cancel: { asked: [], open: false, name: undefined, calls: [] },
+			cancelEditKeep: { asked: ['Agents'], open: true, name: 'Platform', calls: [], loggedWhileOpen: [] },
+			cancelEditDiscard: { asked: ['Agents'], open: false, name: undefined, calls: [], logged: ['cancelled'] },
+			cancelEditSave: { asked: ['Agents'], open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'], logged: ['done'] },
+			cancelNewKeep: { asked: ['New Workspace'], open: true, name: 'Platform', calls: [], loggedWhileOpen: [] },
+			cancelNewDiscard: { asked: ['New Workspace'], open: false, name: undefined, calls: [], logged: ['cancelled'] },
+			cancelNewSave: { asked: ['New Workspace'], open: false, name: undefined, calls: ['create {"name":"Platform","folders":["/work/vscode"]}'], logged: ['done'] },
+			cancelNewFolderOnlySave: { asked: ['New Workspace'], open: false, name: undefined, calls: ['create {"name":"vscode","folders":["/work/vscode"]}'] },
+			cancelNewSaveWithoutFolder: { asked: ['New Workspace'], open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
+			cancelNewGroupDiscard: { asked: ['New Group'], open: false, name: undefined, calls: [] },
+			cancelEditGroupKeep: { asked: ['Release'], open: true, name: 'Release work', calls: [] },
 			save: { asked: ['Agents'], open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'] },
 			saveWithoutName: { asked: ['Agents'], open: true, name: '', calls: [], focused: 'Name' },
 			saveWithoutFolder: { asked: ['New Workspace'], open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
