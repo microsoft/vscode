@@ -62,7 +62,7 @@ import { getLocalAgentHostSessionProvider, isLocalCopilotAgentHostSession } from
 
 export const IAgentHostCustomizationService = createDecorator<IAgentHostCustomizationService>('agentHostCustomizationService');
 
-export function scopedMcpServerId(sessionResource: URI, rawId: string): string {
+function scopedMcpServerId(sessionResource: URI, rawId: string): string {
 	return `${sessionResource.authority}/${rawId}`;
 }
 
