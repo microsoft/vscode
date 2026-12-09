@@ -6,21 +6,34 @@
 import { DeferredPromise } from '../../../base/common/async.js';
 import { CancellationError, onUnexpectedError } from '../../../base/common/errors.js';
 import { Iterable } from '../../../base/common/iterator.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { autorun, IObservable } from '../../../base/common/observable.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IExtensionLockService } from '../../../platform/extensions/common/extensionLock.js';
 
-interface ILockRequest {
-	readonly extensionId: string;
+/**
+ * A call of the extension host that waits for the lock or holds it. Disposing it gives up the
+ * lock, or stops waiting for it.
+ */
+class LockRequest extends Disposable {
+
 	/**
 	 * Settles the call of the extension host: resolves once it holds the lock.
 	 */
-	readonly granted: DeferredPromise<void>;
+	readonly granted = new DeferredPromise<void>();
+
 	/**
-	 * The request in the queue of the lock service, `undefined` while this request is not queued.
+	 * The place of this request in the queue of the lock service, empty while it is not queued.
+	 * Disposing the place leaves the queue, which also gives the lock back.
 	 */
-	requestId: string | undefined;
+	readonly place = this._register(new MutableDisposable<DisposableStore>());
+
+	constructor(readonly extensionId: string) {
+		super();
+		this._register(toDisposable(() => {
+			void this.granted.cancel(); // only has an effect on a request that still waits
+		}));
+	}
 }
 
 /**
@@ -30,7 +43,7 @@ interface ILockRequest {
  */
 export class MainThreadExtensionLocks extends Disposable {
 
-	private readonly _requests = new Map<string, ILockRequest>();
+	private readonly _requests = this._register(new DisposableMap<string, LockRequest>());
 	private _isClosed = false;
 
 	constructor(
@@ -62,7 +75,7 @@ export class MainThreadExtensionLocks extends Disposable {
 		if (this._isClosed) {
 			return Promise.reject(new CancellationError());
 		}
-		const request: ILockRequest = { extensionId, granted: new DeferredPromise<void>(), requestId: undefined };
+		const request = new LockRequest(extensionId);
 		this._requests.set(callId, request);
 		this._enqueue(callId, request);
 		return request.granted.p;
@@ -72,12 +85,7 @@ export class MainThreadExtensionLocks extends Disposable {
 	 * Gives up the lock when the extension host holds it, and stops waiting for it otherwise.
 	 */
 	release(callId: string): void {
-		const request = this._requests.get(callId);
-		if (request) {
-			this._requests.delete(callId);
-			this._dequeue(request);
-			void request.granted.cancel(); // only has an effect on a request that still waits
-		}
+		this._requests.deleteAndDispose(callId);
 	}
 
 	/**
@@ -93,36 +101,26 @@ export class MainThreadExtensionLocks extends Disposable {
 		}
 	}
 
-	override dispose(): void {
-		for (const callId of [...this._requests.keys()]) {
-			this.release(callId);
-		}
-		super.dispose();
-	}
-
-	private _enqueue(callId: string, request: ILockRequest): void {
-		const requestId = request.requestId = generateUuid();
+	private _enqueue(callId: string, request: LockRequest): void {
+		const requestId = generateUuid();
+		const place = request.place.value = new DisposableStore();
+		place.add(toDisposable(() => {
+			this._extensionLockService.release(requestId).catch(onUnexpectedError);
+		}));
 		this._extensionLockService.acquire(requestId, request.extensionId).then(
 			() => {
 				// Nothing to do for a request that left the queue meanwhile, leaving also gives the lock back
-				if (request.requestId === requestId) {
+				if (!place.isDisposed) {
 					void request.granted.complete();
 				}
 			},
 			error => {
-				if (request.requestId === requestId) {
-					this._requests.delete(callId);
+				if (!place.isDisposed) {
 					void request.granted.error(error);
+					this.release(callId);
 				}
 			}
 		);
-	}
-
-	private _dequeue(request: ILockRequest): void {
-		if (request.requestId) {
-			this._extensionLockService.release(request.requestId).catch(onUnexpectedError);
-			request.requestId = undefined;
-		}
 	}
 
 	/**
@@ -132,18 +130,17 @@ export class MainThreadExtensionLocks extends Disposable {
 	 */
 	private _leaveQueue(): void {
 		for (const [callId, request] of this._requests) {
-			this._dequeue(request);
 			if (request.granted.isSettled) {
-				// The lock is lost. A request that still waits is kept, it queues again once the
-				// extension host is back.
-				this._requests.delete(callId);
+				this.release(callId); // the lock is lost
+			} else {
+				request.place.clear(); // keeps waiting, it queues again once the extension host is back
 			}
 		}
 	}
 
 	private _rejoinQueue(): void {
 		for (const [callId, request] of this._requests) {
-			if (!request.requestId) {
+			if (!request.place.value) {
 				this._enqueue(callId, request);
 			}
 		}

@@ -90,7 +90,7 @@ suite('ExtHostExtensionService - extension locks on termination', () => {
 		const deactivated = new DeferredPromise<void>();
 
 		// The main thread: it owns the lock and stores secrets, for as long as the proxies work
-		const lockQueue = new ExtensionLockQueue();
+		const lockQueue = store.add(new ExtensionLockQueue());
 		let areProxiesValid = true;
 		const rpcProtocol = {
 			...AnyCallRPCProtocol<Pick<MainThreadExtensionServiceShape, '$acquireExtensionLock' | '$releaseExtensionLock'> & Pick<MainThreadSecretStateShape, '$setPassword'>>({

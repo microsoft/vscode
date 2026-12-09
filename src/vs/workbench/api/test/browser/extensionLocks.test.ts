@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../base/common/observable.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -19,11 +20,11 @@ import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 /**
  * Stands in for the state all windows share: the main process on desktop, Web Locks on the web.
  */
-class TestExtensionLockService implements IExtensionLockService {
+class TestExtensionLockService extends Disposable implements IExtensionLockService {
 
 	declare readonly _serviceBrand: undefined;
 
-	private readonly queue = new ExtensionLockQueue();
+	private readonly queue = this._register(new ExtensionLockQueue());
 
 	acquire(requestId: string, extensionId: string): Promise<void> {
 		return this.queue.acquire(requestId, extensionId);
@@ -90,7 +91,7 @@ suite('ExtensionLocks', () => {
 	}
 
 	test('two extension hosts run their tasks one after the other, in the order they asked', async () => {
-		const lockService = new TestExtensionLockService();
+		const lockService = store.add(new TestExtensionLockService());
 		const window1 = createExtensionHost(lockService);
 		const window2 = createExtensionHost(lockService);
 		const log: string[] = [];
@@ -120,7 +121,7 @@ suite('ExtensionLocks', () => {
 	});
 
 	test('two calls in one extension host queue like calls in different windows', async () => {
-		const { lock } = createExtensionHost(new TestExtensionLockService());
+		const { lock } = createExtensionHost(store.add(new TestExtensionLockService()));
 		const log: string[] = [];
 		const first = createTask(log, 'first');
 		const second = createTask(log, 'second');
@@ -146,7 +147,7 @@ suite('ExtensionLocks', () => {
 	});
 
 	test('a task that fails passes its error on and releases the lock', async () => {
-		const { lock, mainThreadLocks } = createExtensionHost(new TestExtensionLockService());
+		const { lock, mainThreadLocks } = createExtensionHost(store.add(new TestExtensionLockService()));
 		const log: string[] = [];
 
 		logOutcome(log, 'rejecting', lock.withLock(async () => { throw new Error('rejected'); }));
@@ -167,12 +168,32 @@ suite('ExtensionLocks', () => {
 		]);
 	});
 
+	test('a call that the lock service fails passes the error on, and its request is given back', async () => {
+		const log: string[] = [];
+		const { lock } = createExtensionHost(new class extends mock<IExtensionLockService>() {
+			override async acquire(): Promise<void> {
+				throw new Error('the lock service failed');
+			}
+			override async release(): Promise<void> {
+				log.push('the request is released');
+			}
+		});
+
+		logOutcome(log, 'failing', lock.withLock(async () => 'done'));
+		await settle();
+
+		assert.deepStrictEqual(log, [
+			'the request is released',
+			'failing call rejects: the lock service failed',
+		]);
+	});
+
 	for (const [reason, goAway] of [
 		['exits', (host: ReturnType<typeof createExtensionHost>) => host.isConnected.set(false, undefined)],
 		['is disposed', (host: ReturnType<typeof createExtensionHost>) => host.mainThreadLocks.dispose()],
 	] as const) {
 		test(`the lock is released when the extension host that holds it ${reason} while its task still runs`, async () => {
-			const lockService = new TestExtensionLockService();
+			const lockService = store.add(new TestExtensionLockService());
 			const window1 = createExtensionHost(lockService);
 			const window2 = createExtensionHost(lockService);
 			const log: string[] = [];
@@ -205,7 +226,7 @@ suite('ExtensionLocks', () => {
 	}
 
 	test('a remote extension host that loses its connection loses its lock, and its waiting call queues again when it is back', async () => {
-		const lockService = new TestExtensionLockService();
+		const lockService = store.add(new TestExtensionLockService());
 		const remote = createExtensionHost(lockService);
 		const local = createExtensionHost(lockService);
 		const log: string[] = [];
@@ -250,7 +271,7 @@ suite('ExtensionLocks', () => {
 	});
 
 	test('on shutdown the running task is told to wrap up and awaited, and all other calls are rejected', async () => {
-		const { lock, extHostLocks } = createExtensionHost(new TestExtensionLockService());
+		const { lock, extHostLocks } = createExtensionHost(store.add(new TestExtensionLockService()));
 		const log: string[] = [];
 		const running = createTask(log, 'running');
 		const waiting = createTask(log, 'waiting');
@@ -284,7 +305,7 @@ suite('ExtensionLocks', () => {
 	});
 
 	test('an extension host that is about to be stopped keeps its lock, but is granted nothing more', async () => {
-		const lockService = new TestExtensionLockService();
+		const lockService = store.add(new TestExtensionLockService());
 		const stopping = createExtensionHost(lockService);
 		const other = createExtensionHost(lockService);
 		const log: string[] = [];
@@ -322,7 +343,7 @@ suite('ExtensionLocks', () => {
 	});
 
 	test('closing the lock of one extension leaves the locks of other extensions alone', async () => {
-		const { lock, extHostLocks } = createExtensionHost(new TestExtensionLockService());
+		const { lock, extHostLocks } = createExtensionHost(store.add(new TestExtensionLockService()));
 		const otherLock = extHostLocks.createLock(new ExtensionIdentifier('publisher.other'));
 		const log: string[] = [];
 

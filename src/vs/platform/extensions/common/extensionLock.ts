@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { DeferredPromise, SequencerByKey } from '../../../base/common/async.js';
+import { Disposable, DisposableMap, toDisposable } from '../../../base/common/lifecycle.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ExtensionIdentifier } from './extensions.js';
 
@@ -40,39 +41,37 @@ export interface IExtensionLockService {
 	release(requestId: string): Promise<void>;
 }
 
-interface IExtensionLockRequest {
-	readonly granted: DeferredPromise<void>;
-	readonly released: DeferredPromise<void>;
-}
-
 /**
  * Grants the lock of each extension to one request at a time, in the order of the requests.
+ * Disposing the queue releases every request.
  */
-export class ExtensionLockQueue {
+export class ExtensionLockQueue extends Disposable {
 
 	private readonly sequencer = new SequencerByKey<string>();
-	private readonly requests = new Map<string, IExtensionLockRequest>();
+	/**
+	 * Disposing a request releases it.
+	 */
+	private readonly requests = this._register(new DisposableMap<string>());
 
 	/**
 	 * @returns A promise that resolves once the request holds the lock, and that rejects with a
 	 * cancellation error when the request is released before that.
 	 */
 	acquire(requestId: string, extensionId: string): Promise<void> {
-		const request: IExtensionLockRequest = { granted: new DeferredPromise<void>(), released: new DeferredPromise<void>() };
-		this.requests.set(requestId, request);
+		const granted = new DeferredPromise<void>();
+		const released = new DeferredPromise<void>();
+		this.requests.set(requestId, toDisposable(() => {
+			void granted.cancel(); // only has an effect on a request that still waits
+			void released.complete();
+		}));
 		void this.sequencer.queue(ExtensionIdentifier.toKey(extensionId), () => {
-			void request.granted.complete(); // a no-op for a request that was released while it waited
-			return request.released.p;
+			void granted.complete(); // a no-op for a request that was released while it waited
+			return released.p;
 		});
-		return request.granted.p;
+		return granted.p;
 	}
 
 	release(requestId: string): void {
-		const request = this.requests.get(requestId);
-		if (request) {
-			this.requests.delete(requestId);
-			void request.granted.cancel();
-			void request.released.complete();
-		}
+		this.requests.deleteAndDispose(requestId);
 	}
 }

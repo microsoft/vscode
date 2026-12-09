@@ -14,7 +14,7 @@ import { WebLocksExtensionLockService, WindowExtensionLockService } from '../../
 
 suite('ExtensionLockService (browser)', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createLog() {
 		const log: string[] = [];
@@ -44,8 +44,8 @@ suite('ExtensionLockService (browser)', () => {
 	const uniqueExtensionId = () => `publisher.${generateUuid()}`;
 
 	for (const [name, createService] of [
-		['Web Locks', () => new WebLocksExtensionLockService()],
-		['window', () => new WindowExtensionLockService(new NullLogService())],
+		['Web Locks', () => store.add(new WebLocksExtensionLockService())],
+		['window', () => store.add(new WindowExtensionLockService(new NullLogService()))],
 	] as const) {
 
 		test(`${name}: grants the lock to one request at a time, in the order asked`, async () => {
@@ -103,8 +103,8 @@ suite('ExtensionLockService (browser)', () => {
 	}
 
 	test('Web Locks: the lock is exclusive across windows', async () => {
-		const window1 = new WebLocksExtensionLockService();
-		const window2 = new WebLocksExtensionLockService();
+		const window1 = store.add(new WebLocksExtensionLockService());
+		const window2 = store.add(new WebLocksExtensionLockService());
 		const extensionId = uniqueExtensionId();
 		const { log, acquire } = createLog();
 
@@ -122,6 +122,29 @@ suite('ExtensionLockService (browser)', () => {
 			'window 1 granted',
 			'window 2, other extension granted',
 			'release window 1',
+			'window 2 granted',
+		]);
+	});
+
+	test('Web Locks: a service that is disposed gives up what it holds and what it waits for', async () => {
+		const window1 = store.add(new WebLocksExtensionLockService());
+		const window2 = store.add(new WebLocksExtensionLockService());
+		const extensionId = uniqueExtensionId();
+		const { log, acquire } = createLog();
+
+		await acquire(window1, 'window 1', extensionId);
+		const waiting = acquire(window1, 'window 1, waiting', extensionId);
+		const otherWindow = acquire(window2, 'window 2', extensionId);
+		await giveWaitingRequestsTime();
+		log.push('dispose window 1');
+		window1.dispose();
+		await waiting;
+		await otherWindow;
+
+		assert.deepStrictEqual(log, [
+			'window 1 granted',
+			'dispose window 1',
+			'window 1, waiting cancelled',
 			'window 2 granted',
 		]);
 	});

@@ -34,7 +34,7 @@ export class ExtensionLockMainService extends Disposable implements IExtensionLo
 
 	declare readonly _serviceBrand: undefined;
 
-	private readonly queue = new ExtensionLockQueue();
+	private readonly queue = this._register(new ExtensionLockQueue());
 	private readonly requestsByWindow = new SetMap<number, string>();
 
 	constructor(
