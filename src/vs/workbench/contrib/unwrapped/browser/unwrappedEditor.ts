@@ -126,6 +126,11 @@ export class UnwrappedEditor extends EditorPane {
 		this.view.value?.focus();
 	}
 
+	protected override setEditorVisible(visible: boolean): void {
+		super.setEditorVisible(visible);
+		this.view.value?.setVisible(visible);
+	}
+
 	restart(): void {
 		this.view.value?.restart();
 		this.scrollable?.setScrollPosition({ scrollTop: 0 });
