@@ -86,7 +86,7 @@ export class AgentHostDevTunnelSharing extends Disposable implements IProtocolSe
 	stop(checkAuthorization: () => void): Promise<void> {
 		return this._queue.queue(async () => {
 			checkAuthorization();
-			if (!this._status.tunnel) {
+			if (!this._status.shared) {
 				return;
 			}
 			const response = await this._request('stop', undefined);

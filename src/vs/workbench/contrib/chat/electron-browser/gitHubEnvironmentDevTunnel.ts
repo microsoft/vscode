@@ -20,8 +20,8 @@ const GITHUB_PROVIDER_ID = 'github';
 /** How long to wait for the tunnel to connect; the agent host gives the request two minutes. */
 const START_TIMEOUT = 110 * 1000;
 
-function toDevTunnel(info: ConnectionInfo): IAgentHostDevTunnel {
-	return { name: info.tunnelName, ...(info.tunnelId !== undefined ? { tunnelId: info.tunnelId } : {}) };
+function toDevTunnel(info: ConnectionInfo): IAgentHostDevTunnel | undefined {
+	return info.tunnelId !== undefined ? { name: info.tunnelName, tunnelId: info.tunnelId } : undefined;
 }
 
 /**
@@ -86,8 +86,10 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 	}
 
 	private _reportStatus(): void {
-		const tunnel = this._mode.active && this._mode.secondary && this._status.type === 'connected' ? toDevTunnel(this._status.info) : undefined;
-		this._agentHostService.setDevTunnelSharingStatus?.(tunnel ? { tunnel } : {});
+		// Reported as shared also while the tunnel reconnects, so that clients keep listing it with the GitHub environment.
+		const shared = this._mode.active && !!this._mode.secondary;
+		const tunnel = shared && this._status.type === 'connected' ? toDevTunnel(this._status.info) : undefined;
+		this._agentHostService.setDevTunnelSharingStatus?.(shared ? { shared, ...(tunnel ? { tunnel } : {}) } : {});
 	}
 
 	private async _share(accountId: string): Promise<IAgentHostDevTunnel> {
@@ -122,10 +124,11 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 	}
 
 	private _toDevTunnel(status: TunnelStatus | undefined): IAgentHostDevTunnel {
-		if (status?.type !== 'connected') {
+		const tunnel = status?.type === 'connected' ? toDevTunnel(status.info) : undefined;
+		if (!tunnel) {
 			throw new Error(localize('gitHubEnvironmentDevTunnel.failed', "The Dev Tunnel couldn't start. See the Remote Tunnel Service log on this computer for details."));
 		}
-		return toDevTunnel(status.info);
+		return tunnel;
 	}
 
 	private async _stop(): Promise<void> {

@@ -403,7 +403,7 @@ suite('VS Code Actions', () => {
 
 	for (const [name, existingTunnel, confirmed] of [
 		['shares the computer through a Dev Tunnel after asking', undefined, true],
-		['reuses the Dev Tunnel the computer is shared through', { name: 'laptop' }, true],
+		['reuses the Dev Tunnel the computer is shared through', { name: 'laptop', tunnelId: 'tunnel' }, true],
 		['opens nothing when the user declines', undefined, false],
 	] as const) {
 		test(`opens the folders of a GitHub environment's session through a Dev Tunnel: ${name}`, async () => {

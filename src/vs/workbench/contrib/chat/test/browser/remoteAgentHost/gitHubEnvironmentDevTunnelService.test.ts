@@ -30,7 +30,7 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 			override readonly devTunnel = devTunnel;
 			override async shareDevTunnel() {
 				calls.push('share');
-				devTunnel.set({ tunnel: { name: 'laptop', tunnelId: 'tunnel' } }, undefined);
+				devTunnel.set({ shared: true, tunnel: { name: 'laptop', tunnelId: 'tunnel' } }, undefined);
 				return { name: 'laptop', tunnelId: 'tunnel' };
 			}
 			override async stopDevTunnel() {
@@ -63,12 +63,13 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 				}(),
 				new NullLogService(),
 			));
-			store.add(service.registerKeepTunnelHandler((keptAddress, tunnel) => calls.push(`keep ${keptAddress} ${tunnel.name}`)));
+			store.add(service.registerKeepTunnelHandler((keptAddress, tunnelId) => calls.push(`keep ${keptAddress} ${tunnelId}`)));
 			return service;
 		};
 		return {
 			calls, create,
 			setPromptAnswer(answer: string | undefined) { promptAnswer = answer; },
+			setStatus(status: IAgentHostDevTunnelStatus) { devTunnel.set(status, undefined); },
 			disconnect() {
 				connected = false;
 				connectionsChanged.fire();
@@ -102,8 +103,29 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 				'share',
 				'prompt: Keep sharing \'Laptop\' through a Dev Tunnel?',
 				'prompt: Keep sharing \'Laptop\' through a Dev Tunnel?',
-				`keep ${address} laptop`,
+				`keep ${address} tunnel`,
 			],
+		});
+	});
+
+	test('keeps listing a reconnecting Dev Tunnel by its GitHub environment and asks about it on disconnect, until its computer stops sharing it', async () => {
+		const { calls, create, setPromptAnswer, setStatus } = fixture();
+		const service = create();
+		await service.share(address);
+		setStatus({ shared: true });
+		const whileReconnecting = { tunnelIds: [...service.tunnelIds.get()], tunnel: service.getTunnel(address) };
+		setStatus({});
+		const afterSharingStops = [...service.tunnelIds.get()];
+		await service.share(address);
+		setStatus({ shared: true });
+		setPromptAnswer('Keep Dev Tunnel');
+		const kept = await service.confirmDisconnect(address, 'Laptop');
+
+		assert.deepStrictEqual({ whileReconnecting, afterSharingStops, kept, calls }, {
+			whileReconnecting: { tunnelIds: ['tunnel'], tunnel: undefined },
+			afterSharingStops: [],
+			kept: true,
+			calls: ['share', 'share', 'prompt: Keep sharing \'Laptop\' through a Dev Tunnel?', `keep ${address} tunnel`],
 		});
 	});
 

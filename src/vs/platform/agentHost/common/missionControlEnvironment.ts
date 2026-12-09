@@ -175,7 +175,8 @@ export interface IGitHubEnvironmentDevTunnelService {
 	readonly tunnelIds: IObservable<ReadonlySet<string>>;
 	/**
 	 * IDs of all Dev Tunnels shared next to GitHub environments, also of environments that are not listed now, until the
-	 * user keeps or stops them when disconnecting their environments. These don't connect automatically.
+	 * user keeps or stops them when disconnecting their environments. These don't connect automatically, unless the
+	 * user connects them.
 	 */
 	readonly pairedTunnelIds: IObservable<ReadonlySet<string>>;
 	/** Whether the computer of a connected GitHub environment can be shared through a Dev Tunnel. */
@@ -193,7 +194,7 @@ export interface IGitHubEnvironmentDevTunnelService {
 	 * Called when the user keeps the Dev Tunnel on disconnect, before the GitHub environment disconnects, so that its
 	 * sessions can continue through the Dev Tunnel.
 	 */
-	registerKeepTunnelHandler(handler: (address: string, tunnel: IAgentHostDevTunnel) => void): IDisposable;
+	registerKeepTunnelHandler(handler: (address: string, tunnelId: string) => void): IDisposable;
 }
 
 export const IMissionControlEnvironmentService = createDecorator<IMissionControlEnvironmentService>('missionControlEnvironmentService');

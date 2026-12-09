@@ -20,7 +20,6 @@ import { cloudSandboxAddress, cloudSandboxEnvironmentId } from '../../../../../.
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import type { IAgentHostDevTunnel } from '../../../../../../platform/agentHost/common/meta/agentHostDevTunnelMeta.js';
 import { TUNNEL_ADDRESS_PREFIX } from '../../../../../../platform/agentHost/common/tunnelAgentHost.js';
 import { IRemoteAgentHostService, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, type IRemoteAgentHostEntry } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -127,7 +126,7 @@ export class MissionControlAgentHostContribution extends EntryDrivenProviderCont
 		}));
 		this._register(filterService.registerDiscoveryHandler(() => this._discover()));
 		this._register(this._remoteSharing.registerKeepSharingHandler((address, environmentId) => this._continueThroughEnvironment(address, environmentId)));
-		this._register(this._devTunnelSharing.registerKeepTunnelHandler((address, tunnel) => this._continueThroughTunnel(address, tunnel)));
+		this._register(this._devTunnelSharing.registerKeepTunnelHandler((address, tunnelId) => this._continueThroughTunnel(address, tunnelId)));
 		void this._refreshInventory().catch(error => {
 			if (!isCancellationError(error)) {
 				this._logService.warn('Mission Control discovery failed; retaining known hosts', error);
@@ -284,12 +283,12 @@ export class MissionControlAgentHostContribution extends EntryDrivenProviderCont
 	 * Continues the sessions of a GitHub environment disconnected with Keep Dev Tunnel through the Dev Tunnel its computer
 	 * is shared through as well, once the tunnel's connection lists them. Runs before the environment is disconnected.
 	 */
-	private _continueThroughTunnel(address: string, tunnel: IAgentHostDevTunnel): void {
+	private _continueThroughTunnel(address: string, tunnelId: string): void {
 		const environmentId = cloudSandboxEnvironmentId(address);
-		if (environmentId === undefined || !tunnel.tunnelId) {
+		if (environmentId === undefined) {
 			return;
 		}
-		const tunnelAddress = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
+		const tunnelAddress = `${TUNNEL_ADDRESS_PREFIX}${tunnelId}`;
 		this._handOff(environmentId, this._captureSessions(this._providerInstances.get(address)), () => true, () => this._findDirectProvider(tunnelAddress));
 	}
 

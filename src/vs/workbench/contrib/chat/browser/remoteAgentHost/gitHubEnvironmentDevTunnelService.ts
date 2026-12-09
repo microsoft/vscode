@@ -36,7 +36,7 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 	private readonly _pairs = observableValue<ReadonlyMap<string, string>>(this, new Map());
 	/** Environments the user disconnects after deciding about their tunnels, which their connections report until they close. */
 	private readonly _released = new Set<string>();
-	private readonly _keepTunnelHandlers = new Set<(address: string, tunnel: IAgentHostDevTunnel) => void>();
+	private readonly _keepTunnelHandlers = new Set<(address: string, tunnelId: string) => void>();
 
 	readonly tunnelIds: IObservable<ReadonlySet<string>>;
 	readonly pairedTunnelIds: IObservable<ReadonlySet<string>>;
@@ -81,7 +81,12 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 				if (environmentId !== undefined && devTunnel) {
 					connected.add(environmentId);
 					if (!this._released.has(environmentId)) {
-						this._setPair(environmentId, devTunnel.tunnel?.tunnelId);
+						if (devTunnel.tunnel) {
+							this._setPair(environmentId, devTunnel.tunnel.tunnelId);
+						} else if (!devTunnel.shared) {
+							this._setPair(environmentId, undefined);
+						}
+						// Otherwise the tunnel is reconnecting and stays paired.
 					}
 				}
 			}
@@ -115,16 +120,18 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 		return tunnel;
 	}
 
-	registerKeepTunnelHandler(handler: (address: string, tunnel: IAgentHostDevTunnel) => void): IDisposable {
+	registerKeepTunnelHandler(handler: (address: string, tunnelId: string) => void): IDisposable {
 		this._keepTunnelHandlers.add(handler);
 		return toDisposable(() => this._keepTunnelHandlers.delete(handler));
 	}
 
 	async confirmDisconnect(address: string, name: string): Promise<boolean> {
 		const connection = this._getConnection(address);
-		const tunnel = connection?.devTunnel.get()?.tunnel;
+		const status = connection?.devTunnel.get();
 		const environmentId = cloudSandboxEnvironmentId(address);
-		if (!connection || !tunnel || environmentId === undefined) {
+		// While the tunnel reconnects, its host reports it shared without its details.
+		const tunnelId = status?.tunnel?.tunnelId ?? (status?.shared && environmentId !== undefined ? this._pairs.get().get(environmentId) : undefined);
+		if (!connection || tunnelId === undefined || environmentId === undefined) {
 			return true;
 		}
 		const { result } = await this._dialogService.prompt<boolean>({
@@ -146,7 +153,7 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 		if (result) {
 			for (const handler of [...this._keepTunnelHandlers]) {
 				try {
-					handler(address, tunnel);
+					handler(address, tunnelId);
 				} catch (error) {
 					this._logService.error('[GitHubEnvironmentDevTunnels] Failed to continue sessions through a kept Dev Tunnel', error);
 				}

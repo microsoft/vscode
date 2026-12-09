@@ -26,7 +26,7 @@ suite('AgentHostDevTunnelSharing', () => {
 		}));
 
 		const shared = await sharing.share(() => { });
-		sharing.setStatus({ tunnel: shared });
+		sharing.setStatus({ shared: true, tunnel: shared });
 		// The tunnel the windows report is reused.
 		const reused = await sharing.share(() => { });
 		await sharing.stop(() => { });
@@ -81,7 +81,7 @@ suite('AgentHostDevTunnelSharing', () => {
 		const queuedShare = errorOf(sharing.share(checkAuthorization));
 		const queuedStop = errorOf(sharing.stop(checkAuthorization));
 		const firstId = await requested.p;
-		sharing.setStatus({ tunnel: { name: 'laptop', tunnelId: 'tunnel' } });
+		sharing.setStatus({ shared: true, tunnel: { name: 'laptop', tunnelId: 'tunnel' } });
 		authorized = false;
 		sharing.complete(firstId, { error: 'Busy' });
 
