@@ -1038,7 +1038,13 @@ export class ViewModel extends Disposable implements IViewModel {
 	}
 
 	public getAllOverviewRulerDecorations(theme: EditorTheme): OverviewRulerDecorationsGroup[] {
-		const decorations = this.model.getOverviewRulerDecorations(this._editorId, filterValidationDecorations(this._configuration.options), filterFontDecorations(this._configuration.options));
+		const filterOutValidation = filterValidationDecorations(this._configuration.options);
+		const filterFonts = filterFontDecorations(this._configuration.options);
+		const fromLines = this._lines.getOverviewRulerDecorations?.(this._editorId, filterOutValidation, filterFonts, theme.value);
+		if (fromLines) {
+			return fromLines;
+		}
+		const decorations = this.model.getOverviewRulerDecorations(this._editorId, filterOutValidation, filterFonts);
 		const viewLineNumbers = this._getViewLineNumbersOfDecorations(decorations);
 		const result = new OverviewRulerDecorations();
 		for (let i = 0; i < decorations.length; i++) {
@@ -1089,6 +1095,7 @@ export class ViewModel extends Disposable implements IViewModel {
 			const opts2 = <ModelDecorationMinimapOptions>decoration.options.minimap;
 			opts2?.invalidateCachedColor();
 		}
+		this._lines.invalidateOverviewRulerColors?.();
 	}
 
 	public getValueInRange(range: Range, eol: EndOfLinePreference): string {

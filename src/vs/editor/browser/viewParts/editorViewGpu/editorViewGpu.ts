@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './editorViewGpu.css';
-import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationPaintInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, ITextStyleRunInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput, ViewLineInput } from './editorViewTypes.js';
+import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStateInput, CursorStyle, DecorationInput, DecorationPaintInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, ITextStyleRunInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput, ViewLineInput } from './editorViewTypes.js';
 import { addDisposableListener, EventType, getComputedStyle, getWindow, onDidUnregisterWindow, WindowIntervalTimer } from '../../../../base/browser/dom.js';
 import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fastDomNode.js';
 import { Color } from '../../../../base/common/color.js';
@@ -159,6 +159,16 @@ export const EDITOR_VIEW_GPU_CAPABILITIES: EditorViewGpuCapabilities = {
 	scrollDecoration: false,
 	blockDecorations: false,
 };
+
+function cursorStatesEqual(a: CursorStateInput, b: CursorStateInput): boolean {
+	const selectionsEqual = (x: SelectionInput, y: SelectionInput) => x.startLine === y.startLine && x.startColumn === y.startColumn && x.endLine === y.endLine && x.endColumn === y.endColumn;
+	const cursorsEqual = (x: CursorInput, y: CursorInput) => x.line === y.line && x.column === y.column && x.color === y.color && x.background === y.background;
+	return a.activeLine === b.activeLine
+		&& a.highlightContent === b.highlightContent
+		&& equals(a.highlightLines, b.highlightLines)
+		&& equals(a.selections, b.selections, selectionsEqual)
+		&& equals(a.cursors ?? [], b.cursors ?? [], cursorsEqual);
+}
 
 /**
  * Replace `deleteCount` entries of `array` at `start` with `insertCount`
@@ -333,6 +343,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _readsViewLines = true;
 	/** Whether the renderer reads decorations from the Rust editor core's trees, when they hold them (see `_syncDecorationsInPlace`). */
 	private _paintsDecorationsInPlace = true;
+	/** The cursor state last sent on its own, and to which renderer (see `_applyConfig`). */
+	private _sentCursorState: { view: EditorView; state: CursorStateInput } | undefined;
 	/** Whether lines were sent since the renderer last released lines (see `_trimLines`). */
 	private _linesSentSinceTrim = false;
 	/**
@@ -633,13 +645,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		try {
-			this._editorView.setConfig(this._buildConfig());
+			this._applyConfig(this._editorView);
 		} catch (err) {
 			onUnexpectedError(err);
 		}
 	}
 
-	private _buildConfig(): EditorViewConfig {
+	private _buildConfig(withCursorState = true): EditorViewConfig {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
 		const layoutInfo = options.get(EditorOption.layoutInfo);
@@ -719,17 +731,48 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			foreground: this._packColor(this._context.theme.getColor(editorForeground), 0xd4d4d4ff),
 			lineNumberForeground: this._packColor(this._context.theme.getColor(editorLineNumbers), 0x858585ff),
 			lineNumberActiveForeground: this._packColor(this._context.theme.getColor(editorActiveLineNumber), 0xc6c6c6ff),
+			// `roundedSelection` mirrors the DOM `SelectionsOverlay`; the CSS
+			// forces the radius off in high-contrast themes, so we do the same.
+			roundedSelection: options.get(EditorOption.roundedSelection) && !isHighContrast(this._context.theme.type),
+			...this._highlightColors(),
+			...this._caretConfig(),
+			...(withCursorState ? this._cursorState() : {}),
+		};
+	}
+
+	/**
+	 * The part of the config that follows the cursors, which the renderer takes on its own
+	 * (`setCursorState`) so that a cursor move sends nothing else.
+	 */
+	private _cursorState(): CursorStateInput {
+		return {
 			// 0-based view line whose label is drawn with the active color: the first
 			// row of the primary cursor's model line, as `LineNumbersOverlay` does
 			// (wrap continuation rows have no label).
 			activeLine: this._activeGutterLine(),
 			selections: this._selections,
-			// `roundedSelection` mirrors the DOM `SelectionsOverlay`; the CSS
-			// forces the radius off in high-contrast themes, so we do the same.
-			roundedSelection: options.get(EditorOption.roundedSelection) && !isHighContrast(this._context.theme.type),
-			...this._highlightColors(),
-			...this._cursorConfig(),
+			highlightLines: this._cursorLines,
+			highlightContent: this._highlightContent(),
+			cursors: this._cursors(),
 		};
+	}
+
+	/**
+	 * Send the configuration, and the cursor state on its own when the renderer takes it, each only
+	 * when it changed.
+	 */
+	private _applyConfig(editorView: EditorView): void {
+		if (!editorView.setCursorState) {
+			editorView.setConfig(this._buildConfig(true));
+			return;
+		}
+		editorView.setConfig(this._buildConfig(false));
+		const state = this._cursorState();
+		const sent = this._sentCursorState;
+		if (sent?.view !== editorView || !cursorStatesEqual(sent.state, state)) {
+			editorView.setCursorState(state);
+			this._sentCursorState = { view: editorView, state };
+		}
 	}
 
 	private _whitespaceConfig(): Pick<EditorViewConfig, 'renderWhitespace' | 'whitespaceColor' | 'spaceMarker' | 'tabMarker' | 'stopRenderingLineAfter' | 'renderControlCharacters'> {
@@ -749,28 +792,32 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		};
 	}
 
-	/**
-	 * Resolve the caret list, style and geometry, mirroring VS Code's
-	 * `ViewCursor`. Unless the DOM draws the caret
-	 * ({@link EDITOR_VIEW_GPU_CAPABILITIES}`.cursor`), it is painted when the
-	 * editor is focused and the blink phase is "on" (both host-owned — see
-	 * {@link _updateBlinking}); on those frames every cursor position gets a
-	 * caret, coloured with `editorCursor.foreground` (single) or the
-	 * `editorMultiCursor.*` palette (which itself defaults to
-	 * `editorCursor.foreground`).
-	 */
-	private _cursorConfig(): Pick<EditorViewConfig, 'cursors' | 'cursorStyle' | 'cursorWidth' | 'cursorHeight'> {
+	/** How carets are drawn, mirroring VS Code's `ViewCursor`. */
+	private _caretConfig(): Pick<EditorViewConfig, 'cursorStyle' | 'cursorWidth' | 'cursorHeight'> {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
-		const style = this._cursorStyle(options.get(EditorOption.effectiveCursorStyle));
-		// Match `ViewCursor`: cap the line-caret width at a typical character and
-		// let the renderer fall back to 2px when the option is 0 (the default).
-		const cursorWidth = Math.min(options.get(EditorOption.cursorWidth), fontInfo.typicalHalfwidthCharacterWidth);
-		const cursorHeight = options.get(EditorOption.cursorHeight);
+		return {
+			cursorStyle: this._cursorStyle(options.get(EditorOption.effectiveCursorStyle)),
+			// Match `ViewCursor`: cap the line-caret width at a typical character and
+			// let the renderer fall back to 2px when the option is 0 (the default).
+			cursorWidth: Math.min(options.get(EditorOption.cursorWidth), fontInfo.typicalHalfwidthCharacterWidth),
+			cursorHeight: options.get(EditorOption.cursorHeight),
+		};
+	}
 
+	/**
+	 * Resolve the caret list, mirroring VS Code's `ViewCursor`. Unless the DOM
+	 * draws the caret ({@link EDITOR_VIEW_GPU_CAPABILITIES}`.cursor`), it is
+	 * painted when the editor is focused and the blink phase is "on" (both
+	 * host-owned — see {@link _updateBlinking}); on those frames every cursor
+	 * position gets a caret, coloured with `editorCursor.foreground` (single)
+	 * or the `editorMultiCursor.*` palette (which itself defaults to
+	 * `editorCursor.foreground`).
+	 */
+	private _cursors(): CursorInput[] {
 		const shouldShow = EDITOR_VIEW_GPU_CAPABILITIES.cursor && this._focused && this._caretOn && this._cursorPositions.length > 0;
 		if (!shouldShow) {
-			return { cursors: [], cursorStyle: style, cursorWidth, cursorHeight };
+			return [];
 		}
 
 		const theme = this._context.theme;
@@ -800,7 +847,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			color: i === 0 ? primary : secondary,
 			background: i === 0 ? primaryBg : secondaryBg,
 		}));
-		return { cursors, cursorStyle: style, cursorWidth, cursorHeight };
+		return cursors;
 	}
 
 	private _cursorStyle(style: TextEditorCursorStyle): CursorStyle {
@@ -856,7 +903,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 *   the theme explicitly defines a border. `renderLineHighlightOnlyWhenFocus`
 	 *   suppresses both when unfocused.
 	 */
-	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightLines' | 'highlightWrappedLines' | 'highlightContent' | 'highlightMargin'> {
+	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightWrappedLines' | 'highlightMargin'> {
 		const theme = this._context.theme;
 		const options = this._context.configuration.options;
 		const selection = this._focused
@@ -865,7 +912,6 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 
 		const mode = options.get(EditorOption.renderLineHighlight);
 		const focusOk = !options.get(EditorOption.renderLineHighlightOnlyWhenFocus) || this._focused;
-		const highlightContent = (mode === 'line' || mode === 'all') && this._selectionIsEmpty && focusOk;
 		const highlightMargin = (mode === 'gutter' || mode === 'all') && focusOk;
 
 		const lineHighlight = theme.getColor(editorLineHighlight);
@@ -889,13 +935,19 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._context.viewModel.viewLayout.getScrollWidth(),
 				options.get(EditorOption.layoutInfo).contentWidth,
 			),
-			highlightLines: this._cursorLines,
 			// `currentLineHighlight.ts` fills a wrapped line's other rows only
 			// when the editor wraps at the viewport.
 			highlightWrappedLines: options.get(EditorOption.layoutInfo).isViewportWrapping,
-			highlightContent,
 			highlightMargin,
 		};
+	}
+
+	/** Whether the current-line highlight fills the content: see {@link _highlightColors}. */
+	private _highlightContent(): boolean {
+		const options = this._context.configuration.options;
+		const mode = options.get(EditorOption.renderLineHighlight);
+		const focusOk = !options.get(EditorOption.renderLineHighlightOnlyWhenFocus) || this._focused;
+		return (mode === 'line' || mode === 'all') && this._selectionIsEmpty && focusOk;
 	}
 
 	private _packColor(color: Color | undefined, fallback: number): number {
@@ -1686,7 +1738,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return requests.map(() => null);
 		}
 		const { width, height, dpr } = this._measure();
-		this._editorView.setConfig(this._buildConfig());
+		this._applyConfig(this._editorView);
 		this._syncModel();
 		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
 		// The renderer measures only the lines it can paint.
@@ -2029,7 +2081,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 		this._offsetCanvas(canvas.top, scrollTop, dpr);
 
-		this._editorView.setConfig(this._buildConfig());
+		this._applyConfig(this._editorView);
 		const styleLines = this._rendererLineRange(canvas.top, canvas.height);
 		this._syncModel();
 		// Before re-sending lines, which carry their folding control and label.

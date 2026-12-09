@@ -10,17 +10,20 @@ import { FontInfo } from '../../config/fontInfo.js';
 import { ICoordinatesConverter } from '../../coordinatesConverter.js';
 import { IPosition, Position } from '../../core/position.js';
 import { Range } from '../../core/range.js';
+import { ColorId, ITokenPresentation, StandardTokenType, TokenMetadata } from '../../encodedTokenAttributes.js';
 import { ILanguageIdCodec } from '../../languages.js';
 import { IModelDecoration, IModelDeltaDecoration, InjectedTextOptions, ITextModel, PositionAffinity } from '../../model.js';
 import { ILineBreaksComputer, ILineBreaksComputerContext, ILineBreaksComputerFactory, InjectedText, ModelLineProjectionData } from '../../modelLineProjectionData.js';
 import { LineInjectedText } from '../../textModelEvents.js';
 import { BracketGuideOptions, IActiveIndentGuideInfo, IndentGuide, IndentGuideHorizontalLine } from '../../textModelGuides.js';
-import { LineTokens } from '../../tokens/lineTokens.js';
+import { IViewLineTokens, LineTokens } from '../../tokens/lineTokens.js';
 import * as viewEvents from '../../viewEvents.js';
-import { ViewLineData } from '../../viewModel.js';
+import { OverviewRulerDecorationsGroup, ViewLineData } from '../../viewModel.js';
 import { InlineDecoration, InlineDecorationType } from '../../viewModel/inlineDecorations.js';
 import { IViewModelLines } from '../../viewModel/viewModelLines.js';
 import { ModelDecorationOptions } from '../textModel.js';
+import { decorationOptionsKeys } from './rustDecorationKeys.js';
+import type { IColorTheme } from '../../../../platform/theme/common/themeService.js';
 import { RustEditorCore, RustViewLineData, RustViewLinesSettings, RustViewLinesSource, RustViewLinesTokens, RustViewModelLines as RustLines } from './rustEditorCoreTypes.js';
 import { RustTextBuffer } from './rustTextBuffer.js';
 import { RustCursorCore, RustViewCursorOperations } from './rustCursorOperations.js';
@@ -39,6 +42,10 @@ export class RustViewModelLines implements IViewModelLines {
 	private readonly _cursorOperations = new DisposableStore();
 	private _textBuffer: RustTextBuffer;
 	private _hiddenAreasDecorationIds: string[] = [];
+	/** The overview ruler colors of `_rulerTheme`, by the ids the Rust lines know them by. */
+	private _rulerColors: string[] = [];
+	private readonly _rulerColorIds = new Map<string, number>();
+	private _rulerTheme: IColorTheme | undefined;
 	/** The codec of the tokens {@link _tokens} last read. */
 	private _languageIdCodec: ILanguageIdCodec | undefined;
 	private readonly _tokens: RustViewLinesTokens<InjectedTextOptions> = {
@@ -455,6 +462,40 @@ export class RustViewModelLines implements IViewModelLines {
 		return this._lines.getViewLineNumbersOfModelPositions?.(modelLineNumbers, modelColumns);
 	}
 
+	public getOverviewRulerDecorations(ownerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, theme: IColorTheme): OverviewRulerDecorationsGroup[] | undefined {
+		const trees = this._model.getRustDecorationsTrees?.();
+		if (!trees || !this._lines.getOverviewRulerDecorations) {
+			return undefined;
+		}
+		if (theme !== this._rulerTheme) {
+			this.invalidateOverviewRulerColors();
+			this._rulerTheme = theme;
+		}
+		const groups = this._lines.getOverviewRulerDecorations(trees, ownerId, filterOutValidation, filterFontDecorations, this._model.getVersionId(), key => {
+			const options = decorationOptionsKeys.optionsOf(key);
+			const ruler = options?.overviewRuler;
+			if (!ruler || <number>ruler.position === 0) {
+				return null;
+			}
+			const color = ruler.resolveColor(theme);
+			let colorId = this._rulerColorIds.get(color);
+			if (colorId === undefined) {
+				colorId = this._rulerColors.length;
+				this._rulerColors.push(color);
+				this._rulerColorIds.set(color, colorId);
+			}
+			return { colorId, zIndex: options.zIndex, lane: ruler.position };
+		});
+		return groups.map(group => new OverviewRulerDecorationsGroup(this._rulerColors[group.colorId], group.zIndex, group.data));
+	}
+
+	public invalidateOverviewRulerColors(): void {
+		this._lines.clearOverviewRulerPaints?.();
+		this._rulerColors = [];
+		this._rulerColorIds.clear();
+		this._rulerTheme = undefined;
+	}
+
 	public convertModelDecorationRangesToViewRanges(ranges: Float64Array, wholeLine: Uint8Array): Float64Array | undefined {
 		return this._lines.convertModelDecorationRangesToViewRanges?.(ranges, wholeLine);
 	}
@@ -546,15 +587,107 @@ function toViewLineData(line: RustViewLineData<InjectedTextOptions>, languageIdC
 		const range = new Range(decoration.viewLineNumber, decoration.startColumn, decoration.viewLineNumber, decoration.endColumn);
 		(inlineDecorations ??= []).push(new InlineDecoration(range, options.inlineClassName, type));
 	}
+	const tokens = line.tokens;
+	const tokensLength = tokens.length > 1 ? tokens[tokens.length - 2] : 0;
 	return new ViewLineData(
 		line.content,
 		line.continuesWithWrappedLine,
 		line.minColumn,
 		line.maxColumn,
 		line.startVisibleColumn,
-		new LineTokens(line.tokens, line.content, languageIdCodec),
+		tokensLength === line.content.length ? new LineTokens(tokens, line.content, languageIdCodec) : new StaleViewLineTokens(tokens, line.content, languageIdCodec),
 		inlineDecorations
 	);
+}
+
+/**
+ * The tokens of a view line whose model line's tokens are stale, not as long as its text. The model already
+ * reported that when it read them, and VS Code's view lines take them as they are: a wrapped line past them
+ * gets the last token, which `SliceLineTokens.getEndOffset` reports ending before the line's start, negative.
+ * `LineTokens` over them would report the mismatch again, and read negative end offsets as large ones.
+ */
+class StaleViewLineTokens implements IViewLineTokens {
+
+	constructor(
+		private readonly _tokens: Uint32Array,
+		private readonly _text: string,
+		public readonly languageIdCodec: ILanguageIdCodec,
+	) { }
+
+	public equals(other: IViewLineTokens): boolean {
+		if (!(other instanceof StaleViewLineTokens) || this._text !== other._text || this._tokens.length !== other._tokens.length) {
+			return false;
+		}
+		return this._tokens.every((value, i) => value === other._tokens[i]);
+	}
+
+	public getCount(): number {
+		return this._tokens.length >>> 1;
+	}
+
+	public getEndOffset(tokenIndex: number): number {
+		return this._tokens[tokenIndex << 1] | 0;
+	}
+
+	public getMetadata(tokenIndex: number): number {
+		return this._tokens[(tokenIndex << 1) + 1];
+	}
+
+	public getStandardTokenType(tokenIndex: number): StandardTokenType {
+		return TokenMetadata.getTokenType(this.getMetadata(tokenIndex));
+	}
+
+	public getForeground(tokenIndex: number): ColorId {
+		return TokenMetadata.getForeground(this.getMetadata(tokenIndex));
+	}
+
+	public getClassName(tokenIndex: number): string {
+		return TokenMetadata.getClassNameFromMetadata(this.getMetadata(tokenIndex));
+	}
+
+	public getInlineStyle(tokenIndex: number, colorMap: string[]): string {
+		return TokenMetadata.getInlineStyleFromMetadata(this.getMetadata(tokenIndex), colorMap);
+	}
+
+	public getPresentation(tokenIndex: number): ITokenPresentation {
+		return TokenMetadata.getPresentationFromMetadata(this.getMetadata(tokenIndex));
+	}
+
+	public getLanguageId(tokenIndex: number): string {
+		return this.languageIdCodec.decodeLanguageId(TokenMetadata.getLanguageId(this.getMetadata(tokenIndex)));
+	}
+
+	/** `LineTokens.findIndexInTokensArray` over the signed end offsets. */
+	public findTokenIndexAtOffset(offset: number): number {
+		let low = 0;
+		let high = this.getCount() - 1;
+		while (low < high) {
+			const mid = low + Math.floor((high - low) / 2);
+			const endOffset = this.getEndOffset(mid);
+			if (endOffset === offset) {
+				return mid + 1;
+			} else if (endOffset < offset) {
+				low = mid + 1;
+			} else {
+				high = mid;
+			}
+		}
+		return low;
+	}
+
+	public getLineContent(): string {
+		return this._text;
+	}
+
+	public getTokenText(tokenIndex: number): string {
+		return this._text.substring(tokenIndex > 0 ? this.getEndOffset(tokenIndex - 1) : 0, this.getEndOffset(tokenIndex));
+	}
+
+	public forEach(callback: (tokenIndex: number) => void): void {
+		for (let tokenIndex = 0; tokenIndex < this.getCount(); tokenIndex++) {
+			callback(tokenIndex);
+		}
+	}
 }
 
 class RustCoordinatesConverter implements ICoordinatesConverter {

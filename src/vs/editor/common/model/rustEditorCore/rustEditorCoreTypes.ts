@@ -451,7 +451,7 @@ export interface RustViewLineData<T extends RustInjectedText> {
 	readonly minColumn: number;
 	readonly maxColumn: number;
 	readonly startVisibleColumn: number;
-	/** Packed `[endOffset, metadata]` pairs. */
+	/** Packed `[endOffset, metadata]` pairs; end offsets are `int32` bits, negative past stale tokens like `SliceLineTokens`'. */
 	readonly tokens: Uint32Array;
 	/** The injected texts on the line, to style if their options have an `inlineClassName`. */
 	readonly inlineDecorations: readonly { readonly viewLineNumber: number; readonly startColumn: number; readonly endColumn: number; readonly options: T; readonly isWidthOnly: boolean }[] | null;
@@ -528,6 +528,21 @@ export interface RustViewModelLines<T extends RustInjectedText> {
 	getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number;
 	/** `getViewLineNumberOfModelPosition` of each position, in one call; absent from older builds. */
 	getViewLineNumbersOfModelPositions?(modelLineNumbers: ArrayLike<number>, modelColumns: ArrayLike<number>): Int32Array;
+	/**
+	 * `ViewModel.getAllOverviewRulerDecorations` over `trees`, the decorations of these lines' model: groups
+	 * of one color id each, holding `[lane, startLine, endLine]` view line triples. A decoration shows by its
+	 * options key, which `resolve` resolves once (`null` for keys that don't show) until
+	 * `clearOverviewRulerPaints`. Absent from older builds.
+	 */
+	getOverviewRulerDecorations?(
+		trees: RustDecorationsTrees,
+		ownerId: number,
+		filterOutValidation: boolean,
+		filterFontDecorations: boolean,
+		versionId: number,
+		resolve: (key: number) => { colorId: number; zIndex: number; lane: number } | null,
+	): { colorId: number; zIndex: number; data: number[] }[];
+	clearOverviewRulerPaints?(): void;
 	/** The view ranges of decorations' model ranges, as the view model's decorations compute them, in one call; absent from older builds. */
 	convertModelDecorationRangesToViewRanges?(ranges: Float64Array, wholeLine: Uint8Array): Float64Array;
 	/** One range from column 1 if the view range has no hidden lines, else the ranges of its visible stretches. */

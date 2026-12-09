@@ -2266,13 +2266,17 @@ export class ModelDecorationOverviewRulerOptions extends DecorationOptions {
 
 	public getColor(theme: IColorTheme): string {
 		if (!this._resolvedColor) {
-			if (isDark(theme.type) && this.darkColor) {
-				this._resolvedColor = this._resolveColor(this.darkColor, theme);
-			} else {
-				this._resolvedColor = this._resolveColor(this.color, theme);
-			}
+			this._resolvedColor = this.resolveColor(theme);
 		}
 		return this._resolvedColor;
+	}
+
+	/** The color in `theme`, without caching it as {@link getColor} does. */
+	public resolveColor(theme: IColorTheme): string {
+		if (isDark(theme.type) && this.darkColor) {
+			return this._resolveColor(this.darkColor, theme);
+		}
+		return this._resolveColor(this.color, theme);
 	}
 
 	public invalidateCachedColor(): void {

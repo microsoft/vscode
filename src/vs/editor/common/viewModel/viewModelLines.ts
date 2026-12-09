@@ -15,7 +15,8 @@ import * as viewEvents from '../viewEvents.js';
 import { createModelLineProjection, IModelLineProjection } from './modelLineProjection.js';
 import { ILineBreaksComputer, ModelLineProjectionData, InjectedText, ILineBreaksComputerFactory, ILineBreaksComputerContext } from '../modelLineProjectionData.js';
 import { ConstantTimePrefixSumComputer } from '../model/prefixSumComputer.js';
-import { ViewLineData } from '../viewModel.js';
+import { OverviewRulerDecorationsGroup, ViewLineData } from '../viewModel.js';
+import type { IColorTheme } from '../../../platform/theme/common/themeService.js';
 import { ICoordinatesConverter, IdentityCoordinatesConverter } from '../coordinatesConverter.js';
 import { LineInjectedText } from '../textModelEvents.js';
 import { RustViewLinesSource } from '../model/rustEditorCore/rustEditorCoreTypes.js';
@@ -63,6 +64,14 @@ export interface IViewModelLines extends IDisposable {
 	 * gives them, when these lines convert them in one call. `undefined` otherwise.
 	 */
 	getViewLineNumbersOfModelPositions?(modelLineNumbers: readonly number[], modelColumns: readonly number[]): ArrayLike<number> | undefined;
+	/**
+	 * `ViewModel.getAllOverviewRulerDecorations` for the decorations of `ownerId` (or none), with the view
+	 * model's filters, colored in `theme`, when these lines compute it from their model's decorations
+	 * themselves. `undefined` otherwise.
+	 */
+	getOverviewRulerDecorations?(ownerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, theme: IColorTheme): OverviewRulerDecorationsGroup[] | undefined;
+	/** Forget the overview ruler colors resolved for the theme: it changed. */
+	invalidateOverviewRulerColors?(): void;
 	/** The Rust editor core's lines, when these are they (see `IViewModel.getRustViewLines`). */
 	getRustSource?(): RustViewLinesSource;
 	/** The editor core's cursor operations over these lines, for the view model `host`, when the core keeps them. */

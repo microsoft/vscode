@@ -248,7 +248,7 @@ function countingViewModelLines(core: IEditorCore): { core: IEditorCore; readonl
 	return result;
 }
 
-const VIEW_TEXTS = ['', ' ', '\t', 'ab', 'word ', '{', '}', '(x)', '😀', '\uD83D', 'e\u0301', '中文字', ' a long line of words that wraps ', '\n', '\n\t', '\r\n  '];
+const VIEW_TEXTS = ['', ' ', '\t', 'ab', 'word ', '{', '}', '(x)', '😀', '\uD83D', 'e\u0301', '👨\u200D👩\u200D👧', '中文字', ' a long line of words that wraps ', '\n', '\n\t', '\r\n  '];
 
 function randomViewText(random: Random): string {
 	return Array.from({ length: 2 + random.int(12) }, () => random.pick(VIEW_TEXTS)).join('');
@@ -739,6 +739,7 @@ suite('Rust editor core', () => {
 				}
 				const rustLines = rust.lines!;
 				assert.ok(rustLines.getViewLineCharContainingColumn?.(1, 1) && rustLines.getViewLineTokenMetadataAt?.(1, 1) !== undefined, 'the Rust view lines answer what a rendered cursor reads');
+				assert.ok(rustLines.getOverviewRulerDecorations?.(1, false, false, new TestColorTheme()), 'the Rust view lines compute the overview ruler');
 			} finally {
 				viewStore.dispose();
 				modelStore.dispose();

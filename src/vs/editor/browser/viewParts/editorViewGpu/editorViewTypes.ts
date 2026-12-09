@@ -73,6 +73,9 @@ export interface EditorViewConfig {
 	cursorHeight?: number;
 }
 
+/** The part of the config that follows the cursors (see {@link EditorView.setCursorState}). */
+export type CursorStateInput = Pick<EditorViewConfig, 'activeLine' | 'cursors'> & Required<Pick<EditorViewConfig, 'selections' | 'highlightLines' | 'highlightContent'>>;
+
 export type CursorStyle = 'line' | 'line-thin' | 'block' | 'block-outline' | 'underline' | 'underline-thin';
 export type FoldingControlInput = 'expanded' | 'expanded-auto-hide' | 'collapsed';
 
@@ -363,6 +366,11 @@ export interface EditorView {
 	/** Forget every resolved options key paint (see {@link syncDecorations}). */
 	clearDecorationPaints?(): void;
 	setConfig(config: EditorViewConfig): void;
+	/**
+	 * Set the cursor state on its own, without the rest of the config crossing again; it holds over
+	 * {@link setConfig}'s from then on. Absent in npm releases.
+	 */
+	setCursorState?(state: CursorStateInput): void;
 	setViewport(viewport: { width: number; height: number; scrollTop?: number; scrollLeft?: number; devicePixelRatio?: number }): void;
 	decorationRanges(ranges: DecorationRangeInput[]): { line: number; left: number; width: number; continuesOnNextLine: boolean }[][];
 	maxLineWidth(startLine: number, endLine: number): number;
