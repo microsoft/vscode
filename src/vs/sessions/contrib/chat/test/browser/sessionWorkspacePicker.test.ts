@@ -1534,6 +1534,36 @@ suite('WorkspacePicker - session folders', () => {
 		});
 	});
 
+	test('clearing the selection, or removing it from the recent workspaces, also removes the folders the user added and their pills', async () => {
+		const goneAfterAdding = async (clear: (picker: DispatchingWorkspacePicker) => void) => {
+			const providersService = store.add(new MockSessionsProvidersService());
+			providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
+			const workspacesService = upcastPartial<IWorkspacesService>({ getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None, removeRecentlyOpened: async () => { } });
+			const picker = createTestPicker(store, providersService, undefined, undefined, DispatchingWorkspacePicker, undefined, workspacesService, undefined, { restoreFromSessions: false, supportsSessionFolders: constObservable(true) });
+			assert.ok(picker instanceof DispatchingWorkspacePicker);
+			const state = () => ({ folders: picker.sessionFolderUris?.map(folder => folder.path), added: picker.addedSessionFolderUris.map(folder => folder.path) });
+			let attachments: IChatRequestVariableEntry[] = [];
+			store.add(new SessionFolderPills(picker, {
+				onDidChangeAttachments: Event.None,
+				onDidRemoveAttachments: Event.None,
+				get attachments() { return attachments; },
+				removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
+				addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
+			}, extUri, () => { }));
+			await picker.dispatchFolder(app, 'local-agent-host');
+			picker.addSessionFolders([lib]);
+			const pillsBefore = attachments.map(attachment => attachment.name);
+			clear(picker);
+			return { pillsBefore, pills: attachments.map(attachment => attachment.name), folder: picker.selectedFolderUri?.path, ...state() };
+		};
+		const gone = { pillsBefore: ['lib'], pills: [], folder: undefined, folders: undefined, added: [] };
+		assert.deepStrictEqual({
+			cleared: await goneAfterAdding(picker => picker.clearSelection()),
+			// As the remove button of its row in the picker
+			removedFromRecents: await goneAfterAdding(picker => (picker as unknown as { _removeRecentWorkspace(folderUri: URI): void })._removeRecentWorkspace(app)),
+		}, { cleared: gone, removedFromRecents: gone });
+	});
+
 	test('offers adding folders only while the session can work in more folders, and forgets them for another selection', async () => {
 		const { picker, supported, state } = setupPicker({ picked: [lib] });
 		const beforeSelection = picker.canAddSessionFolders;
@@ -2029,8 +2059,7 @@ suite('WorkspacePicker - session folders', () => {
 			// In the same order, with Folder... still offered
 			restarted: { events: [], folder: '/agent-host/docs', workspace: '/ws/renamed.code-workspace', config: ['/agent-host/docs', '/agent-host/app'], folders: ['/agent-host/docs', '/agent-host/app', '/agent-host/tests', '/agent-host/lib'], added: ['/agent-host/tests', '/agent-host/lib'], canAdd: true, origin: WorkspaceSelectionOrigin.CheckedWorkspace },
 			removed: { events: ['selection', 'select /agent-host/docs'], folder: '/agent-host/docs', workspace: '/ws/renamed.code-workspace', config: ['/agent-host/docs', '/agent-host/app'], folders: ['/agent-host/docs', '/agent-host/app', '/agent-host/lib'], added: ['/agent-host/lib'], canAdd: true, origin: WorkspaceSelectionOrigin.User },
-			// Clearing does not reset the added folders today
-			cleared: { events: ['selection', 'select none'], folder: undefined, workspace: undefined, config: undefined, folders: undefined, added: ['/agent-host/lib'], canAdd: false, origin: WorkspaceSelectionOrigin.None },
+			cleared: { events: ['selection', 'select none'], folder: undefined, workspace: undefined, config: undefined, folders: undefined, added: [], canAdd: false, origin: WorkspaceSelectionOrigin.None },
 		});
 	});
 

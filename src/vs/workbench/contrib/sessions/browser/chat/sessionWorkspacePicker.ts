@@ -1886,12 +1886,14 @@ export class WorkspacePicker extends Disposable {
 	}
 
 	/**
-	 * Forgets the selected folder, the workspace it resolved to, and where and how it was selected. The rest of the
-	 * selection, such as its workspace and the folders the user added, is left to the caller, as are its events.
+	 * Forgets the selected folder, the workspace it resolved to, the folders the user added to its session, and where and
+	 * how it was selected. The folders stay in the recent workspaces, as for another selection. The rest of the selection,
+	 * such as its workspace, is left to the caller, as are its events.
 	 */
 	private _forgetSelectedFolder(): void {
 		this._selectedFolderUri = undefined;
 		this._selectedResolved = undefined;
+		this._addedSessionFolders = [];
 		this._preselectionSource = NewSessionWorkspacePreselectionSource.None;
 		this._selectionOrigin = WorkspaceSelectionOrigin.None;
 	}
@@ -4069,6 +4071,7 @@ export class WorkspacePicker extends Disposable {
 			this._hidePicker();
 			this._forgetSelectedFolder();
 			this._updateTriggerLabel();
+			this._onDidChangeSelection.fire();
 			this._onDidSelectWorkspace.fire(undefined);
 		}
 	}
