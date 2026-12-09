@@ -4,7 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { suite, test } from 'node:test';
 import { load } from 'js-yaml';
 
@@ -31,6 +33,17 @@ interface ILock {
 }
 
 const lock = load(readFileSync(new URL('../../../.github/workflows/build-fix.lock.yml', import.meta.url), 'utf8')) as ILock;
+
+const handlers = JSON.parse(lock.jobs.safe_outputs.steps!.find(step => step.id === 'process_safe_outputs')!.env!.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG);
+
+/** Whether gh-aw would publish a change to the file: its allowed files match it, and it isn't a protected file. */
+function publishable(file: string): boolean {
+	const pullRequest = handlers.create_pull_request;
+	// gh-aw's glob: `**` matches across folders, `*` within one.
+	const allowed = (pullRequest.allowed_files as string[]).some(glob => new RegExp(`^${glob.replace(/\./g, '\\.').replace(/\*\*|\*/g, wildcard => wildcard === '**' ? '.*' : '[^/]*')}$`).test(file));
+	const protectedFile = (pullRequest.protected_files as string[]).includes(path.posix.basename(file)) || /^\.[^/]*\//.test(file);
+	return allowed && !protectedFile;
+}
 
 const gate = `github.event_name == 'workflow_dispatch' || github.event.label.name == '*build-fix'`;
 
@@ -148,7 +161,6 @@ suite('Build fix workflow', () => {
 		const processStep = steps.find(step => step.id === 'process_safe_outputs')!;
 		assert.ok(steps.indexOf(processStep) > steps.findIndex(step => step.id === 'fork-owner-token'));
 		assert.equal(processStep.with!['github-token'], '${{ secrets.GITHUB_TOKEN }}');
-		const handlers = JSON.parse(processStep.env!.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG);
 		assert.deepEqual(Object.keys(handlers).filter(name => !name.startsWith('report_') && name !== 'noop').sort(), ['add_comment', 'create_pull_request']);
 		const pullRequest = handlers.create_pull_request;
 		assert.deepEqual({
@@ -177,6 +189,18 @@ suite('Build fix workflow', () => {
 		assert.deepEqual(handlers.add_comment, { discussions: false, max: 1, target: '${{ needs.check.outputs.issue_number }}' });
 	});
 
+	test('publishes source, test and build code, but no file that defines dependencies or what installs run', () => {
+		const files = execFileSync('git', ['ls-files'], { cwd: new URL('../../../', import.meta.url), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\n').filter(Boolean);
+		const dependencies = files.filter(file => /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.[cm]?js|\.npmrc|\.nvmrc|Cargo\.(toml|lock)|rust-toolchain(\.toml)?)$|^build\/checksums\/|^build\/setup-npm-registry\.ts$/.test(file));
+		assert.ok(dependencies.some(file => file.endsWith('Cargo.lock')) && dependencies.some(file => file.endsWith('pnpm-workspace.yaml')));
+		assert.deepEqual(dependencies.filter(publishable), []);
+		// .github/ and the other dot folders, and the root files of the repository and of each extension.
+		assert.deepEqual(files.filter(file => file.startsWith('.') || !file.includes('/') || /^extensions\/[^/]+\/[^/]+$/.test(file)).filter(publishable), []);
+		for (const file of ['src/vs/base/common/strings.ts', 'test/unit/node/index.ts', 'scripts/test.sh', 'extensions/git/src/git.ts', 'cli/src/lib.rs', 'build/lib/compilation.ts', 'build/azure-pipelines/product-build.yml', 'build/gulpfile.vscode.ts', 'build/ripple/src/main.rs']) {
+			assert.ok(files.includes(file) && publishable(file), file);
+		}
+	});
+
 	test('starts for the *build-fix label only, one run per issue', () => {
 		assert.equal(lock.jobs.check.if, gate);
 		assert.deepEqual(lock.jobs.check.permissions, { issues: 'read', 'pull-requests': 'read' });
@@ -194,6 +218,7 @@ suite('Build fix workflow', () => {
 		assert.deepEqual(await check(issue(), [
 			{ number: 1, pull_request: {}, body: 'Fixes #1234' },
 			{ number: 2, pull_request: {}, body: 'Fixes microsoft/vscode-engineering#123' },
+			{ number: 5, pull_request: {}, body: 'Fixes https://github.com/microsoft/vscode/issues/1234 and https://github.com/microsoft/vscode/pull/123' },
 			{ number: 3, body: 'Fixes #123' },
 			{ number: 4, pull_request: {}, body: null },
 		]), { issue: '123', notices: [] });
@@ -207,6 +232,8 @@ suite('Build fix workflow', () => {
 			'its author reader can\'t write to microsoft/vscode': [issue({ user: { login: 'reader' } }), []],
 			'its author some-app[bot] can\'t write to microsoft/vscode': [issue({ user: { login: 'some-app[bot]' } }), []],
 			'pull request #7 already fixes it': [issue(), [{ number: 7, pull_request: {}, body: 'Some text\n\nResolves #123.' }]],
+			'pull request #8 already fixes it': [issue(), [{ number: 8, pull_request: {}, body: 'Fixes microsoft/vscode#123' }]],
+			'pull request #9 already fixes it': [issue(), [{ number: 9, pull_request: {}, body: 'closes: https://github.com/microsoft/vscode/issues/123' }]],
 		};
 		for (const [reason, [skipped, candidates]] of Object.entries(cases)) {
 			assert.deepEqual(await check(skipped, candidates), { issue: undefined, notices: [`Not fixing #123: ${reason}.`] }, reason);
