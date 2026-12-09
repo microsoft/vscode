@@ -5,7 +5,12 @@ description: >-
 # Compile with the gh-aw version in the header of build-fix.lock.yml:
 #   gh aw compile build-fix
 # It rewrites .github/aw/actions-lock.json with only this workflow's actions, so restore the entries of the
-# other workflows.
+# other workflows. Then, in build-fix.lock.yml, set jobs.conclusion.permissions to `actions: read` and
+# jobs.safe_outputs.permissions to `contents: read` and `issues: write`, and run:
+#   node --test build/lib/test/buildFix.test.ts
+# The compiler gives both jobs contents, issues and pull request write. conclusion writes nothing while issue
+# reporting is disabled, and in safe_outputs the job token only comments on the issue: the App tokens below
+# push the branch and open the pull request. The test guards these edits.
 #
 # Someone with write access adds *build-fix to an open issue that someone with write access opened. The agent works
 # in the sandbox with no network but the model, and no credential but a read-only GITHUB_TOKEN. Its branch goes to the
@@ -102,6 +107,9 @@ jobs:
                   permission-contents: write
                   # A branch on top of upstream main can't be pushed without it whenever upstream changed a workflow.
                   permission-workflows: write
+    # The steps that install the dependencies run in the same job, before the agent's 90 minutes.
+    agent:
+        timeout-minutes: 120
 if: needs.check.outputs.issue_number != ''
 run-name: "Build fix -- #${{ github.event.issue.number || inputs.issue }}"
 concurrency:
