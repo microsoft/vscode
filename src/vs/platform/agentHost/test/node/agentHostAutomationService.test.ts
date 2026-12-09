@@ -525,6 +525,43 @@ suite('AgentHostAutomationService', () => {
 		await assert.rejects(restored.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: owner.resource, requestId: 'retained-again' }), /not available/);
 	});
 
+	test('runs operation preconditions inside the mutation queue and leaves the Automation unchanged when they reject', async () => {
+		const session = URI.parse('ahp-session:/history');
+		const started = new DeferredPromise<void>();
+		const service = createService({
+			allocateSession: async () => ({ session, provider: 'codex' }),
+			createSession: async () => session,
+			startSession: async () => { await started.complete(); },
+		});
+		await enableAndCreate(service);
+		const automation = createAction().resource;
+		const run = await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation, requestId: 'history' });
+		await started.p;
+		service.dispose();
+		const restored = createService();
+		await terminalRun(run.resource);
+		const calls: string[] = [];
+		const reject = (automation: AutomationEntry, deletedSessions: readonly string[]) => {
+			calls.push(`${automation.definition.title}: ${deletedSessions.join(', ')}`);
+			throw new Error('changed');
+		};
+		await assert.rejects(restored.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource: automation, changes: { title: 'Renamed' } }, undefined, reject), /changed/);
+		await assert.rejects(restored.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation, requestId: 'rejected' }, reject), /changed/);
+		await assert.rejects(restored.deleteAutomation(automation, true, [], undefined, reject), /changed/);
+		const entry = stateManager.getAutomationCatalogState()!.entries[0];
+		assert.deepStrictEqual({
+			calls,
+			title: entry.definition.title,
+			runs: entry.runs.length,
+			history: getAgentHostAutomationHistoryState(entry),
+		}, {
+			calls: ['Review changes: ', 'Review changes: ', `Review changes: ${session.toString()}`],
+			title: 'Review changes',
+			runs: 1,
+			history: undefined,
+		});
+	});
+
 	test('deletes all retained members beyond the history page and replay retries only failed rows', async () => {
 		const automation = createAction().resource;
 		const runs: AutomationRunState[] = Array.from({ length: 51 }, (_, index) => ({

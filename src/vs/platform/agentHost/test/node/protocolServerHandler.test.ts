@@ -57,7 +57,7 @@ import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.j
 import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
-import { type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
+import { type AutomationOperationPrecondition, type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
 import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
@@ -379,7 +379,11 @@ class MockAgentService extends Disposable implements IAgentService {
 	multipleChatProvidersEnabled = false;
 	enableMultipleChatProviders(): void { this.multipleChatProvidersEnabled = true; }
 	async listAutomationTriggerDefinitions(_params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> { return { items: [] }; }
-	async runAutomation(params: RunAutomationParams): Promise<RunAutomationResult> {
+	async runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult> {
+		const automation = this._stateManager.getAutomationCatalogState()?.entries.find(entry => entry.resource === params.automation);
+		if (automation) {
+			await precondition?.(automation, []);
+		}
 		this.automationRunRequests.push(params);
 		if (!this.automationRunResult) {
 			throw new Error('Not implemented');
@@ -496,7 +500,13 @@ class MockAgentService extends Disposable implements IAgentService {
 		// Like the local host, which admits an unseen provider backing under an `ahp-session` address.
 		return URI.from({ scheme: 'ahp-session', path: session.path });
 	}
-	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string): Promise<readonly string[]> {
+	/** Sessions the fake reports as an Automation's history when it is deleted. */
+	automationHistorySessions: readonly string[] = [];
+	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]> {
+		const automation = this._stateManager.getAutomationCatalogState()?.entries.find(entry => entry.resource === resource);
+		if (automation) {
+			await precondition?.(automation, deleteHistory ? this.automationHistorySessions : []);
+		}
 		this.deletedAutomations.push({ resource, deleteHistory, legacySessions: legacySessions?.map(session => session.toString()), ...(requestId ? { requestId } : {}) });
 		return legacySessions?.map(session => session.toString()) ?? [];
 	}
@@ -2971,6 +2981,80 @@ suite('ProtocolServerHandler', () => {
 			runs: agentService.automationRunRequests.length,
 			deletions: agentService.deletedAutomations.length,
 		}, { responses: [AHP_AUTH_REQUIRED, AHP_AUTH_REQUIRED], runs: 0, deletions: 0 });
+	});
+
+	test('scoped relay Automation runs and deletions reject a changed Automation or history outside the grants', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const granted = join(process.cwd(), 'src');
+		const inside = URI.file(join(granted, 'vs')).toString();
+		const entry = (modifiedAt: string): AutomationEntry => ({
+			resource: 'ahp-automation:/granted',
+			definition: { title: 'Daily summary', message: { text: 'Summarize.', origin: { kind: MessageKind.Automation } }, session: { workingDirectories: [inside] }, enabled: true, triggers: [] },
+			runs: [], operations: [], createdAt: '2026-10-01T00:00:00.000Z', modifiedAt,
+		});
+		stateManager.setAutomationCatalogState({ entries: [entry('2026-10-01T00:00:00.000Z')] });
+		for (const [session, directory] of [['copilot:/inside', inside], ['copilot:/outside', URI.file(join(process.cwd(), 'build')).toString()]]) {
+			stateManager.createSession({
+				resource: session, provider: 'copilot', title: '', status: SessionStatus.Idle,
+				createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+				project: { uri: directory, displayName: 'Project' }, workingDirectories: [directory], defaultChat: buildDefaultChatUri(session),
+			});
+		}
+		let changeDuringGrantCheck = false;
+		let changes = 0;
+		const relay = disposables.add(new MockProtocolServer());
+		const handler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{
+				scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {},
+				relayResourceRoots: () => {
+					if (changeDuringGrantCheck) {
+						changeDuringGrantCheck = false;
+						stateManager.setAutomationCatalogState({ entries: [entry(`2026-10-0${++changes + 1}T00:00:00.000Z`)] });
+					}
+					return [granted];
+				},
+			},
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+			proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new class extends MockProtocolTransport {
+			override get relayAuthentication(): IProtocolTransport['relayAuthentication'] {
+				return { resource: 'https://api.github.com', owner: '123', authenticated: true };
+			}
+		}(AgentHostTransportKind.WebSocket, 'scoped-owner', false));
+		relay.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { clientId: 'scoped-owner', protocolVersions: [PROTOCOL_VERSION] }));
+		await handler.whenIdle();
+		const send = async (id: number, method: string, params: object) => {
+			transport.simulateMessage(request(id, method, params));
+			await handler.whenIdle();
+			const response = findResponse(transport.sent, id);
+			return response && hasKey(response, { error: true }) ? response.error.code : 'ok';
+		};
+		changeDuringGrantCheck = true;
+		const changedRun = await send(10, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: 'run-1' });
+		changeDuringGrantCheck = true;
+		const changedDelete = await send(11, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true });
+		agentService.automationHistorySessions = ['copilot:/inside', 'copilot:/outside'];
+		const outsideHistory = await send(12, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true });
+		agentService.automationHistorySessions = ['copilot:/unknown'];
+		const unknownHistory = await send(13, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true });
+		agentService.automationHistorySessions = ['copilot:/inside'];
+		const grantedHistory = await send(14, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true });
+		assert.deepStrictEqual({
+			responses: [changedRun, changedDelete, outsideHistory, unknownHistory, grantedHistory],
+			runs: agentService.automationRunRequests.length,
+			deletions: agentService.deletedAutomations.length,
+		}, {
+			responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied, 'ok'],
+			runs: 0,
+			deletions: 1,
+		});
 	});
 
 	test('rejects invalid deleteAutomation params before routing', async () => {

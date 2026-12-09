@@ -28,6 +28,7 @@ import { AUTOMATION_CATALOG_URI, type AutomationState, type ErrorInfo, type Mess
 import { automationReducer } from '../common/state/sessionReducers.js';
 import type { AutomationCapabilities } from '../common/state/protocol/common/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../common/state/protocol/channels-automation/commands.js';
+import type { AutomationOperationPrecondition } from '../common/agentService.js';
 import { AutomationMisfirePolicy, AutomationOperation, AutomationTargetKind, AutomationTriggerKind, type AutomationDefinition, type AutomationEntry, type AutomationSessionTemplate } from '../common/state/protocol/channels-automation/state.js';
 import { AutomationRunOriginKind, AutomationRunStatus, type AutomationRunLifecycle, type AutomationRunOrigin, type AutomationRunState, type AutomationRunSummary } from '../common/state/protocol/channels-automation-run/state.js';
 import { MessageKind, PendingMessageKind } from '../common/state/protocol/channels-chat/state.js';
@@ -135,13 +136,13 @@ export interface IAgentHostAutomationService {
 	readonly capabilities: AutomationCapabilities | undefined;
 	readonly isAvailable: boolean;
 	handleCreate(action: AutomationCreateRequestedAction, clientId?: string): Promise<void>;
-	handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string): Promise<void>;
-	handleRemove(action: AutomationRemovedAction): Promise<void>;
-	deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string): Promise<readonly string[]>;
+	handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string, precondition?: AutomationOperationPrecondition): Promise<void>;
+	handleRemove(action: AutomationRemovedAction, precondition?: AutomationOperationPrecondition): Promise<void>;
+	deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]>;
 	acknowledgeAutomationDeletion(requestId: string): Promise<void>;
 	handleCancel(resource: string, action: AutomationRunCancelRequestedAction): Promise<void>;
 	listTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult>;
-	runAutomation(params: RunAutomationParams): Promise<RunAutomationResult>;
+	runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult>;
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;
 	handleConfigurationChanged(): Promise<void>;
 	handleAgentsChanged(): void;
@@ -398,16 +399,17 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		this._scheduleNext();
 	}
 
-	async handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string): Promise<void> {
-		return this._enqueueMutation(() => this._collectingCustomizations(() => this._handleUpdate(action, clientId)));
+	async handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string, precondition?: AutomationOperationPrecondition): Promise<void> {
+		return this._enqueueMutation(() => this._collectingCustomizations(() => this._handleUpdate(action, clientId, precondition)));
 	}
 
-	private async _handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string): Promise<void> {
+	private async _handleUpdate(action: AutomationUpdateRequestedAction, clientId: string | undefined, precondition: AutomationOperationPrecondition | undefined): Promise<void> {
 		const catalog = this._requireCatalog();
 		const existing = catalog.entries.find(automation => automation.resource === action.resource);
 		if (!existing) {
 			throw new Error(`Automation not found: ${action.resource}`);
 		}
+		await precondition?.(existing, []);
 		this._requireOperation(existing, AutomationOperation.Update);
 		const oneTimeRun = getAgentHostOneTimeRun(existing);
 		if (oneTimeRun) {
@@ -470,12 +472,12 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 	}
 
-	async handleRemove(action: AutomationRemovedAction): Promise<void> {
-		await this.deleteAutomation(action.resource, true);
+	async handleRemove(action: AutomationRemovedAction, precondition?: AutomationOperationPrecondition): Promise<void> {
+		await this.deleteAutomation(action.resource, true, [], undefined, precondition);
 	}
 
-	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions: readonly URI[] = [], requestId?: string): Promise<readonly string[]> {
-		const prepared = await this._enqueueMutation(() => this._prepareAutomationDeletion(resource, deleteHistory, legacySessions, requestId));
+	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions: readonly URI[] = [], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]> {
+		const prepared = await this._enqueueMutation(() => this._prepareAutomationDeletion(resource, deleteHistory, legacySessions, requestId, precondition));
 		await this._enqueueMutation(() => this._customizations.collectGarbage(this._requireCatalog().entries));
 		return prepared ?? this._runHistoryDeletion(resource);
 	}
@@ -491,7 +493,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		});
 	}
 
-	private async _prepareAutomationDeletion(resource: string, deleteHistory: boolean, legacySessions: readonly URI[], requestId: string | undefined): Promise<readonly string[] | undefined> {
+	private async _prepareAutomationDeletion(resource: string, deleteHistory: boolean, legacySessions: readonly URI[], requestId: string | undefined, precondition: AutomationOperationPrecondition | undefined): Promise<readonly string[] | undefined> {
 		const catalog = this._requireCatalog();
 		const existing = catalog.entries.find(automation => automation.resource === resource);
 		if (!existing) {
@@ -517,6 +519,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			if (requestId) {
 				requestIds.add(requestId);
 			}
+			await precondition?.(existing, [...sessions.keys()]);
 			if (sessions.size !== current.sessions.length || requestIds.size !== this._historyDeletionRequestIds(current).length) {
 				const deletions = new Map(this._historyDeletions);
 				const { requestId: _legacyRequestId, ...stored } = current;
@@ -532,8 +535,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 		const automation = this._historyOwner(existing, deleteHistory ? 'deleting' : 'retained');
 		const deletions = new Map(this._historyDeletions);
+		const sessions = new Map<string, { session: string; provider?: string }>();
 		if (deleteHistory) {
-			const sessions = new Map<string, { session: string; provider?: string }>();
 			for (const run of getAgentHostScheduledChat(existing.definition)?.conversation ? [] : runs) {
 				for (const session of new Set([...run.sessions, ...(run.primarySession ? [run.primarySession] : [])])) {
 					sessions.set(session, { session, provider: this._runProviders.get(run.resource) });
@@ -544,6 +547,9 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 					sessions.set(session.toString(), { session: session.toString() });
 				}
 			}
+		}
+		await precondition?.(existing, [...sessions.keys()]);
+		if (deleteHistory) {
 			deletions.set(resource, {
 				automation: resource,
 				...(requestId ? { requestIds: [requestId] } : {}),
@@ -764,8 +770,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		return { items: [] };
 	}
 
-	async runAutomation(params: RunAutomationParams): Promise<RunAutomationResult> {
-		const created = await this._enqueueMutation(() => this._createManualRun(params));
+	async runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult> {
+		const created = await this._enqueueMutation(() => this._createManualRun(params, precondition));
 		if (created.definition) {
 			void this._startRun(created.run, created.definition);
 		}
@@ -1138,7 +1144,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 	}
 
-	private async _createManualRun(params: RunAutomationParams): Promise<{ readonly run: AutomationRunState; readonly definition?: AutomationDefinition }> {
+	private async _createManualRun(params: RunAutomationParams, precondition: AutomationOperationPrecondition | undefined): Promise<{ readonly run: AutomationRunState; readonly definition?: AutomationDefinition }> {
 		const catalog = this._requireAvailableCatalog();
 		if (params.requestId.trim().length === 0) {
 			throw new Error('Automation run requestId must not be empty.');
@@ -1159,6 +1165,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		if (!automation) {
 			throw new Error(`Automation not found: ${params.automation}`);
 		}
+		await precondition?.(automation, []);
 		this._requireOperation(automation, AutomationOperation.Run);
 		const oneTimeRun = getAgentHostOneTimeRun(automation);
 		if (oneTimeRun) {
