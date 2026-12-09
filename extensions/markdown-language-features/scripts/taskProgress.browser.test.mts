@@ -17,19 +17,28 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 	const extensionDir = fileURLToPath(new URL('..', import.meta.url));
 	const html = await buildTaskProgressHtml(path.join(extensionDir, 'markdown-editor-src', 'taskProgress'));
 	const source = '- [ ] Todo\n- [x] Done\n\n```widget:task-progress\n```\n\n```widget:task-progress\n```\n\n```text\nOrdinary code\n```\n';
-	const themes: Record<string, string> = {};
-	for (const [name, file, scheme] of [
-		['dark', 'dark_modern.json', 'dark'],
-		['light', 'light_modern.json', 'light'],
-		['dark2026', '2026-dark.json', 'dark'],
+	const themes: Record<string, { css: string; kind: string; id: string }> = {};
+	for (const [name, relPath, kind, id, scheme] of [
+		['dark', '../../theme-defaults/themes/dark_modern.json', 'vscode-dark', 'Dark Modern', 'dark'],
+		['light', '../../theme-defaults/themes/light_modern.json', 'vscode-light', 'Light Modern', 'light'],
+		['dark2026', '../../theme-defaults/themes/2026-dark.json', 'vscode-dark', 'Dark 2026', 'dark'],
+		['abyss', '../../theme-abyss/themes/abyss-color-theme.json', 'vscode-dark', 'Abyss', 'dark'],
 	] as const) {
-		const theme = JSON5.parse(await readFile(fileURLToPath(new URL(`../../theme-defaults/themes/${file}`, import.meta.url)), 'utf8')) as { colors: Record<string, string> };
+		const theme = JSON5.parse(await readFile(fileURLToPath(new URL(relPath, import.meta.url)), 'utf8')) as { colors: Record<string, string> };
 		const tokens = ['editor.foreground', 'editor.background', 'descriptionForeground', 'button.background', 'progressBar.background', 'focusBorder']
 			.filter(token => theme.colors[token])
 			.map(token => `--vscode-${token.replaceAll('.', '-')}: ${theme.colors[token]};`).join(' ');
-		themes[name] = `${tokens} --vscode-font-size: 13px; --vscode-font-family: "Segoe UI"; color-scheme: ${scheme};`;
+		themes[name] = {
+			css: `${tokens} --vscode-font-size: 13px; --vscode-font-family: "Segoe UI"; color-scheme: ${scheme};`,
+			kind,
+			id,
+		};
 	}
-	themes.hcDark = '--vscode-editor-foreground: #FFFFFF; --vscode-editor-background: #000000; --vscode-descriptionForeground: rgba(255, 255, 255, 0.7); --vscode-button-background: #000000; --vscode-contrastBorder: #6FC3DF; --vscode-progressBar-background: #6FC3DF; --vscode-focusBorder: #F38518; --vscode-font-size: 13px; --vscode-font-family: "Segoe UI"; color-scheme: dark;';
+	themes.hcDark = {
+		css: '--vscode-editor-foreground: #FFFFFF; --vscode-editor-background: #000000; --vscode-descriptionForeground: rgba(255, 255, 255, 0.7); --vscode-button-background: #000000; --vscode-contrastBorder: #6FC3DF; --vscode-progressBar-background: #6FC3DF; --vscode-focusBorder: #F38518; --vscode-font-size: 13px; --vscode-font-family: "Segoe UI"; color-scheme: dark;',
+		kind: 'vscode-high-contrast',
+		id: 'Default High Contrast',
+	};
 	const bundle = await esbuild.build({
 		stdin: {
 			resolveDir: extensionDir,
@@ -47,8 +56,9 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 				});
 				let view: EditorView | undefined;
 				const themes = ${JSON.stringify(themes)};
-				document.documentElement.style.cssText = themes.dark;
-				document.body.dataset.vscodeThemeKind = 'vscode-dark';
+				document.documentElement.style.cssText = themes.dark.css;
+				document.body.dataset.vscodeThemeKind = themes.dark.kind;
+				document.body.dataset.vscodeThemeId = themes.dark.id;
 				const factory = new VirtualizedIframeEmbeddedEditorFactory({
 					providers: [provider],
 					scriptNonce: 'task-progress-test',
@@ -68,8 +78,9 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 					setReadonly: value => model.readonlyMode.set(value, undefined),
 					refreshProviders: () => factory.updateProviders([provider]),
 					setTheme: name => {
-						document.documentElement.style.cssText = themes[name];
-						document.body.dataset.vscodeThemeKind = name === 'light' ? 'vscode-light' : name === 'hcDark' ? 'vscode-high-contrast' : 'vscode-dark';
+						document.documentElement.style.cssText = themes[name].css;
+						document.body.dataset.vscodeThemeKind = themes[name].kind;
+						document.body.dataset.vscodeThemeId = themes[name].id;
 					},
 					dispose: () => { view.dispose(); factory.dispose(); },
 				};
@@ -173,6 +184,10 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 		await page.waitForFunction(() => Array.from(document.querySelectorAll('iframe')).every(frame =>
 			frame.contentDocument?.body.dataset.themeTest === 'same-document'
 			&& getComputedStyle(frame.contentDocument.getElementById('fill')!).backgroundColor === 'rgb(41, 122, 160)'));
+		await page.evaluate('window.taskProgressTest.setTheme("abyss")');
+		await page.waitForFunction(() => Array.from(document.querySelectorAll('iframe')).every(frame =>
+			frame.contentDocument?.body.dataset.themeTest === 'same-document'
+			&& getComputedStyle(frame.contentDocument.getElementById('fill')!).backgroundColor === 'rgb(0, 99, 165)'));
 		await page.evaluate('window.taskProgressTest.setTheme("hcDark")');
 		await page.waitForFunction(() => Array.from(document.querySelectorAll('iframe')).every(frame =>
 			frame.contentDocument?.body.dataset.themeTest === 'same-document'
