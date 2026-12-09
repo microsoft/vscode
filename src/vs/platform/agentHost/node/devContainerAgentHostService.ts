@@ -9,7 +9,7 @@ import { EventEmitter as NodeEventEmitter } from 'events';
 import { mkdtemp, rm, stat } from 'fs/promises';
 import { Duplex } from 'stream';
 import type WebSocket from 'ws';
-import { SequencerByKey } from '../../../base/common/async.js';
+import { raceCancellationError, SequencerByKey } from '../../../base/common/async.js';
 import { equals } from '../../../base/common/arrays.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage, isCancellationError } from '../../../base/common/errors.js';
@@ -354,6 +354,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	private _dockerExecutable: { path: string; executable: Promise<string | undefined> } | undefined;
 	private _wslcExecutable: Promise<string | undefined> | undefined;
 	private _appleContainerExecutable: Promise<string | undefined> | undefined;
+	/** The start of Apple container's services in progress, which all connections wait for, see {@link _startAppleContainerServices}. */
+	private _appleContainerServicesStart: Promise<{ stdout: string; stderr: string; code: number }> | undefined;
 	private _certificatesFile: Promise<string | undefined> | undefined;
 	/** Windows paths of WSL folders by their Linux paths, see {@link _getWslWindowsPath}. */
 	private readonly _wslWindowsPaths = new Map<string, string | undefined>();
@@ -1962,11 +1964,27 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			return;
 		}
 		const environment = await this._resolveShellEnvironment();
-		if ((await this._runLocalCommand(executable, ['system', 'status'], environment, token)).code === 0) {
-			return;
+		// `system start` makes Apple's API available, which `system status` checks, before it installs the kernel, so a
+		// connection waits for a start in progress, also one that began while it checked the status.
+		if (!this._appleContainerServicesStart) {
+			const status = await this._runLocalCommand(executable, ['system', 'status'], environment, token);
+			if (status.code === 0 && !this._appleContainerServicesStart) {
+				return;
+			}
 		}
 		this._reportOutput(connectionId, localize('devContainerAgentHost.appleContainerStarting', "Starting Apple container's services...\n"));
-		const result = await this._runLocalCommand(executable, ['system', 'start', '--enable-kernel-install'], environment, token);
+		if (!this._appleContainerServicesStart) {
+			// Not cancelled with the connection, since other connections wait for it, and stopping it could interrupt the kernel's installation.
+			const start = this._runLocalCommand(executable, ['system', 'start', '--enable-kernel-install'], environment, CancellationToken.None);
+			this._appleContainerServicesStart = start;
+			const done = () => {
+				if (this._appleContainerServicesStart === start) {
+					this._appleContainerServicesStart = undefined;
+				}
+			};
+			start.then(done, done);
+		}
+		const result = await raceCancellationError(this._appleContainerServicesStart, token);
 		this._reportOutput(connectionId, result.stdout + result.stderr);
 		if (result.code !== 0) {
 			throw tagConnectFailure(new Error(localize('devContainerAgentHost.appleContainerStartFailed', "Could not start Apple container's services (exit {0}): {1}", result.code, result.stderr.trim() || result.stdout.trim())), 'daemon');

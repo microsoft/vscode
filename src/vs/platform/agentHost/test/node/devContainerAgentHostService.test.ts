@@ -12,7 +12,7 @@ import { existsSync } from 'fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { basename, delimiter, dirname, join, resolve } from '../../../../base/common/path.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -2347,6 +2347,44 @@ suite('Dev Container Agent Host Main Service', () => {
 			sharesClientNetwork: true,
 			sandboxNotice: true,
 		});
+	});
+
+	test('lets connections wait for a start of Apple container\'s services in progress, which makes its API available before it installed the kernel', async () => {
+		const startBegan = new DeferredPromise<void>();
+		const finishStart = new DeferredPromise<void>();
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			readonly events: string[] = [];
+			private _started = false;
+			protected override async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environment?: NodeJS.ProcessEnv) {
+				this.events.push(`${connectionId} ${args[0]}`);
+				// Connections to different folders run at the same time; the test service runs the Dev Containers CLI for /workspace.
+				return super._runDevContainer(connectionId, args.map(arg => arg === '/second' ? '/workspace' : arg), token, environment);
+			}
+			protected override async _runLocalCommand(command: string, args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+				if (command === '/usr/local/bin/container') {
+					this.events.push(args.join(' '));
+					if (args[1] === 'start') {
+						this._started = true;
+						startBegan.complete();
+						await finishStart.p;
+						this.events.push('started');
+					}
+					// The status succeeds as soon as the start began.
+					return { stdout: '', stderr: '', code: args[1] === 'status' && !this._started ? 1 : 0 };
+				}
+				return super._runLocalCommand(command, args);
+			}
+		}());
+		service.engineExecutables = { docker: 'docker', appleContainer: '/usr/local/bin/container' };
+		service.sharesServerCache = false;
+		const first = service.connect({ connectionId: 'first', workspaceFolder: '/workspace', name: 'First', engine: 'appleContainer' });
+		await startBegan.p;
+		const second = service.connect({ connectionId: 'second', workspaceFolder: '/second', name: 'Second', engine: 'appleContainer' });
+		await timeout(10);
+		finishStart.complete();
+		await Promise.all([first, second]);
+		// Neither connection checks the services again or runs the Dev Containers CLI before the start finished.
+		assert.deepStrictEqual(service.events.slice(0, service.events.indexOf('started') + 1), ['system status', 'system start --enable-kernel-install', 'started']);
 	});
 
 	test('reports the engine that has a source\'s container, so that its connections keep using it', async () => {
