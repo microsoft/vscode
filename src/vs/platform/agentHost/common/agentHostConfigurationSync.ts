@@ -5,10 +5,12 @@
 
 import { Schemas } from '../../../base/common/network.js';
 import { ArtifactIntegrationsSettingId } from '../../artifactIntegrations/common/artifactIntegration.js';
-import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { ChatAIDisabledSettingId } from '../../chat/common/chatSettings.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../configuration/common/configuration.js';
 import { AgentHostConfigurationSyncScope, Extensions as ConfigurationExtensions, IAgentHostConfigurationSync, IConfigurationPropertySchema, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
 import { AgentHostResourceIdentity, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from './agentHostResourceService.js';
+import { AgentHostNextActionPredictionEnabledConfigKey } from './agentHostSchema.js';
 import { AgentMergeSettingId } from './agentMerge.js';
 
 function getRegistry(): IConfigurationRegistry {
@@ -153,8 +155,19 @@ export function resolveAgentHostConfigurationSyncValue(configurationService: ICo
 	if (entry.settingId === AgentMergeSettingId.Enabled && getGlobalConfigurationValue(configurationService, ArtifactIntegrationsSettingId) === true) {
 		return false;
 	}
+	// With AI features disabled, the host predicts nothing for chats it keeps running.
+	if (entry.sync.key === AgentHostNextActionPredictionEnabledConfigKey && getGlobalConfigurationValue(configurationService, ChatAIDisabledSettingId) === true) {
+		return false;
+	}
 	const value = getGlobalConfigurationValue(configurationService, entry.settingId);
 	return entry.sync.transform ? entry.sync.transform(value) : value;
+}
+
+/** Whether a configuration change affects the value mirrored for `entry`, also through a setting that value depends on. */
+export function affectsAgentHostConfigurationSyncValue(e: IConfigurationChangeEvent, entry: IAgentHostConfigurationSyncEntry): boolean {
+	return e.affectsConfiguration(entry.settingId)
+		|| (entry.settingId === AgentMergeSettingId.Enabled && e.affectsConfiguration(ArtifactIntegrationsSettingId))
+		|| (entry.sync.key === AgentHostNextActionPredictionEnabledConfigKey && e.affectsConfiguration(ChatAIDisabledSettingId));
 }
 
 /**

@@ -6,13 +6,13 @@
 import assert from 'assert';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { IConfigurationService, IConfigurationValue } from '../../../configuration/common/configuration.js';
+import { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../configuration/common/configuration.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../configuration/common/configurationRegistry.js';
 import { Registry } from '../../../registry/common/platform.js';
 import '../../../request/common/request.js';
-import { AgentHostConfigurationSyncTarget, formatAgentHostConfigurationSyncValueForLog, getAgentHostConfigurationSyncEntries, getAgentHostConfigurationSyncTarget, getGlobalConfigurationValue, inspectValue, resolveAgentHostConfigurationSyncPatch } from '../../common/agentHostConfigurationSync.js';
+import { affectsAgentHostConfigurationSyncValue, AgentHostConfigurationSyncTarget, formatAgentHostConfigurationSyncValueForLog, getAgentHostConfigurationSyncEntries, getAgentHostConfigurationSyncTarget, getGlobalConfigurationValue, inspectValue, resolveAgentHostConfigurationSyncPatch, resolveAgentHostConfigurationSyncValue } from '../../common/agentHostConfigurationSync.js';
 import { LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../../common/agentHostResourceService.js';
-import { AgentHostArtifactIntegrationsConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostByokModelsEnabledDefault, AgentHostComputerUseEnabledConfigKey, AgentHostGitHubArtifactIgnoredChecksConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostArtifactIntegrationsConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostByokModelsEnabledDefault, AgentHostComputerUseEnabledConfigKey, AgentHostGitHubArtifactIgnoredChecksConfigKey, AgentHostNextActionPredictionEnabledConfigKey } from '../../common/agentHostSchema.js';
 import { AgentHostComputerUseEnabledSettingId } from '../../common/agentService.js';
 import { computerUseConfigurationProperties } from '../../common/computerUseConfiguration.js';
 import { artifactToolsConfigurationProperties } from '../../common/artifactToolsConfiguration.js';
@@ -21,6 +21,7 @@ import { AgentMergeConfigKey, AgentMergeSettingId } from '../../common/agentMerg
 import { ChatMoveConfigKey, ChatMoveSettingId } from '../../common/agentHostChatMove.js';
 import { chatMoveConfigurationProperties } from '../../common/chatMoveConfiguration.js';
 import product from '../../../product/common/product.js';
+import { ChatAIDisabledSettingId } from '../../../chat/common/chatSettings.js';
 import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../common/githubPullRequestArtifact.js';
 
 const ALL_HOSTS_SETTING = 'test.agentHostSync.allHosts';
@@ -154,6 +155,23 @@ suite('AgentHostConfigurationSync', () => {
 			}, { enabled: [true, false], disabled: [false, savedAgentMerge], preference: savedAgentMerge });
 		});
 	}
+
+	test('with AI features disabled, the host makes no next action predictions, and the switch comes back when they are enabled', () => {
+		const entry = { settingId: 'chat.nextActionPrediction.enabled', sync: { key: AgentHostNextActionPredictionEnabledConfigKey } };
+		const settings = {
+			[entry.settingId]: { userValue: true },
+			[ChatAIDisabledSettingId]: { userValue: true },
+		};
+		const configuration = createConfigurationService(settings);
+		const disabled = resolveAgentHostConfigurationSyncValue(configuration, entry);
+		settings[ChatAIDisabledSettingId].userValue = false;
+		const change = (setting: string) => ({ affectsConfiguration: (key: string) => key === setting }) as IConfigurationChangeEvent;
+		assert.deepStrictEqual({
+			disabled,
+			enabled: resolveAgentHostConfigurationSyncValue(configuration, entry),
+			resynced: affectsAgentHostConfigurationSyncValue(change(ChatAIDisabledSettingId), entry),
+		}, { disabled: false, enabled: true, resynced: true });
+	});
 
 	test('never leaks workspace PR check exclusions into host-global configuration', () => {
 		const configurationService = createConfigurationService({
