@@ -561,7 +561,7 @@ export async function mapSessionEvents(
 			const phaseToolCallId = resolveFusionPhaseToolCallId(event.agentId, event.data.fusion);
 			if (phaseToolCallId !== undefined && !isProvisionalFusionConversationEvent(event)) {
 				const call = fusionMessageChunks.accept(event, phaseToolCallId);
-				if (call?.hasToolRequests) {
+				if (call?.hasToolWork) {
 					for (const message of call.messages) {
 						fusionToolRoundMessages.add(message);
 					}
@@ -959,7 +959,7 @@ export async function mapSessionEvents(
 				const content = d.content ?? '';
 				const reasoningText = d.reasoningText;
 				const hasToolRequests = !!d.toolRequests && d.toolRequests.length > 0;
-				const isPhaseWork = hasToolRequests || fusionToolRoundMessages.has(e);
+				const isPhaseWork = fusionToolRoundMessages.has(e);
 				const parentToolCallId = resolveParentToolCallId(e.agentId, readStringProperty(d, 'parentToolCallId')) ?? (isPhaseWork ? resolveFusionPhaseToolCallId(e.agentId, d.fusion) : undefined);
 				if ((!parentToolCallId && parentTurnTerminated && parentTurnState === TurnState.Error)
 					|| (parentToolCallId && terminatedSubagentTurns.has(parentToolCallId) && subagentTurnStates.get(parentToolCallId) === TurnState.Error)) {

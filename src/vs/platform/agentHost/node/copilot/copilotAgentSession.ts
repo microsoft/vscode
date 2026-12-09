@@ -12193,9 +12193,9 @@ export class CopilotAgentSession extends Disposable {
 			}
 			const isInlinePhase = this._fusionPhases.get(phaseToolCallId)?.presentation === 'inline';
 			for (const chunk of call.messages) {
-				if ((call.hasToolRequests || isInlinePhase) && this._shownProvisionalFusionMessageIds.has(chunk.data.messageId)) {
+				if ((call.hasToolWork || isInlinePhase) && this._shownProvisionalFusionMessageIds.has(chunk.data.messageId)) {
 					this._logService.trace(`[Copilot:${sessionId}] Ignoring committed Fusion message already shown: ${chunk.data.messageId}`);
-				} else if (!call.hasToolRequests) {
+				} else if (!call.hasToolWork) {
 					renderMessage(chunk, undefined, isLastAssistantMessageChunk(chunk), true);
 				} else {
 					renderMessage(chunk, this._fusionPhaseContentParentToolCallId(phaseToolCallId), isLastAssistantMessageChunk(chunk), true);
