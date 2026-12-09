@@ -27,6 +27,7 @@ import { localize } from '../../nls.js';
 import { ExtensionIdentifier } from '../../platform/extensions/common/extensions.js';
 import { IMarkerData } from '../../platform/markers/common/markers.js';
 import { EditDeltaInfo } from './textModelEditSource.js';
+import { FontTokensUpdate } from './textModelEvents.js';
 
 /**
  * @internal
@@ -67,6 +68,17 @@ export class TokenizationResult {
 /**
  * @internal
  */
+export interface IFontToken {
+	readonly startIndex: number;
+	readonly endIndex: number;
+	readonly fontFamily: string | null;
+	readonly fontSizeMultiplier: number | null;
+	readonly lineHeightMultiplier: number | null;
+}
+
+/**
+ * @internal
+ */
 export class EncodedTokenizationResult {
 	_encodedTokenizationResultBrand: void = undefined;
 
@@ -78,6 +90,7 @@ export class EncodedTokenizationResult {
 		 *
 		 */
 		public readonly tokens: Uint32Array,
+		public readonly fontInfo: IFontToken[],
 		public readonly endState: IState,
 	) {
 	}
@@ -139,6 +152,8 @@ export interface IBackgroundTokenizer extends IDisposable {
  */
 export interface IBackgroundTokenizationStore {
 	setTokens(tokens: ContiguousMultilineTokens[]): void;
+
+	setFontInfo(changes: FontTokensUpdate): void;
 
 	setEndState(lineNumber: number, state: IState): void;
 
@@ -389,7 +404,6 @@ export namespace CompletionItemKinds {
 	byKind.set(CompletionItemKind.Value, Codicon.symbolValue);
 	byKind.set(CompletionItemKind.Enum, Codicon.symbolEnum);
 	byKind.set(CompletionItemKind.Constant, Codicon.symbolConstant);
-	byKind.set(CompletionItemKind.Enum, Codicon.symbolEnum);
 	byKind.set(CompletionItemKind.EnumMember, Codicon.symbolEnumMember);
 	byKind.set(CompletionItemKind.Keyword, Codicon.symbolKeyword);
 	byKind.set(CompletionItemKind.Snippet, Codicon.symbolSnippet);
@@ -738,6 +752,18 @@ export enum InlineCompletionTriggerKind {
 	Explicit = 1,
 }
 
+/**
+ * Arbitrary data that the provider can pass when firing {@link InlineCompletionsProvider.onDidChangeInlineCompletions}.
+ * This data is passed back to the provider in {@link InlineCompletionContext.changeHint}.
+ */
+export interface IInlineCompletionChangeHint {
+	/**
+	 * Arbitrary data that the provider can use to identify what triggered the change.
+	 * This data must be JSON serializable.
+	 */
+	readonly data?: unknown;
+}
+
 export interface InlineCompletionContext {
 
 	/**
@@ -760,6 +786,12 @@ export interface InlineCompletionContext {
 	readonly includeInlineCompletions: boolean;
 	readonly requestIssuedDateTime: number;
 	readonly earliestShownDateTime: number;
+
+	/**
+	 * The change hint that was passed to {@link InlineCompletionsProvider.onDidChangeInlineCompletions}.
+	 * Only set if this request was triggered by such an event.
+	 */
+	readonly changeHint?: IInlineCompletionChangeHint;
 }
 
 export interface IInlineCompletionModelInfo {
@@ -772,6 +804,18 @@ export interface IInlineCompletionModel {
 	id: string;
 }
 
+export interface IInlineCompletionProviderOption {
+	readonly id: string;
+	readonly label: string;
+	readonly values: readonly IInlineCompletionProviderOptionValue[];
+	readonly currentValueId: string;
+}
+
+export interface IInlineCompletionProviderOptionValue {
+	readonly id: string;
+	readonly label: string;
+}
+
 export class SelectedSuggestionInfo {
 	constructor(
 		public readonly range: IRange,
@@ -781,7 +825,7 @@ export class SelectedSuggestionInfo {
 	) {
 	}
 
-	public equals(other: SelectedSuggestionInfo) {
+	public equals(other: SelectedSuggestionInfo): boolean {
 		return Range.lift(this.range).equalsRange(other.range)
 			&& this.text === other.text
 			&& this.completionKind === other.completionKind
@@ -931,7 +975,12 @@ export interface InlineCompletionsProvider<T extends InlineCompletions = InlineC
 	*/
 	disposeInlineCompletions(completions: T, reason: InlineCompletionsDisposeReason): void;
 
-	onDidChangeInlineCompletions?: Event<void>;
+	/**
+	 * Fired when the provider wants to trigger a new completion request.
+	 * The event can pass a {@link IInlineCompletionChangeHint} which will be
+	 * included in the {@link InlineCompletionContext} of the subsequent request.
+	 */
+	onDidChangeInlineCompletions?: Event<IInlineCompletionChangeHint | void>;
 
 	/**
 	 * Only used for {@link yieldsToGroupIds}.
@@ -957,6 +1006,10 @@ export interface InlineCompletionsProvider<T extends InlineCompletions = InlineC
 	modelInfo?: IInlineCompletionModelInfo;
 	onDidModelInfoChange?: Event<void>;
 	setModelId?(modelId: string): Promise<void>;
+
+	providerOptions?: readonly IInlineCompletionProviderOption[];
+	onDidProviderOptionsChange?: Event<void>;
+	setProviderOption?(optionId: string, valueId: string): Promise<void>;
 
 	toString?(): string;
 }
@@ -1033,6 +1086,7 @@ export enum InlineCompletionEndOfLifeReasonKind {
 
 export type InlineCompletionEndOfLifeReason<TInlineCompletion = InlineCompletion> = {
 	kind: InlineCompletionEndOfLifeReasonKind.Accepted; // User did an explicit action to accept
+	alternativeAction: boolean; // Whether the user performed an alternative action.
 } | {
 	kind: InlineCompletionEndOfLifeReasonKind.Rejected; // User did an explicit action to reject
 } | {
@@ -1076,14 +1130,15 @@ export type LifetimeSummary = {
 	availableProviders: string;
 	skuPlan: string | undefined;
 	skuType: string | undefined;
-	renameCreated: boolean;
+	renameCreated: boolean | undefined;
 	renameDuration: number | undefined;
-	renameTimedOut: boolean;
+	renameTimedOut: boolean | undefined;
 	renameDroppedOtherEdits: number | undefined;
 	renameDroppedRenameEdits: number | undefined;
 	editKind: string | undefined;
 	longDistanceHintVisible?: boolean;
 	longDistanceHintDistance?: number;
+	isForAnotherDocument?: boolean;
 };
 
 export interface CodeAction {
@@ -1718,6 +1773,74 @@ export interface DocumentSymbolProvider {
 	provideDocumentSymbols(model: model.ITextModel, token: CancellationToken): ProviderResult<DocumentSymbol[]>;
 }
 
+/** @internal */
+export interface DiffTextChange {
+	readonly originalRange: IRange;
+	readonly modifiedRange: IRange;
+}
+
+/** @internal */
+export interface StructuralDiffContext {
+	readonly changes: readonly DiffTextChange[];
+}
+
+/** @internal */
+export interface StructuralDiffItem {
+	readonly name: string;
+	readonly detail?: string;
+	readonly kind: SymbolKind;
+	readonly range: IRange;
+	readonly selectionRange?: IRange;
+}
+
+/** @internal */
+export enum StructuralDiffClassification {
+	Declaration = 1,
+	Header = 2,
+	Implementation = 3,
+	Dependency = 4,
+	Other = 5,
+}
+
+/** @internal */
+export enum StructuralDiffTag {
+	Test = 1,
+}
+
+/** @internal */
+export interface StructuralDiffCoverage {
+	readonly textChangeIndex: number;
+	readonly range: IRange;
+	readonly classification: StructuralDiffClassification;
+	readonly tags?: readonly StructuralDiffTag[];
+}
+
+/** @internal */
+export interface StructuralDiffNode {
+	readonly id: string;
+	readonly originalItem?: StructuralDiffItem;
+	readonly modifiedItem?: StructuralDiffItem;
+	readonly originalChanges: readonly StructuralDiffCoverage[];
+	readonly modifiedChanges: readonly StructuralDiffCoverage[];
+	readonly children: readonly StructuralDiffNode[];
+}
+
+/** @internal */
+export interface StructuralDiff {
+	readonly root: StructuralDiffNode;
+	readonly isIncomplete: boolean;
+}
+
+/** @internal */
+export interface StructuralDiffResult extends StructuralDiff {
+	readonly context: StructuralDiffContext;
+}
+
+/** @internal */
+export interface StructuralDiffProvider {
+	provideStructuralDiff(originalModel: model.ITextModel, modifiedModel: model.ITextModel, context: StructuralDiffContext, token: CancellationToken): ProviderResult<StructuralDiff>;
+}
+
 export interface TextEdit {
 	range: IRange;
 	text: string;
@@ -2251,6 +2374,8 @@ export interface CommentingRanges {
 	readonly resource: URI;
 	ranges: IRange[];
 	fileComments: boolean;
+	/** Whether commenting ranges render persistent gutter bars. Defaults to true. */
+	showRangeBar?: boolean;
 }
 
 export interface CommentAuthorInformation {

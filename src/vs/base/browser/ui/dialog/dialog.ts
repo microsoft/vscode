@@ -5,7 +5,7 @@
 
 import './dialog.css';
 import { localize } from '../../../../nls.js';
-import { $, addDisposableListener, addStandardDisposableListener, clearNode, EventHelper, EventType, getWindow, hide, isActiveElement, isAncestor, show } from '../../dom.js';
+import { $, addDisposableListener, addStandardDisposableListener, clearNode, EventHelper, EventType, getWindow, hide, isActiveElement, isAncestor, isEditableElement, isHTMLElement, show } from '../../dom.js';
 import { StandardKeyboardEvent } from '../../keyboardEvent.js';
 import { ActionBar } from '../actionbar/actionbar.js';
 import { ButtonBar, ButtonBarAlignment, ButtonWithDescription, ButtonWithDropdown, IButton, IButtonStyles, IButtonWithDropdownOptions } from '../button/button.js';
@@ -14,7 +14,7 @@ import { IInputBoxStyles, InputBox } from '../inputbox/inputBox.js';
 import { Action, toAction } from '../../../common/actions.js';
 import { Codicon } from '../../../common/codicons.js';
 import { ThemeIcon } from '../../../common/themables.js';
-import { KeyCode, KeyMod } from '../../../common/keyCodes.js';
+import { KeyCode, KeyCodeUtils, KeyMod } from '../../../common/keyCodes.js';
 import { mnemonicButtonLabel } from '../../../common/labels.js';
 import { Disposable, toDisposable } from '../../../common/lifecycle.js';
 import { isLinux, isMacintosh, isWindows } from '../../../common/platform.js';
@@ -43,21 +43,44 @@ export enum DialogContentsAlignment {
 export interface IDialogOptions {
 	readonly cancelId?: number;
 	readonly detail?: string;
+	/**
+	 * A pre-rendered element to show in place of the plain-text {@link detail}.
+	 * Used to present rich detail content (e.g. rendered Markdown) since this
+	 * base widget has no Markdown rendering capability of its own. Takes
+	 * precedence over {@link detail} when both are provided. Any `<a>` element
+	 * within is made keyboard-focusable and participates in tab order like
+	 * links rendered via {@link renderBody}.
+	 */
+	readonly detailElement?: HTMLElement;
 	readonly alignment?: DialogContentsAlignment;
 	readonly checkboxLabel?: string;
 	readonly checkboxChecked?: boolean;
 	readonly type?: 'none' | 'info' | 'error' | 'question' | 'warning' | 'pending';
 	readonly extraClasses?: string[];
+	/** Classes to add to the full-window modal blocker. */
+	readonly modalBlockExtraClasses?: string[];
 	readonly inputs?: IDialogInputOptions[];
 	readonly keyEventProcessor?: (event: StandardKeyboardEvent) => void;
 	readonly renderBody?: (container: HTMLElement) => void;
 	readonly renderFooter?: (container: HTMLElement) => void;
 	readonly icon?: ThemeIcon;
+	/** Renders an icon of the owner's, such as an app's image, in place of {@link icon} and the {@link type}'s codicon. */
+	readonly renderIcon?: (container: HTMLElement) => void;
 	readonly buttonOptions?: Array<undefined | { sublabel?: string; styleButton?: (button: IButton) => void }>;
 	readonly primaryButtonDropdown?: IButtonWithDropdownOptions;
 	readonly disableCloseAction?: boolean;
 	readonly disableCloseButton?: boolean;
 	readonly disableDefaultAction?: boolean;
+	/** Closes the dialog, like Escape, when the user presses the mouse outside of it. */
+	readonly closeOnClickOutside?: boolean;
+	/**
+	 * Temporary escape hatch for dialogs that embed widgets whose popups mount
+	 * at window root (outside the dialog DOM). Needed because the focus trap
+	 * would otherwise immediately reclaim focus from context views and pickers.
+	 * See https://github.com/microsoft/vscode/issues/323920 for removal plan.
+	 */
+	readonly isExternalFocusAllowed?: (relatedTarget: HTMLElement) => boolean;
+	readonly onVisibilityChange?: (window: Window, visible: boolean) => void;
 	readonly buttonStyles: IButtonStyles;
 	readonly checkboxStyles: ICheckboxStyles;
 	readonly inputBoxStyles: IInputBoxStyles;
@@ -86,6 +109,55 @@ interface ButtonMapEntry {
 	readonly index: number;
 }
 
+interface IButtonMnemonic {
+	/** The label without `&&` mnemonic markers. */
+	readonly label: string;
+	/** The lowercase access key, outside macOS. */
+	readonly key: string | undefined;
+	/** Where the access key appears in {@link label}, if it does. */
+	readonly offset: number | undefined;
+}
+
+const BUTTON_MNEMONIC_REGEX = /\(&&(?<parenthesized>[^\s&])\)|&&(?<inline>[^\s&])/;
+
+/**
+ * Removes the `&&` markers from a button label and finds its access key, either inline (`&&Yes`) or in parentheses, as in translated labels (`Label(&&Y)`).
+ */
+function parseButtonMnemonic(label: string): IButtonMnemonic {
+	const match = isMacintosh ? null : BUTTON_MNEMONIC_REGEX.exec(label);
+	if (!match?.groups || match.index === undefined) {
+		return { label: mnemonicButtonLabel(label, true), key: undefined, offset: undefined };
+	}
+
+	const before = mnemonicButtonLabel(label.substring(0, match.index), true);
+	const after = mnemonicButtonLabel(label.substring(match.index + match[0].length), true);
+	const inline = match.groups.inline;
+	if (inline) {
+		return { label: before + inline + after, key: inline.toLocaleLowerCase(), offset: before.length };
+	}
+
+	const parenthesized = match.groups.parenthesized;
+	return { label: `${before}(${parenthesized})${after}`, key: parenthesized.toLocaleLowerCase(), offset: before.length + 1 };
+}
+
+/**
+ * Wraps the access key character of a rendered button label in a `.mnemonic` span so it can be underlined while Alt is held.
+ */
+function renderButtonMnemonic(buttonElement: HTMLElement, mnemonic: IButtonMnemonic): void {
+	if (mnemonic.offset === undefined) {
+		return;
+	}
+
+	const walker = buttonElement.ownerDocument.createTreeWalker(buttonElement, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		if (node.textContent === mnemonic.label) {
+			const offset = mnemonic.offset;
+			node.parentNode?.replaceChild($('span', undefined, mnemonic.label.substring(0, offset), $('span.mnemonic', undefined, mnemonic.label.charAt(offset)), mnemonic.label.substring(offset + 1)), node);
+			return;
+		}
+	}
+}
+
 export class Dialog extends Disposable {
 
 	private readonly element: HTMLElement;
@@ -96,6 +168,7 @@ export class Dialog extends Disposable {
 	private readonly messageDetailElement: HTMLElement;
 	private readonly messageContainer: HTMLElement;
 	private readonly footerContainer: HTMLElement | undefined;
+	private footerActionToFocus: HTMLAnchorElement | undefined;
 	private readonly iconElement: HTMLElement;
 	private readonly checkbox: Checkbox | undefined;
 	private readonly toolbarContainer: HTMLElement;
@@ -110,6 +183,9 @@ export class Dialog extends Disposable {
 
 		// Modal background blocker
 		this.modalElement = this.container.appendChild($(`.monaco-dialog-modal-block.dimmed`));
+		if (options.modalBlockExtraClasses) {
+			this.modalElement.classList.add(...options.modalBlockExtraClasses);
+		}
 		this._register(addStandardDisposableListener(this.modalElement, EventType.CLICK, e => {
 			if (e.target === this.modalElement) {
 				this.element.focus(); // guide users back into the dialog if clicked elsewhere
@@ -136,9 +212,10 @@ export class Dialog extends Disposable {
 			const customFooter = this.footerContainer.appendChild($('#monaco-dialog-footer.dialog-footer'));
 			this.options.renderFooter(customFooter);
 
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			for (const el of this.footerContainer.querySelectorAll('a')) {
 				el.tabIndex = 0;
+				this.footerActionToFocus ??= el;
 			}
 		}
 
@@ -159,16 +236,23 @@ export class Dialog extends Disposable {
 		const messageRowElement = this.element.appendChild($('.dialog-message-row'));
 		this.iconElement = messageRowElement.appendChild($('#monaco-dialog-icon.dialog-icon'));
 		this.iconElement.setAttribute('aria-label', this.getIconAriaLabel());
+		if (this.options.renderIcon) {
+			this.iconElement.classList.add('custom-icon');
+			this.options.renderIcon(this.iconElement);
+		}
 		this.messageContainer = messageRowElement.appendChild($('.dialog-message-container'));
 
-		if (this.options.detail || this.options.renderBody) {
+		const hasDetail = !!this.options.detail || !!this.options.detailElement;
+		if (hasDetail || this.options.renderBody) {
 			const messageElement = this.messageContainer.appendChild($('.dialog-message'));
 			const messageTextElement = messageElement.appendChild($('#monaco-dialog-message-text.dialog-message-text'));
 			messageTextElement.innerText = this.message;
 		}
 
 		this.messageDetailElement = this.messageContainer.appendChild($('#monaco-dialog-message-detail.dialog-message-detail'));
-		if (this.options.detail || !this.options.renderBody) {
+		if (this.options.detailElement) {
+			this.messageDetailElement.appendChild(this.options.detailElement);
+		} else if (hasDetail || !this.options.renderBody) {
 			this.messageDetailElement.innerText = this.options.detail ? this.options.detail : message;
 		} else {
 			this.messageDetailElement.style.display = 'none';
@@ -177,8 +261,10 @@ export class Dialog extends Disposable {
 		if (this.options.renderBody) {
 			const customBody = this.messageContainer.appendChild($('#monaco-dialog-message-body.dialog-message-body'));
 			this.options.renderBody(customBody);
+		}
 
-			// eslint-disable-next-line no-restricted-syntax
+		if (this.options.renderBody || this.options.detailElement) {
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			for (const el of this.messageContainer.querySelectorAll('a')) {
 				el.tabIndex = 0;
 			}
@@ -271,6 +357,16 @@ export class Dialog extends Disposable {
 			const buttonBar = this.buttonBar = this._register(new ButtonBar(this.buttonsContainer, { alignment: this.options?.alignment === DialogContentsAlignment.Vertical ? ButtonBarAlignment.Vertical : ButtonBarAlignment.Horizontal }));
 			const buttonMap = this.rearrangeButtons(this.buttons, this.options.cancelId);
 
+			// Maps access keys to button positions; the caller's first button wins when labels share a key
+			const mnemonicLabels = buttonMap.map(entry => parseButtonMnemonic(entry.label));
+			const mnemonics = new Map<string, number>();
+			for (const position of [...buttonMap.keys()].sort((a, b) => buttonMap[a].index - buttonMap[b].index)) {
+				const key = mnemonicLabels[position].key;
+				if (key && !mnemonics.has(key)) {
+					mnemonics.set(key, position);
+				}
+			}
+
 			const onButtonClick = (index: number) => {
 				resolve({
 					button: buttonMap[index].index,
@@ -310,11 +406,19 @@ export class Dialog extends Disposable {
 					buttonOptions.styleButton(button);
 				}
 
-				button.label = mnemonicButtonLabel(buttonMap[index].label, true);
+				const mnemonic = mnemonicLabels[index];
+				button.label = mnemonic.label;
 				if (button instanceof ButtonWithDescription) {
 					if (buttonOptions?.sublabel) {
 						button.description = buttonOptions?.sublabel;
 					}
+				}
+				if (mnemonic.key && mnemonics.get(mnemonic.key) === index) {
+					const buttonElement = button instanceof ButtonWithDropdown ? button.primaryButton.element
+						: button instanceof ButtonWithDescription ? button.buttonElement
+							: button.element;
+					renderButtonMnemonic(buttonElement, mnemonic);
+					buttonElement.setAttribute('aria-keyshortcuts', `Alt+${mnemonic.key.toLocaleUpperCase()}`);
 				}
 				this._register(button.onDidClick(e => {
 					if (e) {
@@ -327,11 +431,30 @@ export class Dialog extends Disposable {
 
 			// Handle keyboard events globally: Tab, Arrow-Left/Right
 			const window = getWindow(this.container);
+			let sawEscapeKeyDown = false;
 			this._register(addDisposableListener(window, 'keydown', e => {
 				const evt = new StandardKeyboardEvent(e);
 
+				if (evt.equals(KeyCode.Escape)) {
+					sawEscapeKeyDown = true;
+				}
+
 				if (evt.equals(KeyMod.Alt)) {
 					evt.preventDefault();
+					this.element.classList.add('show-mnemonics');
+				}
+
+				// Alt+<access key> triggers the button with that mnemonic, like native dialogs on Windows and Linux
+				if (mnemonics.size > 0 && evt.altKey && !evt.ctrlKey && !evt.shiftKey && !evt.metaKey) {
+					// Match the typed key like the menu bar, falling back to the key code so Latin access keys work on other layouts
+					const index = mnemonics.get(e.key.toLocaleLowerCase()) ?? mnemonics.get(KeyCodeUtils.toString(evt.keyCode).toLocaleLowerCase());
+					if (index !== undefined) {
+						EventHelper.stop(e, true);
+						if (buttonBar.buttons[index]?.enabled) {
+							onButtonClick(index);
+						}
+						return;
+					}
 				}
 
 				if (evt.equals(KeyCode.Enter)) {
@@ -373,14 +496,19 @@ export class Dialog extends Disposable {
 				let eventHandled = false;
 
 				// Focus: Next / Previous
-				if (evt.equals(KeyCode.Tab) || evt.equals(KeyCode.RightArrow) || evt.equals(KeyMod.Shift | KeyCode.Tab) || evt.equals(KeyCode.LeftArrow)) {
+				const isArrowNavigation = evt.equals(KeyCode.RightArrow) || evt.equals(KeyCode.LeftArrow);
+				const isEditableTarget = isHTMLElement(e.target) && (isEditableElement(e.target) || e.target.isContentEditable);
+				if (evt.equals(KeyCode.Tab) || evt.equals(KeyMod.Shift | KeyCode.Tab) || isArrowNavigation && !isEditableTarget) {
+					if (isHTMLElement(e.target) && this.options.isExternalFocusAllowed?.(e.target)) {
+						return;
+					}
 
 					// Build a list of focusable elements in their visual order
 					const focusableElements: { focus: () => void }[] = [];
 					let focusedIndex = -1;
 
 					if (this.messageContainer) {
-						// eslint-disable-next-line no-restricted-syntax
+						// eslint-disable-next-line eslint-js/no-restricted-syntax
 						const links = this.messageContainer.querySelectorAll('a');
 						for (const link of links) {
 							focusableElements.push(link);
@@ -425,7 +553,7 @@ export class Dialog extends Disposable {
 					}
 
 					if (this.footerContainer) {
-						// eslint-disable-next-line no-restricted-syntax
+						// eslint-disable-next-line eslint-js/no-restricted-syntax
 						const links = this.footerContainer.querySelectorAll('a');
 						for (const link of links) {
 							focusableElements.push(link);
@@ -433,6 +561,12 @@ export class Dialog extends Disposable {
 								focusedIndex = focusableElements.length - 1;
 							}
 						}
+					}
+
+					if (focusableElements.length === 0) {
+						// Nothing to move focus to, so it stays inside the dialog
+						EventHelper.stop(e, true);
+						return;
 					}
 
 					// Focus next element (with wrapping)
@@ -466,18 +600,46 @@ export class Dialog extends Disposable {
 			}, true));
 
 			this._register(addDisposableListener(window, 'keyup', e => {
+				// Preserve native activation, such as Space on checkboxes, in permitted popups.
+				if (isHTMLElement(e.target) && this.options.isExternalFocusAllowed?.(e.target)) {
+					return;
+				}
+
 				EventHelper.stop(e, true);
 				const evt = new StandardKeyboardEvent(e);
 
-				if (!this.options.disableCloseAction && evt.equals(KeyCode.Escape)) {
+				// StandardKeyboardEvent treats the Alt key itself as pressed even on keyup.
+				if (!e.altKey) {
+					this.element.classList.remove('show-mnemonics');
+				}
+
+				if (!this.options.disableCloseAction && evt.equals(KeyCode.Escape) && sawEscapeKeyDown) {
 					close();
 				}
 			}, true));
+
+			this._register(addDisposableListener(window, EventType.BLUR, () => this.element.classList.remove('show-mnemonics')));
+
+			// On mouse down rather than click, so that selecting text in the dialog doesn't close it when the mouse is released outside
+			const modalElement = this.modalElement;
+			if (this.options.closeOnClickOutside && !this.options.disableCloseAction && modalElement) {
+				this._register(addDisposableListener(modalElement, EventType.MOUSE_DOWN, e => {
+					if (e.target === modalElement) {
+						EventHelper.stop(e, true);
+						close();
+					}
+				}));
+			}
 
 			// Detect focus out
 			this._register(addDisposableListener(this.element, 'focusout', e => {
 				if (!!e.relatedTarget && !!this.element) {
 					if (!isAncestor(e.relatedTarget as HTMLElement, this.element)) {
+						// Temporary: let focus escape for body-level popups.
+						// See https://github.com/microsoft/vscode/issues/323920
+						if (this.options.isExternalFocusAllowed?.(e.relatedTarget as HTMLElement)) {
+							return;
+						}
 						this.focusToReturn = e.relatedTarget as HTMLElement;
 
 						if (e.target) {
@@ -492,7 +654,9 @@ export class Dialog extends Disposable {
 
 			this.iconElement.classList.remove(...ThemeIcon.asClassNameArray(Codicon.dialogError), ...ThemeIcon.asClassNameArray(Codicon.dialogWarning), ...ThemeIcon.asClassNameArray(Codicon.dialogInfo), ...ThemeIcon.asClassNameArray(Codicon.loading), spinModifierClassName);
 
-			if (this.options.icon) {
+			if (this.options.renderIcon) {
+				// The owner rendered the icon.
+			} else if (this.options.icon) {
 				this.iconElement.classList.add(...ThemeIcon.asClassNameArray(this.options.icon));
 			} else {
 				switch (this.options.type) {
@@ -536,16 +700,25 @@ export class Dialog extends Disposable {
 			this.element.setAttribute('aria-describedby', 'monaco-dialog-icon monaco-dialog-message-text monaco-dialog-message-detail monaco-dialog-message-body monaco-dialog-footer');
 			show(this.element);
 
+			// Notify visibility change
+			this.options.onVisibilityChange?.(window, true);
+			this._register(toDisposable(() => this.options.onVisibilityChange?.(window, false)));
+
 			// Focus first element (input or button)
 			if (this.inputs.length > 0) {
 				this.inputs[0].focus();
 				this.inputs[0].select();
 			} else {
+				let focusedButton = false;
 				buttonMap.forEach((value, index) => {
 					if (value.index === 0) {
 						buttonBar.buttons[index].focus();
+						focusedButton = true;
 					}
 				});
+				if (!focusedButton) {
+					(this.footerActionToFocus ?? this.element).focus();
+				}
 			}
 		});
 	}
@@ -566,9 +739,14 @@ export class Dialog extends Disposable {
 		this.element.style.border = border;
 
 		if (linkFgColor) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			for (const el of [...this.messageContainer.getElementsByTagName('a'), ...this.footerContainer?.getElementsByTagName('a') ?? []]) {
+				if (el.classList.contains('monaco-button')) {
+					continue;
+				}
 				el.style.color = linkFgColor;
+				// Ensure links are distinguishable by more than just color (WCAG 1.4.1)
+				el.style.textDecoration = 'underline';
 			}
 		}
 

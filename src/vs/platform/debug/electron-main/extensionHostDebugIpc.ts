@@ -4,16 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { BrowserWindow } from 'electron';
-import { Socket } from 'net';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import { ISocket } from '../../../base/parts/ipc/common/ipc.net.js';
-import { upgradeToISocket } from '../../../base/parts/ipc/node/ipc.net.js';
 import { OPTIONS, parseArgs } from '../../environment/node/argv.js';
 import { IWindowsMainService, OpenContext } from '../../windows/electron-main/windows.js';
 import { IOpenExtensionWindowResult } from '../common/extensionHostDebug.js';
 import { ExtensionHostDebugBroadcastChannel } from '../common/extensionHostDebugIpc.js';
+import { createRendererDebugBridge } from '../node/rendererDebugBridge.js';
 
 export class ElectronExtensionHostDebugBroadcastChannel<TContext> extends ExtensionHostDebugBroadcastChannel<TContext> {
 
@@ -39,7 +37,7 @@ export class ElectronExtensionHostDebugBroadcastChannel<TContext> extends Extens
 			return { success: false };
 		}
 
-		return this.openCdp(codeWindow.win);
+		return this.openCdp(codeWindow.win, true);
 	}
 
 	private async openExtensionDevelopmentHostWindow(args: string[], debugRenderer: boolean): Promise<IOpenExtensionWindowResult> {
@@ -67,39 +65,16 @@ export class ElectronExtensionHostDebugBroadcastChannel<TContext> extends Extens
 			return { success: true };
 		}
 
-		return this.openCdp(win);
+		return this.openCdp(win, false);
 	}
 
-	private async openCdpServer(ident: string, onSocket: (socket: ISocket) => void) {
-		const { createServer } = await import('http'); // Lazy due to https://github.com/nodejs/node/issues/59686
-		const server = createServer((req, res) => {
-			res.statusCode = 404;
-			res.end();
-		});
-
-		server.on('upgrade', (req, socket) => {
-			if (!req.url?.includes(ident)) {
-				socket.end();
-				return;
-			}
-			const upgraded = upgradeToISocket(req, socket as Socket, {
-				debugLabel: 'extension-host-cdp-' + generateUuid(),
-			});
-
-			if (upgraded) {
-				onSocket(upgraded);
-			}
-		});
-
-		return server;
-	}
-
-	private async openCdp(win: BrowserWindow): Promise<IOpenExtensionWindowResult> {
+	private async openCdp(win: BrowserWindow, debugRenderer: boolean): Promise<IOpenExtensionWindowResult> {
 		const debug = win.webContents.debugger;
 
 		let listeners = debug.isAttached() ? Infinity : 0;
 		const ident = generateUuid();
-		const server = await this.openCdpServer(ident, listener => {
+		const pageSessionId = debugRenderer ? `page-${ident}` : undefined;
+		const { server, wsUrl, port } = await createRendererDebugBridge(ident, listener => {
 			if (listeners++ === 0) {
 				debug.attach();
 			}
@@ -114,7 +89,7 @@ export class ElectronExtensionHostDebugBroadcastChannel<TContext> extends Extens
 			};
 
 			const onMessage = (_event: Electron.Event, method: string, params: unknown, sessionId?: string) =>
-				writeMessage({ method, params, sessionId });
+				writeMessage({ method, params, sessionId: sessionId || pageSessionId });
 
 			const onWindowClose = () => {
 				listener.end();
@@ -128,7 +103,7 @@ export class ElectronExtensionHostDebugBroadcastChannel<TContext> extends Extens
 			store.add(toDisposable(() => debug.removeListener('message', onMessage)));
 
 			store.add(listener.onData(rawData => {
-				let data: { id: number; sessionId: string; method: string; params: {} };
+				let data: { id: number; sessionId?: string; method: string; params: Record<string, unknown> };
 				try {
 					data = JSON.parse(rawData.toString());
 				} catch (e) {
@@ -136,7 +111,33 @@ export class ElectronExtensionHostDebugBroadcastChannel<TContext> extends Extens
 					return;
 				}
 
-				debug.sendCommand(data.method, data.params, data.sessionId)
+				if (debugRenderer) {
+					// Emulate Target.* methods that js-debug expects but Electron's debugger doesn't support
+					const targetInfo = { targetId: ident, type: 'page', title: 'VS Code Renderer', url: 'vscode://renderer' };
+					if (data.method === 'Target.setDiscoverTargets') {
+						writeMessage({ id: data.id, sessionId: data.sessionId, result: {} });
+						writeMessage({ method: 'Target.targetCreated', sessionId: data.sessionId, params: { targetInfo: { ...targetInfo, attached: false, canAccessOpener: false } } });
+						return;
+					}
+					if (data.method === 'Target.attachToTarget') {
+						writeMessage({ id: data.id, sessionId: data.sessionId, result: { sessionId: pageSessionId } });
+						writeMessage({ method: 'Target.attachedToTarget', params: { sessionId: pageSessionId, targetInfo: { ...targetInfo, attached: true, canAccessOpener: false }, waitingForDebugger: false } });
+						return;
+					}
+					if (data.method === 'Target.setAutoAttach' || data.method === 'Target.attachToBrowserTarget') {
+						writeMessage({ id: data.id, sessionId: data.sessionId, result: data.method === 'Target.attachToBrowserTarget' ? { sessionId: 'browser' } : {} });
+						return;
+					}
+					if (data.method === 'Target.getTargets') {
+						writeMessage({ id: data.id, sessionId: data.sessionId, result: { targetInfos: [{ ...targetInfo, attached: true }] } });
+						return;
+					}
+				}
+
+				// Forward to Electron's debugger, stripping our synthetic page sessionId
+				const forwardSessionId = data.sessionId === pageSessionId ? undefined : data.sessionId;
+
+				debug.sendCommand(data.method, data.params, forwardSessionId)
 					.then((result: object) => writeMessage({ id: data.id, sessionId: data.sessionId, result }))
 					.catch((error: Error) => writeMessage({ id: data.id, sessionId: data.sessionId, error: { code: 0, message: error.message } }));
 			}));
@@ -148,11 +149,8 @@ export class ElectronExtensionHostDebugBroadcastChannel<TContext> extends Extens
 			}));
 		});
 
-		await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
 		win.on('close', () => server.close());
 
-		const serverAddr = server.address();
-		const serverAddrBase = typeof serverAddr === 'string' ? serverAddr : `ws://127.0.0.1:${serverAddr?.port}`;
-		return { rendererDebugAddr: `${serverAddrBase}/${ident}`, success: true };
+		return { rendererDebugAddr: wsUrl, success: true, port: port };
 	}
 }

@@ -5,7 +5,7 @@
 
 import * as nls from '../../../../nls.js';
 import * as paths from '../../../../base/common/path.js';
-import { DEFAULT_TERMINAL_OSX, IExternalTerminalSettings } from '../../../../platform/externalTerminal/common/externalTerminal.js';
+import { IExternalTerminalSettings } from '../../../../platform/externalTerminal/common/externalTerminal.js';
 import { MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { KeyMod, KeyCode } from '../../../../base/common/keyCodes.js';
 import { IHistoryService } from '../../../services/history/common/history.js';
@@ -13,18 +13,23 @@ import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keyb
 import { Schemas } from '../../../../base/common/network.js';
 import { IConfigurationRegistry, Extensions, ConfigurationScope, type IConfigurationPropertySchema } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { IWorkbenchContribution, IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../common/contributions.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IExternalTerminalService } from '../../../../platform/externalTerminal/electron-browser/externalTerminalService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { TerminalContextKeys } from '../../terminal/common/terminalContextKey.js';
 import { IRemoteAuthorityResolverService } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
+import { ILabelService } from '../../../../platform/label/common/label.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 
 const OPEN_NATIVE_CONSOLE_COMMAND_ID = 'workbench.action.terminal.openNativeConsole';
 KeybindingsRegistry.registerCommandAndKeybindingRule({
 	id: OPEN_NATIVE_CONSOLE_COMMAND_ID,
 	primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyC,
-	when: TerminalContextKeys.notFocus,
+	when: ContextKeyExpr.and(TerminalContextKeys.notFocus, IsSessionsWindowContext.negate()),
 	weight: KeybindingWeight.WorkbenchContrib,
 	handler: async (accessor) => {
 		const historyService = accessor.get(IHistoryService);
@@ -32,8 +37,29 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 		const terminalService = accessor.get(IExternalTerminalService);
 		const configurationService = accessor.get(IConfigurationService);
 		const remoteAuthorityResolverService = accessor.get(IRemoteAuthorityResolverService);
-		const root = historyService.getLastActiveWorkspaceRoot();
+		const workspaceContextService = accessor.get(IWorkspaceContextService);
+		const quickInputService = accessor.get(IQuickInputService);
+		const labelService = accessor.get(ILabelService);
 		const config = configurationService.getValue<IExternalTerminalSettings>('terminal.external');
+
+		// When there are multiple workspace folders, let the user pick one
+		const folders = workspaceContextService.getWorkspace().folders;
+		let root: URI | undefined;
+		if (folders.length > 1) {
+			const folderPicks: IQuickPickItem[] = folders.map(folder => ({
+				label: folder.name,
+				description: labelService.getUriLabel(folder.uri, { relative: true })
+			}));
+			const pick = await quickInputService.pick(folderPicks, {
+				placeHolder: nls.localize('selectWorkspace', "Select workspace folder")
+			});
+			if (!pick) {
+				return;
+			}
+			root = folders[folderPicks.indexOf(pick)].uri;
+		} else {
+			root = historyService.getLastActiveWorkspaceRoot();
+		}
 
 		// It's a local workspace, open the root
 		if (root?.scheme === Schemas.file) {
@@ -83,6 +109,8 @@ MenuRegistry.appendMenuItem(MenuId.CommandPalette, {
 
 export class ExternalTerminalContribution implements IWorkbenchContribution {
 
+	static readonly ID = 'workbench.contrib.externalTerminal.nativeConfiguration';
+
 	public _serviceBrand: undefined;
 	constructor(@IExternalTerminalService private readonly _externalTerminalService: IExternalTerminalService) {
 		this._updateConfiguration();
@@ -128,7 +156,7 @@ export class ExternalTerminalContribution implements IWorkbenchContribution {
 				'terminal.external.osxExec': {
 					type: 'string',
 					description: nls.localize('terminal.external.osxExec', "Customizes which terminal application to run on macOS."),
-					default: DEFAULT_TERMINAL_OSX,
+					default: terminals.osx,
 					scope: ConfigurationScope.APPLICATION
 				},
 				'terminal.external.linuxExec': {
@@ -143,5 +171,4 @@ export class ExternalTerminalContribution implements IWorkbenchContribution {
 }
 
 // Register workbench contributions
-const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);
-workbenchRegistry.registerWorkbenchContribution(ExternalTerminalContribution, LifecyclePhase.Restored);
+registerWorkbenchContribution2(ExternalTerminalContribution.ID, ExternalTerminalContribution, WorkbenchPhase.AfterRestored);

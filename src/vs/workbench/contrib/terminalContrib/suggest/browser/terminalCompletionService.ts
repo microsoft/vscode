@@ -222,10 +222,7 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 					item.provider ??= provider.id;
 				}
 			}
-			if (Array.isArray(completions)) {
-				return completionItems;
-			}
-			if (completions.resourceOptions) {
+			if (!Array.isArray(completions) && completions.resourceOptions) {
 				const resourceCompletions = await this.resolveResources(completions.resourceOptions, promptValue, cursorPosition, `core:path:ext:${provider.id}`, capabilities, shellType);
 				this._logService.trace(`TerminalCompletionService#_collectCompletions dedupe`);
 				if (resourceCompletions) {
@@ -239,7 +236,14 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 				}
 				this._logService.trace(`TerminalCompletionService#_collectCompletions dedupe done`);
 			}
-			return completionItems;
+			return completionItems.filter(item => {
+				const label = isString(item.label) ? item.label : item.label.label;
+				if (hasTerminalControlCharacters(label)) {
+					this._logService.trace('TerminalCompletionService#_collectCompletions rejected a completion with control characters');
+					return false;
+				}
+				return true;
+			});
 		});
 
 		const results = await Promise.all(completionPromises);
@@ -268,6 +272,11 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 
 		const resourceCompletions: ITerminalCompletion[] = [];
 		const cursorPrefix = promptValue.substring(0, cursorPosition);
+
+		// Determine if we're completing the command (first word) vs an argument
+		// We're in command position if there are no unescaped spaces before cursor
+		const wordsBeforeCursor = cursorPrefix.split(/(?<!\\) /);
+		const isCommandPosition = wordsBeforeCursor.length <= 1 && !cursorPrefix.endsWith(' ');
 
 		// TODO: Leverage Fig's tokens array here?
 		// The last word (or argument). When the cursor is following a space it will be the empty
@@ -309,18 +318,70 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 
 
 		// Determine the current folder being shown
-		let lastWordFolderResource: URI | string | undefined;
 		const lastWordFolderHasDotPrefix = !!lastWordFolder.match(/^\.\.?[\\\/]/);
 		const lastWordFolderHasTildePrefix = !!lastWordFolder.match(/^~[\\\/]?/);
 		const isAbsolutePath = getIsAbsolutePath(shellType, resourceOptions.pathSeparator, lastWordFolder, useWindowsStylePath);
 		const type = lastWordFolderHasTildePrefix ? 'tilde' : isAbsolutePath ? 'absolute' : 'relative';
 		const cwd = URI.revive(resourceOptions.cwd);
+		let lastWordFolderResource: URI | string | undefined;
+		if (type === 'relative' && lastWordFolder.length > 0) {
+			// If the typed folder matches the tail of cwd (common when the extension already
+			// resolved the path, such as `./src/vs/`), reuse cwd to avoid duplicating segments.
+			const normalizedFolder = (useWindowsStylePath ? lastWordFolder.replaceAll('\\', '/') : lastWordFolder).replaceAll('\\ ', ' ');
+			const hasDotPrefix = normalizedFolder.startsWith('./');
+			if (hasDotPrefix) {
+				const stripped = normalizedFolder.replace(/^\.\/+/, '').replace(/\/+$/, '');
+				if (stripped) {
+					const cwdParts = cwd.path.replace(/\/+$/, '').split('/');
+					const strippedParts = stripped.split('/');
+					const tailMatches = strippedParts.length <= cwdParts.length && strippedParts.every((part, idx) => cwdParts[cwdParts.length - strippedParts.length + idx] === part);
+					if (tailMatches) {
+						try {
+							await this._fileService.stat(cwd);
+							lastWordFolderResource = cwd;
+						} catch {
+							return undefined;
+						}
+					}
+				} else {
+					// `./` by itself means the current directory, use cwd directly to avoid
+					// trailing slash issues with URI.joinPath on some remote file systems.
+					try {
+						await this._fileService.stat(cwd);
+						lastWordFolderResource = cwd;
+					} catch {
+						return undefined;
+					}
+				}
+			}
+
+			// Otherwise resolve the folder relative to cwd.
+			if (!lastWordFolderResource) {
+				const folderToResolve = URI.joinPath(cwd, normalizedFolder);
+				try {
+					await this._fileService.stat(folderToResolve);
+					lastWordFolderResource = folderToResolve;
+				} catch {
+					return undefined;
+				}
+			}
+		} else if (type === 'relative') {
+			lastWordFolderResource = cwd;
+		}
+		if (type === 'relative' && !lastWordFolderResource) {
+			try {
+				await this._fileService.stat(cwd);
+				lastWordFolderResource = cwd;
+			} catch {
+				return undefined;
+			}
+		}
 
 		switch (type) {
 			case 'tilde': {
 				const home = this._getHomeDir(useWindowsStylePath, capabilities);
 				if (home) {
-					lastWordFolderResource = URI.joinPath(URI.file(home), lastWordFolder.slice(1).replaceAll('\\ ', ' '));
+					lastWordFolderResource = URI.joinPath(createUriFromLocalPath(cwd, home), lastWordFolder.slice(1).replaceAll('\\ ', ' '));
 				}
 				if (!lastWordFolderResource) {
 					// Use less strong wording here as it's not as strong of a concept on Windows
@@ -333,14 +394,14 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 			}
 			case 'absolute': {
 				if (shellType === WindowsShellType.GitBash) {
-					lastWordFolderResource = URI.file(gitBashToWindowsPath(lastWordFolder, this._processEnv.SystemDrive));
+					lastWordFolderResource = createUriFromLocalPath(cwd, gitBashToWindowsPath(lastWordFolder, this._processEnv.SystemDrive));
 				} else {
-					lastWordFolderResource = URI.file(lastWordFolder.replaceAll('\\ ', ' '));
+					lastWordFolderResource = createUriFromLocalPath(cwd, lastWordFolder.replaceAll('\\ ', ' '));
 				}
 				break;
 			}
 			case 'relative': {
-				lastWordFolderResource = cwd;
+				lastWordFolderResource ??= cwd;
 				break;
 			}
 		}
@@ -353,6 +414,10 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 
 		// Early exit with basic completion if we don't know the resource
 		if (isString(lastWordFolderResource)) {
+			if (hasTerminalControlCharacters(lastWordFolder)) {
+				this._logService.trace('TerminalCompletionService#resolveResources rejected a completion with control characters');
+				return resourceCompletions;
+			}
 			resourceCompletions.push({
 				label: lastWordFolder,
 				provider,
@@ -363,7 +428,10 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 			return resourceCompletions;
 		}
 
-		const stat = await this._fileService.resolve(lastWordFolderResource, { resolveSingleChildDescendants: true });
+		const stat = await this._fileService.resolve(lastWordFolderResource, {
+			resolveMetadata: true,
+			resolveSingleChildDescendants: true
+		});
 		if (!stat?.children) {
 			return;
 		}
@@ -425,6 +493,12 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 					kind = TerminalCompletionItemKind.Folder;
 				}
 			} else if (showFiles && child.isFile) {
+				// When completing the command (first word) on Unix, only show executable files
+				if (isCommandPosition && !useWindowsStylePath) {
+					if (!child.executable) {
+						return;
+					}
+				}
 				if (child.isSymbolicLink) {
 					kind = TerminalCompletionItemKind.SymbolicLinkFile;
 				} else {
@@ -447,6 +521,10 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 				label += resourceOptions.pathSeparator;
 			}
 
+			if (hasUnsafeTerminalResourceLabel(label, shellType)) {
+				this._logService.trace('TerminalCompletionService#resolveResources rejected an unsafe resource completion');
+				return;
+			}
 			label = escapeTerminalCompletionLabel(label, shellType, resourceOptions.pathSeparator);
 
 			if (child.isFile && globPattern) {
@@ -492,7 +570,7 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 						const cdPathEntries = cdPath.split(useWindowsStylePath ? ';' : ':');
 						for (const cdPathEntry of cdPathEntries) {
 							try {
-								const fileStat = await this._fileService.resolve(URI.file(cdPathEntry), { resolveSingleChildDescendants: true });
+								const fileStat = await this._fileService.resolve(createUriFromLocalPath(cwd, cdPathEntry), { resolveSingleChildDescendants: true });
 								if (fileStat?.children) {
 									for (const child of fileStat.children) {
 										if (!child.isDirectory) {
@@ -505,11 +583,15 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 											: shellType === WindowsShellType.GitBash
 												? windowsToGitBashPath(child.resource.fsPath)
 												: getFriendlyPath(this._labelService, child.resource, resourceOptions.pathSeparator, kind, shellType);
+										if (hasUnsafeTerminalResourceLabel(label, shellType) || label.startsWith('~')) {
+											this._logService.trace('TerminalCompletionService#resolveResources rejected an unsafe CDPATH completion');
+											continue;
+										}
 										const detail = useRelative
 											? `CDPATH ${getFriendlyPath(this._labelService, child.resource, resourceOptions.pathSeparator, kind, shellType)}`
 											: `CDPATH`;
 										resourceCompletions.push({
-											label,
+											label: escapeTerminalCompletionLabel(label, shellType, resourceOptions.pathSeparator),
 											provider,
 											kind,
 											detail,
@@ -534,7 +616,7 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 			if (lastWordFolder.length > 0) {
 				label = addPathRelativePrefix(lastWordFolder + label, resourceOptions, lastWordFolderHasDotPrefix);
 			}
-			const parentDir = URI.joinPath(cwd, '..' + resourceOptions.pathSeparator);
+			const parentDir = URI.joinPath(lastWordFolderResource, '..' + resourceOptions.pathSeparator);
 			resourceCompletions.push({
 				label,
 				provider,
@@ -553,7 +635,7 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 			let homeResource: URI | string | undefined;
 			const home = this._getHomeDir(useWindowsStylePath, capabilities);
 			if (home) {
-				homeResource = URI.joinPath(URI.file(home), lastWordFolder.slice(1).replaceAll('\\ ', ' '));
+				homeResource = createUriFromLocalPath(cwd, home);
 			}
 			if (!homeResource) {
 				// Use less strong wording here as it's not as strong of a concept on Windows
@@ -570,7 +652,14 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 		}
 
 		this._logService.trace(`TerminalCompletionService#resolveResources done`);
-		return resourceCompletions;
+		return resourceCompletions.filter(item => {
+			const label = isString(item.label) ? item.label : item.label.label;
+			if (hasUnsafeTerminalResourceLabel(label, shellType)) {
+				this._logService.trace('TerminalCompletionService#resolveResources rejected an unsafe resource completion');
+				return false;
+			}
+			return true;
+		});
 	}
 
 	private _getEnvVar(key: string, capabilities: ITerminalCapabilityStore): string | undefined {
@@ -610,6 +699,17 @@ function addPathRelativePrefix(text: string, resourceOptions: Pick<TerminalCompl
 	return text;
 }
 
+function hasTerminalControlCharacters(value: string): boolean {
+	return /[\x00-\x1f\x7f-\x9f]/.test(value);
+}
+
+function hasUnsafeTerminalResourceLabel(label: string, shellType: TerminalShellType | undefined): boolean {
+	return hasTerminalControlCharacters(label) || (
+		(shellType === undefined || shellType === GeneralShellType.PowerShell || shellType === WindowsShellType.CommandPrompt) &&
+		/[`$'";&|<>(){}[\]*?!%^#@]/.test(label)
+	);
+}
+
 /**
  * Escapes special characters in a file/folder label for shell completion.
  * This ensures that characters like [, ], etc. are properly escaped.
@@ -619,7 +719,7 @@ export function escapeTerminalCompletionLabel(label: string, shellType: Terminal
 	if (shellType === undefined || shellType === GeneralShellType.PowerShell || shellType === WindowsShellType.CommandPrompt) {
 		return label;
 	}
-	return label.replace(/[\[\]\(\)'"\\\`\*\?;|&<>]/g, '\\$&');
+	return label.replace(/[\[\]\(\)'"\\\`\*\?;|&<>$!#]/g, '\\$&');
 }
 
 function getIsAbsolutePath(shellType: TerminalShellType | undefined, pathSeparator: string, lastWord: string, useWindowsStylePath: boolean): boolean {
@@ -627,4 +727,16 @@ function getIsAbsolutePath(shellType: TerminalShellType | undefined, pathSeparat
 		return lastWord.startsWith(pathSeparator) || /^[a-zA-Z]:\//.test(lastWord);
 	}
 	return useWindowsStylePath ? /^[a-zA-Z]:[\\\/]/.test(lastWord) : lastWord.startsWith(pathSeparator);
+}
+
+/**
+ * Creates a URI from an absolute path, preserving the scheme and authority from the cwd.
+ * For local file:// URIs, uses URI.file() which handles Windows path normalization.
+ * For remote URIs (e.g., vscode-remote://wsl+Ubuntu), preserves the remote context.
+ */
+function createUriFromLocalPath(cwd: URI, absolutePath: string): URI {
+	if (cwd.scheme === 'file') {
+		return URI.file(absolutePath);
+	}
+	return cwd.with({ path: absolutePath });
 }

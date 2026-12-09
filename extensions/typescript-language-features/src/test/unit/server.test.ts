@@ -4,7 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import * as fs from 'fs';
 import 'mocha';
+import * as path from 'path';
 import * as stream from 'stream';
 import { Logger } from '../../logging/logger';
 import { TelemetryReporter } from '../../logging/telemetry';
@@ -12,6 +14,7 @@ import Tracer from '../../logging/tracer';
 import { NodeRequestCanceller } from '../../tsServer/cancellation.electron';
 import type * as Proto from '../../tsServer/protocol/protocol';
 import { SingleTsServer, TsServerProcess } from '../../tsServer/server';
+import { StderrTail } from '../../tsServer/serverProcess.electron';
 import { ServerType } from '../../typescriptService';
 import { nulToken } from '../../utils/cancellation';
 
@@ -75,6 +78,46 @@ suite.skip('Server', () => {
 		const onWrite2 = process.onWrite();
 		server.executeImpl('geterr', {}, { isAsync: false, token: nulToken, expectsResult: true });
 		assert.strictEqual((await onWrite2).seq, 1);
+	});
+});
+
+suite('NodeRequestCanceller', () => {
+	test('creates cancellation markers without truncating existing files', () => {
+		const canceller = new NodeRequestCanceller('semantic', new Tracer(new Logger()));
+		const existing = canceller.cancellationPipeName + '0';
+		const created = canceller.cancellationPipeName + '1';
+		try {
+			fs.writeFileSync(existing, 'content');
+
+			canceller.tryCancelOngoingRequest(0);
+			canceller.tryCancelOngoingRequest(1);
+
+			assert.deepStrictEqual({
+				existing: fs.readFileSync(existing, 'utf8'),
+				created: fs.existsSync(created),
+				tempDirMode: process.platform === 'win32' ? undefined : fs.statSync(path.dirname(existing)).mode & 0o777,
+			}, {
+				existing: 'content',
+				created: true,
+				tempDirMode: process.platform === 'win32' ? undefined : 0o700,
+			});
+		} finally {
+			fs.rmSync(existing, { force: true });
+			fs.rmSync(created, { force: true });
+		}
+	});
+});
+
+suite('TS Server stderr', () => {
+	test('keeps the fatal error of a crash without its native stack frames', async () => {
+		const stderr = new stream.PassThrough();
+		const tail = new StderrTail(stderr);
+
+		stderr.write('<--- Last few GCs --->\n\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n----- Native stack trace -----\n\n 1: 0x10f5d7c30 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [/Applications/Code.app/Electron Framework]\n');
+		stderr.write(' 2: 00007FF7B7D5A3EF node::OOMErrorHandler+114207\r\n112: 0x181af4d7c start [/usr/lib/dyld]\n');
+		await new Promise(resolve => setImmediate(resolve));
+
+		assert.strictEqual(tail.read(), '<--- Last few GCs --->\n\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n----- Native stack trace -----\n\n');
 	});
 });
 

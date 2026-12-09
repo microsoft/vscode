@@ -3,17 +3,27 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { RpmArchString } from './types.ts';
+
 // Based on https://source.chromium.org/chromium/chromium/src/+/main:chrome/installer/linux/rpm/additional_deps
 // Additional dependencies not in the rpm find-requires output.
-export const additionalDeps = [
-	'ca-certificates', // Make sure users have SSL certificates.
-	'libgtk-3.so.0()(64bit)',
-	'libnss3.so(NSS_3.22)(64bit)',
-	'libssl3.so(NSS_3.28)(64bit)',
-	'rpmlib(FileDigests) <= 4.6.0-1',
-	'libvulkan.so.1()(64bit)',
-	'libcurl.so.4()(64bit)',
-	'xdg-utils' // OS integration
+export function getAdditionalDeps(arch: RpmArchString): string[] {
+	return [
+		'ca-certificates', // Make sure users have SSL certificates.
+		arch === 'armv7hl' ? 'libX11-xcb.so.1' : 'libX11-xcb.so.1()(64bit)', // Loaded dynamically by Chromium on X11.
+		'libgtk-3.so.0()(64bit)',
+		'libnss3.so(NSS_3.22)(64bit)',
+		'libssl3.so(NSS_3.28)(64bit)',
+		'rpmlib(FileDigests) <= 4.6.0-1',
+		'libvulkan.so.1()(64bit)',
+		'libcurl.so.4()(64bit)',
+		'xdg-utils', // OS integration
+	];
+}
+
+export const recommendedDeps = [
+	'bubblewrap', // agent command sandboxing
+	'socat', // agent command sandboxing
 ];
 
 export const referenceGeneratedDepsByArch = {
@@ -22,6 +32,7 @@ export const referenceGeneratedDepsByArch = {
 		'ld-linux-x86-64.so.2()(64bit)',
 		'ld-linux-x86-64.so.2(GLIBC_2.2.5)(64bit)',
 		'ld-linux-x86-64.so.2(GLIBC_2.3)(64bit)',
+		'libX11-xcb.so.1()(64bit)',
 		'libX11.so.6()(64bit)',
 		'libXcomposite.so.1()(64bit)',
 		'libXdamage.so.1()(64bit)',
@@ -49,19 +60,21 @@ export const referenceGeneratedDepsByArch = {
 		'libc.so.6(GLIBC_2.28)(64bit)',
 		'libc.so.6(GLIBC_2.3)(64bit)',
 		'libc.so.6(GLIBC_2.3.2)(64bit)',
-		'libc.so.6(GLIBC_2.3.3)(64bit)',
 		'libc.so.6(GLIBC_2.3.4)(64bit)',
 		'libc.so.6(GLIBC_2.4)(64bit)',
+		'libc.so.6(GLIBC_2.5)(64bit)',
 		'libc.so.6(GLIBC_2.6)(64bit)',
 		'libc.so.6(GLIBC_2.7)(64bit)',
 		'libc.so.6(GLIBC_2.8)(64bit)',
 		'libc.so.6(GLIBC_2.9)(64bit)',
 		'libcairo.so.2()(64bit)',
+		'libcups.so.2()(64bit)',
 		'libcurl.so.4()(64bit)',
 		'libdbus-1.so.3()(64bit)',
 		'libdbus-1.so.3(LIBDBUS_1_3)(64bit)',
 		'libdl.so.2()(64bit)',
 		'libdl.so.2(GLIBC_2.2.5)(64bit)',
+		'libdl.so.2(GLIBC_2.3.3)(64bit)',
 		'libexpat.so.1()(64bit)',
 		'libgbm.so.1()(64bit)',
 		'libgcc_s.so.1()(64bit)',
@@ -75,6 +88,7 @@ export const referenceGeneratedDepsByArch = {
 		'libgtk-3.so.0()(64bit)',
 		'libm.so.6()(64bit)',
 		'libm.so.6(GLIBC_2.2.5)(64bit)',
+		'libm.so.6(GLIBC_2.23)(64bit)',
 		'libnspr4.so()(64bit)',
 		'libnss3.so()(64bit)',
 		'libnss3.so(NSS_3.11)(64bit)',
@@ -119,6 +133,7 @@ export const referenceGeneratedDepsByArch = {
 		'ca-certificates',
 		'ld-linux-armhf.so.3',
 		'ld-linux-armhf.so.3(GLIBC_2.4)',
+		'libX11-xcb.so.1',
 		'libX11.so.6',
 		'libXcomposite.so.1',
 		'libXdamage.so.1',
@@ -149,6 +164,7 @@ export const referenceGeneratedDepsByArch = {
 		'libc.so.6(GLIBC_2.8)',
 		'libc.so.6(GLIBC_2.9)',
 		'libcairo.so.2',
+		'libcups.so.2',
 		'libcurl.so.4()(64bit)',
 		'libdbus-1.so.3',
 		'libdbus-1.so.3(LIBDBUS_1_3)',
@@ -159,6 +175,7 @@ export const referenceGeneratedDepsByArch = {
 		'libgcc_s.so.1',
 		'libgcc_s.so.1(GCC_3.0)',
 		'libgcc_s.so.1(GCC_3.5)',
+		'libgcc_s.so.1(GCC_4.0.0)',
 		'libgcc_s.so.1(GCC_4.3.0)',
 		'libgio-2.0.so.0',
 		'libglib-2.0.so.0',
@@ -166,6 +183,7 @@ export const referenceGeneratedDepsByArch = {
 		'libgtk-3.so.0',
 		'libgtk-3.so.0()(64bit)',
 		'libm.so.6',
+		'libm.so.6(GLIBC_2.23)',
 		'libm.so.6(GLIBC_2.4)',
 		'libnspr4.so',
 		'libnss3.so',
@@ -227,6 +245,7 @@ export const referenceGeneratedDepsByArch = {
 		'ca-certificates',
 		'ld-linux-aarch64.so.1()(64bit)',
 		'ld-linux-aarch64.so.1(GLIBC_2.17)(64bit)',
+		'libX11-xcb.so.1()(64bit)',
 		'libX11.so.6()(64bit)',
 		'libXcomposite.so.1()(64bit)',
 		'libXdamage.so.1()(64bit)',
@@ -246,6 +265,7 @@ export const referenceGeneratedDepsByArch = {
 		'libc.so.6(GLIBC_2.27)(64bit)',
 		'libc.so.6(GLIBC_2.28)(64bit)',
 		'libcairo.so.2()(64bit)',
+		'libcups.so.2()(64bit)',
 		'libcurl.so.4()(64bit)',
 		'libdbus-1.so.3()(64bit)',
 		'libdbus-1.so.3(LIBDBUS_1_3)(64bit)',
@@ -256,6 +276,7 @@ export const referenceGeneratedDepsByArch = {
 		'libgcc_s.so.1()(64bit)',
 		'libgcc_s.so.1(GCC_3.0)(64bit)',
 		'libgcc_s.so.1(GCC_3.3)(64bit)',
+		'libgcc_s.so.1(GCC_4.0.0)(64bit)',
 		'libgcc_s.so.1(GCC_4.2.0)(64bit)',
 		'libgcc_s.so.1(GCC_4.5.0)(64bit)',
 		'libgio-2.0.so.0()(64bit)',
@@ -264,6 +285,7 @@ export const referenceGeneratedDepsByArch = {
 		'libgtk-3.so.0()(64bit)',
 		'libm.so.6()(64bit)',
 		'libm.so.6(GLIBC_2.17)(64bit)',
+		'libm.so.6(GLIBC_2.23)(64bit)',
 		'libnspr4.so()(64bit)',
 		'libnss3.so()(64bit)',
 		'libnss3.so(NSS_3.11)(64bit)',

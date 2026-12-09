@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { IDisposable, Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ICodeEditor, MouseTargetType } from '../../../browser/editorBrowser.js';
 import { IEditorContribution, ScrollType } from '../../../common/editorCommon.js';
 import { ILanguageFeaturesService } from '../../../common/services/languageFeatures.js';
@@ -29,6 +29,7 @@ import { StickyRange } from './stickyScrollElement.js';
 import { IMouseEvent, StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { FoldingController } from '../../folding/browser/folding.js';
 import { FoldingModel, toggleCollapseState } from '../../folding/browser/foldingModel.js';
+import { IOutlineModelService } from '../../documentSymbols/browser/outlineModel.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 
@@ -75,6 +76,8 @@ export class StickyScrollController extends Disposable implements IEditorContrib
 	private _showEndForLine: number | undefined;
 	private _minRebuildFromLine: number | undefined;
 	private _mouseTarget: EventTarget | null = null;
+	private _cursorPositionListener: IDisposable | undefined;
+	private _positionLineNumber: number | undefined;
 
 	private readonly _onDidChangeStickyScrollHeight = this._register(new Emitter<{ height: number }>());
 	public readonly onDidChangeStickyScrollHeight = this._onDidChangeStickyScrollHeight.event;
@@ -86,11 +89,12 @@ export class StickyScrollController extends Disposable implements IEditorContrib
 		@IInstantiationService private readonly _instaService: IInstantiationService,
 		@ILanguageConfigurationService _languageConfigurationService: ILanguageConfigurationService,
 		@ILanguageFeatureDebounceService _languageFeatureDebounceService: ILanguageFeatureDebounceService,
-		@IContextKeyService private readonly _contextKeyService: IContextKeyService
+		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
+		@IOutlineModelService _outlineModelService: IOutlineModelService,
 	) {
 		super();
 		this._stickyScrollWidget = new StickyScrollWidget(this._editor);
-		this._stickyLineCandidateProvider = new StickyLineCandidateProvider(this._editor, _languageFeaturesService, _languageConfigurationService);
+		this._stickyLineCandidateProvider = new StickyLineCandidateProvider(this._editor, _languageFeaturesService, _languageConfigurationService, _outlineModelService);
 		this._register(this._stickyScrollWidget);
 		this._register(this._stickyLineCandidateProvider);
 
@@ -319,7 +323,9 @@ export class StickyScrollController extends Disposable implements IEditorContrib
 			this._revealPosition(position);
 		}));
 		this._register(dom.addDisposableListener(mainWindow, dom.EventType.MOUSE_MOVE, mouseEvent => {
-			this._mouseTarget = mouseEvent.target;
+			// Only remember targets inside the widget to not retain arbitrary, later detached, DOM (#146841)
+			const target = mouseEvent.target;
+			this._mouseTarget = dom.isHTMLElement(target) && this._stickyScrollWidget.getDomNode().contains(target) ? target : null;
 			this._onMouseMoveOrKeyDown(mouseEvent);
 		}));
 		this._register(dom.addDisposableListener(mainWindow, dom.EventType.KEY_DOWN, mouseEvent => {
@@ -410,6 +416,7 @@ export class StickyScrollController extends Disposable implements IEditorContrib
 		this._contextMenuService.showContextMenu({
 			menuId: MenuId.StickyScrollContext,
 			getAnchor: () => event,
+			menuActionOptions: { renderShortTitle: true },
 		});
 	}
 
@@ -475,10 +482,21 @@ export class StickyScrollController extends Disposable implements IEditorContrib
 
 		const lineNumberOption = this._editor.getOption(EditorOption.lineNumbers);
 		if (lineNumberOption.renderType === RenderLineNumbersType.Relative) {
-			this._sessionStore.add(this._editor.onDidChangeCursorPosition(() => {
-				this._showEndForLine = undefined;
-				this._renderStickyScroll(0);
-			}));
+			if (!this._cursorPositionListener) {
+				this._cursorPositionListener = this._editor.onDidChangeCursorPosition((e) => {
+					if (this._positionLineNumber === e.position.lineNumber) {
+						return;
+					}
+					this._positionLineNumber = e.position.lineNumber;
+					this._showEndForLine = undefined;
+					this._renderStickyScroll(0);
+				});
+				this._sessionStore.add(this._cursorPositionListener);
+			}
+		} else if (this._cursorPositionListener) {
+			this._sessionStore.delete(this._cursorPositionListener);
+			this._cursorPositionListener.dispose();
+			this._cursorPositionListener = undefined;
 		}
 	}
 
@@ -493,7 +511,13 @@ export class StickyScrollController extends Disposable implements IEditorContrib
 			this._readConfiguration();
 		}
 
-		if (event.hasChanged(EditorOption.lineNumbers) || event.hasChanged(EditorOption.folding) || event.hasChanged(EditorOption.showFoldingControls)) {
+		if (
+			event.hasChanged(EditorOption.lineNumbers)
+			|| event.hasChanged(EditorOption.folding)
+			|| event.hasChanged(EditorOption.showFoldingControls)
+			|| event.hasChanged(EditorOption.fontInfo)
+			|| event.hasChanged(EditorOption.effectiveFullwidthCharacterWidth)
+		) {
 			this._renderStickyScroll(0);
 		}
 	}

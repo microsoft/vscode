@@ -273,8 +273,10 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 		const textModelRef = await this.textModelService.createModelReference(cell.cellViewModel.uri);
 		const textModel = textModelRef.object.textEditorModel;
 		if (!textModel) {
+			textModelRef.dispose();
 			return undefined;
 		}
+		this.cursorsDisposables.add(textModelRef);
 
 		const cursorSimpleModel = this.constructCursorSimpleModel(cell.cellViewModel);
 		const converter = this.constructCoordinatesConverter();
@@ -387,7 +389,7 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 			}
 			case Handler.Paste: {
 				const args = <Partial<PastePayload>>e.payload;
-				controller.paste(eventsCollector, args.text || '', args.pasteOnNewLine || false, args.multicursorText || null, e.source);
+				controller.paste(eventsCollector, args.text || '', args.pasteOnNewLine || false, args.multicursorText || null, e.source, args.isBlock || false);
 				break;
 			}
 			case Handler.Cut:
@@ -839,7 +841,7 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 		const cellEditorOptions = new CellEditorOptions(this.notebookEditor.getBaseCellEditorOptions(cell.language), this.notebookEditor.notebookOptions, this.configurationService);
 		const options = cellEditorOptions.getUpdatedValue(cell.internalMetadata, cell.uri);
 		cellEditorOptions.dispose();
-		return new EditorConfiguration(false, MenuId.EditorContent, options, null, this.accessibilityService);
+		return new EditorConfiguration(false, MenuId.EditorContent, options, null, undefined, this.accessibilityService);
 	}
 
 	/**

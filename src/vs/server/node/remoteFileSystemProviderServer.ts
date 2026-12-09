@@ -6,12 +6,14 @@
 import { Emitter } from '../../base/common/event.js';
 import { URI, UriComponents } from '../../base/common/uri.js';
 import { IURITransformer } from '../../base/common/uriIpc.js';
-import { IFileChange } from '../../platform/files/common/files.js';
+import { IFileChange, IWatchOptions } from '../../platform/files/common/files.js';
 import { ILogService } from '../../platform/log/common/log.js';
 import { createURITransformer } from '../../base/common/uriTransformer.js';
 import { RemoteAgentConnectionContext } from '../../platform/remote/common/remoteAgentEnvironment.js';
 import { DiskFileSystemProvider } from '../../platform/files/node/diskFileSystemProvider.js';
-import { posix, delimiter } from '../../base/common/path.js';
+import { delimiter } from '../../base/common/path.js';
+import { toSlashes } from '../../base/common/extpath.js';
+import { isWindows } from '../../base/common/platform.js';
 import { IServerEnvironmentService } from './serverEnvironmentService.js';
 import { AbstractDiskFileSystemProviderChannel, AbstractSessionFileWatcher, ISessionFileWatcher } from '../../platform/files/node/diskFileSystemProviderServer.js';
 import { IRecursiveWatcherOptions } from '../../platform/files/common/watcher.js';
@@ -86,11 +88,20 @@ class SessionFileWatcher extends AbstractSessionFileWatcher {
 		return undefined;
 	}
 
-	protected override getExtraExcludes(environmentService: IServerEnvironmentService): string[] | undefined {
+	protected override getExtraExcludes(environmentService: IServerEnvironmentService, opts: IWatchOptions): string[] | undefined {
 		if (environmentService.extensionsPath) {
 			// when opening the $HOME folder, we end up watching the extension folder
 			// so simply exclude watching the extensions folder
-			return [posix.join(environmentService.extensionsPath, '**')];
+			if (opts.recursive) {
+				// Use a literal directory exclude for recursive (Parcel) watches so it is
+				// handled via ignorePaths instead of compiling an absolute glob regex.
+				return [environmentService.extensionsPath];
+			}
+
+			// Non-recursive (Node.js) watches evaluate excludes via glob matching, so
+			// keep the `/**` suffix to suppress descendant events as well.
+			const extensionsPath = isWindows ? toSlashes(environmentService.extensionsPath) : environmentService.extensionsPath;
+			return [extensionsPath.endsWith('/') ? `${extensionsPath}**` : `${extensionsPath}/**`];
 		}
 
 		return undefined;

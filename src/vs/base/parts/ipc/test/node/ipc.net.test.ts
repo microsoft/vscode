@@ -5,14 +5,18 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
-import { EventEmitter } from 'events';
+import { createHash } from 'crypto';
+import { EventEmitter, once } from 'events';
+import { mkdtemp, rmdir } from 'fs/promises';
 import { AddressInfo, connect, createServer, Server, Socket } from 'net';
 import { tmpdir } from 'os';
 import { Barrier, timeout } from '../../../../common/async.js';
 import { VSBuffer } from '../../../../common/buffer.js';
 import { Emitter, Event } from '../../../../common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../common/lifecycle.js';
-import { ILoadEstimator, PersistentProtocol, Protocol, ProtocolConstants, SocketCloseEvent, SocketDiagnosticsEventType } from '../../common/ipc.net.js';
+import { basename, dirname, join } from '../../../../common/path.js';
+import { consumeStream } from '../../../../common/stream.js';
+import { ILoadEstimator, PersistentProtocol, Protocol, ProtocolConstants, SocketCloseEvent, SocketDiagnosticsEventType, SocketTimeoutReason } from '../../common/ipc.net.js';
 import { createRandomIPCHandle, createStaticIPCHandle, NodeSocket, WebSocketNodeSocket } from '../../node/ipc.net.js';
 import { flakySuite } from '../../../../test/common/testUtils.js';
 import { runWithFakedTimers } from '../../../../test/common/timeTravelScheduler.js';
@@ -208,6 +212,27 @@ suite('IPC, Socket Protocol', () => {
 		assert.ok(!disposed.called);
 		timers.tick(1);
 		assert.ok(disposed.called);
+	});
+
+	test('dispose(false) detaches listeners without destroying the socket', () => {
+		let destroyed = false;
+		const socket = new EventEmitter();
+		Object.assign(socket, { destroy: () => { destroyed = true; } });
+
+		const nodeSocket = new NodeSocket(socket as Socket);
+		nodeSocket.dispose(false);
+
+		assert.deepStrictEqual({
+			destroyed,
+			errorListeners: socket.listenerCount('error'),
+			closeListeners: socket.listenerCount('close'),
+			endListeners: socket.listenerCount('end'),
+		}, {
+			destroyed: false,
+			errorListeners: 0,
+			closeListeners: 0,
+			endListeners: 0,
+		});
 	});
 });
 
@@ -506,6 +531,58 @@ suite('PersistentProtocol reconnection', () => {
 		);
 	});
 
+	test('keepalive detects dead connection when no regular messages are pending', async () => {
+		await runWithFakedTimers(
+			{
+				useFakeTimers: true,
+				useSetImmediate: true,
+				maxTaskCount: 1000
+			},
+			async () => {
+
+				const loadEstimator: ILoadEstimator = {
+					hasHighLoad: () => false
+				};
+				const ether = new Ether();
+				const aSocket = new NodeSocket(ether.a);
+				const a = new PersistentProtocol({ socket: aSocket, loadEstimator });
+				const aMessages = new MessageStream(a);
+				const bSocket = new NodeSocket(ether.b);
+				const b = new PersistentProtocol({ socket: bSocket, loadEstimator });
+				const bMessages = new MessageStream(b);
+
+				// exchange a message so both sides are in a good state
+				a.send(VSBuffer.fromString('a1'));
+				const a1 = await bMessages.waitForOne();
+				assert.strictEqual(a1.toString(), 'a1');
+
+				// wait for ack to arrive
+				await timeout(ProtocolConstants.AcknowledgeTime * 2);
+
+				// confirm no unacknowledged messages
+				assert.strictEqual(a.unacknowledgedCount, 0);
+
+				// now kill b's ability to send anything (simulates a dead connection
+				// where the remote side's keepalives stop arriving)
+				b.pauseSocketWriting();
+
+				// wait for timeout to be detected via keepalive
+				const socketTimeoutEvent = await Event.toPromise(a.onSocketTimeout);
+
+				assert.strictEqual(socketTimeoutEvent.reason, SocketTimeoutReason.KEEP_ALIVE);
+				assert.ok(socketTimeoutEvent.timeSinceLastReceivedSomeData >= ProtocolConstants.TimeoutTime);
+				// no regular messages were pending
+				assert.strictEqual(socketTimeoutEvent.unacknowledgedMsgCount, 0);
+				assert.strictEqual(socketTimeoutEvent.timeSinceOldestUnacknowledgedMsg, undefined);
+
+				aMessages.dispose();
+				bMessages.dispose();
+				a.dispose();
+				b.dispose();
+			}
+		);
+	});
+
 	test('writing can be paused', async () => {
 		await runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 100 }, async () => {
 			const loadEstimator: ILoadEstimator = {
@@ -562,32 +639,76 @@ suite('PersistentProtocol reconnection', () => {
 
 flakySuite('IPC, create handle', () => {
 
+	let runtimeDir: string;
+	setup(async () => { runtimeDir = await mkdtemp(join(tmpdir(), 'vsc-ipc-')); });
+	teardown(async () => { await rmdir(runtimeDir); });
+
 	test('createRandomIPCHandle', async () => {
-		return testIPCHandle(createRandomIPCHandle());
+		await testIPCHandles([createRandomIPCHandle()]);
 	});
 
 	test('createStaticIPCHandle', async () => {
-		return testIPCHandle(createStaticIPCHandle(tmpdir(), 'test', '1.64.0'));
+		await testIPCHandles([createStaticIPCHandle(runtimeDir, 'test', '1.64.0')]);
 	});
 
-	function testIPCHandle(handle: string): Promise<void> {
-		return new Promise<void>((resolve, reject) => {
-			const pipeName = createRandomIPCHandle();
+	test('createStaticIPCHandle uses XDG_RUNTIME_DIR when the portable path is too long', function () {
+		if (process.platform !== 'linux') {
+			this.skip();
+		}
 
-			const server = createServer();
+		const handle = (dir: string, portable = true) => createStaticIPCHandle(dir, 'test', '1.64.0', { runtimeDir, portable });
+		const short = '/portable/user-data';
+		const exactLimit = '/' + 'a'.repeat(92); // 108-byte handle
+		const long = '/' + 'a'.repeat(93);
+		const multibyte = '/' + '\u00e9'.repeat(50);
+		assert.deepStrictEqual(
+			[handle(short), handle(exactLimit), dirname(handle(long)), dirname(handle(multibyte)), handle(long, false)],
+			[join(short, '1.64-test.sock'), join(exactLimit, '1.64-test.sock'), runtimeDir, runtimeDir, join(runtimeDir, `vscode-${createHash('sha256').update(long).digest('hex').slice(0, 8)}-1.64-test.sock`)]
+		);
+		assert.match(basename(handle(long)), /^vs-[A-Za-z0-9_-]{22}\.sock$/);
+		assert.strictEqual(new Set([
+			handle(long),
+			createStaticIPCHandle(long, 'main', '1.64.0', { runtimeDir, portable: true }),
+			createStaticIPCHandle(long, 'test', '1.65.0', { runtimeDir, portable: true })
+		]).size, 3);
+	});
 
-			server.on('error', () => {
-				return new Promise(() => server.close(() => reject()));
-			});
+	test('portable copies sharing a runtime directory route clients to their own servers', async function () {
+		if (process.platform !== 'linux') {
+			this.skip();
+		}
 
-			server.listen(pipeName, () => {
-				server.removeListener('error', reject);
+		const copies = ['one', 'two'].map(copy => join(runtimeDir, 'p'.repeat(108), copy, 'data', 'user-data'));
+		const handles = () => copies.map(copy => createStaticIPCHandle(copy, 'main', '1.150.0', { runtimeDir, portable: true }));
+		await testIPCHandles(handles(), handles());
+	});
 
-				return new Promise(() => {
-					server.close(() => resolve());
-				});
-			});
-		});
+	test('portable fallback checks the final Linux socket path in UTF-8 bytes', function () {
+		if (process.platform !== 'linux') {
+			this.skip();
+		}
+
+		const directory = '/' + 'a'.repeat(120);
+		const handle = (runtimeDir: string) => createStaticIPCHandle(directory, 'main', '1.150.0', { runtimeDir, portable: true });
+		const exactLimit = '/' + '\u00e9'.repeat(38);
+		assert.strictEqual(VSBuffer.byteLength(handle(exactLimit)), 108);
+		assert.throws(() => handle(`${exactLimit}a`), /108 bytes/);
+	});
+
+	async function testIPCHandles(handles: string[], clientHandles = handles): Promise<void> {
+		const servers: Server[] = [];
+		try {
+			for (const [index, handle] of handles.entries()) {
+				const server = createServer(socket => socket.end(String(index))).listen(handle);
+				await once(server, 'listening');
+				servers.push(server);
+			}
+
+			const replies = await Promise.all(clientHandles.map(handle => consumeStream<string>(connect(handle).setEncoding('utf8'), chunks => chunks.join(''))));
+			assert.deepStrictEqual(replies, handles.map((_, index) => String(index)));
+		} finally {
+			await Promise.all(servers.map(server => server[Symbol.asyncDispose]()));
+		}
 	}
 
 });
@@ -709,6 +830,47 @@ suite('WebSocketNodeSocket', () => {
 			];
 			const actual = await testReading(frames, true);
 			assert.deepStrictEqual(actual, 'Hello');
+		});
+
+		test('setRecordInflateBytes(false) clears and stops recording', async () => {
+			const disposables = new DisposableStore();
+			const socket = disposables.add(new FakeNodeSocket());
+			// eslint-disable-next-line local/code-no-any-casts
+			const webSocket = disposables.add(new WebSocketNodeSocket(<any>socket, true, null, true));
+
+			const compressedHelloFrame = [0xc1, 0x07, 0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00];
+			const waitForOneData = () => new Promise<VSBuffer>(resolve => {
+				const d = webSocket.onData(data => {
+					d.dispose();
+					resolve(data);
+				});
+			});
+
+			const firstPromise = waitForOneData();
+			socket.fireData(compressedHelloFrame);
+			const first = await firstPromise;
+			assert.strictEqual(fromCharCodeArray(fromUint8Array(first.buffer)), 'Hello');
+			assert.ok(webSocket.recordedInflateBytes.byteLength > 0);
+
+			webSocket.setRecordInflateBytes(false);
+			assert.strictEqual(webSocket.recordedInflateBytes.byteLength, 0);
+
+			const secondPromise = waitForOneData();
+			socket.fireData(compressedHelloFrame);
+			const second = await secondPromise;
+			assert.strictEqual(fromCharCodeArray(fromUint8Array(second.buffer)), 'Hello');
+			assert.strictEqual(webSocket.recordedInflateBytes.byteLength, 0);
+
+			webSocket.setRecordInflateBytes(true);
+			assert.strictEqual(webSocket.recordedInflateBytes.byteLength, 0);
+
+			const thirdPromise = waitForOneData();
+			socket.fireData(compressedHelloFrame);
+			const third = await thirdPromise;
+			assert.strictEqual(fromCharCodeArray(fromUint8Array(third.buffer)), 'Hello');
+			assert.ok(webSocket.recordedInflateBytes.byteLength > 0);
+
+			disposables.dispose();
 		});
 
 		test('A fragmented compressed text message', async () => {

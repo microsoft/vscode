@@ -117,7 +117,8 @@ function concatMultilineString(str: string | string[]): string {
 }
 
 function convertJupyterOutputToBuffer(mime: string, value: unknown): NotebookCellOutputItem {
-	if (!value) {
+	const isJsonMime = mime === 'application/json' || mime.endsWith('+json');
+	if (value === undefined || value === '' || (!value && !isJsonMime)) {
 		return NotebookCellOutputItem.text('', mime);
 	}
 	try {
@@ -138,7 +139,7 @@ function convertJupyterOutputToBuffer(mime: string, value: unknown): NotebookCel
 			}
 		} else if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
 			return NotebookCellOutputItem.text(JSON.stringify(value), mime);
-		} else if (mime === 'application/json') {
+		} else if (mime === 'application/json' || (isJsonMime && typeof value !== 'string')) {
 			return NotebookCellOutputItem.json(value, mime);
 		} else {
 			// For everything else, treat the data as strings (or multi-line strings).
@@ -322,7 +323,7 @@ function createNotebookCellDataFromCodeCell(cell: nbformat.ICodeCell, cellLangua
 		? { executionOrder: cell.execution_count as number }
 		: {};
 
-	const vscodeCustomMetadata = cell.metadata['vscode'] as { [key: string]: any } | undefined;
+	const vscodeCustomMetadata = cell.metadata?.['vscode'] as { [key: string]: any } | undefined;
 	const cellLanguageId = vscodeCustomMetadata && vscodeCustomMetadata.languageId && typeof vscodeCustomMetadata.languageId === 'string' ? vscodeCustomMetadata.languageId : cellLanguage;
 	const cellData = new NotebookCellData(NotebookCellKind.Code, source, cellLanguageId);
 

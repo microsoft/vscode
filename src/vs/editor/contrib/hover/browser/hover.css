@@ -9,32 +9,62 @@
 
 .monaco-editor .monaco-resizable-hover {
 	border: 1px solid var(--vscode-editorHoverWidget-border);
-	border-radius: 3px;
+	border-radius: var(--vscode-cornerRadius-large);
 	box-sizing: content-box;
+	background-color: var(--vscode-editorHoverWidget-background);
 }
 
 .monaco-editor .monaco-resizable-hover > .monaco-hover {
 	border: none;
-	border-radius: none;
+	border-radius: inherit;
+	overflow: hidden;
 }
 
 .monaco-editor .monaco-hover {
 	border: 1px solid var(--vscode-editorHoverWidget-border);
-	border-radius: 3px;
+	border-radius: var(--vscode-cornerRadius-large);
 	color: var(--vscode-editorHoverWidget-foreground);
 	background-color: var(--vscode-editorHoverWidget-background);
+	box-shadow: var(--vscode-shadow-lg);
 }
 
 .monaco-editor .monaco-hover a {
-	color: var(--vscode-textLink-foreground);
+	color: var(--vscode-editorHoverWidget-linkForeground, var(--vscode-textLink-foreground));
 }
 
 .monaco-editor .monaco-hover a:hover {
-	color: var(--vscode-textLink-activeForeground);
+	color: var(--vscode-editorHoverWidget-linkForeground, var(--vscode-textLink-activeForeground));
 }
 
 .monaco-editor .monaco-hover .hover-row {
+	border-radius: var(--vscode-cornerRadius-large);
 	display: flex;
+}
+
+.monaco-editor .monaco-hover .marker {
+	display: flex;
+	gap: var(--vscode-spacing-size80, 8px);
+}
+
+.monaco-editor .monaco-hover .marker > .marker-severity {
+	flex-shrink: 0;
+	line-height: inherit;
+}
+
+.monaco-editor .monaco-hover .marker > .marker-message {
+	min-width: 0;
+}
+
+.monaco-editor .monaco-hover .marker > .codicon-error {
+	color: var(--vscode-problemsErrorIcon-foreground);
+}
+
+.monaco-editor .monaco-hover .marker > .codicon-warning {
+	color: var(--vscode-problemsWarningIcon-foreground);
+}
+
+.monaco-editor .monaco-hover .marker > .codicon-info {
+	color: var(--vscode-problemsInfoIcon-foreground);
 }
 
 .monaco-editor .monaco-hover .hover-row.hover-row-with-copy {
@@ -49,18 +79,22 @@
 }
 
 .monaco-editor .monaco-hover .hover-row .verbosity-actions {
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-end;
 	border-right: 1px solid var(--vscode-editorHoverWidget-border);
 	width: 22px;
 	overflow-y: clip;
 }
 
+/* Rests at the bottom of the hover row and stays in view while the row is scrolled past the viewport bottom. */
 .monaco-editor .monaco-hover .hover-row .verbosity-actions-inner {
 	display: flex;
 	flex-direction: column;
 	padding-left: 5px;
 	padding-right: 5px;
-	justify-content: flex-end;
-	position: relative;
+	position: sticky;
+	bottom: 0;
 }
 
 .monaco-editor .monaco-hover .hover-row .verbosity-actions-inner .codicon {

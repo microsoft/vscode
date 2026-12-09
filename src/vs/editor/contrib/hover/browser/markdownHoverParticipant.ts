@@ -9,8 +9,9 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { IMarkdownString, isEmptyMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
-import { DECREASE_HOVER_VERBOSITY_ACTION_ID, INCREASE_HOVER_VERBOSITY_ACTION_ID } from './hoverActionIds.js';
+import { DECREASE_HOVER_VERBOSITY_ACTION_ID, INCREASE_HOVER_VERBOSITY_ACTION_ID, HIDE_LONG_LINE_WARNING_HOVER_ACTION_ID } from './hoverActionIds.js';
 import { ICodeEditor } from '../../../browser/editorBrowser.js';
+import { getEditorMarkdownSanitizerConfig } from '../../../browser/editorMarkdownSanitizer.js';
 import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
 import { IModelDecoration, ITextModel } from '../../../common/model.js';
@@ -33,11 +34,10 @@ import { LanguageFeatureRegistry } from '../../../common/languageFeatureRegistry
 import { getHoverProviderResultsAsAsyncIterable } from './getHover.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { HoverStartSource } from './hoverOperation.js';
-import { ScrollEvent } from '../../../../base/common/scrollable.js';
 
 const $ = dom.$;
-const increaseHoverVerbosityIcon = registerIcon('hover-increase-verbosity', Codicon.add, nls.localize('increaseHoverVerbosity', 'Icon for increaseing hover verbosity.'));
-const decreaseHoverVerbosityIcon = registerIcon('hover-decrease-verbosity', Codicon.remove, nls.localize('decreaseHoverVerbosity', 'Icon for decreasing hover verbosity.'));
+const increaseHoverVerbosityIcon = registerIcon('hover-increase-verbosity', Codicon.addSmall, nls.localize('increaseHoverVerbosity', 'Icon for increaseing hover verbosity.'));
+const decreaseHoverVerbosityIcon = registerIcon('hover-decrease-verbosity', Codicon.removeSmall, nls.localize('decreaseHoverVerbosity', 'Icon for decreasing hover verbosity.'));
 
 export class MarkdownHover implements IHoverPart {
 
@@ -48,6 +48,7 @@ export class MarkdownHover implements IHoverPart {
 		public readonly isBeforeContent: boolean,
 		public readonly ordinal: number,
 		public readonly source: HoverSource | undefined = undefined,
+		public readonly copyContent?: string | null,
 	) { }
 
 	public isValidForHoverAnchor(anchor: HoverAnchor): boolean {
@@ -115,17 +116,32 @@ export class MarkdownHoverParticipant implements IEditorHoverParticipant<Markdow
 		const maxTokenizationLineLength = this._configurationService.getValue<number>('editor.maxTokenizationLineLength', {
 			overrideIdentifier: languageId
 		});
+		const showLongLineWarning = this._editor.getOption(EditorOption.hover).showLongLineWarning;
 		let stopRenderingMessage = false;
 		if (stopRenderingLineAfter >= 0 && lineLength > stopRenderingLineAfter && anchor.range.startColumn >= stopRenderingLineAfter) {
 			stopRenderingMessage = true;
-			result.push(new MarkdownHover(this, anchor.range, [{
-				value: nls.localize('stopped rendering', "Rendering paused for long line for performance reasons. This can be configured via `editor.stopRenderingLineAfter`.")
-			}], false, index++));
+			if (showLongLineWarning) {
+				result.push(new MarkdownHover(this, anchor.range, [{
+					value: nls.localize(
+						{ key: 'stopped rendering', comment: ['Please do not translate the word "command", it is part of our internal syntax which must not change', '{Locked="](command:{0})"}'] },
+						"Rendering paused for long line for performance reasons. This can be configured via `editor.stopRenderingLineAfter`. [Don't Show Again](command:{0})",
+						HIDE_LONG_LINE_WARNING_HOVER_ACTION_ID
+					),
+					isTrusted: true
+				}], false, index++));
+			}
 		}
 		if (!stopRenderingMessage && typeof maxTokenizationLineLength === 'number' && lineLength >= maxTokenizationLineLength) {
-			result.push(new MarkdownHover(this, anchor.range, [{
-				value: nls.localize('too many characters', "Tokenization is skipped for long lines for performance reasons. This can be configured via `editor.maxTokenizationLineLength`.")
-			}], false, index++));
+			if (showLongLineWarning) {
+				result.push(new MarkdownHover(this, anchor.range, [{
+					value: nls.localize(
+						{ key: 'too many characters', comment: ['Please do not translate the word "command", it is part of our internal syntax which must not change', '{Locked="](command:{0})"}'] },
+						"Tokenization is skipped for long lines for performance reasons. This can be configured via `editor.maxTokenizationLineLength`. [Don't Show Again](command:{0})",
+						HIDE_LONG_LINE_WARNING_HOVER_ACTION_ID
+					),
+					isTrusted: true
+				}], false, index++));
+			}
 		}
 
 		let isBeforeContent = false;
@@ -144,7 +160,7 @@ export class MarkdownHoverParticipant implements IEditorHoverParticipant<Markdow
 			}
 
 			const range = new Range(anchor.range.startLineNumber, startColumn, anchor.range.startLineNumber, endColumn);
-			result.push(new MarkdownHover(this, range, asArray(hoverMessage), isBeforeContent, index++));
+			result.push(new MarkdownHover(this, range, asArray(hoverMessage), isBeforeContent, index++, undefined, d.options.hoverMessageCopyContent));
 		}
 
 		return result;
@@ -193,12 +209,12 @@ export class MarkdownHoverParticipant implements IEditorHoverParticipant<Markdow
 		return this._renderedHoverParts;
 	}
 
-	public handleScroll(e: ScrollEvent): void {
-		this._renderedHoverParts?.handleScroll(e);
-	}
-
 	public getAccessibleContent(hoverPart: MarkdownHover): string {
 		return this._renderedHoverParts?.getAccessibleContent(hoverPart) ?? '';
+	}
+
+	public getCopyContent(hoverPart: MarkdownHover): string {
+		return this._renderedHoverParts?.getCopyContent(hoverPart) ?? '';
 	}
 
 	public doesMarkdownHoverAtIndexSupportVerbosityAction(index: number, action: HoverVerbosityAction): boolean {
@@ -216,7 +232,6 @@ class RenderedMarkdownHoverPart implements IRenderedHoverPart<MarkdownHover> {
 		public readonly hoverPart: MarkdownHover,
 		public readonly hoverElement: HTMLElement,
 		public readonly disposables: DisposableStore,
-		public readonly actionsContainer?: HTMLElement
 	) { }
 
 	get hoverAccessibleContent(): string {
@@ -300,7 +315,7 @@ class MarkdownRenderedHoverParts implements IRenderedHoverParts<MarkdownHover> {
 		actionsContainer.append(actionsContainerInner);
 		disposables.add(this._renderHoverExpansionAction(actionsContainerInner, HoverVerbosityAction.Increase, canIncreaseVerbosity));
 		disposables.add(this._renderHoverExpansionAction(actionsContainerInner, HoverVerbosityAction.Decrease, canDecreaseVerbosity));
-		return new RenderedMarkdownHoverPart(hoverPart, renderedMarkdownElement, disposables, actionsContainerInner);
+		return new RenderedMarkdownHoverPart(hoverPart, renderedMarkdownElement, disposables);
 	}
 
 	private _renderMarkdownHover(
@@ -321,7 +336,7 @@ class MarkdownRenderedHoverParts implements IRenderedHoverParts<MarkdownHover> {
 		const isActionIncrease = action === HoverVerbosityAction.Increase;
 		const actionElement = dom.append(container, $(ThemeIcon.asCSSSelector(isActionIncrease ? increaseHoverVerbosityIcon : decreaseHoverVerbosityIcon)));
 		actionElement.tabIndex = 0;
-		const hoverDelegate = new WorkbenchHoverDelegate('mouse', undefined, { target: container, position: { hoverPosition: HoverPosition.LEFT } }, this._configurationService, this._hoverService);
+		const hoverDelegate = store.add(new WorkbenchHoverDelegate('mouse', undefined, { target: container, position: { hoverPosition: HoverPosition.LEFT } }, this._configurationService, this._hoverService));
 		store.add(this._hoverService.setupManagedHover(hoverDelegate, actionElement, labelForHoverVerbosityAction(this._keybindingService, action)));
 		if (!actionEnabled) {
 			actionElement.classList.add('disabled');
@@ -332,29 +347,6 @@ class MarkdownRenderedHoverParts implements IRenderedHoverParts<MarkdownHover> {
 		store.add(new ClickAction(actionElement, actionFunction));
 		store.add(new KeyDownAction(actionElement, actionFunction, [KeyCode.Enter, KeyCode.Space]));
 		return store;
-	}
-
-	public handleScroll(e: ScrollEvent): void {
-		this.renderedHoverParts.forEach(renderedHoverPart => {
-			const actionsContainerInner = renderedHoverPart.actionsContainer;
-			if (!actionsContainerInner) {
-				return;
-			}
-			const hoverElement = renderedHoverPart.hoverElement;
-			const topOfHoverScrollPosition = e.scrollTop;
-			const bottomOfHoverScrollPosition = topOfHoverScrollPosition + e.height;
-			const topOfRenderedPart = hoverElement.offsetTop;
-			const hoverElementHeight = hoverElement.clientHeight;
-			const bottomOfRenderedPart = topOfRenderedPart + hoverElementHeight;
-			const iconsHeight = 22;
-			let top: number;
-			if (bottomOfRenderedPart <= bottomOfHoverScrollPosition || topOfRenderedPart >= bottomOfHoverScrollPosition) {
-				top = hoverElementHeight - iconsHeight;
-			} else {
-				top = bottomOfHoverScrollPosition - topOfRenderedPart - iconsHeight;
-			}
-			actionsContainerInner.style.top = `${top}px`;
-		});
 	}
 
 	public async updateMarkdownHoverPartVerbosityLevel(action: HoverVerbosityAction, index: number): Promise<{ hoverPart: MarkdownHover; hoverElement: HTMLElement } | undefined> {
@@ -405,6 +397,10 @@ class MarkdownRenderedHoverParts implements IRenderedHoverParts<MarkdownHover> {
 		return accessibleContent;
 	}
 
+	public getCopyContent(hoverPart: MarkdownHover): string | undefined {
+		return hoverPart.copyContent ?? this.getAccessibleContent(hoverPart);
+	}
+
 	public doesMarkdownHoverAtIndexSupportVerbosityAction(index: number, action: HoverVerbosityAction): boolean {
 		const hoverRenderedPart = this._getRenderedHoverPartAtIndex(index);
 		const hoverSource = hoverRenderedPart?.hoverPart.source;
@@ -450,7 +446,6 @@ class MarkdownRenderedHoverParts implements IRenderedHoverParts<MarkdownHover> {
 			hoverPart,
 			currentRenderedMarkdown,
 			renderedHoverPart.disposables,
-			renderedHoverPart.actionsContainer
 		);
 		currentRenderedHoverPart.dispose();
 		this.renderedHoverParts[index] = newRenderedHoverPart;
@@ -509,6 +504,7 @@ function renderMarkdown(
 
 		const renderedContents = disposables.add(markdownRendererService.render(markdownString, {
 			context: editor,
+			sanitizerConfig: getEditorMarkdownSanitizerConfig(editor),
 			asyncRenderCallback: () => {
 				hoverContentsElement.className = 'hover-contents code-hover-contents';
 				onFinishedRendering();
@@ -527,17 +523,9 @@ function renderMarkdown(
 
 export function labelForHoverVerbosityAction(keybindingService: IKeybindingService, action: HoverVerbosityAction): string {
 	switch (action) {
-		case HoverVerbosityAction.Increase: {
-			const kb = keybindingService.lookupKeybinding(INCREASE_HOVER_VERBOSITY_ACTION_ID);
-			return kb ?
-				nls.localize('increaseVerbosityWithKb', "Increase Hover Verbosity ({0})", kb.getLabel()) :
-				nls.localize('increaseVerbosity', "Increase Hover Verbosity");
-		}
-		case HoverVerbosityAction.Decrease: {
-			const kb = keybindingService.lookupKeybinding(DECREASE_HOVER_VERBOSITY_ACTION_ID);
-			return kb ?
-				nls.localize('decreaseVerbosityWithKb', "Decrease Hover Verbosity ({0})", kb.getLabel()) :
-				nls.localize('decreaseVerbosity', "Decrease Hover Verbosity");
-		}
+		case HoverVerbosityAction.Increase:
+			return keybindingService.appendKeybinding(nls.localize('increaseVerbosity', "Increase Hover Verbosity"), INCREASE_HOVER_VERBOSITY_ACTION_ID);
+		case HoverVerbosityAction.Decrease:
+			return keybindingService.appendKeybinding(nls.localize('decreaseVerbosity', "Decrease Hover Verbosity"), DECREASE_HOVER_VERBOSITY_ACTION_ID);
 	}
 }

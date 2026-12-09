@@ -4,12 +4,39 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { FocusMode } from '../../../../platform/native/common/native.js';
 import { IWindowOpenable, IOpenWindowOptions, IOpenEmptyWindowOptions, IPoint, IRectangle, IOpenedMainWindow, IOpenedAuxiliaryWindow } from '../../../../platform/window/common/window.js';
 
 export const IHostService = createDecorator<IHostService>('hostService');
+
+export interface IToastOptions {
+	/**
+	 * Prevents another live native toast with the same key from being shown.
+	 */
+	readonly dedupeKey?: string;
+
+	readonly title: string;
+	readonly body?: string;
+
+	readonly actions?: readonly string[];
+
+	readonly silent?: boolean;
+}
+
+export interface IToastResult {
+	readonly supported: boolean;
+
+	/**
+	 * True when a live native toast with the requested dedupe key is already visible.
+	 */
+	readonly suppressed?: boolean;
+
+	readonly clicked: boolean;
+	readonly actionIndex?: number;
+}
 
 /**
  * A set of methods supported in both web and native environments.
@@ -89,6 +116,12 @@ export interface IHostService {
 	moveTop(targetWindow: Window): Promise<void>;
 
 	/**
+	 * Toggle dimming of window control overlays (e.g. when showing
+	 * a modal dialog or modal editor part).
+	 */
+	setWindowDimmed(targetWindow: Window, dimmed: boolean): Promise<void>;
+
+	/**
 	 * Get the location of the mouse cursor and its display bounds or `undefined` if unavailable.
 	 */
 	getCursorScreenPoint(): Promise<{ readonly point: IPoint; readonly display: IRectangle } | undefined>;
@@ -119,6 +152,13 @@ export interface IHostService {
 	close(): Promise<void>;
 
 	/**
+	 * Quit the entire application. Unlike {@link close}, this will
+	 * terminate the process even on macOS where closing the last
+	 * window normally keeps the app running.
+	 */
+	shutdown(): Promise<void>;
+
+	/**
 	 * Execute an asynchronous `expectedShutdownTask`. While this task is
 	 * in progress, attempts to quit the application will not be vetoed with a dialog.
 	 */
@@ -129,9 +169,9 @@ export interface IHostService {
 	//#region Screenshots
 
 	/**
-	 * Captures a screenshot.
+	 * Captures a screenshot of the main window, or of the given window where supported.
 	 */
-	getScreenshot(rect?: IRectangle): Promise<VSBuffer | undefined>;
+	getScreenshot(rect?: IRectangle, targetWindow?: Window): Promise<VSBuffer | undefined>;
 
 	//#endregion
 
@@ -141,6 +181,15 @@ export interface IHostService {
 	 * Get the native handle of the window.
 	 */
 	getNativeWindowHandle(windowId: number): Promise<VSBuffer | undefined>;
+
+	//#endregion
+
+	//#region Toast Notifications
+
+	/**
+	 * Show an OS-level toast notification.
+	 */
+	showToast(options: IToastOptions, token: CancellationToken): Promise<IToastResult>;
 
 	//#endregion
 }

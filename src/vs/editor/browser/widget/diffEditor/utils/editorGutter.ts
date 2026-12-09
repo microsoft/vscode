@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { h, reset } from '../../../../../base/browser/dom.js';
-import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, IObservable, IReader, ISettableObservable, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { CodeEditorWidget } from '../../codeEditor/codeEditorWidget.js';
 import { LineRange } from '../../../../common/core/ranges/lineRange.js';
@@ -18,6 +18,11 @@ export class EditorGutter<T extends IGutterItemInfo = IGutterItemInfo> extends D
 	private readonly editorOnDidChangeViewZones;
 	private readonly editorOnDidContentSizeChange;
 	private readonly domNodeSizeChanged;
+	/**
+	 * The DOM node's height, read as it resizes: reading it as the editor
+	 * scrolls would force a layout on every scroll event.
+	 */
+	private domNodeHeight: number;
 
 	constructor(
 		private readonly _editor: CodeEditorWidget,
@@ -37,14 +42,16 @@ export class EditorGutter<T extends IGutterItemInfo = IGutterItemInfo> extends D
 		this.editorOnDidChangeViewZones = observableSignalFromEvent('onDidChangeViewZones', this._editor.onDidChangeViewZones);
 		this.editorOnDidContentSizeChange = observableSignalFromEvent('onDidContentSizeChange', this._editor.onDidContentSizeChange);
 		this.domNodeSizeChanged = observableSignal('domNodeSizeChanged');
-		this.views = new Map<string, ManagedGutterItemView>();
+		this.views = this._register(new DisposableMap<string, ManagedGutterItemView>());
 		this._domNode.className = 'gutter monaco-editor';
 		const scrollDecoration = this._domNode.appendChild(
 			h('div.scroll-decoration', { role: 'presentation', ariaHidden: 'true', style: { width: '100%' } })
 				.root
 		);
+		this.domNodeHeight = this._domNode.clientHeight;
 
 		const o = new ResizeObserver(() => {
+			this.domNodeHeight = this._domNode.clientHeight;
 			transaction(tx => {
 				/** @description ResizeObserver: size changed */
 				this.domNodeSizeChanged.trigger(tx);
@@ -83,7 +90,7 @@ export class EditorGutter<T extends IGutterItemInfo = IGutterItemInfo> extends D
 		const visibleRanges = this._editor.getVisibleRanges();
 		const unusedIds = new Set(this.views.keys());
 
-		const viewRange = OffsetRange.ofStartAndLength(0, this._domNode.clientHeight);
+		const viewRange = OffsetRange.ofStartAndLength(0, this.domNodeHeight);
 
 		if (!viewRange.isEmpty) {
 			for (const visibleRange of visibleRanges) {
@@ -143,20 +150,22 @@ export class EditorGutter<T extends IGutterItemInfo = IGutterItemInfo> extends D
 		}
 
 		for (const id of unusedIds) {
-			const view = this.views.get(id)!;
-			view.gutterItemView.dispose();
-			view.domNode.remove();
-			this.views.delete(id);
+			this.views.deleteAndDispose(id);
 		}
 	}
 }
 
-class ManagedGutterItemView {
+class ManagedGutterItemView implements IDisposable {
 	constructor(
 		public readonly item: ISettableObservable<IGutterItemInfo>,
 		public readonly gutterItemView: IGutterItemView,
 		public readonly domNode: HTMLDivElement,
 	) { }
+
+	dispose(): void {
+		this.gutterItemView.dispose();
+		this.domNode.remove();
+	}
 }
 
 export interface IGutterItemProvider<TItem extends IGutterItemInfo> {

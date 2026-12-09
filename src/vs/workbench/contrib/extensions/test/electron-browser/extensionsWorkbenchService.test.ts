@@ -5,12 +5,15 @@
 
 import * as sinon from 'sinon';
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
-import { ExtensionState, AutoCheckUpdatesConfigurationKey, AutoUpdateConfigurationKey } from '../../common/extensions.js';
-import { ExtensionsWorkbenchService } from '../../browser/extensionsWorkbenchService.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
+import { ExtensionState, AutoCheckUpdatesConfigurationKey, AutoUpdateConfigurationKey, AutoUpdateDelayConfigurationKey, ExtensionRuntimeActionType, AutoUpdateConfigurationValue, IExtensionsWorkbenchService } from '../../common/extensions.js';
+import { Extension, ExtensionsWorkbenchService } from '../../browser/extensionsWorkbenchService.js';
+import '../../browser/extensions.contribution.js';
 import {
 	IExtensionManagementService, IExtensionGalleryService, ILocalExtension, IGalleryExtension,
-	DidUninstallExtensionEvent, InstallExtensionEvent, IGalleryExtensionAssets, InstallOperation, IExtensionTipsService, InstallExtensionResult, getTargetPlatform, IExtensionsControlManifest, UninstallExtensionEvent, Metadata
+	DidUninstallExtensionEvent, InstallExtensionEvent, IGalleryExtensionAssets, InstallOperation, IExtensionTipsService, InstallExtensionResult, getTargetPlatform, IExtensionsControlManifest, UninstallExtensionEvent, Metadata, ExtensionBlockingOrigin, ExtensionBlockingScope, IExtensionInfo, IExtensionQueryOptions, ExtensionManagementError, ExtensionManagementErrorCode, IDeprecationInfo, MarketplaceDeprecationConfigKey
 } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
 import { IWorkbenchExtensionEnablementService, EnablementState, IExtensionManagementServerService, IExtensionManagementServer, IProfileAwareExtensionManagementService, IWorkbenchExtensionManagementService } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { IExtensionRecommendationsService } from '../../../../services/extensionRecommendations/common/extensionRecommendations.js';
@@ -33,12 +36,12 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { NativeURLService } from '../../../../../platform/url/common/urlService.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { ExtensionType } from '../../../../../platform/extensions/common/extensions.js';
+import { ExtensionType, ExtensionIdentifier, TargetPlatform } from '../../../../../platform/extensions/common/extensions.js';
 import { ExtensionKind } from '../../../../../platform/environment/common/environment.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { RemoteAgentService } from '../../../../services/remote/electron-browser/remoteAgentService.js';
 import { ISharedProcessService } from '../../../../../platform/ipc/electron-browser/services.js';
-import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
+import { TestContextService, TestProductService } from '../../../../test/common/workbenchTestServices.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { TestLifecycleService } from '../../../../test/browser/workbenchTestServices.js';
@@ -58,6 +61,11 @@ import { UserDataProfileService } from '../../../../services/userDataProfile/com
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { toUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { IMeteredConnectionService } from '../../../../../platform/meteredConnection/common/meteredConnection.js';
+import { ExtensionGalleryManifestStatus, ExtensionGalleryServiceUrlConfigKey, IExtensionGalleryManifestService } from '../../../../../platform/extensionManagement/common/extensionGalleryManifest.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { ExtensionsInput } from '../../common/extensionsInput.js';
 
 suite('ExtensionsWorkbenchServiceTest', () => {
 
@@ -82,9 +90,16 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		instantiationService.stub(ILogService, NullLogService);
 		instantiationService.stub(IFileService, disposableStore.add(new FileService(new NullLogService())));
 		instantiationService.stub(IProgressService, ProgressService);
-		instantiationService.stub(IProductService, {});
+		instantiationService.stub(IProductService, TestProductService);
+		instantiationService.stub(IEditorService, { editors: [] });
 
 		instantiationService.stub(IExtensionGalleryService, ExtensionGalleryService);
+		instantiationService.stub(IExtensionGalleryManifestService, {
+			onDidChangeExtensionGalleryManifest: Event.None,
+			onDidChangeExtensionGalleryManifestStatus: Event.None,
+			extensionGalleryManifestStatus: ExtensionGalleryManifestStatus.Unavailable,
+			async getExtensionGalleryManifest() { return null; }
+		});
 		instantiationService.stub(IURLService, NativeURLService);
 		instantiationService.stub(ISharedProcessService, TestSharedProcessService);
 		instantiationService.stub(IContextKeyService, new MockContextKeyService());
@@ -137,6 +152,8 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		instantiationService.stub(IExtensionService, {
 			onDidChangeExtensions: Event.None,
 			extensions: [],
+			canAddExtension(extension: any) { return false; },
+			canRemoveExtension(extension: any) { return false; },
 			async whenInstalledExtensionsRegistered() { return true; }
 		});
 
@@ -147,6 +164,7 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		instantiationService.stubPromise(INotificationService, 'prompt', 0);
 		(<TestExtensionEnablementService>instantiationService.get(IWorkbenchExtensionEnablementService)).reset();
 		instantiationService.stub(IUpdateService, { onStateChange: Event.None, state: State.Uninitialized });
+		instantiationService.stub(IMeteredConnectionService, { isConnectionMetered: false, onDidChangeIsConnectionMetered: Event.None });
 	});
 
 	test('test gallery extension', async () => {
@@ -372,6 +390,645 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		});
 	});
 
+	test('test same-version blocking metadata changes are refreshed before returning gallery results', async () => {
+		const local = aLocalExtension('blocked', { version: '1.0.0' });
+		let gallery = aGalleryExtension(local.manifest.name, { version: local.manifest.version });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stub(IExtensionGalleryService, 'query', async () => aPage(gallery));
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		testObject = await aWorkbenchService();
+
+		await testObject.queryGallery(CancellationToken.None);
+		gallery = aGalleryExtension(local.manifest.name, {
+			version: local.manifest.version,
+			blockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Extension }
+		});
+		const blockedByPolicy = await testObject.queryGallery(CancellationToken.None);
+		const blockingOrigins = [blockedByPolicy.firstPage[0].blockingInfo?.origin];
+		gallery = aGalleryExtension(local.manifest.name, {
+			version: local.manifest.version,
+			blockingInfo: { origin: ExtensionBlockingOrigin.Service, scope: ExtensionBlockingScope.Extension }
+		});
+		const blockedByMarketplace = await testObject.queryGallery(CancellationToken.None);
+		blockingOrigins.push(blockedByMarketplace.firstPage[0].blockingInfo?.origin);
+		gallery = aGalleryExtension(local.manifest.name, { version: local.manifest.version });
+		const unblocked = await testObject.queryGallery(CancellationToken.None);
+		blockingOrigins.push(unblocked.firstPage[0].blockingInfo?.origin);
+
+		assert.deepStrictEqual(blockingOrigins, [ExtensionBlockingOrigin.Policy, ExtensionBlockingOrigin.Service, undefined]);
+	});
+
+	test('Setting gallery sets Marketplace deprecation, which can be overridden and follows the setting', async () => {
+		const local = aLocalExtension('deprecated');
+		const legacy: IDeprecationInfo = { additionalInfo: 'Legacy message' };
+		const marketplace: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Publisher message' };
+		const override: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Latest message' };
+		const gallery = aGalleryExtension('deprecated', {
+			deprecationInfo: marketplace,
+			blockingInfo: { origin: ExtensionBlockingOrigin.Service, scope: ExtensionBlockingScope.Extension }
+		});
+		const configurationService = instantiationService.get(IConfigurationService);
+		const extension = instantiationService.createInstance(Extension, () => ExtensionState.Installed, () => undefined, undefined, local, undefined, undefined);
+		extension.setExtensionsControlManifest({ malicious: [], search: [], deprecated: { 'pub.deprecated': legacy } });
+		extension.gallery = gallery;
+		const afterGallery = { deprecation: extension.deprecationInfo, blocking: extension.blockingInfo, installedBlocking: extension.installedBlockingInfo };
+		extension.setMarketplaceDeprecationInfo(override);
+		const overridden = extension.deprecationInfo;
+		await configurationService.updateValue(MarketplaceDeprecationConfigKey, false);
+		const disabled = extension.deprecationInfo;
+		await configurationService.updateValue(MarketplaceDeprecationConfigKey, true);
+		extension.gallery = aGalleryExtension('deprecated');
+		assert.deepStrictEqual(
+			{ afterGallery, overridden, disabled, afterRefresh: extension.deprecationInfo },
+			{ afterGallery: { deprecation: marketplace, blocking: gallery.blockingInfo, installedBlocking: gallery.blockingInfo }, overridden: override, disabled: legacy, afterRefresh: legacy });
+	});
+
+	test('Marketplace deprecation selects whole records and preserves operational migrations', () => {
+		const marketplace: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Publisher message' };
+		const legacy: IDeprecationInfo = { disallowInstall: true, extension: { id: 'pub.legacy', displayName: 'Legacy' }, settings: ['legacy.setting'] };
+		const migration: IDeprecationInfo = { ...legacy, extension: { id: 'pub.migration', displayName: 'Migration', autoMigrate: { storage: true }, preRelease: true } };
+		const extension = instantiationService.createInstance(Extension, () => ExtensionState.Uninstalled, () => undefined, undefined, undefined, aGalleryExtension('deprecated'), undefined);
+		extension.setMarketplaceDeprecationInfo(marketplace);
+		const states: (IDeprecationInfo | undefined)[] = [];
+		for (const record of [legacy, migration, undefined]) {
+			extension.setExtensionsControlManifest({ malicious: [], search: [], deprecated: record ? { 'pub.deprecated': record } : {} });
+			states.push(extension.deprecationInfo);
+		}
+		extension.setExtensionsControlManifest({ malicious: [], search: [], deprecated: { 'pub.deprecated': legacy } });
+		const changed = extension.setMarketplaceDeprecationInfo(undefined);
+		assert.deepStrictEqual({ states, changed, fallback: extension.deprecationInfo }, { states: [marketplace, migration, marketplace], changed: true, fallback: legacy });
+	});
+
+	test('Marketplace deprecation refreshes same-version returned models without replacing their gallery', async () => {
+		const local = aLocalExtension('deprecated');
+		let gallery = aGalleryExtension(local.manifest.name);
+		const initialGallery = gallery;
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stub(IExtensionGalleryService, 'query', async () => aPage(gallery));
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		testObject = await aWorkbenchService();
+		const initialSync = Event.toPromise(Event.filter(testObject.onChange, extension => extension?.gallery === initialGallery));
+		await testObject.queryGallery(CancellationToken.None);
+		await initialSync;
+
+		const records: (IDeprecationInfo | undefined)[] = [
+			{ source: 'marketplace', additionalInfo: 'First' },
+			{ source: 'marketplace', extension: { id: 'pub.replacement', displayName: 'Replacement' }, additionalInfo: 'Updated' },
+			undefined
+		];
+		const observed: (IDeprecationInfo | undefined)[] = [];
+		for (const deprecationInfo of records) {
+			gallery = aGalleryExtension(local.manifest.name, { deprecationInfo });
+			gallery.identifier = initialGallery.identifier;
+			const result = await testObject.queryGallery(CancellationToken.None);
+			observed.push(result.firstPage[0].deprecationInfo);
+		}
+		assert.deepStrictEqual({ observed, sameGallery: testObject.local[0].gallery === initialGallery }, { observed: records, sameGallery: true });
+	});
+
+	test('Marketplace deprecation from a different version is available before compatibility resolution', async () => {
+		const local = aLocalExtension('deprecated');
+		const deprecationInfo: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Retired' };
+		const gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0', deprecationInfo });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [gallery]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', false);
+		instantiationService.stubPromise(IExtensionGalleryService, 'getCompatibleExtension', null);
+		testObject = await aWorkbenchService();
+		const [extension] = await testObject.getExtensions([{ id: local.identifier.id }], CancellationToken.None);
+		assert.deepStrictEqual({ deprecation: extension.deprecationInfo, version: extension.version }, { deprecation: deprecationInfo, version: '1.0.0' });
+	});
+
+	test('Marketplace deprecation switch applies immediately without refreshing gallery metadata', async () => {
+		const marketplace: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Publisher message' };
+		const legacy: IDeprecationInfo = { additionalInfo: 'Legacy message' };
+		let queries = 0;
+		instantiationService.stub(IExtensionGalleryService, 'query', async () => {
+			queries++;
+			return aPage(aGalleryExtension('deprecated', { deprecationInfo: marketplace }));
+		});
+		instantiationService.stubPromise(IWorkbenchExtensionManagementService, 'getExtensionsControlManifest', { malicious: [], search: [], deprecated: { 'pub.deprecated': legacy } });
+		await instantiationService.get(IConfigurationService).updateValue(MarketplaceDeprecationConfigKey, false);
+		testObject = await aWorkbenchService();
+		const [extension] = (await testObject.queryGallery(CancellationToken.None)).firstPage;
+		const states = [extension.deprecationInfo];
+		const invalidations: (IDeprecationInfo | undefined)[] = [];
+		disposableStore.add(testObject.onChange(e => { if (!e) { invalidations.push(extension.deprecationInfo); } }));
+		for (const enabled of [true, false]) {
+			await instantiationService.get(IConfigurationService).updateValue(MarketplaceDeprecationConfigKey, enabled);
+			states.push(extension.deprecationInfo);
+		}
+		assert.deepStrictEqual({ states, invalidations, queries }, { states: [legacy, marketplace, legacy], invalidations: [marketplace, legacy], queries: 1 });
+	});
+
+	for (const installed of [false, true]) {
+		for (const removed of [false, true]) {
+			test(`${installed ? 'installed' : 'open gallery'} deprecation applies the setting immediately after ${removed ? 'removal' : 'updates'} while disabled`, async () => {
+				const configuration = instantiationService.get(IConfigurationService);
+				const legacy: IDeprecationInfo = { additionalInfo: 'Legacy advice' };
+				const latest: IDeprecationInfo | undefined = removed ? undefined : { source: 'marketplace', additionalInfo: 'Updated advice' };
+				const local = aLocalExtension('deprecated');
+				let gallery = aGalleryExtension('deprecated', { deprecationInfo: { source: 'marketplace', additionalInfo: 'Initial advice' } });
+				const selectedGallery = gallery;
+				let requests = 0;
+				const editors: ExtensionsInput[] = [];
+				instantiationService.stub(IEditorService, { editors });
+				instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', installed ? [local] : []);
+				instantiationService.stubPromise(IWorkbenchExtensionManagementService, 'getExtensionsControlManifest', { malicious: [], search: [], deprecated: { 'pub.deprecated': legacy } });
+				instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+				instantiationService.stub(IExtensionGalleryService, 'getExtensions', async () => {
+					requests++;
+					return [gallery];
+				});
+				instantiationService.stub(IExtensionGalleryService, 'query', async () => {
+					requests++;
+					return aPage(gallery);
+				});
+				testObject = await aWorkbenchService();
+				const refresh = async () => {
+					if (installed) {
+						await testObject.checkForUpdates();
+					} else {
+						await testObject.queryGallery(CancellationToken.None);
+					}
+				};
+				const extension = installed ? testObject.local[0] : (await testObject.queryGallery(CancellationToken.None)).firstPage[0];
+				if (installed) {
+					await refresh();
+				} else {
+					editors.push(disposableStore.add(new ExtensionsInput(extension)));
+				}
+				await configuration.updateValue(MarketplaceDeprecationConfigKey, false);
+				gallery = { ...gallery, version: '2.0.0', deprecationInfo: latest };
+				await refresh();
+				const whileDisabled = extension.deprecationInfo;
+				const requestsBeforeEnabling = requests;
+				await configuration.updateValue(MarketplaceDeprecationConfigKey, true);
+				const afterEnabling = extension.deprecationInfo;
+				const refetchedOnToggle = requests !== requestsBeforeEnabling;
+				await refresh();
+				assert.deepStrictEqual({
+					whileDisabled,
+					afterEnabling,
+					afterRefresh: extension.deprecationInfo,
+					refetchedOnToggle,
+					retainedGallery: installed || extension.gallery === selectedGallery
+				}, { whileDisabled: legacy, afterEnabling: latest ?? legacy, afterRefresh: latest ?? legacy, refetchedOnToggle: false, retainedGallery: true });
+			});
+		}
+	}
+
+	test('installed deprecation applies setting changes immediately and preserves control-file refreshes', async () => {
+		const local = aLocalExtension('Deprecated', {}, { identifier: { id: 'PUB.Deprecated' } });
+		const marketplace: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Publisher advice' };
+		const legacy: IDeprecationInfo = { additionalInfo: 'Legacy advice', disallowInstall: true };
+		const updatedLegacy: IDeprecationInfo = { additionalInfo: 'Updated legacy advice' };
+		let report: IExtensionsControlManifest = { malicious: [], search: [], deprecated: { 'pub.deprecated': legacy } };
+		const gallery = aGalleryExtension(local.manifest.name, { deprecationInfo: marketplace });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stub(IWorkbenchExtensionManagementService, 'getExtensionsControlManifest', async () => report);
+		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [gallery]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		await instantiationService.get(IConfigurationService).updateValue(MarketplaceDeprecationConfigKey, false);
+		testObject = await aWorkbenchService();
+		const extension = testObject.local[0];
+		const states = [extension.deprecationInfo];
+		await testObject.checkForUpdates();
+		states.push(extension.deprecationInfo);
+
+		report = { ...report, deprecated: { 'pub.deprecated': updatedLegacy } };
+		await testObject.queryLocal();
+		states.push(extension.deprecationInfo);
+		await instantiationService.get(IConfigurationService).updateValue(MarketplaceDeprecationConfigKey, true);
+		states.push(extension.deprecationInfo);
+		await testObject.checkForUpdates();
+		states.push(extension.deprecationInfo);
+		report = { ...report, deprecated: {} };
+		await testObject.queryLocal();
+		states.push(extension.deprecationInfo);
+		await instantiationService.get(IConfigurationService).updateValue(MarketplaceDeprecationConfigKey, false);
+		states.push(extension.deprecationInfo);
+		await testObject.checkForUpdates();
+		states.push(extension.deprecationInfo);
+		await instantiationService.get(IConfigurationService).updateValue(MarketplaceDeprecationConfigKey, true);
+		states.push(extension.deprecationInfo);
+		await testObject.checkForUpdates();
+		states.push(extension.deprecationInfo);
+
+		assert.deepStrictEqual({ states, retainedModel: testObject.local[0] === extension }, {
+			states: [legacy, legacy, updatedLegacy, marketplace, marketplace, marketplace, undefined, undefined, marketplace, marketplace],
+			retainedModel: true
+		});
+	});
+
+	test('failed and omitted gallery lookups preserve deprecation without duplicate equivalent notifications', async () => {
+		const local = aLocalExtension('deprecated');
+		const marketplace: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Publisher advice' };
+		const gallery = aGalleryExtension(local.manifest.name, { deprecationInfo: marketplace });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [gallery]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		testObject = await aWorkbenchService();
+		await testObject.checkForUpdates();
+		const extension = testObject.local[0];
+		let changes = 0;
+		disposableStore.add(testObject.onChange(e => { if (e === extension) { changes++; } }));
+		const equivalent = aGalleryExtension(local.manifest.name, { deprecationInfo: { ...marketplace } });
+		equivalent.identifier = gallery.identifier;
+		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [equivalent]);
+		await testObject.checkForUpdates();
+		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', []);
+		await testObject.getExtensions([{ id: local.identifier.id }], CancellationToken.None);
+		const afterOmitted = extension.deprecationInfo;
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async () => { throw new Error('Gallery unavailable'); });
+		await assert.rejects(testObject.getExtensions([{ id: local.identifier.id }], CancellationToken.None), /Gallery unavailable/);
+		assert.deepStrictEqual({ afterOmitted, afterFailure: extension.deprecationInfo, changes }, { afterOmitted: marketplace, afterFailure: marketplace, changes: 0 });
+	});
+
+	for (const hasCompatibleVersion of [false, true]) {
+		test(`background incompatible response updates deprecation with compatible version ${hasCompatibleVersion}`, async () => {
+			const identifier = { id: 'pub.deprecated', uuid: 'deprecated-uuid' };
+			const local = aLocalExtension('deprecated', {}, { identifier });
+			const marketplace: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Retired' };
+			const latest = aGalleryExtension(local.manifest.name, { version: '2.0.0', deprecationInfo: marketplace });
+			latest.identifier = identifier;
+			const compatible = aGalleryExtension(local.manifest.name);
+			compatible.identifier = identifier;
+			instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+			instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', false);
+			instantiationService.stub(IExtensionGalleryService, 'getExtensions', async (_infos: IExtensionInfo[], options: IExtensionQueryOptions) =>
+				options.queryAllVersions ? hasCompatibleVersion ? [compatible] : [] : [latest]);
+			testObject = await aWorkbenchService();
+			const previousGallery = hasCompatibleVersion ? aGalleryExtension(local.manifest.name, { version: '0.9.0' }) : compatible;
+			(testObject.local[0] as Extension).gallery = previousGallery;
+			const changes: (IDeprecationInfo | undefined)[] = [];
+			disposableStore.add(testObject.onChange(e => { if (e === testObject.local[0]) { changes.push(e.deprecationInfo); } }));
+			await testObject.checkForUpdates();
+
+			assert.deepStrictEqual({
+				deprecation: testObject.local[0].deprecationInfo,
+				galleryVersion: testObject.local[0].gallery?.version,
+				changes
+			}, {
+				deprecation: marketplace,
+				galleryVersion: '1.0.0',
+				changes: [marketplace]
+			});
+		});
+	}
+
+	test('deprecation refresh survives compatible-version lookup failure without duplicate retry notifications', async () => {
+		const identifier = { id: 'pub.deprecated', uuid: 'deprecated-uuid' };
+		const local = aLocalExtension('deprecated', {}, { identifier });
+		let latest = aGalleryExtension(local.manifest.name, { version: '2.0.0' });
+		latest.identifier = identifier;
+		const compatible = aGalleryExtension(local.manifest.name);
+		compatible.identifier = identifier;
+		let failCompatibleLookup = false;
+		let failedLookups = 0;
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', false);
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async (_infos: IExtensionInfo[], options: IExtensionQueryOptions) => {
+			if (options.queryAllVersions) {
+				if (failCompatibleLookup) {
+					failedLookups++;
+					throw new Error('Compatible-version lookup unavailable');
+				}
+				return [compatible];
+			}
+			return [latest];
+		});
+		testObject = await aWorkbenchService();
+		const query = async () => {
+			await testObject.getExtensions([{ id: identifier.id }], CancellationToken.None);
+			// Let the fire-and-forget synchronization finish before inspecting notifications.
+			await timeout(0);
+		};
+		await query();
+		const extension = testObject.local[0];
+		const initiallyCompatible = extension.gallery === compatible;
+		const notifications: (IDeprecationInfo | undefined)[] = [];
+		disposableStore.add(testObject.onChange(e => { if (e === extension) { notifications.push(e.deprecationInfo); } }));
+		const marketplace: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Retired' };
+		latest = aGalleryExtension(local.manifest.name, { version: '2.0.0', deprecationInfo: marketplace });
+		latest.identifier = identifier;
+		failCompatibleLookup = true;
+		await query();
+		const afterFailure = { deprecation: extension.deprecationInfo, notifications: [...notifications] };
+		failCompatibleLookup = false;
+		await query();
+
+		assert.deepStrictEqual({
+			initiallyCompatible,
+			failedLookups,
+			afterFailure,
+			notifications,
+			retainedGallery: extension.gallery === compatible
+		}, {
+			initiallyCompatible: true,
+			failedLookups: 1,
+			afterFailure: { deprecation: marketplace, notifications: [marketplace] },
+			notifications: [marketplace],
+			retainedGallery: true
+		});
+	});
+
+	test('operational migrations survive Marketplace changes and rollout toggles on installed models', async () => {
+		const local = aLocalExtension('deprecated');
+		const migration: IDeprecationInfo = { disallowInstall: true, extension: { id: 'pub.migrated', displayName: 'Migrated', preRelease: true, autoMigrate: { storage: true } } };
+		const gallery = aGalleryExtension(local.manifest.name, { deprecationInfo: { source: 'marketplace', extension: { id: 'pub.publisher', displayName: 'Publisher replacement' } } });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IWorkbenchExtensionManagementService, 'getExtensionsControlManifest', { malicious: [], search: [], deprecated: { 'pub.deprecated': migration } });
+		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [gallery]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		testObject = await aWorkbenchService();
+		await testObject.checkForUpdates();
+		const states = [testObject.local[0].deprecationInfo];
+		for (const enabled of [false, true]) {
+			await instantiationService.get(IConfigurationService).updateValue(MarketplaceDeprecationConfigKey, enabled);
+			const response = aGalleryExtension(local.manifest.name, { deprecationInfo: enabled ? undefined : { source: 'marketplace', additionalInfo: 'Changed' } });
+			response.identifier = gallery.identifier;
+			instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [response]);
+			await testObject.checkForUpdates();
+			states.push(testObject.local[0].deprecationInfo);
+		}
+		assert.deepStrictEqual(states, [migration, migration, migration]);
+	});
+
+	test('deprecation and installed-version blocking changes emit one combined refresh', async () => {
+		const identifier = { id: 'pub.deprecated', uuid: 'deprecated-uuid' };
+		const local = aLocalExtension('deprecated', {}, { identifier });
+		let gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0', identifier });
+		let installedGallery = aGalleryExtension(local.manifest.name, { identifier });
+		await instantiationService.get(IConfigurationService).updateValue(ExtensionGalleryServiceUrlConfigKey, 'https://marketplace.example.com');
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async (_infos: IExtensionInfo[], options: IExtensionQueryOptions) =>
+			options.includeBlockedVersions ? [installedGallery] : [gallery]);
+		testObject = await aWorkbenchService();
+		await testObject.checkForUpdates();
+		const marketplace: IDeprecationInfo = { source: 'marketplace', additionalInfo: 'Retired' };
+		const installedBlockingInfo = { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Version };
+		const galleryIdentifier = gallery.identifier;
+		gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0', deprecationInfo: marketplace });
+		gallery.identifier = galleryIdentifier;
+		installedGallery = aGalleryExtension(local.manifest.name, { blockingInfo: installedBlockingInfo });
+		installedGallery.identifier = galleryIdentifier;
+		let changes = 0;
+		disposableStore.add(testObject.onChange(e => { if (e === testObject.local[0]) { changes++; } }));
+		await testObject.checkForUpdates();
+		assert.deepStrictEqual({
+			deprecation: testObject.local[0].deprecationInfo,
+			installedBlockingInfo: testObject.local[0].installedBlockingInfo,
+			changes
+		}, { deprecation: marketplace, installedBlockingInfo, changes: 1 });
+	});
+
+	test('test same-version blocking metadata refresh preserves the server gallery and fires a change', async () => {
+		const local = aLocalExtension('blocked', { version: '1.0.0' });
+		const targetPlatform = getTargetPlatform(platform, arch);
+		const otherTargetPlatform = targetPlatform === TargetPlatform.WIN32_X64 ? TargetPlatform.LINUX_X64 : TargetPlatform.WIN32_X64;
+		let gallery = aGalleryExtension(local.manifest.name, { version: local.manifest.version }, { targetPlatform });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stub(IExtensionGalleryService, 'query', async () => aPage(gallery));
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		testObject = await aWorkbenchService();
+
+		const initialSync = Event.toPromise(Event.filter(testObject.onChange, extension => extension?.gallery === gallery));
+		await testObject.queryGallery(CancellationToken.None);
+		await initialSync;
+		const extension = testObject.local[0];
+
+		gallery = aGalleryExtension(local.manifest.name, {
+			version: local.manifest.version,
+			blockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Extension }
+		}, { targetPlatform: otherTargetPlatform });
+		const blockingChange = Event.toPromise(Event.filter(testObject.onChange, changed => changed === extension && changed.blockingInfo?.origin === ExtensionBlockingOrigin.Policy));
+		const result = await testObject.queryGallery(CancellationToken.None);
+		const changedExtension = await blockingChange;
+
+		assert.deepStrictEqual({
+			returnedBlockingInfo: result.firstPage[0].blockingInfo,
+			changedBlockingInfo: changedExtension?.blockingInfo,
+			galleryTargetPlatform: extension.gallery?.properties.targetPlatform,
+		}, {
+			returnedBlockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Extension },
+			changedBlockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Extension },
+			galleryTargetPlatform: targetPlatform,
+		});
+	});
+
+	test('test gallery queries do not wait for installed extension synchronization', async () => {
+		const local = aLocalExtension('background-sync', { version: '1.0.0' });
+		const gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0' });
+		const compatibility = new DeferredPromise<boolean>();
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'query', aPage(gallery));
+		instantiationService.stub(IExtensionGalleryService, 'isExtensionCompatible', () => compatibility.p);
+		testObject = await aWorkbenchService();
+
+		const page = await testObject.queryGallery(CancellationToken.None);
+		assert.strictEqual(page.firstPage[0].identifier.id, local.identifier.id);
+
+		compatibility.complete(true);
+		await timeout(0);
+		assert.strictEqual(testObject.local[0].gallery?.version, gallery.version);
+	});
+
+	test('test installed version blocking metadata is preserved when an older version is permitted', async () => {
+		const local = aLocalExtension('blocked', { version: '2.0.0' });
+		const gallery = aGalleryExtension(local.manifest.name, { version: '1.0.0' });
+		const installedGallery = aGalleryExtension(local.manifest.name, {
+			version: local.manifest.version,
+			blockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Version }
+		});
+		await instantiationService.get(IConfigurationService).updateValue(ExtensionGalleryServiceUrlConfigKey, 'https://marketplace.example.com');
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'query', aPage(gallery));
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async (_extensionInfos: ReadonlyArray<IExtensionInfo>, options: CancellationToken | IExtensionQueryOptions) =>
+			CancellationToken.isCancellationToken(options) ? [gallery] : options.includeBlockedVersions ? [installedGallery] : [gallery]);
+		testObject = await aWorkbenchService();
+
+		await testObject.checkForUpdates();
+		const extension = testObject.local[0];
+		(extension as Extension).local = aLocalExtension(local.manifest.name, { version: local.manifest.version }, { identifier: local.identifier, publisherDisplayName: 'Publisher' });
+
+		assert.deepStrictEqual({
+			version: extension.version,
+			blockingInfo: extension.blockingInfo,
+			installedBlockingInfo: extension.installedBlockingInfo,
+			autoUpdate: testObject.isAutoUpdateEnabledFor(extension)
+		}, {
+			version: '2.0.0',
+			blockingInfo: undefined,
+			installedBlockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Version },
+			autoUpdate: true
+		});
+	});
+
+	test('test a blocked installed version does not block a permitted update', async () => {
+		const local = aLocalExtension('blocked', { version: '1.0.0' });
+		const gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0' });
+		const installedGallery = aGalleryExtension(local.manifest.name, {
+			version: local.manifest.version,
+			blockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Version }
+		});
+		await instantiationService.get(IConfigurationService).updateValue(ExtensionGalleryServiceUrlConfigKey, 'https://marketplace.example.com');
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async (_extensionInfos: ReadonlyArray<IExtensionInfo>, options: CancellationToken | IExtensionQueryOptions) =>
+			CancellationToken.isCancellationToken(options) ? [gallery] : options.includeBlockedVersions ? [installedGallery] : [gallery]);
+		testObject = await aWorkbenchService();
+
+		await testObject.checkForUpdates();
+		const extension = testObject.local[0];
+
+		assert.deepStrictEqual({
+			blockingInfo: extension.blockingInfo,
+			installedBlockingInfo: extension.installedBlockingInfo,
+			autoUpdate: testObject.isAutoUpdateEnabledFor(extension),
+			canInstall: await testObject.canInstall(extension)
+		}, {
+			blockingInfo: undefined,
+			installedBlockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Version },
+			autoUpdate: true,
+			canInstall: true
+		});
+	});
+
+	test('test public gallery update checks do not request installed version blocking metadata', async () => {
+		const local = aLocalExtension('public', { version: '1.0.0' });
+		const gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0' });
+		let exactVersionRequests = 0;
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async (_extensionInfos: ReadonlyArray<IExtensionInfo>, options: CancellationToken | IExtensionQueryOptions) => {
+			if (!CancellationToken.isCancellationToken(options) && options.includeBlockedVersions) {
+				exactVersionRequests++;
+			}
+			return [gallery];
+		});
+		testObject = await aWorkbenchService();
+
+		await testObject.checkForUpdates();
+
+		assert.deepStrictEqual({
+			galleryVersion: testObject.local[0].gallery?.version,
+			exactVersionRequests,
+		}, {
+			galleryVersion: '2.0.0',
+			exactVersionRequests: 0,
+		});
+	});
+
+	test('test missing installed version blocking metadata preserves the known state', async () => {
+		const local = aLocalExtension('blocked', { version: '1.0.0' });
+		const gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0' });
+		let exactVersionRequestCount = 0;
+		await instantiationService.get(IConfigurationService).updateValue(ExtensionGalleryServiceUrlConfigKey, 'https://marketplace.example.com');
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async (_extensionInfos: ReadonlyArray<IExtensionInfo>, options: CancellationToken | IExtensionQueryOptions) => {
+			if (!CancellationToken.isCancellationToken(options) && options.includeBlockedVersions) {
+				exactVersionRequestCount++;
+				if (exactVersionRequestCount === 1) {
+					return [];
+				}
+				throw new Error('Unavailable');
+			}
+			return [gallery];
+		});
+		testObject = await aWorkbenchService();
+		const blockingInfo = { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Version };
+		(testObject.local[0] as Extension).setInstalledBlockingInfo(blockingInfo);
+
+		await testObject.checkForUpdates();
+		const afterMissingResult = testObject.local[0].installedBlockingInfo;
+		await testObject.checkForUpdates();
+
+		assert.deepStrictEqual({
+			galleryVersion: testObject.local[0].gallery?.version,
+			afterMissingResult,
+			afterFailure: testObject.local[0].installedBlockingInfo
+		}, {
+			galleryVersion: '2.0.0',
+			afterMissingResult: blockingInfo,
+			afterFailure: blockingInfo
+		});
+	});
+
+	test('test returned installed version metadata can clear a known block', async () => {
+		const local = aLocalExtension('blocked', { version: '1.0.0' });
+		const gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0' });
+		const installedGallery = aGalleryExtension(local.manifest.name, { version: local.manifest.version });
+		await instantiationService.get(IConfigurationService).updateValue(ExtensionGalleryServiceUrlConfigKey, 'https://marketplace.example.com');
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async (_extensionInfos: ReadonlyArray<IExtensionInfo>, options: CancellationToken | IExtensionQueryOptions) =>
+			CancellationToken.isCancellationToken(options) ? [gallery] : options.includeBlockedVersions ? [installedGallery] : [gallery]);
+		testObject = await aWorkbenchService();
+		(testObject.local[0] as Extension).setInstalledBlockingInfo({ origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Version });
+
+		await testObject.checkForUpdates();
+
+		assert.strictEqual(testObject.local[0].installedBlockingInfo, undefined);
+	});
+
+	test('test blocked extensions are not reported as outdated or auto updated', async () => {
+		const local = aLocalExtension('blocked', { version: '1.0.0' });
+		let gallery = aGalleryExtension(local.manifest.name, { version: '2.0.0' });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stub(IExtensionGalleryService, 'query', async () => aPage(gallery));
+		instantiationService.stubPromise(IExtensionGalleryService, 'isExtensionCompatible', true);
+		testObject = await aWorkbenchService();
+
+		const initialSync = Event.toPromise(Event.filter(testObject.onChange, extension => extension?.gallery === gallery));
+		await testObject.queryGallery(CancellationToken.None);
+		await initialSync;
+		const wasOutdated = testObject.local[0].outdated;
+
+		gallery = aGalleryExtension(local.manifest.name, {
+			version: '2.0.0',
+			blockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Extension }
+		});
+		const extension = (await testObject.queryGallery(CancellationToken.None)).firstPage[0];
+
+		assert.deepStrictEqual({
+			wasOutdated,
+			outdated: extension.outdated,
+			outdatedCount: testObject.outdated.length,
+			autoUpdate: testObject.isAutoUpdateEnabledFor(extension)
+		}, {
+			wasOutdated: true,
+			outdated: false,
+			outdatedCount: 0,
+			autoUpdate: false
+		});
+	});
+
+	test('test blocked extensions are rejected by direct and cross-server install paths', async () => {
+		const local = aLocalExtension('blocked');
+		const gallery = aGalleryExtension(local.manifest.name);
+		const extension = instantiationService.createInstance(Extension, () => ExtensionState.Installed, () => undefined, undefined, local, gallery, undefined);
+		extension.setBlockingInfo({ origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Extension });
+		const installFromGallery = sinon.spy(async () => local);
+		instantiationService.stub(IWorkbenchExtensionManagementService, 'installFromGallery', installFromGallery);
+		testObject = await aWorkbenchService();
+		const server = instantiationService.get(IExtensionManagementServerService).localExtensionManagementServer!;
+
+		for (const install of [
+			() => testObject.install(extension),
+			() => testObject.installInServer(extension, server),
+		]) {
+			await assert.rejects(install, error => error instanceof ExtensionManagementError
+				&& error.code === ExtensionManagementErrorCode.NotAllowed
+				&& error.message === 'This extension is not allowed by your organization.');
+		}
+
+		assert.strictEqual(installFromGallery.callCount, 0);
+	});
+
 	test('test extension state computation', async () => {
 		const gallery = aGalleryExtension('gallery1');
 		testObject = await aWorkbenchService();
@@ -420,6 +1077,113 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		assert.ok(!testObject.local[0].outdated);
 	});
 
+	test('test isAutoUpdateDelayed returns true for a recently published version', async () => {
+		testObject = await anOutdatedExtensionWorkbenchService(Date.now() - (1000 * 60 * 60) /* 1 hour ago */);
+
+		assert.strictEqual(testObject.local[0].outdated, true);
+		assert.strictEqual(testObject.isAutoUpdateDelayed(testObject.local[0]), true);
+	});
+
+	test('test isAutoUpdateDelayed returns true for a recently published signed version', async () => {
+		testObject = await anOutdatedExtensionWorkbenchService(Date.now() - (1000 * 60 * 60) /* 1 hour ago */, true);
+
+		assert.strictEqual(testObject.local[0].outdated, true);
+		assert.strictEqual(testObject.isAutoUpdateDelayed(testObject.local[0]), true);
+	});
+
+	test('test isAutoUpdateDelayed returns false for a version published more than 2 hours ago', async () => {
+		testObject = await anOutdatedExtensionWorkbenchService(Date.now() - (1000 * 60 * 60 * 3) /* 3 hours ago */);
+
+		assert.strictEqual(testObject.local[0].outdated, true);
+		assert.strictEqual(testObject.isAutoUpdateDelayed(testObject.local[0]), false);
+	});
+
+	test('test isAutoUpdateDelayed returns false for a version with a future published timestamp', async () => {
+		testObject = await anOutdatedExtensionWorkbenchService(Date.now() + (1000 * 60 * 60) /* 1 hour in the future */);
+
+		assert.strictEqual(testObject.local[0].outdated, true);
+		assert.strictEqual(testObject.isAutoUpdateDelayed(testObject.local[0]), false);
+	});
+
+	test('test isAutoUpdateDelayed returns false when auto update is disabled', async () => {
+		stubConfiguration(false);
+		testObject = await anOutdatedExtensionWorkbenchService(Date.now() - (1000 * 60 * 60) /* 1 hour ago */);
+
+		assert.strictEqual(testObject.local[0].outdated, true);
+		assert.strictEqual(testObject.isAutoUpdateDelayed(testObject.local[0]), false);
+	});
+
+	test('test getAutoUpdateDelayRemaining returns remaining time within the delay window', async () => {
+		testObject = await anOutdatedExtensionWorkbenchService(Date.now() - (1000 * 60 * 60) /* 1 hour ago */);
+
+		const remaining = testObject.getAutoUpdateDelayRemaining(testObject.local[0]);
+		// Published 1 hour ago, so ~1 hour of the 2 hour window remains.
+		assert.ok(remaining > (1000 * 60 * 30) && remaining <= (1000 * 60 * 60), `unexpected remaining time ${remaining}`);
+	});
+
+	test('test getAutoUpdateDelayRemaining returns remaining time regardless of signing', async () => {
+		testObject = await anOutdatedExtensionWorkbenchService(Date.now() - (1000 * 60 * 60) /* 1 hour ago */, false);
+
+		const remaining = testObject.getAutoUpdateDelayRemaining(testObject.local[0]);
+		assert.ok(remaining > (1000 * 60 * 30) && remaining <= (1000 * 60 * 60), `unexpected remaining time ${remaining}`);
+	});
+
+	test('test getAutoUpdateDelayRemaining returns 0 when the published timestamp is missing', async () => {
+		testObject = await anOutdatedExtensionWorkbenchService(undefined);
+
+		assert.strictEqual(testObject.getAutoUpdateDelayRemaining(testObject.local[0]), 0);
+	});
+
+	test('test getAutoUpdateDelayRemaining returns 0 for a trusted publisher', async () => {
+		instantiationService.stub(IProductService, { ...TestProductService, trustedExtensionPublishers: ['pub'] });
+		testObject = await anOutdatedExtensionWorkbenchService(Date.now() - (1000 * 60 * 60) /* 1 hour ago */);
+
+		assert.strictEqual(testObject.getAutoUpdateDelayRemaining(testObject.local[0]), 0);
+		assert.strictEqual(testObject.isAutoUpdateDelayed(testObject.local[0]), false);
+	});
+
+	test('test delayed auto update does not reschedule the marketplace update check', () => runWithFakedTimers({ useFakeTimers: true, startTime: 1000 * 60 * 60 * 3 }, async () => {
+		const local = aLocalExtension('a', { version: '1.0.1' });
+		const gallery = aGalleryExtension(local.manifest.name, {
+			identifier: local.identifier,
+			version: '1.0.2',
+			lastUpdated: Date.now() - (1000 * 60 * 60)
+		});
+		let updateCheckCount = 0;
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stub(IExtensionGalleryService, 'getExtensions', async () => {
+			updateCheckCount++;
+			return [gallery];
+		});
+
+		testObject = await aWorkbenchService();
+		await testObject.checkForUpdates();
+		await timeout(1001);
+		const updateCheckCountBeforeQuarantineExpires = updateCheckCount;
+
+		await timeout(1000 * 60 * 60);
+
+		assert.strictEqual(updateCheckCount, updateCheckCountBeforeQuarantineExpires);
+		testObject.dispose();
+	}));
+
+	test('test getAutoUpdateValue normalizes legacy and migrated values', async () => {
+		const expected = new Map<unknown, AutoUpdateConfigurationValue>([
+			['on', 'on'],
+			['off', 'off'],
+			['delayed', 'on'],
+			['onlySelectedExtensions', 'off'],
+			[true, 'on'],
+			[false, 'off'],
+			['onlyEnabledExtensions', 'on'],
+		]);
+		for (const [configured, normalized] of expected) {
+			stubConfiguration(configured);
+			testObject = await aWorkbenchService();
+			assert.strictEqual(testObject.getAutoUpdateValue(), normalized, `unexpected value for ${String(configured)}`);
+		}
+	});
+
 	test('test canInstall returns false for extensions with out gallery', async () => {
 		const local = aLocalExtension('a', { version: '1.0.1' }, { type: ExtensionType.System });
 		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
@@ -454,6 +1218,111 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 
 		await Event.toPromise(Event.filter(testObject.onChange, e => !!e?.gallery));
 		assert.equal(await testObject.canInstall(target), true);
+	});
+
+	test('test canInstall rejects blocked extensions', async () => {
+		const gallery = aGalleryExtension('blocked', {
+			blockingInfo: { origin: ExtensionBlockingOrigin.Policy, scope: ExtensionBlockingScope.Extension }
+		});
+		instantiationService.stubPromise(IExtensionGalleryService, 'query', aPage(gallery));
+		testObject = await aWorkbenchService();
+
+		const extension = (await testObject.queryGallery(CancellationToken.None)).firstPage[0];
+		const result = await testObject.canInstall(extension);
+
+		assert.strictEqual(result === true ? undefined : result.value, 'This extension is not allowed by your organization.');
+	});
+
+	test('Marketplace advice allows installation and auto updates while legacy restrictions remain effective on fallback', async () => {
+		let gallery = aGalleryExtension('deprecated', { deprecationInfo: { source: 'marketplace', additionalInfo: 'Publisher advice' } });
+		instantiationService.stub(IExtensionGalleryService, 'query', async () => aPage(gallery));
+		instantiationService.stubPromise(IWorkbenchExtensionManagementService, 'getExtensionsControlManifest', {
+			malicious: [], search: [], deprecated: { 'pub.deprecated': { disallowInstall: true, additionalInfo: 'Legacy restriction' } }
+		});
+		testObject = await aWorkbenchService();
+		const states: { installable: boolean; autoUpdate: boolean }[] = [];
+		for (const enabled of [true, false, true]) {
+			await instantiationService.get(IConfigurationService).updateValue(MarketplaceDeprecationConfigKey, enabled);
+			const [extension] = (await testObject.queryGallery(CancellationToken.None)).firstPage;
+			states.push({ installable: await testObject.canInstall(extension) === true, autoUpdate: testObject.isAutoUpdateEnabledFor(extension) });
+		}
+		gallery = aGalleryExtension('deprecated');
+		const [refreshed] = (await testObject.queryGallery(CancellationToken.None)).firstPage;
+		states.push({ installable: await testObject.canInstall(refreshed) === true, autoUpdate: testObject.isAutoUpdateEnabledFor(refreshed) });
+		assert.deepStrictEqual({ states, fallback: refreshed.deprecationInfo }, {
+			states: [
+				{ installable: true, autoUpdate: true },
+				{ installable: false, autoUpdate: false },
+				{ installable: true, autoUpdate: true },
+				{ installable: false, autoUpdate: false }
+			],
+			fallback: { disallowInstall: true, additionalInfo: 'Legacy restriction' }
+		});
+	});
+
+	suite('installExtension waits for installed inventory', () => {
+		for (const { name, version, preRelease, disabled } of [
+			{ name: 'newer pre-release', version: '1.26.54', preRelease: true, disabled: false },
+			{ name: 'newer release', version: '1.26.54', preRelease: false, disabled: false },
+			{ name: 'same release', version: '1.26.53', preRelease: false, disabled: false },
+			{ name: 'older release', version: '1.26.52', preRelease: false, disabled: false },
+			{ name: 'disabled pre-release', version: '1.26.54', preRelease: true, disabled: true },
+			{ name: 'missing extension', version: undefined, preRelease: false, disabled: false }
+		]) {
+			test(name, async () => {
+				const gallery = aGalleryExtension('a', { version: '1.26.53' }, { isPreReleaseVersion: false });
+				const local = version ? aLocalExtension('a', { version }, {
+					isPreReleaseVersion: preRelease, preRelease, installedTimestamp: 1000
+				}) : undefined;
+				const inventory = new DeferredPromise<ILocalExtension[]>();
+				instantiationService.stub(IExtensionManagementService, 'getInstalled', async () => [...await inventory.p]);
+				instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [gallery]);
+				instantiationService.stub(IProgressService, {
+					withProgress: (_options, task) => task({ report() { } })
+				});
+				const installFromGallery = sinon.spy(async (extension: IGalleryExtension) => {
+					const installed = aLocalExtension(extension.name, { version: extension.version }, {
+						isPreReleaseVersion: extension.properties.isPreReleaseVersion, installedTimestamp: 2000
+					});
+					didInstallEvent.fire([{
+						identifier: installed.identifier, source: extension, local: installed,
+						operation: InstallOperation.Install, profileLocation: null!
+					}]);
+					return installed;
+				});
+				instantiationService.stub(IWorkbenchExtensionManagementService, 'installFromGallery', installFromGallery);
+				instantiationService.stub(IWorkbenchExtensionManagementService, 'updateFromGallery', installFromGallery);
+				if (local && disabled) {
+					await instantiationService.get(IWorkbenchExtensionEnablementService).setEnablement([local], EnablementState.DisabledGlobally);
+				}
+				testObject = disposableStore.add(instantiationService.createInstance(ExtensionsWorkbenchService));
+				instantiationService.stub(IExtensionsWorkbenchService, testObject);
+				const install = sinon.spy(testObject, 'install');
+				const command = CommandsRegistry.getCommand('workbench.extensions.installExtension');
+				assert.ok(command);
+
+				const pending = instantiationService.invokeFunction(command.handler, gallery.identifier.id, { enable: true });
+				const installedBeforeInventoryLoaded = install.called;
+				await inventory.complete(local ? [local] : []);
+				await pending;
+
+				assert.deepStrictEqual({
+					installedBeforeInventoryLoaded,
+					installCount: installFromGallery.callCount,
+					version: testObject.local[0].version,
+					preRelease: testObject.local[0].local?.isPreReleaseVersion,
+					installedTimestamp: testObject.local[0].local?.installedTimestamp,
+					enablement: testObject.local[0].enablementState
+				}, {
+					installedBeforeInventoryLoaded: false,
+					installCount: local ? 0 : 1,
+					version: version ?? gallery.version,
+					preRelease,
+					installedTimestamp: local ? 1000 : 2000,
+					enablement: EnablementState.EnabledGlobally
+				});
+			});
+		}
 	});
 
 	test('test onchange event is triggered while installing', async () => {
@@ -907,6 +1776,74 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 				return testObject.setEnablement(testObject.local[0], EnablementState.DisabledGlobally)
 					.then(() => assert.fail('An extension with dependent should not be disabled'), () => null);
 			});
+	});
+
+	test('test reload prompt when disabling running extension', async () => {
+		const localExtension = aLocalExtension('my_extension', {}, { identifier: { id: 'my_publisher.my_extension' } });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [localExtension]);
+
+		// Mock a running extension (not under development)
+		const runningExtension = {
+			identifier: new ExtensionIdentifier('my_publisher.my_extension'),
+			name: 'my_extension',
+			publisher: 'my_publisher',
+			version: '1.0.0',
+			engines: { vscode: '*' },
+			extensionLocation: localExtension.location,
+			isBuiltin: false,
+			isUserBuiltin: false,
+			isUnderDevelopment: false,
+			targetPlatform: getTargetPlatform(platform, arch),
+			preRelease: false
+		};
+		instantiationService.stub(IExtensionService, {
+			onDidChangeExtensions: Event.None,
+			extensions: [runningExtension],
+			canAddExtension() { return false; },
+			canRemoveExtension() { return false; },
+			async whenInstalledExtensionsRegistered() { return true; }
+		});
+
+		testObject = await aWorkbenchService();
+		const extension = testObject.local[0];
+
+		// Extension should require reload action when disabling
+		await testObject.setEnablement(extension, EnablementState.DisabledGlobally);
+		assert.strictEqual(extension.runtimeState?.action, ExtensionRuntimeActionType.RestartExtensions);
+	});
+
+	test('test no reload prompt when disabling extension under development', async () => {
+		const localExtension = aLocalExtension('my_extension', {}, { identifier: { id: 'my_publisher.my_extension' } });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [localExtension]);
+
+		// Mock a running extension under development
+		const runningExtension = {
+			identifier: new ExtensionIdentifier('my_publisher.my_extension'),
+			name: 'my_extension',
+			publisher: 'my_publisher',
+			version: '1.0.0',
+			engines: { vscode: '*' },
+			extensionLocation: localExtension.location,
+			isBuiltin: false,
+			isUserBuiltin: false,
+			isUnderDevelopment: true,
+			targetPlatform: getTargetPlatform(platform, arch),
+			preRelease: false
+		};
+		instantiationService.stub(IExtensionService, {
+			onDidChangeExtensions: Event.None,
+			extensions: [runningExtension],
+			canAddExtension() { return false; },
+			canRemoveExtension() { return false; },
+			async whenInstalledExtensionsRegistered() { return true; }
+		});
+
+		testObject = await aWorkbenchService();
+		const extension = testObject.local[0];
+
+		// Extension should have no reload action required when disabling
+		await testObject.setEnablement(extension, EnablementState.DisabledGlobally);
+		assert.strictEqual(extension.runtimeState, undefined);
 	});
 
 	test('test enable extension with dependencies enable all', async () => {
@@ -1623,9 +2560,23 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		return workbenchService;
 	}
 
+	async function anOutdatedExtensionWorkbenchService(lastUpdated: number | undefined, isSigned: boolean = true): Promise<ExtensionsWorkbenchService> {
+		const local = aLocalExtension('a', { version: '1.0.1' });
+		const gallery = aGalleryExtension(local.manifest.name, { identifier: local.identifier, version: '1.0.2', lastUpdated, isSigned });
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'query', aPage(gallery));
+		instantiationService.stubPromise(IExtensionGalleryService, 'getCompatibleExtension', gallery);
+		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [gallery]);
+		const workbenchService = await aWorkbenchService();
+		await workbenchService.checkForUpdates();
+		return workbenchService;
+	}
+
 	function stubConfiguration(autoUpdateValue?: any, autoCheckUpdatesValue?: any): void {
 		const values: any = {
+			[MarketplaceDeprecationConfigKey]: true,
 			[AutoUpdateConfigurationKey]: autoUpdateValue ?? true,
+			[AutoUpdateDelayConfigurationKey]: 2,
 			[AutoCheckUpdatesConfigurationKey]: autoCheckUpdatesValue ?? true
 		};
 		const emitter = disposableStore.add(new Emitter<IConfigurationChangeEvent>());
@@ -1641,7 +2592,7 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 					source: ConfigurationTarget.USER,
 					change: { keys: [], overrides: [] },
 					affectsConfiguration(configuration, overrides) {
-						return true;
+						return configuration === key;
 					},
 				});
 			},

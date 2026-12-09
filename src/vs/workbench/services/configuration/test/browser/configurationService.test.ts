@@ -8,11 +8,13 @@ import * as sinon from 'sinon';
 import { URI } from '../../../../../base/common/uri.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
-import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, keyFromOverrideIdentifiers } from '../../../../../platform/configuration/common/configurationRegistry.js';
-import { WorkspaceService } from '../../browser/configurationService.js';
+import { allSettings, IConfigurationDefaults, IConfigurationNode, IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, keyFromOverrideIdentifiers } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { ConfigurationService } from '../../../../../platform/configuration/common/configurationService.js';
+import { getGlobalConfigurationValue } from '../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
+import { ConfigurationDefaultOverridesContribution, WorkspaceService } from '../../browser/configurationService.js';
 import { ConfigurationEditingErrorCode } from '../../common/configurationEditing.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
-import { IWorkspaceContextService, WorkbenchState, IWorkspaceFoldersChangeEvent, ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, WorkbenchState, IWorkspaceFoldersChangeEvent, ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier, IAnyWorkspaceIdentifier, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { workbenchInstantiationService, RemoteFileSystemProvider, TestEnvironmentService, TestTextFileService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -33,9 +35,11 @@ import { SignService } from '../../../../../platform/sign/browser/signService.js
 import { FileUserDataProvider } from '../../../../../platform/userData/common/fileUserDataProvider.js';
 import { IKeybindingEditingService, KeybindingsEditingService } from '../../../keybinding/common/keybindingEditing.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
-import { timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { ITreatmentWithAssignment, IWorkbenchAssignmentService } from '../../../assignment/common/assignmentService.js';
+import { IExtensionService } from '../../../extensions/common/extensions.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { BrowserWorkbenchEnvironmentService, IBrowserWorkbenchEnvironmentService } from '../../../environment/browser/environmentService.js';
@@ -52,7 +56,1015 @@ import { IUserDataProfileService } from '../../../userDataProfile/common/userDat
 import { TasksSchemaProperties } from '../../../../contrib/tasks/common/tasks.js';
 import { RemoteSocketFactoryService } from '../../../../../platform/remote/common/remoteSocketFactoryService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { PolicyCategory } from '../../../../../base/common/policy.js';
+import { ExperimentalSettingsService } from '../../common/experimentalSettings.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { CancellationError, errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
+
+suite('ConfigurationDefaultOverridesContribution', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+
+	type TestContribution = {
+		_store: DisposableStore;
+		processedExperimentalSettings: Set<string>;
+		autoExperimentalSettings: Set<string>;
+		pendingStartupExperimentalSettings: Set<string>;
+		keyedExperimentalSettings: Map<string, unknown>;
+		registeredExperimentalDefaults: Map<string, IConfigurationDefaults>;
+		assignmentRequests: Map<string, object>;
+		experimentalSettingsService: ExperimentalSettingsService;
+		logService: NullLogService;
+		configurationRegistry: IConfigurationRegistry;
+		workbenchAssignmentService: {
+			getTreatmentWithAssignment<T extends string | number | boolean>(name: string): Promise<ITreatmentWithAssignment<T>>;
+		};
+		environmentService: { isSessionsWindow: boolean };
+		processExperimentalSettings(properties: Iterable<string>, autoRefetch: boolean): Promise<void>;
+	};
+
+	// Builds the contribution without running its constructor so that `processExperimentalSettings`
+	// can be driven directly, resolving treatments from the given (mutable) record.
+	function createTestContribution(treatments: Record<string, unknown>): TestContribution {
+		const contribution = Object.create(ConfigurationDefaultOverridesContribution.prototype) as TestContribution;
+		contribution._store = store.add(new DisposableStore());
+		contribution.processedExperimentalSettings = new Set();
+		contribution.autoExperimentalSettings = new Set();
+		contribution.pendingStartupExperimentalSettings = new Set();
+		contribution.keyedExperimentalSettings = new Map();
+		contribution.registeredExperimentalDefaults = new Map();
+		contribution.assignmentRequests = new Map();
+		contribution.experimentalSettingsService = store.add(new ExperimentalSettingsService());
+		contribution.logService = new NullLogService();
+		contribution.configurationRegistry = configurationRegistry;
+		contribution.workbenchAssignmentService = {
+			getTreatmentWithAssignment: async <T extends string | number | boolean>(name: string) => ({
+				value: treatments[name] as T | undefined,
+				hasAssignment: Promise.resolve(treatments[name] !== undefined),
+			}),
+		};
+		contribution.environmentService = { isSessionsWindow: false };
+		return contribution;
+	}
+
+	const firstSetting = 'test.firstAutoExperimentalSetting';
+	const secondSetting = 'test.secondAutoExperimentalSetting';
+	const configuration: IConfigurationNode = {
+		id: 'test.autoExperimentalSettings',
+		type: 'object',
+		properties: {
+			[firstSetting]: {
+				type: 'string',
+				default: 'control',
+				experiment: {
+					mode: 'auto',
+					name: 'testFirstAutoExperimentalSetting'
+				}
+			},
+			[secondSetting]: {
+				type: 'string',
+				default: 'control',
+				experiment: {
+					mode: 'auto',
+					name: 'testSecondAutoExperimentalSetting'
+				}
+			}
+		}
+	};
+
+	const arraySetting = 'test.arrayExperimentalSetting';
+	const arrayConfiguration: IConfigurationNode = {
+		properties: {
+			[arraySetting]: {
+				type: 'array',
+				items: { type: 'string' },
+				default: [],
+				scope: ConfigurationScope.APPLICATION,
+				experiment: { mode: 'auto' },
+			}
+		}
+	};
+
+	test('decodes and refetches array experiment defaults while preserving explicit empty user settings', async () => {
+		const treatments: Record<string, unknown> = {};
+		const contribution = createTestContribution(treatments);
+		configurationRegistry.registerConfiguration(arrayConfiguration);
+		store.add(toDisposable(() => {
+			configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			configurationRegistry.deregisterConfigurations([arrayConfiguration]);
+		}));
+		const fileService = store.add(new FileService(contribution.logService));
+		store.add(fileService.registerProvider('test-experiments', store.add(new InMemoryFileSystemProvider())));
+		const settingsResource = URI.from({ scheme: 'test-experiments', path: '/settings.json' });
+		await fileService.writeFile(settingsResource, VSBuffer.fromString(JSON.stringify({ [arraySetting]: [] })));
+		const configurationService = store.add(new ConfigurationService(settingsResource, fileService, new NullPolicyService(), contribution.logService));
+		await configurationService.initialize();
+
+		const cases = [
+			{ treatment: undefined, defaultValue: [], assigned: false, overrides: 0 },
+			{ treatment: '[]', defaultValue: [], assigned: true, overrides: 0 },
+			{ treatment: '["owner/first"]', defaultValue: ['owner/first'], assigned: true, overrides: 1 },
+			{ treatment: '["owner/first"]', defaultValue: ['owner/first'], assigned: true, overrides: 1 },
+			{ treatment: '["team/second"]', defaultValue: ['team/second'], assigned: true, overrides: 1 },
+			{ treatment: undefined, defaultValue: [], assigned: false, overrides: 0 },
+			{ treatment: ['owner/native'], defaultValue: ['owner/native'], assigned: true, overrides: 1 },
+			{ treatment: '[]', defaultValue: [], assigned: true, overrides: 1 },
+		];
+		const results = [];
+		for (const { treatment } of cases) {
+			treatments[`config.${arraySetting}`] = treatment;
+			await contribution.processExperimentalSettings([arraySetting], results.length > 0);
+			const { defaultValue, userValue, value } = configurationService.inspect<string[]>(arraySetting);
+			results.push({
+				defaultValue, userValue, value,
+				assigned: contribution.experimentalSettingsService.hasAssignment(arraySetting),
+				overrides: contribution.registeredExperimentalDefaults.size,
+			});
+		}
+		assert.deepStrictEqual(results, cases.map(({ defaultValue, assigned, overrides }) => ({
+			defaultValue, userValue: [], value: [], assigned, overrides,
+		})));
+	});
+
+	test('logs invalid array treatments and removes stale defaults without discarding assignment metadata', async () => {
+		const treatments: Record<string, unknown> = {};
+		const contribution = createTestContribution(treatments);
+		const errors: unknown[][] = [];
+		contribution.logService = new class extends NullLogService {
+			override error(...args: unknown[]): void { errors.push(args); }
+		}();
+		configurationRegistry.registerConfiguration(arrayConfiguration);
+		store.add(toDisposable(() => {
+			configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			configurationRegistry.deregisterConfigurations([arrayConfiguration]);
+		}));
+		const invalidTreatments = ['["private/repo"', '{"repository":"private/repo"}', '"private/repo"', 'null', 'true', '1', { repository: 'private/repo' }, null, true, 1];
+		const results = [];
+		for (const treatment of invalidTreatments) {
+			treatments[`config.${arraySetting}`] = '["owner/first"]';
+			await contribution.processExperimentalSettings([arraySetting], true);
+			treatments[`config.${arraySetting}`] = treatment;
+			await contribution.processExperimentalSettings([arraySetting], true);
+			results.push({
+				default: configurationRegistry.getConfigurationProperties()[arraySetting].default,
+				source: configurationRegistry.getConfigurationProperties()[arraySetting].defaultValueSource,
+				assigned: contribution.experimentalSettingsService.hasAssignment(arraySetting),
+				overrides: contribution.registeredExperimentalDefaults.size,
+				errors: errors.splice(0),
+			});
+		}
+		assert.deepStrictEqual(results, invalidTreatments.map(() => ({
+			default: [], source: undefined, assigned: true, overrides: 0,
+			errors: [['ConfigurationService#processExperimentalSettings', arraySetting, 'Expected an array or a JSON-encoded array treatment.']],
+		})));
+	});
+
+	test('preserves scalar treatments including JSON-looking strings for non-array settings', async () => {
+		const values = [
+			['boolean', false, true],
+			['boolean', true, false],
+			['number', 0, 42],
+			['string', 'control', '["owner/repo"]'],
+			['string', 'control', '{"repository":"owner/repo"}'],
+		] as const;
+		const properties = Object.fromEntries(values.map(([type, defaultValue], index) => [`test.scalarTreatment${index}`, {
+			type, default: defaultValue, experiment: { mode: 'auto' as const },
+		}]));
+		const scalarConfiguration: IConfigurationNode = { properties };
+		const contribution = createTestContribution(Object.fromEntries(Object.keys(properties).map((key, index) => [`config.${key}`, values[index][2]])));
+		configurationRegistry.registerConfiguration(scalarConfiguration);
+		store.add(toDisposable(() => {
+			configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			configurationRegistry.deregisterConfigurations([scalarConfiguration]);
+		}));
+		await contribution.processExperimentalSettings(Object.keys(properties), false);
+		assert.deepStrictEqual(Object.keys(properties).map(key => configurationRegistry.getConfigurationProperties()[key].default), values.map(([, , treatment]) => treatment));
+	});
+
+	test('decodes array treatments and preserves values of the other types of union settings', async () => {
+		const key = 'test.unionArrayExperimentalSetting';
+		const unionConfiguration: IConfigurationNode = {
+			properties: { [key]: { type: ['boolean', 'array'], items: { type: 'string' }, default: false, experiment: { mode: 'auto' } } },
+		};
+		const treatments: Record<string, unknown> = {};
+		const contribution = createTestContribution(treatments);
+		const errors: unknown[][] = [];
+		contribution.logService = new class extends NullLogService {
+			override error(...args: unknown[]): void { errors.push(args); }
+		}();
+		configurationRegistry.registerConfiguration(unionConfiguration);
+		store.add(toDisposable(() => {
+			configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			configurationRegistry.deregisterConfigurations([unionConfiguration]);
+		}));
+		const treatmentValues = [true, '["pub.first"]', ['pub.native'], 'false', '{"id":"pub.first"}'];
+		const results = [];
+		for (const treatment of treatmentValues) {
+			treatments[`config.${key}`] = treatment;
+			await contribution.processExperimentalSettings([key], results.length > 0);
+			results.push({ default: configurationRegistry.getConfigurationProperties()[key].default, errors: errors.splice(0) });
+		}
+		assert.deepStrictEqual(results, [
+			{ default: true, errors: [] },
+			{ default: ['pub.first'], errors: [] },
+			{ default: ['pub.native'], errors: [] },
+			{ default: false, errors: [] },
+			{ default: false, errors: [['ConfigurationService#processExperimentalSettings', key, 'Expected an array or a JSON-encoded array treatment.']] },
+		]);
+	});
+
+	test('retries invalid startup array treatments until a valid value resolves, then latches it', async () => {
+		const key = 'test.startupArrayExperimentalSetting';
+		const startupConfiguration: IConfigurationNode = {
+			properties: { [key]: { type: 'array', default: [], experiment: { mode: 'startup' } } },
+		};
+		const treatments: Record<string, unknown> = {};
+		const contribution = createTestContribution(treatments);
+		configurationRegistry.registerConfiguration(startupConfiguration);
+		store.add(toDisposable(() => {
+			configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			configurationRegistry.deregisterConfigurations([startupConfiguration]);
+		}));
+		const results = [];
+		for (const treatment of [undefined, 'not JSON', '["owner/first"]', '["team/second"]', undefined]) {
+			treatments[`config.${key}`] = treatment;
+			await contribution.processExperimentalSettings([key], results.length > 0);
+			results.push({
+				default: configurationRegistry.getConfigurationProperties()[key].default,
+				pending: contribution.pendingStartupExperimentalSettings.has(key),
+				assigned: contribution.experimentalSettingsService.hasAssignment(key),
+			});
+		}
+		assert.deepStrictEqual(results, [
+			{ default: [], pending: true, assigned: false },
+			{ default: [], pending: true, assigned: true },
+			{ default: ['owner/first'], pending: false, assigned: true },
+			{ default: ['owner/first'], pending: false, assigned: true },
+			{ default: ['owner/first'], pending: false, assigned: true },
+		]);
+	});
+
+	test('applies and refetches hidden experiments through configuration change events', async () => {
+		const key = 'test.hiddenAutoExperiment';
+		const hiddenConfiguration: IConfigurationNode = {
+			properties: { [key]: { type: 'boolean', default: false, included: false, experiment: { mode: 'auto' }, agentHost: { key: 'testHiddenExperiment' } } },
+		};
+		configurationRegistry.registerConfiguration(hiddenConfiguration);
+		const logService = new NullLogService();
+		const fileService = store.add(new FileService(logService));
+		store.add(fileService.registerProvider('test-experiments', store.add(new InMemoryFileSystemProvider())));
+		const configurationService = store.add(new ConfigurationService(URI.from({ scheme: 'test-experiments', path: '/settings.json' }), fileService, new NullPolicyService(), logService));
+		await configurationService.initialize();
+		const onDidRefetchAssignments = store.add(new Emitter<void>());
+		let treatment: boolean | undefined = true;
+		const assignmentService = {
+			onDidRefetchAssignments: onDidRefetchAssignments.event,
+			getTreatmentWithAssignment: async (name: string) => ({
+				value: name === `config.${key}` ? treatment : undefined,
+				hasAssignment: Promise.resolve(name === `config.${key}` && treatment !== undefined),
+			}),
+		} as unknown as IWorkbenchAssignmentService;
+		const defaults = [configurationService.inspect<boolean>(key).defaultValue];
+		const mirrored: (boolean | undefined)[] = [];
+		store.add(configurationService.onDidChangeConfiguration(e => {
+			if (e.source === ConfigurationTarget.DEFAULT && e.affectsConfiguration(key)) {
+				mirrored.push(getGlobalConfigurationValue<boolean>(configurationService, key));
+			}
+		}));
+		const contribution = store.add(new ConfigurationDefaultOverridesContribution(
+			assignmentService,
+			{ whenInstalledExtensionsRegistered: async () => true } as unknown as IExtensionService,
+			configurationService as unknown as WorkspaceService,
+			{ isSessionsWindow: false } as unknown as IWorkbenchEnvironmentService,
+			logService,
+			store.add(new ExperimentalSettingsService()),
+		));
+		// Experiment defaults reach the configuration service through a DEFAULT change event.
+		const waitForDefault = async (value: boolean) => {
+			if (configurationService.inspect(key).defaultValue !== value) {
+				await Event.toPromise(Event.filter(configurationService.onDidChangeConfiguration, e => e.source === ConfigurationTarget.DEFAULT && configurationService.inspect(key).defaultValue === value));
+			}
+			defaults.push(configurationService.inspect<boolean>(key).defaultValue);
+		};
+		store.add(toDisposable(() => {
+			const internals = contribution as unknown as TestContribution;
+			configurationRegistry.deregisterDefaultConfigurations([...internals.registeredExperimentalDefaults.values()]);
+			configurationRegistry.deregisterConfigurations([hiddenConfiguration]);
+		}));
+		await waitForDefault(true);
+		await configurationService.updateValue(key, false);
+		const userOverride = getGlobalConfigurationValue(configurationService, key);
+		treatment = false;
+		onDidRefetchAssignments.fire();
+		await waitForDefault(false);
+		await configurationService.updateValue(key, undefined);
+		treatment = true;
+		onDidRefetchAssignments.fire();
+		await waitForDefault(true);
+		treatment = undefined;
+		onDidRefetchAssignments.fire();
+		await waitForDefault(false);
+		assert.deepStrictEqual({
+			defaults,
+			mirrored,
+			userOverride,
+			visible: !!configurationRegistry.getConfigurationProperties()[key] || !!allSettings.properties[key],
+		}, {
+			defaults: [false, true, false, true, false],
+			mirrored: [true, false, true, false],
+			userOverride: false,
+			visible: false,
+		});
+	});
+
+	test('replaces and removes auto-refetched overrides without changing other experiment defaults', async () => {
+		const treatments: Record<string, string | undefined> = {
+			testFirstAutoExperimentalSetting: 'firstTreatment',
+			testSecondAutoExperimentalSetting: 'secondTreatment',
+		};
+		const contribution = createTestContribution(treatments);
+		configurationRegistry.registerConfiguration(configuration);
+
+		store.add(toDisposable(() => {
+			if (contribution.registeredExperimentalDefaults.size) {
+				configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			}
+			configurationRegistry.deregisterConfigurations([configuration]);
+		}));
+		await contribution.processExperimentalSettings([firstSetting, secondSetting], false);
+		const initialDefaults = {
+			first: configurationRegistry.getConfigurationProperties()[firstSetting].default,
+			second: configurationRegistry.getConfigurationProperties()[secondSetting].default,
+		};
+
+		treatments.testFirstAutoExperimentalSetting = 'replacementTreatment';
+		await contribution.processExperimentalSettings([firstSetting], true);
+		const replacementDefaults = {
+			first: configurationRegistry.getConfigurationProperties()[firstSetting].default,
+			second: configurationRegistry.getConfigurationProperties()[secondSetting].default,
+		};
+
+		treatments.testFirstAutoExperimentalSetting = 'control';
+		await contribution.processExperimentalSettings([firstSetting], true);
+
+		assert.deepStrictEqual({
+			initialDefaults,
+			replacementDefaults,
+			controlDefaults: {
+				first: configurationRegistry.getConfigurationProperties()[firstSetting].default,
+				second: configurationRegistry.getConfigurationProperties()[secondSetting].default,
+			},
+		}, {
+			initialDefaults: {
+				first: 'firstTreatment',
+				second: 'secondTreatment',
+			},
+			replacementDefaults: {
+				first: 'replacementTreatment',
+				second: 'secondTreatment',
+			},
+			controlDefaults: {
+				first: 'control',
+				second: 'secondTreatment',
+			},
+		});
+	});
+
+	test('keeps an auto experiment override when it resolves again to the same value', async () => {
+		const treatments: Record<string, string | undefined> = {
+			testFirstAutoExperimentalSetting: 'treatment',
+			testSecondAutoExperimentalSetting: undefined,
+		};
+		const contribution = createTestContribution(treatments);
+		configurationRegistry.registerConfiguration(configuration);
+
+		const readDefault = () => configurationRegistry.getConfigurationProperties()[firstSetting].default;
+
+		store.add(toDisposable(() => {
+			if (contribution.registeredExperimentalDefaults.size) {
+				configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			}
+			configurationRegistry.deregisterConfigurations([configuration]);
+		}));
+		await contribution.processExperimentalSettings([firstSetting], false);
+		const afterInitial = readDefault();
+
+		// A refetch that resolves to the same value must not drop the override.
+		await contribution.processExperimentalSettings([firstSetting], true);
+		const afterRefetch = readDefault();
+
+		// Leaving the experiment removes the override again.
+		treatments.testFirstAutoExperimentalSetting = undefined;
+		await contribution.processExperimentalSettings([firstSetting], true);
+
+		assert.deepStrictEqual({ afterInitial, afterRefetch, afterLeavingExperiment: readDefault() }, {
+			afterInitial: 'treatment',
+			afterRefetch: 'treatment',
+			afterLeavingExperiment: 'control',
+		});
+	});
+
+	test('tracks default-equal assignments independently of default overrides', async () => {
+		const treatments: Record<string, string | undefined> = { testFirstAutoExperimentalSetting: 'control' };
+		const contribution = createTestContribution(treatments);
+		const changes: boolean[] = [];
+		store.add(contribution.experimentalSettingsService.onDidChangeAssignments(() => {
+			changes.push(contribution.experimentalSettingsService.hasAssignment(firstSetting));
+		}));
+		configurationRegistry.registerConfiguration(configuration);
+
+		store.add(toDisposable(() => configurationRegistry.deregisterConfigurations([configuration])));
+		await contribution.processExperimentalSettings([firstSetting], false);
+		const initial = {
+			assigned: contribution.experimentalSettingsService.hasAssignment(firstSetting),
+			source: configurationRegistry.getConfigurationProperties()[firstSetting].defaultValueSource,
+			overrides: contribution.registeredExperimentalDefaults.size,
+		};
+		await timeout(0);
+		await contribution.processExperimentalSettings([firstSetting], true);
+		treatments.testFirstAutoExperimentalSetting = undefined;
+		await contribution.processExperimentalSettings([firstSetting], true);
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			initial,
+			changes,
+			default: configurationRegistry.getConfigurationProperties()[firstSetting].default,
+			source: configurationRegistry.getConfigurationProperties()[firstSetting].defaultValueSource,
+			overrides: contribution.registeredExperimentalDefaults.size,
+		}, { initial: { assigned: true, source: undefined, overrides: 0 }, changes: [true, false], default: 'control', source: undefined, overrides: 0 });
+	});
+
+	test('recognizes falsy default-equal assignments using the default treatment names', async () => {
+		const values = [['boolean', false], ['number', 0], ['string', '']] as const;
+		const properties = Object.fromEntries(values.map(([type, value], index) => [`test.falsyAssignment${index}`, {
+			type,
+			default: value,
+			experiment: { mode: 'auto' as const },
+		}]));
+		const falsyConfiguration: IConfigurationNode = { id: 'test.falsyAssignments', properties };
+		const contribution = createTestContribution(Object.fromEntries(Object.keys(properties).map((key, index) => [`config.${key}`, values[index][1]])));
+		configurationRegistry.registerConfiguration(falsyConfiguration);
+		store.add(toDisposable(() => configurationRegistry.deregisterConfigurations([falsyConfiguration])));
+		await contribution.processExperimentalSettings(Object.keys(properties), false);
+		assert.deepStrictEqual({
+			assigned: Object.keys(properties).map(key => contribution.experimentalSettingsService.hasAssignment(key)),
+			overrides: contribution.registeredExperimentalDefaults.size,
+		}, { assigned: [true, true, true], overrides: 0 });
+	});
+
+	test('applies developer override defaults without waiting for assignment metadata', async () => {
+		const contribution = createTestContribution({});
+		const assignment = new DeferredPromise<boolean>();
+		contribution.workbenchAssignmentService.getTreatmentWithAssignment = async <T extends string | number | boolean>() => ({
+			value: 'override' as T,
+			hasAssignment: assignment.p,
+		});
+		configurationRegistry.registerConfiguration(configuration);
+		store.add(toDisposable(() => {
+			configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			configurationRegistry.deregisterConfigurations([configuration]);
+		}));
+		const pending = contribution.processExperimentalSettings([firstSetting], false);
+		await timeout(0);
+		const beforeMetadata = {
+			value: configurationRegistry.getConfigurationProperties()[firstSetting].default,
+			source: configurationRegistry.getConfigurationProperties()[firstSetting].defaultValueSource,
+			assigned: contribution.experimentalSettingsService.hasAssignment(firstSetting),
+		};
+		await assignment.complete(false);
+		await pending;
+		assert.deepStrictEqual({
+			beforeMetadata,
+			assigned: contribution.experimentalSettingsService.hasAssignment(firstSetting),
+		}, { beforeMetadata: { value: 'override', source: 'experiments', assigned: false }, assigned: false });
+	});
+
+	test('coalesces sequentially resolved configuration assignments into one notification', async () => {
+		const keys = Array.from({ length: 40 }, (_, index) => `test.batchedAssignment${index}`);
+		const batchedConfiguration: IConfigurationNode = {
+			id: 'test.batchedAssignments',
+			properties: Object.fromEntries(keys.map(key => [key, { type: 'string' as const, default: 'control', experiment: { mode: 'auto' as const } }])),
+		};
+		const contribution = createTestContribution(Object.fromEntries(keys.map(key => [`config.${key}`, 'control'])));
+		const changes: string[][] = [];
+		store.add(contribution.experimentalSettingsService.onDidChangeAssignments(keys => changes.push([...keys])));
+		configurationRegistry.registerConfiguration(batchedConfiguration);
+		store.add(toDisposable(() => configurationRegistry.deregisterConfigurations([batchedConfiguration])));
+		await contribution.processExperimentalSettings(keys, false);
+		await timeout(0);
+		assert.deepStrictEqual(changes, [keys]);
+	});
+
+	test('retains an assignment on resolution failure and reports the error', async () => {
+		const contribution = createTestContribution({ testFirstAutoExperimentalSetting: 'control' });
+		const errors: string[] = [];
+		contribution.logService = new class extends NullLogService {
+			override error(message: string): void { errors.push(message); }
+		}();
+		configurationRegistry.registerConfiguration(configuration);
+		store.add(toDisposable(() => configurationRegistry.deregisterConfigurations([configuration])));
+		await contribution.processExperimentalSettings([firstSetting], false);
+		contribution.workbenchAssignmentService.getTreatmentWithAssignment = async () => { throw new Error('unavailable'); };
+		await contribution.processExperimentalSettings([firstSetting], true);
+		assert.deepStrictEqual({
+			assigned: contribution.experimentalSettingsService.hasAssignment(firstSetting),
+			errors,
+		}, { assigned: true, errors: ['ConfigurationService#processExperimentalSettings'] });
+	});
+
+	for (const metadataOnly of [false, true]) {
+		test(`retains assignments without logging ${metadataOnly ? 'metadata' : 'treatment'} cancellation`, async () => {
+			const contribution = createTestContribution({ testFirstAutoExperimentalSetting: 'control' });
+			const errors: string[] = [];
+			contribution.logService = new class extends NullLogService {
+				override error(message: string): void { errors.push(message); }
+			}();
+			configurationRegistry.registerConfiguration(configuration);
+			store.add(toDisposable(() => configurationRegistry.deregisterConfigurations([configuration])));
+			await contribution.processExperimentalSettings([firstSetting], false);
+			contribution.workbenchAssignmentService.getTreatmentWithAssignment = async <T extends string | number | boolean>() => {
+				if (!metadataOnly) {
+					throw new CancellationError();
+				}
+				return { value: 'control' as T, hasAssignment: Promise.reject(new CancellationError()) };
+			};
+			await contribution.processExperimentalSettings([firstSetting], true);
+			assert.deepStrictEqual({ assigned: contribution.experimentalSettingsService.hasAssignment(firstSetting), errors }, { assigned: true, errors: [] });
+		});
+	}
+
+	test('retries unresolved startup settings after assignment-client cancellation', async () => {
+		const key = 'test.cancelledStartupAssignment';
+		const startupConfiguration: IConfigurationNode = {
+			id: 'test.cancelledStartup',
+			properties: { [key]: { type: 'string', default: 'control', experiment: { mode: 'startup' } } },
+		};
+		const contribution = createTestContribution({ [`config.${key}`]: 'control' });
+		const readTreatment = contribution.workbenchAssignmentService.getTreatmentWithAssignment;
+		contribution.workbenchAssignmentService.getTreatmentWithAssignment = async () => { throw new CancellationError(); };
+		configurationRegistry.registerConfiguration(startupConfiguration);
+		store.add(toDisposable(() => configurationRegistry.deregisterConfigurations([startupConfiguration])));
+		await contribution.processExperimentalSettings([key], false);
+		const pendingAfterCancellation = contribution.pendingStartupExperimentalSettings.has(key);
+		contribution.workbenchAssignmentService.getTreatmentWithAssignment = readTreatment;
+		await contribution.processExperimentalSettings([...contribution.pendingStartupExperimentalSettings], true);
+		assert.deepStrictEqual({
+			pendingAfterCancellation,
+			assigned: contribution.experimentalSettingsService.hasAssignment(key),
+			pendingAfterResolution: contribution.pendingStartupExperimentalSettings.has(key),
+		}, { pendingAfterCancellation: true, assigned: true, pendingAfterResolution: false });
+	});
+
+	test('removes assignment state when experiment metadata is removed', async () => {
+		const contribution = createTestContribution({ testFirstAutoExperimentalSetting: 'control' });
+		configurationRegistry.registerConfiguration(configuration);
+		store.add(toDisposable(() => configurationRegistry.deregisterConfigurations([configuration])));
+		await contribution.processExperimentalSettings([firstSetting], false);
+		configurationRegistry.deregisterConfigurations([configuration]);
+		await contribution.processExperimentalSettings([firstSetting], false);
+		assert.strictEqual(contribution.experimentalSettingsService.hasAssignment(firstSetting), false);
+	});
+
+	test('ignores a pending treatment after a hidden setting is deregistered', async () => {
+		const key = 'test.removedHiddenExperiment';
+		const hiddenConfiguration: IConfigurationNode = {
+			properties: { [key]: { type: 'boolean', default: false, included: false, experiment: { mode: 'auto' } } },
+		};
+		const contribution = createTestContribution({});
+		const gate = new DeferredPromise<void>();
+		contribution.workbenchAssignmentService.getTreatmentWithAssignment = async <T extends string | number | boolean>() => {
+			await gate.p;
+			return { value: true as T, hasAssignment: Promise.resolve(true) };
+		};
+		configurationRegistry.registerConfiguration(hiddenConfiguration);
+		try {
+			const pending = contribution.processExperimentalSettings([key], false);
+			configurationRegistry.deregisterConfigurations([hiddenConfiguration]);
+			await contribution.processExperimentalSettings([key], false);
+			await gate.complete();
+			await pending;
+			assert.deepStrictEqual({
+				registeredDefault: contribution.registeredExperimentalDefaults.has(key),
+				override: configurationRegistry.getConfigurationDefaultsOverrides().get(key),
+				assigned: contribution.experimentalSettingsService.hasAssignment(key),
+			}, { registeredDefault: false, override: undefined, assigned: false });
+		} finally {
+			await gate.complete();
+			configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			configurationRegistry.deregisterConfigurations([hiddenConfiguration]);
+		}
+	});
+
+	test('ignores assignment metadata from a superseded resolution', async () => {
+		const contribution = createTestContribution({ testFirstAutoExperimentalSetting: 'control' });
+		const assignment = new DeferredPromise<boolean>();
+		contribution.workbenchAssignmentService.getTreatmentWithAssignment = async <T extends string | number | boolean>() => ({
+			value: 'control' as T,
+			hasAssignment: assignment.p,
+		});
+		configurationRegistry.registerConfiguration(configuration);
+
+		store.add(toDisposable(() => configurationRegistry.deregisterConfigurations([configuration])));
+		const first = contribution.processExperimentalSettings([firstSetting], false);
+		await timeout(0);
+		contribution.workbenchAssignmentService.getTreatmentWithAssignment = async () => ({
+			value: undefined,
+			hasAssignment: Promise.resolve(false),
+		});
+		await contribution.processExperimentalSettings([firstSetting], true);
+		await assignment.complete(true);
+		await first;
+		assert.strictEqual(contribution.experimentalSettingsService.hasAssignment(firstSetting), false);
+	});
+
+	test('applies an auto experiment value that matches the schema default over another default override', async () => {
+		const overriddenSetting = 'test.overriddenAutoExperimentalSetting';
+		const overriddenConfiguration: IConfigurationNode = {
+			id: 'test.overriddenAutoExperimentalSettings',
+			type: 'object',
+			properties: {
+				[overriddenSetting]: {
+					type: 'string',
+					default: 'control',
+					experiment: {
+						mode: 'auto',
+						name: 'testOverriddenAutoExperimentalSetting'
+					}
+				}
+			}
+		};
+		// A competing default override that has not opted out of experiment overrides.
+		const otherDefaults: IConfigurationDefaults = { overrides: { [overriddenSetting]: 'otherDefault' }, source: 'otherDefaults' };
+		const treatments: Record<string, string | undefined> = {
+			testOverriddenAutoExperimentalSetting: 'control',
+		};
+		const contribution = createTestContribution(treatments);
+		configurationRegistry.registerConfiguration(overriddenConfiguration);
+		configurationRegistry.registerDefaultConfigurations([otherDefaults]);
+
+		const readDefault = () => configurationRegistry.getConfigurationProperties()[overriddenSetting].default;
+
+		store.add(toDisposable(() => {
+			if (contribution.registeredExperimentalDefaults.size) {
+				configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			}
+			configurationRegistry.deregisterDefaultConfigurations([otherDefaults]);
+			configurationRegistry.deregisterConfigurations([overriddenConfiguration]);
+		}));
+		const beforeExperiment = readDefault();
+		await contribution.processExperimentalSettings([overriddenSetting], false);
+		const afterInitial = readDefault();
+
+		await contribution.processExperimentalSettings([overriddenSetting], true);
+
+		assert.deepStrictEqual({ beforeExperiment, afterInitial, afterRefetch: readDefault() }, {
+			beforeExperiment: 'otherDefault',
+			afterInitial: 'control',
+			afterRefetch: 'control',
+		});
+	});
+
+	test('defers a startup experiment until its value first resolves, then latches it', async () => {
+		const startupSetting = 'test.startupExperimentalSetting';
+		const startupConfiguration: IConfigurationNode = {
+			id: 'test.startupExperimentalSettings',
+			type: 'object',
+			properties: {
+				[startupSetting]: {
+					type: 'string',
+					default: 'control',
+					experiment: {
+						mode: 'startup',
+						name: 'testStartupExperimentalSetting'
+					}
+				}
+			}
+		};
+		// The treatment is unavailable during the initial resolution (as with a sign-in gated
+		// assignments endpoint) and only becomes available on a later refetch.
+		const treatments: Record<string, string | undefined> = {
+			testStartupExperimentalSetting: undefined,
+		};
+		const contribution = createTestContribution(treatments);
+		configurationRegistry.registerConfiguration(startupConfiguration);
+
+		const readDefault = () => configurationRegistry.getConfigurationProperties()[startupSetting].default;
+		// Mirror the refetch handler, which re-resolves only pending startup settings.
+		const refetch = () => contribution.processExperimentalSettings([...contribution.pendingStartupExperimentalSettings], true);
+
+		store.add(toDisposable(() => {
+			if (contribution.registeredExperimentalDefaults.size) {
+				configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			}
+			configurationRegistry.deregisterConfigurations([startupConfiguration]);
+		}));
+		// Initial resolution: no value yet, so the default is untouched and the setting is pending.
+		await contribution.processExperimentalSettings([startupSetting], false);
+		const afterInitial = { default: readDefault(), pending: contribution.pendingStartupExperimentalSettings.has(startupSetting), assigned: contribution.experimentalSettingsService.hasAssignment(startupSetting) };
+
+		// The value becomes available; the next refetch resolves and latches it.
+		treatments.testStartupExperimentalSetting = 'treatment';
+		await refetch();
+		const afterResolved = { default: readDefault(), pending: contribution.pendingStartupExperimentalSettings.has(startupSetting), assigned: contribution.experimentalSettingsService.hasAssignment(startupSetting) };
+
+		// A later assignment change must not move a latched startup value.
+		treatments.testStartupExperimentalSetting = undefined;
+		await contribution.processExperimentalSettings([startupSetting], true);
+		const afterLatched = { default: readDefault(), pending: contribution.pendingStartupExperimentalSettings.has(startupSetting), assigned: contribution.experimentalSettingsService.hasAssignment(startupSetting) };
+
+		assert.deepStrictEqual({ afterInitial, afterResolved, afterLatched }, {
+			afterInitial: { default: 'control', pending: true, assigned: false },
+			afterResolved: { default: 'treatment', pending: false, assigned: true },
+			afterLatched: { default: 'treatment', pending: false, assigned: true },
+		});
+	});
+
+	test('does not re-resolve a startup experiment that already resolved at startup', async () => {
+		const startupSetting = 'test.resolvedStartupExperimentalSetting';
+		const startupConfiguration: IConfigurationNode = {
+			id: 'test.resolvedStartupExperimentalSettings',
+			type: 'object',
+			properties: {
+				[startupSetting]: {
+					type: 'string',
+					default: 'control',
+					experiment: {
+						mode: 'startup',
+						name: 'testResolvedStartupExperimentalSetting'
+					}
+				}
+			}
+		};
+		// The value is available during the initial resolution (as with the legacy endpoint, which
+		// resolves before sign-in).
+		const treatments: Record<string, string | undefined> = {
+			testResolvedStartupExperimentalSetting: 'treatment',
+		};
+		const contribution = createTestContribution(treatments);
+		configurationRegistry.registerConfiguration(startupConfiguration);
+
+		const readDefault = () => configurationRegistry.getConfigurationProperties()[startupSetting].default;
+		store.add(toDisposable(() => {
+			if (contribution.registeredExperimentalDefaults.size) {
+				configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
+			}
+			configurationRegistry.deregisterConfigurations([startupConfiguration]);
+		}));
+		// Initial resolution captures the value and latches it (it is never pending).
+		await contribution.processExperimentalSettings([startupSetting], false);
+		const afterInitial = { default: readDefault(), pending: contribution.pendingStartupExperimentalSettings.has(startupSetting) };
+
+		// A later assignment change (e.g. after sign-in) must not move an already-resolved value.
+		treatments.testResolvedStartupExperimentalSetting = 'changed';
+		await contribution.processExperimentalSettings([startupSetting], true);
+		const afterRefetch = { default: readDefault(), pending: contribution.pendingStartupExperimentalSettings.has(startupSetting) };
+
+		assert.deepStrictEqual({ afterInitial, afterRefetch }, {
+			afterInitial: { default: 'treatment', pending: false },
+			afterRefetch: { default: 'treatment', pending: false },
+		});
+	});
+
+	test('re-resolves pending startup settings when onDidRefetchAssignments fires', async () => {
+		const startupSetting = 'test.wiredStartupExperimentalSetting';
+		const startupConfiguration: IConfigurationNode = {
+			id: 'test.wiredStartupExperimentalSettings',
+			type: 'object',
+			properties: {
+				[startupSetting]: {
+					type: 'string',
+					default: 'control',
+					experiment: {
+						mode: 'startup',
+						name: 'testWiredStartupExperimentalSetting'
+					}
+				}
+			}
+		};
+		// No value at startup, so the setting stays pending until a value arrives on a refetch.
+		const treatments: Record<string, string | undefined> = {
+			testWiredStartupExperimentalSetting: undefined,
+		};
+		const onDidRefetchAssignments = store.add(new Emitter<void>());
+
+		// Construct the real contribution so the constructor's `onDidRefetchAssignments` -> refetch
+		// wiring is exercised end to end (rather than calling processExperimentalSettings directly).
+		const workbenchAssignmentService = {
+			onDidRefetchAssignments: onDidRefetchAssignments.event,
+			getTreatmentWithAssignment: async (name: string) => ({
+				value: treatments[name],
+				hasAssignment: Promise.resolve(treatments[name] !== undefined),
+			}),
+		} as unknown as IWorkbenchAssignmentService;
+		const extensionService = { whenInstalledExtensionsRegistered: async () => true } as unknown as IExtensionService;
+		// The constructor's initial resolution ends by reloading the defaults.
+		const initialResolution = new DeferredPromise<void>();
+		const workspaceService = { reloadConfiguration: async () => { initialResolution.complete(); } } as unknown as WorkspaceService;
+		const environmentService = { isSessionsWindow: false } as unknown as IWorkbenchEnvironmentService;
+
+		configurationRegistry.registerConfiguration(startupConfiguration);
+		const experimentalSettingsService = store.add(new ExperimentalSettingsService());
+		const contribution = store.add(new ConfigurationDefaultOverridesContribution(workbenchAssignmentService, extensionService, workspaceService, environmentService, new NullLogService(), experimentalSettingsService));
+		const internals = contribution as unknown as {
+			pendingStartupExperimentalSettings: Set<string>;
+			registeredExperimentalDefaults: Map<string, IConfigurationDefaults>;
+		};
+		const readDefault = () => configurationRegistry.getConfigurationProperties()[startupSetting].default;
+		const isResolved = () => readDefault() === 'treatment' && experimentalSettingsService.hasAssignment(startupSetting);
+
+		store.add(toDisposable(() => {
+			if (internals.registeredExperimentalDefaults.size) {
+				configurationRegistry.deregisterDefaultConfigurations([...internals.registeredExperimentalDefaults.values()]);
+			}
+			configurationRegistry.deregisterConfigurations([startupConfiguration]);
+		}));
+		// The constructor's initial resolution finds no value, so the setting becomes pending.
+		await initialResolution.p;
+		const afterInitial = { default: readDefault(), pending: internals.pendingStartupExperimentalSettings.has(startupSetting), assigned: experimentalSettingsService.hasAssignment(startupSetting) };
+
+		// A value arrives; firing the event must re-resolve the pending setting through the wiring.
+		treatments.testWiredStartupExperimentalSetting = 'treatment';
+		onDidRefetchAssignments.fire();
+		// The assignment is published after the default override is registered.
+		if (!isResolved()) {
+			await Event.toPromise(Event.filter(experimentalSettingsService.onDidChangeAssignments, isResolved));
+		}
+
+		assert.deepStrictEqual({ afterInitial, afterRefetch: { default: readDefault(), pending: internals.pendingStartupExperimentalSettings.has(startupSetting), assigned: experimentalSettingsService.hasAssignment(startupSetting) } }, {
+			afterInitial: { default: 'control', pending: true, assigned: false },
+			afterRefetch: { default: 'treatment', pending: false, assigned: true },
+		});
+	});
+
+	const keyedSetting = 'test.keyedExperimentalSetting';
+
+	function registerKeyedConfiguration(mode: 'startup' | 'auto'): () => unknown {
+		const keyedConfiguration: IConfigurationNode = {
+			id: 'test.keyedExperimentalSettings',
+			type: 'object',
+			properties: {
+				[keyedSetting]: {
+					type: 'object',
+					additionalProperties: { type: 'boolean' },
+					default: {},
+					scope: ConfigurationScope.APPLICATION,
+					experiment: { mode, name: 'testKeyedExperimentalSetting', keyed: true },
+				}
+			}
+		};
+		configurationRegistry.registerConfiguration(keyedConfiguration);
+		store.add(toDisposable(() => {
+			configurationRegistry.deregisterDefaultConfigurations(configurationRegistry.getRegisteredDefaultConfigurations().filter(defaults => defaults.overrides[keyedSetting] !== undefined));
+			configurationRegistry.deregisterConfigurations([keyedConfiguration]);
+		}));
+		return () => configurationRegistry.getConfigurationProperties()[keyedSetting].default;
+	}
+
+	test('resolves each requested key of a keyed experiment setting from its own treatment, while user values win per key', async () => {
+		const treatments: Record<string, unknown> = {
+			'testKeyedExperimentalSetting.first': true,
+			'testKeyedExperimentalSetting.second': false,
+			'testKeyedExperimentalSetting.unrequested': true,
+		};
+		const contribution = createTestContribution(treatments);
+		const readDefault = registerKeyedConfiguration('startup');
+		const fileService = store.add(new FileService(contribution.logService));
+		store.add(fileService.registerProvider('test-experiments', store.add(new InMemoryFileSystemProvider())));
+		const settingsResource = URI.from({ scheme: 'test-experiments', path: '/settings.json' });
+		await fileService.writeFile(settingsResource, VSBuffer.fromString(JSON.stringify({ [keyedSetting]: { second: true } })));
+		const configurationService = store.add(new ConfigurationService(settingsResource, fileService, new NullPolicyService(), contribution.logService));
+		await configurationService.initialize();
+
+		contribution.experimentalSettingsService.requestKeys(keyedSetting, ['first', 'second', 'third']);
+		await contribution.processExperimentalSettings([keyedSetting], false);
+
+		assert.deepStrictEqual({
+			default: readDefault(),
+			value: configurationService.getValue(keyedSetting),
+			assigned: contribution.experimentalSettingsService.hasAssignment(keyedSetting),
+			pending: contribution.pendingStartupExperimentalSettings.has(keyedSetting),
+		}, {
+			default: { first: true, second: false },
+			value: { first: true, second: true },
+			assigned: true,
+			// `third` has no value yet.
+			pending: true,
+		});
+	});
+
+	test('latches the first value of each key of a keyed startup experiment and resolves pending keys on refetch', async () => {
+		const treatments: Record<string, unknown> = { 'testKeyedExperimentalSetting.first': true };
+		const contribution = createTestContribution(treatments);
+		const readDefault = registerKeyedConfiguration('startup');
+		const snapshot = () => ({ default: readDefault(), pending: contribution.pendingStartupExperimentalSettings.has(keyedSetting) });
+
+		contribution.experimentalSettingsService.requestKeys(keyedSetting, ['first', 'second']);
+		await contribution.processExperimentalSettings([keyedSetting], false);
+		const initial = snapshot();
+
+		treatments['testKeyedExperimentalSetting.first'] = false;
+		treatments['testKeyedExperimentalSetting.second'] = true;
+		await contribution.processExperimentalSettings([...contribution.pendingStartupExperimentalSettings], true);
+		const refetched = snapshot();
+
+		treatments['testKeyedExperimentalSetting.second'] = false;
+		await contribution.processExperimentalSettings([keyedSetting], true);
+		const latched = snapshot();
+
+		assert.deepStrictEqual({ initial, refetched, latched }, {
+			initial: { default: { first: true }, pending: true },
+			refetched: { default: { first: true, second: true }, pending: false },
+			latched: { default: { first: true, second: true }, pending: false },
+		});
+	});
+
+	test('updates each key of a keyed auto experiment on refetch and removes keys whose assignment ended', async () => {
+		const treatments: Record<string, unknown> = { 'testKeyedExperimentalSetting.first': true, 'testKeyedExperimentalSetting.second': true };
+		const contribution = createTestContribution(treatments);
+		const readDefault = registerKeyedConfiguration('auto');
+		const snapshot = () => ({ default: readDefault(), assigned: contribution.experimentalSettingsService.hasAssignment(keyedSetting), overrides: contribution.registeredExperimentalDefaults.size });
+
+		contribution.experimentalSettingsService.requestKeys(keyedSetting, ['first', 'second']);
+		await contribution.processExperimentalSettings([keyedSetting], false);
+		const initial = snapshot();
+
+		treatments['testKeyedExperimentalSetting.first'] = false;
+		treatments['testKeyedExperimentalSetting.second'] = undefined;
+		await contribution.processExperimentalSettings([...contribution.autoExperimentalSettings], true);
+		const changed = snapshot();
+
+		treatments['testKeyedExperimentalSetting.first'] = undefined;
+		await contribution.processExperimentalSettings([...contribution.autoExperimentalSettings], true);
+		const ended = snapshot();
+
+		assert.deepStrictEqual({ initial, changed, ended }, {
+			initial: { default: { first: true, second: true }, assigned: true, overrides: 1 },
+			changed: { default: { first: false }, assigned: true, overrides: 1 },
+			ended: { default: {}, assigned: false, overrides: 0 },
+		});
+	});
+
+	test('ignores an older read of a keyed auto experiment key that finishes after a newer read', async () => {
+		const contribution = createTestContribution({});
+		const readDefault = registerKeyedConfiguration('auto');
+		const olderRead = new DeferredPromise<{ value: unknown; hasAssignment: Promise<boolean> }>();
+		const reads = [olderRead.p, Promise.resolve({ value: undefined, hasAssignment: Promise.resolve(false) })];
+		let read = 0;
+		contribution.workbenchAssignmentService = {
+			getTreatmentWithAssignment: async <T extends string | number | boolean>() => {
+				const { value, hasAssignment } = await reads[read++];
+				return { value: value as T | undefined, hasAssignment };
+			},
+		};
+
+		// The first read of a key that is requested late overlaps a refetch, which ends the key's assignment.
+		contribution.experimentalSettingsService.requestKeys(keyedSetting, ['first']);
+		const lateRequest = contribution.processExperimentalSettings([keyedSetting], false);
+		await contribution.processExperimentalSettings([keyedSetting], true);
+		olderRead.complete({ value: true, hasAssignment: Promise.resolve(true) });
+		await lateRequest;
+
+		assert.deepStrictEqual({ default: readDefault(), assigned: contribution.experimentalSettingsService.hasAssignment(keyedSetting) }, {
+			default: {},
+			assigned: false,
+		});
+	});
+
+	test('resolves the keys of a keyed experiment setting when they are requested after startup', async () => {
+		const treatments: Record<string, unknown> = { 'testKeyedExperimentalSetting.first': true, 'testKeyedExperimentalSetting.second': false };
+		const readDefault = registerKeyedConfiguration('startup');
+		const experimentalSettingsService = store.add(new ExperimentalSettingsService());
+		const initialResolution = new DeferredPromise<void>();
+		store.add(new ConfigurationDefaultOverridesContribution(
+			upcastPartial<IWorkbenchAssignmentService>({
+				onDidRefetchAssignments: Event.None,
+				getTreatmentWithAssignment: async <T extends string | number | boolean>(name: string) => ({
+					value: treatments[name] as T | undefined,
+					hasAssignment: Promise.resolve(treatments[name] !== undefined),
+				}),
+			}),
+			upcastPartial<IExtensionService>({ whenInstalledExtensionsRegistered: async () => true }),
+			upcastPartial<WorkspaceService>({ reloadConfiguration: async () => { initialResolution.complete(); } }),
+			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }),
+			new NullLogService(),
+			experimentalSettingsService,
+		));
+		await initialResolution.p;
+		const beforeRequest = readDefault();
+
+		experimentalSettingsService.requestKeys(keyedSetting, ['first', 'second']);
+		await Event.toPromise(Event.filter(experimentalSettingsService.onDidChangeAssignments, () => experimentalSettingsService.hasAssignment(keyedSetting)));
+
+		assert.deepStrictEqual({ beforeRequest, afterRequest: readDefault() }, {
+			beforeRequest: {},
+			afterRequest: { first: true, second: false },
+		});
+	});
+});
 
 function convertToWorkspacePayload(folder: URI): ISingleFolderWorkspaceIdentifier {
 	return {
@@ -61,25 +1073,56 @@ function convertToWorkspacePayload(folder: URI): ISingleFolderWorkspaceIdentifie
 	};
 }
 
+/** An in-memory file system whose `stat` can be held, such as to hold reading a workspace file. */
+class HeldStatFileSystemProvider extends InMemoryFileSystemProvider {
+
+	static readonly scheme = 'vscode-held';
+
+	private held: { readonly reached: DeferredPromise<void>; readonly release: DeferredPromise<void> } | undefined;
+
+	/** Holds the next `stat` until {@link release}; resolves once it is reached. */
+	holdStat(): Promise<void> {
+		this.held = { reached: new DeferredPromise<void>(), release: new DeferredPromise<void>() };
+		return this.held.reached.p;
+	}
+
+	release(): void {
+		this.held?.release.complete();
+		this.held = undefined;
+	}
+
+	override async stat(resource: URI) {
+		const held = this.held;
+		if (held) {
+			held.reached.complete();
+			await held.release.p;
+		}
+		return super.stat(resource);
+	}
+}
+
 class ConfigurationCache implements IConfigurationCache {
-	needsCaching(resource: URI): boolean { return false; }
+	constructor(private readonly cachedSchemes: readonly string[] = []) { }
+	needsCaching(resource: URI): boolean { return this.cachedSchemes.includes(resource.scheme); }
 	async read(): Promise<string> { return ''; }
 	async write(): Promise<void> { }
 	async remove(): Promise<void> { }
 }
 
 const ROOT = URI.file('tests').with({ scheme: 'vscode-tests' });
+const CACHED_SCHEME = 'vscode-cached';
 
 suite('WorkspaceContextService - Folder', () => {
 
 	const folderName = 'Folder A';
 	let folder: URI;
+	let folderFileService: FileService;
 	let testObject: WorkspaceService;
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	setup(async () => {
 		const logService = new NullLogService();
-		const fileService = disposables.add(new FileService(logService));
+		const fileService = folderFileService = disposables.add(new FileService(logService));
 		const fileSystemProvider = disposables.add(new InMemoryFileSystemProvider());
 		disposables.add(fileService.registerProvider(ROOT.scheme, fileSystemProvider));
 
@@ -92,7 +1135,7 @@ suite('WorkspaceContextService - Folder', () => {
 		disposables.add(fileService.registerProvider(Schemas.vscodeUserData, disposables.add(new FileUserDataProvider(ROOT.scheme, fileSystemProvider, Schemas.vscodeUserData, userDataProfilesService, uriIdentityService, new NullLogService()))));
 		const userDataProfileService = disposables.add(new UserDataProfileService(userDataProfilesService.defaultProfile));
 		testObject = disposables.add(new WorkspaceService(
-			{ configurationCache: new ConfigurationCache() },
+			{ configurationCache: new ConfigurationCache([CACHED_SCHEME]) },
 			environmentService,
 			userDataProfileService,
 			userDataProfilesService,
@@ -205,6 +1248,374 @@ suite('WorkspaceContextService - Folder', () => {
 	});
 
 	test('workspace is complete', () => testObject.getCompleteWorkspace());
+
+	test('a window started at a persisted alternate location keeps the opened folder as uri', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const logService = new NullLogService();
+		const fileService = disposables.add(new FileService(logService));
+		const fileSystemProvider = disposables.add(new InMemoryFileSystemProvider());
+		disposables.add(fileService.registerProvider(ROOT.scheme, fileSystemProvider));
+
+		const alternate = joinPath(ROOT, 'Alternate');
+		await fileService.createFolder(folder);
+
+		const environmentService = TestEnvironmentService;
+		const uriIdentityService = disposables.add(new UriIdentityService(fileService));
+		const userDataProfilesService = disposables.add(new UserDataProfilesService(environmentService, fileService, uriIdentityService, logService));
+		disposables.add(fileService.registerProvider(Schemas.vscodeUserData, disposables.add(new FileUserDataProvider(ROOT.scheme, fileSystemProvider, Schemas.vscodeUserData, userDataProfilesService, uriIdentityService, new NullLogService()))));
+		const userDataProfileService = disposables.add(new UserDataProfileService(userDataProfilesService.defaultProfile));
+		const restored = disposables.add(new WorkspaceService(
+			{ configurationCache: new ConfigurationCache() },
+			environmentService,
+			userDataProfileService,
+			userDataProfilesService,
+			fileService,
+			disposables.add(new RemoteAgentService(new RemoteSocketFactoryService(), userDataProfileService, environmentService, TestProductService, disposables.add(new RemoteAuthorityResolverService(false, undefined, undefined, undefined, TestProductService, logService)), new SignService(TestProductService), new NullLogService())),
+			uriIdentityService,
+			new NullLogService(),
+			new NullPolicyService()));
+		await restored.initialize(convertToWorkspacePayload(folder), alternate);
+
+		const workspace = restored.getWorkspace();
+		assert.deepStrictEqual(
+			{ id: workspace.id, folder: workspace.folders[0].uri.toString(), uri: workspace.uri, isCurrent: restored.isCurrentWorkspace(folder) },
+			{ id: convertToWorkspacePayload(folder).id, folder: alternate.toString(), uri: folder, isCurrent: true });
+	}));
+
+	test('uri is the opened folder and survives a switch to an alternate location', async () => {
+		const initial = testObject.getWorkspace();
+		const opened = { uri: initial.uri, folder: initial.folders[0].uri.toString() };
+
+		const alternate = joinPath(ROOT, 'Alternate');
+		await testObject.setFolderLocation(alternate);
+		const restored = testObject.getWorkspace();
+
+		assert.deepStrictEqual(
+			{ opened, restored: { uri: restored.uri, folder: restored.folders[0].uri.toString(), isCurrent: testObject.isCurrentWorkspace(folder) } },
+			{ opened: { uri: folder, folder: folder.toString() }, restored: { uri: folder, folder: alternate.toString(), isCurrent: true } });
+	});
+
+	test('setFolderLocation() marks the workspace folders change as a folder location change', async () => {
+		const alternate = joinPath(ROOT, 'Alternate');
+		const events: { removed: string[]; added: string[]; isFolderLocationChange: boolean | undefined }[] = [];
+		disposables.add(testObject.onDidChangeWorkspaceFolders(e => events.push({ removed: e.removed.map(f => f.uri.toString()), added: e.added.map(f => f.uri.toString()), isFolderLocationChange: e.isFolderLocationChange })));
+
+		await testObject.setFolderLocation(alternate);
+
+		assert.deepStrictEqual(events, [{ removed: [folder.toString()], added: [alternate.toString()], isFolderLocationChange: true }]);
+	});
+
+	test('setFolderLocation() loads the destination with its own trust, never applying restricted settings of an untrusted destination', async () => {
+		const settingKey = 'configurationService.folder.restrictedSetting';
+		const alternate = joinPath(ROOT, 'Alternate');
+		await folderFileService.writeFile(joinPath(alternate, '.vscode', 'settings.json'), VSBuffer.fromString(`{ "${settingKey}": "alternateValue" }`));
+		await folderFileService.writeFile(joinPath(folder, '.vscode', 'settings.json'), VSBuffer.fromString(`{ "${settingKey}": "primaryValue" }`));
+		await testObject.reloadConfiguration();
+		testObject.updateWorkspaceTrust(true);
+
+		const published: unknown[] = [];
+		disposables.add(testObject.onDidChangeConfiguration(() => published.push(testObject.getValue(settingKey, { resource: testObject.getWorkspace().folders[0].uri }))));
+		let unflagged = 0;
+		disposables.add(testObject.onWillChangeWorkspaceFolders(e => { if (!e.isFolderLocationChange) { unflagged++; } }));
+
+		await testObject.setFolderLocation(alternate, { trusted: false });
+		const untrusted = testObject.getValue(settingKey, { resource: alternate });
+		await testObject.setFolderLocation(folder, { trusted: true });
+		await testObject.setFolderLocation(alternate, { trusted: true });
+		const trusted = testObject.getValue(settingKey, { resource: alternate });
+
+		assert.deepStrictEqual({ untrusted, trusted, published, unflagged }, { untrusted: undefined, trusted: 'alternateValue', published: [undefined, 'primaryValue', 'alternateValue'], unflagged: 0 });
+	});
+
+	test('setFolderLocation() skips a queued switch that became stale while an earlier edit was running', async () => {
+		const first = joinPath(ROOT, 'Alternate');
+		const second = joinPath(ROOT, 'Alternate2');
+		const hold = new DeferredPromise<void>();
+		let held = false;
+		disposables.add(testObject.onWillChangeWorkspaceFolders(e => { if (!held) { held = true; e.join(hold.p); } }));
+		const folders: string[] = [];
+		disposables.add(testObject.onDidChangeWorkspaceFolders(() => folders.push(testObject.getWorkspace().folders[0].uri.toString())));
+
+		let stale = false;
+		const holder = testObject.setFolderLocation(first);
+		const queued = testObject.setFolderLocation(second, { isCurrent: () => !stale });
+		stale = true;
+		hold.complete();
+		const applied = [await holder, await queued];
+
+		assert.deepStrictEqual({ applied, folders }, { applied: [true, false], folders: [first.toString()] });
+	});
+
+	test('setFolderLocation() reports a failing onApplied callback and still applies the switch', async () => {
+		const first = joinPath(ROOT, 'Alternate');
+		const second = joinPath(ROOT, 'Alternate2');
+		const errors: unknown[] = [];
+		const previous = errorHandler.getUnexpectedErrorHandler();
+		setUnexpectedErrorHandler(e => errors.push(e));
+		disposables.add(toDisposable(() => setUnexpectedErrorHandler(previous)));
+		const failure = new Error('onApplied failed');
+
+		const applied = await testObject.setFolderLocation(first, { onApplied: () => { throw failure; } });
+		const next = await testObject.setFolderLocation(second);
+
+		assert.deepStrictEqual(
+			{ applied, next, folder: testObject.getWorkspace().folders[0].uri.toString(), errors },
+			{ applied: true, next: true, folder: second.toString(), errors: [failure] });
+	});
+
+	test('setFolderLocation() switches the folder and keeps the identity', async () => {
+		const alternate = joinPath(ROOT, 'Alternate');
+		const workspaceId = testObject.getWorkspace().id;
+		const target = sinon.spy();
+		disposables.add(testObject.onDidChangeWorkspaceFolders(target));
+
+		await testObject.setFolderLocation(alternate);
+
+		const actual = testObject.getWorkspace();
+		assert.deepStrictEqual(
+			{ id: actual.id, folder: actual.folders[0].uri.toString(), uri: actual.uri, name: actual.folders[0].name, events: target.callCount, isCurrent: testObject.isCurrentWorkspace(folder) },
+			{ id: workspaceId, folder: alternate.toString(), uri: folder, name: folderName, events: 1, isCurrent: true });
+
+		const second = joinPath(ROOT, 'Alternate2');
+		await testObject.setFolderLocation(second);
+		await testObject.setFolderLocation(folder);
+
+		const restored = testObject.getWorkspace();
+		assert.deepStrictEqual(
+			{ folder: restored.folders[0].uri.toString(), uri: restored.uri, events: target.callCount, isCurrent: testObject.isCurrentWorkspace(folder) },
+			{ folder: folder.toString(), uri: folder, events: 3, isCurrent: true });
+	});
+
+	function registerShowSettings(): { workspaceKey: string; folderKey: string; restrictedKey: string } {
+		const keys = { workspaceKey: 'configurationService.show.workspaceSetting', folderKey: 'configurationService.show.folderSetting', restrictedKey: 'configurationService.show.restrictedSetting' };
+		const node: IConfigurationNode = {
+			id: '_test_show',
+			type: 'object',
+			properties: {
+				[keys.workspaceKey]: { type: 'string', default: 'default' },
+				[keys.folderKey]: { type: 'string', default: 'default', scope: ConfigurationScope.RESOURCE },
+				[keys.restrictedKey]: { type: 'string', default: 'default', restricted: true },
+			}
+		};
+		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		registry.registerConfiguration(node);
+		disposables.add(toDisposable(() => registry.deregisterConfigurations([node])));
+		return keys;
+	}
+
+	async function createShowWorkspace(name: string, folders: string[], settings: Record<string, string>): Promise<IWorkspaceIdentifier> {
+		for (const folderName of folders) {
+			await folderFileService.createFolder(joinPath(ROOT, folderName));
+		}
+		const configPath = joinPath(ROOT, `${name}.code-workspace`);
+		await folderFileService.writeFile(configPath, VSBuffer.fromString(JSON.stringify({ folders: folders.map(path => ({ path })), settings })));
+		return getWorkspaceIdentifier(configPath);
+	}
+
+	/** Shows `workspace` in the window under the window's own workspace id, as Agents mode does. */
+	function show(workspace: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<void> {
+		return testObject.initialize({ ...workspace, id: convertToWorkspacePayload(folder).id }, folderLocation);
+	}
+
+	test('initialize() under the window\'s own id shows other workspaces in place', async () => {
+		const { workspaceKey } = registerShowSettings();
+		const workspaceA = await createShowWorkspace('a', ['ShowA', 'ShowB'], { [workspaceKey]: 'a' });
+		const workspaceB = await createShowWorkspace('b', ['ShowB'], { [workspaceKey]: 'b' });
+		const otherFolder = joinPath(ROOT, 'Other');
+		await folderFileService.createFolder(otherFolder);
+		const windowId = testObject.getWorkspace().id;
+		const events: string[] = [];
+		disposables.add(testObject.onDidChangeWorkbenchState(state => events.push(`state:${state}`)));
+		disposables.add(testObject.onDidChangeWorkspaceName(() => events.push('name')));
+		const snapshot = () => {
+			const workspace = testObject.getWorkspace();
+			return { keepsId: workspace.id === windowId, state: testObject.getWorkbenchState(), folders: workspace.folders.map(folder => folder.name), value: testObject.getValue(workspaceKey) };
+		};
+
+		await show(workspaceA);
+		const inA = { ...snapshot(), isCurrent: testObject.isCurrentWorkspace(workspaceA) };
+		await show(workspaceB);
+		const inB = { ...snapshot(), isCurrent: testObject.isCurrentWorkspace(workspaceB) };
+		await show({ id: 'other' });
+		const empty = snapshot();
+		await show(convertToWorkspacePayload(otherFolder));
+		const inOtherFolder = snapshot();
+		await show(convertToWorkspacePayload(folder));
+		const back = { ...snapshot(), isCurrent: testObject.isCurrentWorkspace(folder) };
+
+		assert.deepStrictEqual({ inA, inB, empty, inOtherFolder, back, events }, {
+			inA: { keepsId: true, state: WorkbenchState.WORKSPACE, folders: ['ShowA', 'ShowB'], value: 'a', isCurrent: true },
+			inB: { keepsId: true, state: WorkbenchState.WORKSPACE, folders: ['ShowB'], value: 'b', isCurrent: true },
+			empty: { keepsId: true, state: WorkbenchState.EMPTY, folders: [], value: 'default' },
+			inOtherFolder: { keepsId: true, state: WorkbenchState.FOLDER, folders: ['Other'], value: 'default' },
+			back: { keepsId: true, state: WorkbenchState.FOLDER, folders: [folderName], value: 'default', isCurrent: true },
+			events: [`state:${WorkbenchState.WORKSPACE}`, 'name', 'name', `state:${WorkbenchState.EMPTY}`, 'name', `state:${WorkbenchState.FOLDER}`, 'name', 'name'],
+		});
+	});
+
+	test('initialize() under the window\'s own id opens a folder at another location of it, which keeps the folder as its identity', async () => {
+		const repository = joinPath(ROOT, 'Repository');
+		const worktree = joinPath(ROOT, 'Worktree');
+		await folderFileService.createFolder(repository);
+		await folderFileService.createFolder(worktree);
+		const snapshot = () => {
+			const workspace = testObject.getWorkspace();
+			return { uri: workspace.uri?.toString(), folder: workspace.folders[0].uri.toString(), name: workspace.folders[0].name, isCurrent: testObject.isCurrentWorkspace(repository) };
+		};
+
+		await show(convertToWorkspacePayload(repository), worktree);
+		const atWorktree = snapshot();
+		await testObject.setFolderLocation(repository);
+		const atRepository = snapshot();
+
+		assert.deepStrictEqual({ atWorktree, atRepository }, {
+			atWorktree: { uri: repository.toString(), folder: worktree.toString(), name: 'Repository', isCurrent: true },
+			atRepository: { uri: repository.toString(), folder: repository.toString(), name: 'Repository', isCurrent: true },
+		});
+	});
+
+	test('initialize() under the window\'s own id reports changed settings, also those set only for folders it removes', async () => {
+		const { folderKey } = registerShowSettings();
+		const workspace = await createShowWorkspace('a', ['ShowA', 'ShowB'], {});
+		const removedFolder = joinPath(ROOT, 'ShowB');
+		await folderFileService.writeFile(joinPath(removedFolder, '.vscode', 'settings.json'), VSBuffer.fromString(JSON.stringify({ [folderKey]: 'folder' })));
+		await show(workspace);
+		const changes: boolean[] = [];
+		disposables.add(testObject.onDidChangeConfiguration(e => changes.push(e.affectsConfiguration(folderKey, { resource: removedFolder }))));
+
+		await show({ id: 'other' });
+
+		assert.deepStrictEqual(changes, [true]);
+	});
+
+	test('initialize() with a new id reports settings set only for a folder the workspace no longer has', async () => {
+		const { folderKey } = registerShowSettings();
+		const removedFolder = joinPath(ROOT, 'ShowB');
+		const from = await createShowWorkspace('from', ['ShowA', 'ShowB'], {});
+		await folderFileService.writeFile(joinPath(removedFolder, '.vscode', 'settings.json'), VSBuffer.fromString(JSON.stringify({ [folderKey]: 'folder' })));
+		await testObject.initialize(from);
+		const to = await createShowWorkspace('to', ['ShowA'], {});
+		const changes: boolean[] = [];
+		disposables.add(testObject.onDidChangeConfiguration(e => changes.push(e.affectsConfiguration(folderKey, { resource: removedFolder }))));
+
+		await testObject.initialize(to);
+
+		assert.deepStrictEqual({ id: testObject.getWorkspace().id, changes }, { id: to.id, changes: [true] });
+	});
+
+	test('initialize() away from a workspace brings none of its settings back, restricted ones included, as defaults or trust change later', async () => {
+		const { workspaceKey, restrictedKey } = registerShowSettings();
+		const workspace = await createShowWorkspace('a', ['ShowA'], { [workspaceKey]: 'a', [restrictedKey]: 'a' });
+		const values = () => ({ workspace: testObject.getValue(workspaceKey), restricted: testObject.getValue(restrictedKey) });
+		testObject.updateWorkspaceTrust(true);
+		await show(workspace);
+		const inWorkspace = values();
+
+		testObject.updateWorkspaceTrust(false);
+		await show({ id: 'other' });
+		const node: IConfigurationNode = { id: '_test_show_later', type: 'object', properties: { 'configurationService.show.later': { type: 'string', default: 'later' } } };
+		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		registry.registerConfiguration(node);
+		disposables.add(toDisposable(() => registry.deregisterConfigurations([node])));
+		const afterDefaultsChange = values();
+		testObject.updateWorkspaceTrust(true);
+		const afterTrustChange = values();
+
+		assert.deepStrictEqual({ inWorkspace, afterDefaultsChange, afterTrustChange }, {
+			inWorkspace: { workspace: 'a', restricted: 'a' },
+			afterDefaultsChange: { workspace: 'default', restricted: 'default' },
+			afterTrustChange: { workspace: 'default', restricted: 'default' },
+		});
+	});
+
+	test('showWorkspace() under the window\'s own id waits for a change of the previous workspace file still under way, which then never applies to the workspace shown', async () => {
+		const { workspaceKey } = registerShowSettings();
+		const held = disposables.add(new HeldStatFileSystemProvider());
+		disposables.add(folderFileService.registerProvider(HeldStatFileSystemProvider.scheme, held));
+		const heldFolder = URI.from({ scheme: HeldStatFileSystemProvider.scheme, path: '/held' });
+		await folderFileService.createFolder(heldFolder);
+		const workspace = await createShowWorkspace('a', ['ShowA'], { [workspaceKey]: 'a' });
+		await show(workspace);
+
+		// The workspace file gains a folder, whose validation is held while the window shows an empty workspace
+		await folderFileService.writeFile(workspace.configPath, VSBuffer.fromString(JSON.stringify({ folders: [{ path: 'ShowA' }, { uri: heldFolder.toString() }], settings: { [workspaceKey]: 'b' } })));
+		const validating = held.holdStat();
+		const reload = testObject.reloadConfiguration(ConfigurationTarget.WORKSPACE);
+		await validating;
+		// Shows another workspace under the window's own id while the change is still being validated: queued after it
+		const showing = testObject.showWorkspace({ id: convertToWorkspacePayload(folder).id });
+		held.release();
+		await Promise.all([reload, showing]);
+
+		assert.deepStrictEqual(
+			{ state: testObject.getWorkbenchState(), folders: testObject.getWorkspace().folders.map(folder => folder.uri.toString()), value: testObject.getValue(workspaceKey) },
+			{ state: WorkbenchState.EMPTY, folders: [], value: 'default' });
+	});
+
+	test('initialize() under the window\'s own id makes a read of the previous workspace file still under way apply nothing', async () => {
+		const { workspaceKey } = registerShowSettings();
+		const held = disposables.add(new HeldStatFileSystemProvider());
+		disposables.add(folderFileService.registerProvider(HeldStatFileSystemProvider.scheme, held));
+		await folderFileService.createFolder(joinPath(ROOT, 'ShowA'));
+		const heldWorkspace = getWorkspaceIdentifier(URI.from({ scheme: HeldStatFileSystemProvider.scheme, path: '/a.code-workspace' }));
+		const workspaceContent = (value: string) => VSBuffer.fromString(JSON.stringify({ folders: [{ uri: joinPath(ROOT, 'ShowA').toString() }], settings: { [workspaceKey]: value } }));
+		await folderFileService.writeFile(heldWorkspace.configPath, workspaceContent('a'));
+		const workspaceB = await createShowWorkspace('b', ['ShowB'], { [workspaceKey]: 'b' });
+		await show(heldWorkspace);
+
+		// The workspace file changes, and its read is held while the window shows another workspace
+		await folderFileService.writeFile(heldWorkspace.configPath, workspaceContent('a2'));
+		await held.holdStat();
+		await show(workspaceB);
+		held.release();
+		await timeout(10);
+
+		assert.deepStrictEqual(
+			{ configuration: testObject.getWorkspace().configuration?.toString(), folders: testObject.getWorkspace().folders.map(folder => folder.name), value: testObject.getValue(workspaceKey) },
+			{ configuration: workspaceB.configPath.toString(), folders: ['ShowB'], value: 'b' });
+	});
+
+	test('initialize() under the window\'s own id keeps the session settings, another id clears them', async () => {
+		const { workspaceKey } = registerShowSettings();
+		const workspace = await createShowWorkspace('a', ['ShowA'], {});
+		testObject.acquireInstantiationService(disposables.add(new TestInstantiationService()));
+		await testObject.updateValue(workspaceKey, 'session', ConfigurationTarget.MEMORY);
+
+		await show(workspace);
+		const shown = testObject.getValue(workspaceKey);
+		await testObject.initialize(getWorkspaceIdentifier(workspace.configPath));
+		const entered = testObject.getValue(workspaceKey);
+
+		assert.deepStrictEqual({ shown, entered }, { shown: 'session', entered: 'default' });
+	});
+
+	test('initialize() refuses a cached workspace file under the id of another workspace', async () => {
+		const cached = getWorkspaceIdentifier(URI.from({ scheme: CACHED_SCHEME, path: '/a.code-workspace' }));
+
+		await assert.rejects(() => show(cached));
+
+		assert.deepStrictEqual({ state: testObject.getWorkbenchState(), folder: testObject.getWorkspace().folders[0].uri.toString() }, { state: WorkbenchState.FOLDER, folder: folder.toString() });
+	});
+
+	test('setWorkbenchMode() changes only the mode, and initialize() keeps it', async () => {
+		const workspace = await createShowWorkspace('a', ['ShowA'], {});
+		const events: string[] = [];
+		disposables.add(testObject.onDidChangeWorkbenchMode(mode => events.push(`mode:${mode}`)));
+		disposables.add(testObject.onDidChangeConfiguration(() => events.push('settings')));
+		disposables.add(testObject.onDidChangeWorkspaceFolders(() => events.push('folders')));
+
+		await testObject.setWorkbenchMode(WorkbenchMode.Agents);
+		await testObject.setWorkbenchMode(WorkbenchMode.Agents);
+		await show(workspace);
+		const shown = testObject.getWorkbenchMode();
+		await show(convertToWorkspacePayload(folder));
+		await testObject.setWorkbenchMode(WorkbenchMode.Editor);
+
+		assert.deepStrictEqual({ shown, mode: testObject.getWorkbenchMode(), events }, {
+			shown: WorkbenchMode.Agents,
+			mode: WorkbenchMode.Editor,
+			events: [`mode:${WorkbenchMode.Agents}`, 'folders', 'folders', `mode:${WorkbenchMode.Editor}`],
+		});
+	});
 });
 
 suite('WorkspaceContextService - Workspace', () => {
@@ -563,6 +1974,39 @@ suite('WorkspaceService - Initialization', () => {
 		testObject.acquireInstantiationService(instantiationService);
 	});
 
+	test('a plain empty window has no scope and is in the Editor mode, and the scope event fires only when the scope changes', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const empty = { scope: testObject.getWorkbenchScope(), mode: testObject.getWorkbenchMode() };
+		const scopes: (string | undefined)[] = [];
+		disposables.add(testObject.onDidChangeWorkbenchScope(scope => scopes.push(scope?.toString())));
+
+		const folder = joinPath(ROOT, 'a');
+		await testObject.initialize(convertToWorkspacePayload(folder));
+		await testObject.initialize(convertToWorkspacePayload(folder));
+		await testObject.initialize(getWorkspaceIdentifier(configResource));
+
+		assert.deepStrictEqual({ empty, scopes, mode: testObject.getWorkbenchMode() }, {
+			empty: { scope: undefined, mode: WorkbenchMode.Editor },
+			scopes: [folder.toString(), configResource.toString()],
+			mode: WorkbenchMode.Editor,
+		});
+	}));
+
+	test('a scope override can select All Workspaces and reset to the editor workspace', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folder = joinPath(ROOT, 'a');
+		await testObject.initialize(convertToWorkspacePayload(folder));
+		const scopes: (string | undefined)[] = [];
+		disposables.add(testObject.onDidChangeWorkbenchScope(scope => scopes.push(scope?.toString())));
+		testObject.setWorkbenchScope(undefined);
+		testObject.setWorkbenchScope(undefined);
+		testObject.setWorkbenchScope(joinPath(ROOT, 'b'));
+		testObject.resetWorkbenchScope();
+		testObject.resetWorkbenchScope();
+		assert.deepStrictEqual({ scopes, current: testObject.getWorkbenchScope()?.toString() }, {
+			scopes: [undefined, joinPath(ROOT, 'b').toString(), folder.toString()],
+			current: folder.toString(),
+		});
+	}));
+
 	(isMacintosh ? test.skip : test)('initialize a folder workspace from an empty workspace with no configuration changes', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 
 		await fileService.writeFile(userDataProfileService.currentProfile.settingsResource, VSBuffer.fromString('{ "initialization.testSetting1": "userValue" }'));
@@ -679,10 +2123,11 @@ suite('WorkspaceService - Initialization', () => {
 		await testObject.initialize(convertToWorkspacePayload(joinPath(ROOT, 'b')));
 
 		assert.strictEqual(testObject.getValue('initialization.testSetting1'), 'userValue');
-		assert.strictEqual(target.callCount, 2);
-		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[1][0]).added.map(folder_1 => folder_1.uri.toString()), [joinPath(ROOT, 'b').toString()]);
-		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[1][0]).removed.map(folder_2 => folder_2.uri.toString()), [joinPath(ROOT, 'a').toString()]);
-		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[1][0]).changed, []);
+		// The workspace name changes with the folder
+		assert.strictEqual(target.callCount, 3);
+		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[2][0]).added.map(folder_1 => folder_1.uri.toString()), [joinPath(ROOT, 'b').toString()]);
+		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[2][0]).removed.map(folder_2 => folder_2.uri.toString()), [joinPath(ROOT, 'a').toString()]);
+		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[2][0]).changed, []);
 
 	}));
 
@@ -700,11 +2145,12 @@ suite('WorkspaceService - Initialization', () => {
 		await testObject.initialize(convertToWorkspacePayload(joinPath(ROOT, 'b')));
 
 		assert.strictEqual(testObject.getValue('initialization.testSetting1'), 'workspaceValue2');
-		assert.strictEqual(target.callCount, 3);
+		// The workspace name changes with the folder
+		assert.strictEqual(target.callCount, 4);
 		assert.deepStrictEqual([...(<IConfigurationChangeEvent>target.args[0][0]).affectedKeys], ['initialization.testSetting1']);
-		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[2][0]).added.map(folder_1 => folder_1.uri.toString()), [joinPath(ROOT, 'b').toString()]);
-		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[2][0]).removed.map(folder_2 => folder_2.uri.toString()), [joinPath(ROOT, 'a').toString()]);
-		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[2][0]).changed, []);
+		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[3][0]).added.map(folder_1 => folder_1.uri.toString()), [joinPath(ROOT, 'b').toString()]);
+		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[3][0]).removed.map(folder_2 => folder_2.uri.toString()), [joinPath(ROOT, 'a').toString()]);
+		assert.deepStrictEqual((<IWorkspaceFoldersChangeEvent>target.args[3][0]).changed, []);
 
 	}));
 
@@ -844,6 +2290,20 @@ suite('WorkspaceConfigurationService - Folder', () => {
 		workspaceService.acquireInstantiationService(instantiationService);
 	});
 
+	test('setFolderLocation() keeps memory settings', async () => {
+		const folder = testObject.getWorkspace().folders[0].uri;
+		const resource = joinPath(folder, 'a.txt');
+		await testObject.updateValue('configurationService.folder.testSetting', 'memoryValue', ConfigurationTarget.MEMORY);
+		await testObject.updateValue('configurationService.folder.testSetting', 'memoryResourceValue', { resource }, ConfigurationTarget.MEMORY);
+
+		await testObject.setFolderLocation(joinPath(ROOT, 'alternate'));
+		await testObject.setFolderLocation(folder);
+
+		assert.deepStrictEqual(
+			{ global: testObject.getValue('configurationService.folder.testSetting'), resource: testObject.getValue('configurationService.folder.testSetting', { resource }) },
+			{ global: 'memoryValue', resource: 'memoryResourceValue' });
+	});
+
 	test('defaults', () => {
 		assert.deepStrictEqual(testObject.getValue('configurationService'),
 			{
@@ -926,6 +2386,59 @@ suite('WorkspaceConfigurationService - Folder', () => {
 			}
 		});
 		assert.strictEqual(testObject.getValue('configurationService.folder.newMachineOverridableSetting'), 'workspaceValue');
+	}));
+
+	test('unregistered workspace settings are ignored when untrusted until they are registered', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		testObject.updateWorkspaceTrust(false);
+		await fileService.writeFile(joinPath(workspaceService.getWorkspace().folders[0].uri, '.vscode', 'settings.json'), VSBuffer.fromString('{ "configurationService.folder.lateSetting": "workspaceValue" }'));
+		await testObject.reloadConfiguration();
+		const beforeRegistration = testObject.getValue('configurationService.folder.lateSetting');
+		const node: IConfigurationNode = {
+			'id': '_test',
+			'type': 'object',
+			'properties': {
+				'configurationService.folder.lateSetting': {
+					'type': 'string',
+					'default': 'isSet'
+				}
+			}
+		};
+		configurationRegistry.registerConfiguration(node);
+		try {
+			assert.deepStrictEqual([beforeRegistration, testObject.getValue('configurationService.folder.lateSetting')], [undefined, 'workspaceValue']);
+		} finally {
+			configurationRegistry.deregisterConfigurations([node]);
+		}
+	}));
+
+	test('unregistered settings are not read from workspace when workspace is untrusted', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folder = workspaceService.getWorkspace().folders[0].uri;
+		const read = () => [
+			testObject.getValue('configurationService.folder.unregisteredSetting', { resource: folder }),
+			testObject.getValue('experiments.override.test', { resource: folder }),
+			testObject.getValue('configurationService.folder.testSetting', { resource: folder }),
+		];
+
+		testObject.updateWorkspaceTrust(false);
+		await fileService.writeFile(userDataProfileService.currentProfile.settingsResource, VSBuffer.fromString('{ "configurationService.folder.unregisteredSetting": "userValue" }'));
+		await fileService.writeFile(joinPath(folder, '.vscode', 'settings.json'), VSBuffer.fromString('{ "configurationService.folder.unregisteredSetting": "workspaceValue", "experiments.override.test": "workspaceValue", "configurationService.folder.testSetting": "workspaceValue" }'));
+		await testObject.reloadConfiguration();
+		const untrusted = read();
+		const changes: boolean[] = [];
+		disposables.add(testObject.onDidChangeConfiguration(e => changes.push(e.affectsConfiguration('experiments.override.test'))));
+
+		testObject.updateWorkspaceTrust(true);
+		const trusted = read();
+
+		testObject.updateWorkspaceTrust(false);
+		const untrustedAgain = read();
+
+		assert.deepStrictEqual({ untrusted, trusted, untrustedAgain, changes }, {
+			untrusted: ['userValue', undefined, 'workspaceValue'],
+			trusted: ['workspaceValue', 'workspaceValue', 'workspaceValue'],
+			untrustedAgain: ['userValue', undefined, 'workspaceValue'],
+			changes: [true, true],
+		});
 	}));
 
 	test('application settings are not read from workspace', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -1133,11 +2646,9 @@ suite('WorkspaceConfigurationService - Folder', () => {
 	}));
 
 	test('policy value override all', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		const result = await runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const promise = Event.toPromise(testObject.onDidChangeConfiguration);
-			await fileService.writeFile(environmentService.policyFile!, VSBuffer.fromString('{ "configurationService.folder.policySetting": "policyValue" }'));
-			return promise;
-		});
+		const promise = Event.toPromise(testObject.onDidChangeConfiguration);
+		await fileService.writeFile(environmentService.policyFile!, VSBuffer.fromString('{ "configurationService.folder.policySetting": "policyValue" }'));
+		const result = await promise;
 		assert.deepStrictEqual([...result.affectedKeys], ['configurationService.folder.policySetting']);
 		assert.strictEqual(testObject.getValue('configurationService.folder.policySetting'), 'policyValue');
 		assert.strictEqual(testObject.inspect('configurationService.folder.policySetting').policyValue, 'policyValue');
@@ -1152,11 +2663,9 @@ suite('WorkspaceConfigurationService - Folder', () => {
 	}));
 
 	test('policy value override all for object type setting', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const promise = Event.toPromise(testObject.onDidChangeConfiguration);
-			await fileService.writeFile(environmentService.policyFile!, VSBuffer.fromString('{ "configurationService.folder.policyObjectSetting": {"a": true} }'));
-			return promise;
-		});
+		const promise = Event.toPromise(testObject.onDidChangeConfiguration);
+		await fileService.writeFile(environmentService.policyFile!, VSBuffer.fromString('{ "configurationService.folder.policyObjectSetting": {"a": true} }'));
+		await promise;
 
 		await fileService.writeFile(userDataProfileService.currentProfile.settingsResource, VSBuffer.fromString('{ "configurationService.folder.policyObjectSetting": {"b": true} }'));
 		await testObject.reloadConfiguration();
@@ -2767,6 +4276,31 @@ suite('WorkspaceConfigurationService-Multiroot', () => {
 		assert.strictEqual(testObject.restrictedSettings.workspaceFolder?.size, 1);
 		assert.strictEqual(testObject.restrictedSettings.workspaceFolder?.get(testObject.getWorkspace().folders[0].uri), undefined);
 		assert.deepStrictEqual(testObject.restrictedSettings.workspaceFolder?.get(testObject.getWorkspace().folders[1].uri), ['configurationService.workspace.testRestrictedSetting2']);
+	}));
+
+	test('unregistered settings are not read from workspace and workspace folders when workspace is not trusted', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folders = testObject.getWorkspace().folders;
+		const read = () => [
+			testObject.getValue('experiments.override.test', { resource: folders[0].uri }),
+			testObject.getValue('experiments.override.folder', { resource: folders[1].uri }),
+		];
+
+		testObject.updateWorkspaceTrust(false);
+		await jsonEditingServce.write((workspaceContextService.getWorkspace().configuration!), [{ path: ['settings'], value: { 'experiments.override.test': 'workspaceValue' } }], true);
+		await fileService.writeFile(joinPath(folders[1].uri, '.vscode', 'settings.json'), VSBuffer.fromString('{ "experiments.override.folder": "folderValue" }'));
+		await testObject.reloadConfiguration();
+		const untrusted = read();
+
+		const changes: boolean[] = [];
+		disposables.add(testObject.onDidChangeConfiguration(e => changes.push(e.affectsConfiguration('experiments.override'))));
+		testObject.updateWorkspaceTrust(true);
+		const trusted = read();
+
+		assert.deepStrictEqual({ untrusted, trusted, changes }, {
+			untrusted: [undefined, undefined],
+			trusted: ['workspaceValue', 'folderValue'],
+			changes: [true],
+		});
 	}));
 
 	test('remove an unregistered setting', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

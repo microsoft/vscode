@@ -1,6 +1,7 @@
 {
 	"extends": "../../tsconfig.base.json",
 	"compilerOptions": {
+		"rootDir": ".",
 		"outDir": "./dist/",
 		"jsx": "react",
 		"lib": [
@@ -8,8 +9,6 @@
 			"DOM",
 			"DOM.Iterable"
 		],
-		"typeRoots": [
-			"../node_modules/@types"
-		]
+		"types": []
 	}
 }

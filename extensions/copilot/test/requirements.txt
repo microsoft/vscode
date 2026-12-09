@@ -1,0 +1,3 @@
+pyright>=1.1.351
+numpy>=1.24.4
+pandas>=2.0.3

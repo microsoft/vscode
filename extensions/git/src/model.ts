@@ -3,16 +3,16 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { workspace, WorkspaceFoldersChangeEvent, Uri, window, Event, EventEmitter, QuickPickItem, Disposable, SourceControl, SourceControlResourceGroup, TextEditor, Memento, commands, LogOutputChannel, l10n, ProgressLocation, WorkspaceFolder, ThemeIcon } from 'vscode';
+import { workspace, WorkspaceFoldersChangeEvent, Uri, window, Event, EventEmitter, QuickPickItem, Disposable, SourceControl, SourceControlResourceGroup, TextEditor, Memento, commands, LogOutputChannel, l10n, ProgressLocation, WorkspaceFolder, ThemeIcon, ResourceTrustRequestOptions, ConfigurationChangeEvent } from 'vscode';
 import TelemetryReporter from '@vscode/extension-telemetry';
 import { IRepositoryResolver, Repository, RepositoryState } from './repository';
 import { memoize, sequentialize, debounce } from './decorators';
-import { dispose, anyEvent, filterEvent, isDescendant, pathEquals, toDisposable, eventToPromise } from './util';
+import { dispose, anyEvent, filterEvent, isDescendant, Limiter, pathEquals, toDisposable, eventToPromise } from './util';
 import { Git } from './git';
 import * as path from 'path';
 import * as fs from 'fs';
 import { fromGitUri } from './uri';
-import { APIState as State, CredentialsProvider, PushErrorHandler, PublishEvent, RemoteSourcePublisher, PostCommitCommandsProvider, BranchProtectionProvider, SourceControlHistoryItemDetailsProvider } from './api/git';
+import type { APIState as State, CredentialsProvider, PushErrorHandler, PublishEvent, RemoteSourcePublisher, PostCommitCommandsProvider, BranchProtectionProvider, SourceControlHistoryItemDetailsProvider } from './api/git';
 import { Askpass } from './askpass';
 import { IPushErrorHandlerRegistry } from './pushError';
 import { ApiRepository } from './api/api1';
@@ -21,6 +21,7 @@ import { IPostCommitCommandsProviderRegistry } from './postCommitCommands';
 import { IBranchProtectionProviderRegistry } from './branchProtection';
 import { ISourceControlHistoryItemDetailsProviderRegistry } from './historyItemDetailsProvider';
 import { RepositoryCache } from './repositoryCache';
+import { WorkspaceFolderRepositories } from './workspaceFolderRepositories';
 
 class RepositoryPick implements QuickPickItem {
 	@memoize get label(): string {
@@ -59,6 +60,34 @@ export interface OriginalResourceChangeEvent {
 
 interface OpenRepository extends Disposable {
 	repository: Repository;
+	/**
+	 * Closes the repository as `dispose` does, but detaches it instead of disposing it.
+	 */
+	detach(): void;
+}
+
+/**
+ * Options for `Model.openRepository`.
+ */
+interface OpenRepositoryOptions {
+	/**
+	 * Open the repository even if the user closed it.
+	 */
+	readonly openIfClosed?: boolean;
+	/**
+	 * Open the repository even if it is in a parent folder of the workspace that `git.openRepositoryInParentFolders`
+	 * would not open.
+	 */
+	readonly openIfParent?: boolean;
+	/**
+	 * Whether the repository is the one of a location that a workspace folder switched to, see `Repository.attach`.
+	 */
+	readonly isFolderLocation?: boolean;
+	/**
+	 * Whether the path was found by scanning the workspace folders, in which case a submodule only opens when
+	 * `git.detectSubmodules` is enabled.
+	 */
+	readonly isWorkspaceScan?: boolean;
 }
 
 class ClosedRepositoriesManager {
@@ -202,6 +231,22 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 	private possibleGitRepositoryPaths = new Set<string>();
 
+	/**
+	 * The repositories of workspace folders that switch between their locations. Holds the warm repositories of the
+	 * locations they left, which are detached and not in {@link repositories}.
+	 */
+	readonly workspaceFolderRepositories = new WorkspaceFolderRepositories<Repository>({
+		getRepositories: () => this.repositories,
+		openRepository: location => this.openRepository(location, { isFolderLocation: true }),
+		attach: repository => this.attachRepository(repository, true),
+		detach: repository => {
+			const openRepository = this.getOpenRepository(repository);
+			openRepository?.detach();
+			return openRepository !== undefined;
+		}
+	});
+
+
 	private _onDidChangeState = new EventEmitter<State>();
 	readonly onDidChangeState = this._onDidChangeState.event;
 
@@ -281,6 +326,9 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		return this._repositoryCache;
 	}
 
+	// Throttle initial repository.status() across repositories to avoid starving the ext host (#318279).
+	private readonly _initialStatusLimiter = new Limiter<void>(5);
+
 	private disposables: Disposable[] = [];
 
 	constructor(readonly git: Git, private readonly askpass: Askpass, private globalState: Memento, readonly workspaceState: Memento, private logger: LogOutputChannel, private readonly telemetryReporter: TelemetryReporter) {
@@ -290,6 +338,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		this._unsafeRepositoriesManager = new UnsafeRepositoriesManager();
 
 		workspace.onDidChangeWorkspaceFolders(this.onDidChangeWorkspaceFolders, this, this.disposables);
+		workspace.onDidChangeWorkspaceFolderLocations(this.onDidChangeWorkspaceFolderLocations, this, this.disposables);
+		workspace.onDidChangeWorkspaceTrustedFolders(this.onDidChangeWorkspaceTrustedFolders, this, this.disposables);
 		window.onDidChangeVisibleTextEditors(this.onDidChangeVisibleTextEditors, this, this.disposables);
 		window.onDidChangeActiveTextEditor(this.onDidChangeActiveTextEditor, this, this.disposables);
 		workspace.onDidChangeConfiguration(this.onDidChangeConfiguration, this, this.disposables);
@@ -353,8 +403,10 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	 * Scans each workspace folder, looking for git repositories. By
 	 * default it scans one level deep but that can be changed using
 	 * the git.repositoryScanMaxDepth setting.
+	 *
+	 * @param workspaceFolders The folders to scan, the workspace folders by default. Tests scan other folders.
 	 */
-	private async scanWorkspaceFolders(): Promise<void> {
+	async scanWorkspaceFolders(workspaceFolders: readonly WorkspaceFolder[] = workspace.workspaceFolders ?? []): Promise<void> {
 		try {
 			const config = workspace.getConfiguration('git');
 			const autoRepositoryDetection = config.get<boolean | 'subFolders' | 'openEditors'>('autoRepositoryDetection');
@@ -363,7 +415,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				return;
 			}
 
-			await Promise.all((workspace.workspaceFolders || []).map(async folder => {
+			await Promise.all(workspaceFolders.map(async folder => {
 				const root = folder.uri.fsPath;
 				this.logger.trace(`[Model][scanWorkspaceFolders] Workspace folder: ${root}`);
 
@@ -394,7 +446,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				}
 
 				this.logger.trace(`[Model][scanWorkspaceFolders] Workspace scan sub folders: [${[...subfolders].join(', ')}]`);
-				await Promise.all([...subfolders].map(f => this.openRepository(f)));
+				await Promise.all([...subfolders].map(f => this.openRepository(f, { isWorkspaceScan: true })));
 			}));
 		}
 		catch (err) {
@@ -457,13 +509,24 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	@debounce(500)
 	private eventuallyScanPossibleGitRepositories(): void {
 		for (const path of this.possibleGitRepositoryPaths) {
-			this.openRepository(path, false, true);
+			this.openRepository(path);
 		}
 
 		this.possibleGitRepositoryPaths.clear();
 	}
 
 	private async onDidChangeWorkspaceFolders({ added, removed }: WorkspaceFoldersChangeEvent): Promise<void> {
+		// A folder that switched to another of its locations shows the repository of that location only
+		const switches = this.workspaceFolderRepositories.getFolderLocationSwitches({ added, removed });
+		if (switches && !switches.some(s => workspace.getConfiguration('git', s.to.uri).get<boolean>('detectWorktrees'))) {
+			try {
+				await this.workspaceFolderRepositories.switchFolderLocations(switches);
+			} catch (err) {
+				this.logger.warn(`[Model][onDidChangeWorkspaceFolders] Error switching folder locations: ${err}`);
+			}
+			return;
+		}
+
 		try {
 			const possibleRepositoryFolders = added
 				.filter(folder => !this.getOpenRepository(folder.uri));
@@ -488,19 +551,52 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 	}
 
-	private onDidChangeConfiguration(): void {
+	private async onDidChangeWorkspaceFolderLocations(): Promise<void> {
+		try {
+			const switchingFolders = (workspace.workspaceFolders ?? []).filter(folder => !workspace.getConfiguration('git', folder.uri).get<boolean>('detectWorktrees'));
+			await this.workspaceFolderRepositories.updateLeftLocations(switchingFolders);
+		} catch (err) {
+			this.logger.warn(`[Model][onDidChangeWorkspaceFolderLocations] Error: ${err}`);
+		}
+	}
+
+	private async onDidChangeWorkspaceTrustedFolders(): Promise<void> {
+		try {
+			const repositoriesToDispose: Repository[] = [];
+
+			for (const repository of [...this.repositories, ...this.workspaceFolderRepositories.warmRepositories]) {
+				const dotGitPath = repository.dotGit.commonPath ?? repository.dotGit.path;
+				const isTrusted = await workspace.isResourceTrusted(Uri.file(path.dirname(dotGitPath)));
+
+				if (!isTrusted) {
+					repositoriesToDispose.push(repository);
+					this.logger.trace(`[Model][onDidChangeWorkspaceTrustedFolders] Repository is no longer trusted: ${repository.root}`);
+				}
+			}
+
+			repositoriesToDispose.forEach(r => this.disposeRepository(r));
+		}
+		catch (err) {
+			this.logger.warn(`[Model][onDidChangeWorkspaceTrustedFolders] Error: ${err}`);
+		}
+	}
+
+	private onDidChangeConfiguration(e: ConfigurationChangeEvent): void {
+		// Opening the repositories runs git for each workspace folder that has none, so only git settings trigger it
+		if (!e.affectsConfiguration('git')) {
+			return;
+		}
+
 		const possibleRepositoryFolders = (workspace.workspaceFolders || [])
 			.filter(folder => workspace.getConfiguration('git', folder.uri).get<boolean>('enabled') === true)
 			.filter(folder => !this.getOpenRepository(folder.uri));
 
-		const openRepositoriesToDispose = this.openRepositories
-			.map(repository => ({ repository, root: Uri.file(repository.repository.root) }))
-			.filter(({ root }) => workspace.getConfiguration('git', root).get<boolean>('enabled') !== true)
-			.map(({ repository }) => repository);
+		const repositoriesToDispose = [...this.repositories, ...this.workspaceFolderRepositories.warmRepositories]
+			.filter(repository => workspace.getConfiguration('git', Uri.file(repository.root)).get<boolean>('enabled') !== true);
 
 		this.logger.trace(`[Model][onDidChangeConfiguration] Workspace folders: [${possibleRepositoryFolders.map(p => p.uri.fsPath).join(', ')}]`);
 		possibleRepositoryFolders.forEach(p => this.openRepository(p.uri.fsPath));
-		openRepositoriesToDispose.forEach(r => r.dispose());
+		repositoriesToDispose.forEach(r => this.disposeRepository(r));
 	}
 
 	private async onDidChangeVisibleTextEditors(editors: readonly TextEditor[]): Promise<void> {
@@ -558,11 +654,11 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			return;
 		}
 
-		const indexResource = repository.indexGroup.resourceStates
+		const indexResource = repository.indexChanges
 			.find(resource => pathEquals(resource.resourceUri.fsPath, textEditor.document.uri.fsPath));
-		const workingTreeResource = repository.workingTreeGroup.resourceStates
+		const workingTreeResource = repository.workingTreeChanges
 			.find(resource => pathEquals(resource.resourceUri.fsPath, textEditor.document.uri.fsPath));
-		const mergeChangesResource = repository.mergeGroup.resourceStates
+		const mergeChangesResource = repository.mergeChanges
 			.find(resource => pathEquals(resource.resourceUri.fsPath, textEditor.document.uri.fsPath));
 		const hasMergeConflicts = mergeChangesResource ? /^(<{7,}|={7,}|>{7,})/m.test(textEditor.document.getText()) : false;
 
@@ -571,13 +667,22 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		commands.executeCommand('setContext', 'git.activeResourceHasMergeConflicts', hasMergeConflicts);
 	}
 
+	/**
+	 * Opens the repository at `repoPath`, attaching it if it is detached, and returns it, or `undefined` if it does not
+	 * open, for example because it is ignored or not trusted.
+	 */
 	@sequentialize
-	async openRepository(repoPath: string, openIfClosed = false, openIfParent = false): Promise<void> {
+	async openRepository(repoPath: string, { openIfClosed = false, openIfParent = false, isFolderLocation = false, isWorkspaceScan = false }: OpenRepositoryOptions = {}): Promise<Repository | undefined> {
 		this.logger.trace(`[Model][openRepository] Repository: ${repoPath}`);
 		const existingRepository = await this.getRepositoryExact(repoPath);
 		if (existingRepository) {
 			this.logger.trace(`[Model][openRepository] Repository for path ${repoPath} already exists: ${existingRepository.root}`);
-			return;
+			return existingRepository;
+		}
+
+		const warmRepository = this.workspaceFolderRepositories.takeWarmRepositoryAt(repoPath);
+		if (warmRepository) {
+			return this.attachRepository(warmRepository, isFolderLocation);
 		}
 
 		const config = workspace.getConfiguration('git', Uri.file(repoPath));
@@ -585,21 +690,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 		if (!enabled) {
 			this.logger.trace('[Model][openRepository] Git is not enabled');
-			return;
-		}
-
-		if (!workspace.isTrusted) {
-			// Check if the folder is a bare repo: if it has a file named HEAD && `rev-parse --show -cdup` is empty
-			try {
-				fs.accessSync(path.join(repoPath, 'HEAD'), fs.constants.F_OK);
-				const result = await this.git.exec(repoPath, ['-C', repoPath, 'rev-parse', '--show-cdup']);
-				if (result.stderr.trim() === '' && result.stdout.trim() === '') {
-					this.logger.trace(`[Model][openRepository] Bare repository: ${repoPath}`);
-					return;
-				}
-			} catch {
-				// If this throw, we should be good to open the repo (e.g. HEAD doesn't exist)
-			}
+			return undefined;
 		}
 
 		try {
@@ -609,12 +700,17 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			const existingRepository = await this.getRepositoryExact(repositoryRoot);
 			if (existingRepository) {
 				this.logger.trace(`[Model][openRepository] Repository for path ${repositoryRoot} already exists: ${existingRepository.root}`);
-				return;
+				return existingRepository;
+			}
+
+			const warmRepository = this.workspaceFolderRepositories.takeWarmRepositoryAt(repositoryRoot);
+			if (warmRepository) {
+				return this.attachRepository(warmRepository, isFolderLocation);
 			}
 
 			if (this.shouldRepositoryBeIgnored(repositoryRoot)) {
 				this.logger.trace(`[Model][openRepository] Repository for path ${repositoryRoot} is ignored`);
-				return;
+				return undefined;
 			}
 
 			// Handle git repositories that are in parent folders
@@ -633,7 +729,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 						this._parentRepositoriesManager.addRepository(repositoryRoot);
 					}
 
-					return;
+					return undefined;
 				}
 			}
 
@@ -648,35 +744,57 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 				this._unsafeRepositoriesManager.addRepository(repositoryRoot, unsafeRepositoryMatch[2]);
 
-				return;
+				return undefined;
 			}
 
 			// Handle repositories that were closed by the user
 			if (!openIfClosed && this._closedRepositoriesManager.isRepositoryClosed(repositoryRoot)) {
 				this.logger.trace(`[Model][openRepository] Repository for path ${repositoryRoot} is closed`);
-				return;
+				return undefined;
+			}
+
+			// Get .git path and real path
+			const [dotGit, repositoryRootRealPath] = await Promise.all([this.git.getRepositoryDotGit(repositoryRoot), this.getRepositoryRootRealPath(repositoryRoot)]);
+
+			// Handle submodules found by the workspace scan
+			if (isWorkspaceScan && !dotGit.commonPath && dotGit.superProjectPath && config.get<boolean>('detectSubmodules') !== true) {
+				this.logger.trace(`[Model][openRepository] Automatic detection of git submodules is not enabled: ${repositoryRoot}`);
+				return undefined;
+			}
+
+			// Check that the folder containing the .git folder is trusted
+			const dotGitPath = dotGit.commonPath ?? dotGit.path;
+			const result = await workspace.requestResourceTrust({
+				message: l10n.t('You are opening a repository from a location that is not trusted. Do you trust the authors of the files in the repository you are opening?'),
+				uri: Uri.file(path.dirname(dotGitPath)),
+			} satisfies ResourceTrustRequestOptions);
+
+			if (!result) {
+				this.logger.trace(`[Model][openRepository] Repository folder is not trusted: ${path.dirname(dotGitPath)}`);
+				return undefined;
 			}
 
 			// Open repository
-			const [dotGit, repositoryRootRealPath] = await Promise.all([this.git.getRepositoryDotGit(repositoryRoot), this.getRepositoryRootRealPath(repositoryRoot)]);
 			const gitRepository = this.git.open(repositoryRoot, repositoryRootRealPath, dotGit, this.logger);
 			const repository = new Repository(gitRepository, this, this, this, this, this, this, this.globalState, this.logger, this.telemetryReporter, this._repositoryCache);
 
-			this.open(repository);
+			this.open(repository, isFolderLocation);
 			this._closedRepositoriesManager.deleteRepository(repository.root);
 
 			this.logger.info(`[Model][openRepository] Opened repository (path): ${repository.root}`);
 			this.logger.info(`[Model][openRepository] Opened repository (real path): ${repository.rootRealPath ?? repository.root}`);
 			this.logger.info(`[Model][openRepository] Opened repository (kind): ${gitRepository.kind}`);
 
-			// Do not await this, we want SCM
-			// to know about the repo asap
-			repository.status().then(() => {
+			// Do not await this, we want SCM to know about the repo asap.
+			this._initialStatusLimiter.queue(() => repository.status()).then(() => {
 				this._repositoryCache.update(repository.remotes, [], repository.root);
 			});
+
+			return repository;
 		} catch (err) {
 			// noop
 			this.logger.trace(`[Model][openRepository] Opening repository for path='${repoPath}' failed. Error:${err}`);
+			return undefined;
 		}
 	}
 
@@ -734,12 +852,16 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		return false;
 	}
 
-	private open(repository: Repository): void {
+	/**
+	 * @param isFolderLocation Whether the repository is the one of a workspace folder location, see `Repository.attach`.
+	 */
+	private open(repository: Repository, isFolderLocation = false): void {
 		this.logger.trace(`[Model][open] Repository: ${repository.root}`);
+		repository.attach(isFolderLocation);
 
 		const onDidDisappearRepository = filterEvent(repository.onDidChangeState, state => state === RepositoryState.Disposed);
-		const disappearListener = onDidDisappearRepository(() => dispose());
-		const disposeParentListener = repository.sourceControl.onDidDisposeParent(() => dispose());
+		const disappearListener = onDidDisappearRepository(() => openRepository.dispose());
+		const disposeParentListener = repository.sourceControl.sourceControl.onDidDisposeParent(() => openRepository.dispose());
 		const changeListener = repository.onDidChangeRepository(uri => this._onDidChangeRepository.fire({ repository, uri }));
 		const originalResourceChangeListener = repository.onDidChangeOriginalResource(uri => this._onDidChangeOriginalResource.fire({ repository, uri }));
 
@@ -766,7 +888,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			}
 
 			if (repository.submodules.length > submodulesLimit) {
-				window.showWarningMessage(l10n.t('The "{0}" repository has {1} submodules which won\'t be opened automatically. You can still open each one individually by opening a file within.', path.basename(repository.root), repository.submodules.length));
+				window.showWarningMessage(l10n.t('The "{0}" repository has {1} submodules which won\'t be opened automatically. You can still open each one individually by opening a file within.', path.basename(repository.root), repository.submodules.length), { notificationId: 'git.submoduleLimit' });
 				statusListener.dispose();
 			}
 
@@ -791,7 +913,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			}
 
 			if (repository.worktrees.length > worktreesLimit) {
-				window.showWarningMessage(l10n.t('The "{0}" repository has {1} worktrees which won\'t be opened automatically. You can still open each one individually by opening a file within.', path.basename(repository.root), repository.worktrees.length));
+				window.showWarningMessage(l10n.t('The "{0}" repository has {1} worktrees which won\'t be opened automatically. You can still open each one individually by opening a file within.', path.basename(repository.root), repository.worktrees.length), { notificationId: 'git.worktreeLimit' });
 				statusListener.dispose();
 			}
 
@@ -807,7 +929,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			// set mergeChanges context
 			const mergeChanges: Uri[] = [];
 			for (const { repository } of this.openRepositories.values()) {
-				for (const state of repository.mergeGroup.resourceStates) {
+				for (const state of repository.mergeChanges) {
 					mergeChanges.push(state.resourceUri);
 				}
 			}
@@ -839,23 +961,57 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		const operationListener = operationEvent(() => updateOperationInProgressContext());
 		updateOperationInProgressContext();
 
-		const dispose = () => {
+		// The repository stays open while it closes the repositories shown under it, and closes then
+		const close = (closeRepository: () => void) => {
 			disappearListener.dispose();
 			disposeParentListener.dispose();
 			changeListener.dispose();
 			originalResourceChangeListener.dispose();
 			statusListener.dispose();
 			operationListener.dispose();
-			repository.dispose();
+			closeRepository();
 
 			this.openRepositories = this.openRepositories.filter(e => e !== openRepository);
 			this._onDidCloseRepository.fire(repository);
 		};
 
-		const openRepository = { repository, dispose };
+		const openRepository: OpenRepository = {
+			repository,
+			dispose: () => close(() => repository.dispose()),
+			detach: () => close(() => repository.detach())
+		};
 		this.openRepositories.push(openRepository);
 		updateMergeChanges();
 		this._onDidOpenRepository.fire(repository);
+	}
+
+	/**
+	 * Attaches a detached repository and opens it. Does nothing if the repository is open.
+	 *
+	 * @param isFolderLocation Whether the repository is the one of a location that a workspace folder switched to, see
+	 * `Repository.attach`.
+	 */
+	private attachRepository(repository: Repository, isFolderLocation: boolean): Repository {
+		if (!this.getOpenRepository(repository)) {
+			this.logger.trace(`[Model][attachRepository] Repository: ${repository.root}`);
+			this.open(repository, isFolderLocation);
+		}
+		return repository;
+	}
+
+	/**
+	 * Closes a repository without remembering that it was closed, for example one that is not trusted anymore. A warm
+	 * repository is disposed too.
+	 */
+	disposeRepository(repository: Repository): void {
+		this.logger.trace(`[Model][disposeRepository] Repository: ${repository.root}`);
+
+		const openRepository = this.getOpenRepository(repository);
+		if (openRepository) {
+			openRepository.dispose();
+		} else {
+			this.workspaceFolderRepositories.disposeWarmRepository(repository);
+		}
 	}
 
 	close(repository: Repository): void {
@@ -923,7 +1079,12 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 			return openRepositoryRealPath?.repository;
 		} catch (err) {
-			this.logger.warn(`[Model][getRepositoryExact] Failed to get repository realpath for: "${repoPath}". Error:${err}`);
+			// A path that does not exist (ex: a folder that was renamed or deleted) is not the path of any repository
+			if (err.code === 'ENOENT') {
+				this.logger.trace(`[Model][getRepositoryExact] Path does not exist: "${repoPath}"`);
+			} else {
+				this.logger.warn(`[Model][getRepositoryExact] Failed to get repository realpath for: "${repoPath}". Error:${err}`);
+			}
 			return undefined;
 		}
 	}
@@ -977,11 +1138,11 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		for (const liveRepository of this.openRepositories) {
 			const repository = liveRepository.repository;
 
-			if (hint === repository.sourceControl) {
+			if (hint === repository.sourceControl.sourceControl) {
 				return liveRepository;
 			}
 
-			if (hint === repository.mergeGroup || hint === repository.indexGroup || hint === repository.workingTreeGroup || hint === repository.untrackedGroup) {
+			if (hint === repository.sourceControl.mergeGroup || hint === repository.sourceControl.indexGroup || hint === repository.sourceControl.workingTreeGroup || hint === repository.sourceControl.untrackedGroup) {
 				return liveRepository;
 			}
 		}
@@ -1087,11 +1248,29 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	}
 
 	private async isRepositoryOutsideWorkspace(repositoryPath: string): Promise<boolean> {
-		const workspaceFolders = (workspace.workspaceFolders || [])
+		// Allow opening repositories in the empty workspace
+		if (workspace.workspaceFolders === undefined) {
+			return false;
+		}
+
+		// Allow opening repositories in an agent-managed workspace
+		if (workspace.isAgentManaged) {
+			return false;
+		}
+
+		const workspaceFolders = workspace.workspaceFolders
 			.filter(folder => folder.uri.scheme === 'file');
 
 		if (workspaceFolders.length === 0) {
 			return true;
+		}
+
+		// The repository path may be a worktree (usually stored outside the workspace) so we have
+		// to check the repository path against all the worktree paths of the repositories that have
+		// already been opened.
+		const worktreePaths = this.repositories.map(r => r.worktrees.map(w => w.path)).flat();
+		if (worktreePaths.some(p => pathEquals(p, repositoryPath))) {
+			return false;
 		}
 
 		// The repository path may be a canonical path or it may contain a symbolic link so we have
@@ -1129,7 +1308,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		const always = l10n.t('Always');
 		const never = l10n.t('Never');
 
-		const choice = await window.showInformationMessage(message, yes, always, never);
+		const choice = await window.showInformationMessage(message, { notificationId: 'git.parentRepository' }, yes, always, never);
 		if (choice === yes) {
 			// Open Parent Repositories
 			commands.executeCommand('git.openRepositoriesInParentFolders');
@@ -1161,7 +1340,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		const manageUnsafeRepositories = l10n.t('Manage Unsafe Repositories');
 		const learnMore = l10n.t('Learn More');
 
-		const choice = await window.showErrorMessage(message, manageUnsafeRepositories, learnMore);
+		const choice = await window.showErrorMessage(message, { notificationId: 'git.unsafeRepository' }, manageUnsafeRepositories, learnMore);
 		if (choice === manageUnsafeRepositories) {
 			// Manage Unsafe Repositories
 			commands.executeCommand('git.manageUnsafeRepositories');
@@ -1175,6 +1354,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		const openRepositories = [...this.openRepositories];
 		openRepositories.forEach(r => r.dispose());
 		this.openRepositories = [];
+
+		this.workspaceFolderRepositories.dispose();
 
 		this.possibleGitRepositoryPaths.clear();
 		this.disposables = dispose(this.disposables);

@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { equals } from '../../../base/common/arrays.js';
+import { Event } from '../../../base/common/event.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
+import { IContextKeyService } from '../../contextkey/common/contextkey.js';
 import { IUriIdentityService } from '../../uriIdentity/common/uriIdentity.js';
 import { IRectangle } from '../../window/common/window.js';
 
@@ -157,14 +159,11 @@ export enum EditorActivation {
 export enum EditorResolution {
 
 	/**
-	 * Displays a picker and allows the user to decide which editor to use.
-	 */
-	PICK,
-
-	/**
 	 * Only exclusive editors are considered.
+	 *
+	 * Note: the value is non-zero so that `override` is truthy when set.
 	 */
-	EXCLUSIVE_ONLY
+	EXCLUSIVE_ONLY = 1
 }
 
 export enum EditorOpenSource {
@@ -180,6 +179,23 @@ export enum EditorOpenSource {
 	 * via mouse or keyboard use.
 	 */
 	USER
+}
+
+/**
+ * An editor column or symbolic placement relative to the active editor.
+ */
+export enum ViewColumn {
+	Active = -1,
+	Beside = -2,
+	One = 1,
+	Two = 2,
+	Three = 3,
+	Four = 4,
+	Five = 5,
+	Six = 6,
+	Seven = 7,
+	Eight = 8,
+	Nine = 9
 }
 
 export interface IEditorOptions {
@@ -282,6 +298,18 @@ export interface IEditorOptions {
 	source?: EditorOpenSource;
 
 	/**
+	 * Indicates whether the editor is being opened due to an explicit user
+	 * action (`true`) or automatically (`false`) as a side effect of another
+	 * action (e.g. the chat agent opening files it has edited).
+	 *
+	 * When omitted, callers should be treated as explicit. Layout logic may
+	 * use this to decide whether to react to the visibility change (for
+	 * example, by leaving the auxiliary side bar maximized when the change
+	 * was not initiated by the user).
+	 */
+	isExplicit?: boolean;
+
+	/**
 	 * An optional property to signal that certain view state should be
 	 * applied when opening the editor.
 	 */
@@ -316,10 +344,204 @@ export interface IEditorOptions {
 		compact?: boolean;
 
 		/**
+		 * Keep a compact window compact when it is split, e.g. a chat with a document beside it.
+		 */
+		compactAllowsSplit?: boolean;
+
+		/**
 		 * Show the editor always on top of other windows.
 		 */
 		alwaysOnTop?: boolean;
 	};
+
+	/**
+	 * Options that only apply when `MODAL_GROUP` is used for opening.
+	 */
+	modal?: IModalEditorPartOptions;
+}
+
+export interface IModalEditorPartOptions {
+
+	/**
+	 * Whether the modal editor should be maximized.
+	 */
+	readonly maximized?: boolean;
+
+	/**
+	 * Size of the modal editor part unless it is maximized.
+	 */
+	readonly size?: { readonly width: number; readonly height: number };
+
+	/**
+	 * Position of the modal editor part unless it is maximized.
+	 */
+	readonly position?: { readonly left: number; readonly top: number };
+
+	/**
+	 * The navigation context for navigating between items
+	 * within this modal editor. Pass `undefined` to clear.
+	 */
+	readonly navigation?: IModalEditorNavigation;
+
+	/**
+	 * Optional sidebar content to render on the left side of the
+	 * modal editor. The caller provides a render callback that
+	 * receives a container element and a layout callback, and
+	 * returns a disposable to clean up when the modal closes.
+	 *
+	 * Note: the sidebar will only be shown when provided during
+	 * opening and cannot currently be added, removed, or updated
+	 * after the modal editor is opened.
+	 */
+	readonly sidebar?: IModalEditorSidebar;
+}
+
+/**
+ * Per-editor modal options provided by an editor input that wants to influence
+ * how it is rendered inside the modal editor part. Unlike
+ * {@link IModalEditorPartOptions}, these options are scoped to a single editor
+ * and resolved from the active editor (not from the part-level options API).
+ */
+export interface IModalEditorOptions {
+
+	/**
+	 * When true, the modal editor renders a simplified header:
+	 * uses the editor background, hides the title icon, removes the
+	 * bottom border and uses a slightly taller fixed height. Useful
+	 * for editors that provide their own header chrome.
+	 */
+	readonly compactHeader?: boolean;
+
+	/**
+	 * Whether the modal editor can be moved into an editor area.
+	 */
+	readonly canMoveToEditorArea?: boolean;
+
+	/**
+	 * Whether the editor always opens in the modal editor part, also when
+	 * `workbench.editor.useModal` is `off`. When the editor also cannot be
+	 * moved into an editor area (see {@link canMoveToEditorArea}), its tab
+	 * cannot be dragged out of the modal either. Defaults to `false`.
+	 *
+	 * Like the `RequiresModal` editor input capability, this applies when the
+	 * editor input itself is opened. An editor that the editor resolver creates
+	 * from an untyped input opens in the group the resolver picks.
+	 */
+	readonly alwaysModal?: boolean;
+
+	/**
+	 * Whether the modal editor can be maximized. Defaults to `true`.
+	 */
+	readonly canMaximize?: boolean;
+
+	/**
+	 * Whether the modal editor can be resized. Defaults to `true`.
+	 */
+	readonly canResize?: boolean;
+
+	/**
+	 * Whether the modal fits the content of the editor: the size its editor
+	 * pane prefers (see `IEditorPane.preferredContentSize`), fitted again
+	 * whenever the pane reports a new size. The modal is then always
+	 * centered and cannot be resized, and dragging it does not change where
+	 * other modal editors open. The size keeps within the window and the
+	 * modal's minimum size; like every modal editor, the modal keeps its
+	 * minimum size in a window smaller than that, where it shows at the
+	 * window's top left. Until the editor pane reports a size, the modal has
+	 * the default size of modal editors. Defaults to `false`.
+	 */
+	readonly fitToContent?: boolean;
+
+	/**
+	 * When true and the modal holds more than one editor, its header
+	 * lists the editors as tabs to switch between, in place of the
+	 * title of the active editor. One editor asking is enough, whether
+	 * it is the active one or not. The tabs cannot be moved. The tabs of
+	 * the editors that ask for them cannot be closed; any other editor,
+	 * such as a file opened beside them, can be closed from its tab.
+	 * Has no effect while the modal shows the tabs of its editor group.
+	 */
+	readonly showEditorsInHeader?: boolean;
+}
+
+/**
+ * Marker interface for editor inputs that want to customize how they are
+ * rendered when opened in the modal editor part (see {@link IModalEditorOptions}).
+ */
+export interface IModalEditorOptionsProvider {
+	getModalEditorOptions(): IModalEditorOptions | undefined;
+
+	/**
+	 * Fires when the result of {@link getModalEditorOptions} changes.
+	 */
+	readonly onDidChangeModalEditorOptions?: Event<void>;
+}
+
+export function isModalEditorOptionsProvider(obj: unknown): obj is IModalEditorOptionsProvider {
+	return !!obj && typeof (obj as IModalEditorOptionsProvider).getModalEditorOptions === 'function';
+}
+
+/**
+ * The modal editor options of an editor, if it provides any
+ * (see {@link IModalEditorOptionsProvider}).
+ */
+export function resolveModalEditorOptions(obj: unknown): IModalEditorOptions | undefined {
+	return isModalEditorOptionsProvider(obj) ? obj.getModalEditorOptions() : undefined;
+}
+
+export function canMoveModalEditorToEditorArea(obj: unknown): boolean {
+	return resolveModalEditorOptions(obj)?.canMoveToEditorArea !== false;
+}
+
+/**
+ * Modal sidebar supports rendering custom content in a sidebar next to the main editor content.
+ */
+export interface IModalEditorSidebar {
+
+	/**
+	 * Sidebar width set by the user via resizing, if any.
+	 */
+	readonly sidebarWidth?: number;
+
+	/**
+	 * Whether the sidebar is hidden.
+	 */
+	readonly sidebarHidden?: boolean;
+
+	/**
+	 * Render the sidebar content into the given container.
+	 *
+	 * @param container The DOM element to render into.
+	 * @param onDidLayout An event that fires when the sidebar is
+	 * 		laid out with the available dimensions.
+	 * @param contextKeyService A context key service scoped to the modal
+	 * 		that content should descend from (e.g. when creating lists/trees)
+	 * 		so that modal-level context keys remain active while the content
+	 * 		has focus.
+	 * @returns A disposable to clean up when the modal closes.
+	 */
+	readonly render: (container: unknown /* HTMLElement */, onDidLayout: Event<{ readonly height: number; readonly width: number }>, contextKeyService: IContextKeyService) => IDisposable;
+}
+
+/**
+ * Context for navigating between items within a modal editor.
+ */
+export interface IModalEditorNavigation {
+
+	/**
+	 * Total number of items in the navigation list.
+	 */
+	readonly total: number;
+
+	/**
+	 * Current 0-based index in the navigation list.
+	 */
+	readonly current: number;
+
+	/**
+	 * Navigate to the item at the given 0-based index.
+	 */
+	readonly navigate: (index: number) => void;
 }
 
 export interface ITextEditorSelection {

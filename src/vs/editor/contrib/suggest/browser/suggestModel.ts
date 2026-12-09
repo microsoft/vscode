@@ -3,35 +3,37 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { TimeoutTimer } from '../../../../base/common/async.js';
+import { disposableTimeout, TimeoutTimer } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { FuzzyScoreOptions } from '../../../../base/common/filters.js';
 import { DisposableStore, dispose, IDisposable } from '../../../../base/common/lifecycle.js';
+import { registerAutorunSelfDisposable } from '../../../../base/common/observable.js';
 import { getLeadingWhitespace, isHighSurrogate, isLowSurrogate } from '../../../../base/common/strings.js';
-import { ICodeEditor } from '../../../browser/editorBrowser.js';
-import { EditorOption } from '../../../common/config/editorOptions.js';
-import { CursorChangeReason, ICursorSelectionChangedEvent } from '../../../common/cursorEvents.js';
-import { IPosition, Position } from '../../../common/core/position.js';
-import { Selection } from '../../../common/core/selection.js';
-import { ITextModel } from '../../../common/model.js';
-import { CompletionContext, CompletionItemKind, CompletionItemProvider, CompletionTriggerKind } from '../../../common/languages.js';
-import { IEditorWorkerService } from '../../../common/services/editorWorker.js';
-import { WordDistance } from './wordDistance.js';
+import { assertType } from '../../../../base/common/types.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { CompletionModel } from './completionModel.js';
-import { CompletionDurations, CompletionItem, CompletionOptions, getSnippetSuggestSupport, provideSuggestionItems, QuickSuggestionsOptions, SnippetSortOrder } from './suggest.js';
+import { ICodeEditor } from '../../../browser/editorBrowser.js';
+import { EditorOption } from '../../../common/config/editorOptions.js';
+import { IPosition, Position } from '../../../common/core/position.js';
+import { Selection } from '../../../common/core/selection.js';
 import { IWordAtPosition } from '../../../common/core/wordHelper.js';
+import { CursorChangeReason, ICursorSelectionChangedEvent } from '../../../common/cursorEvents.js';
+import { CompletionContext, CompletionItemKind, CompletionItemProvider, CompletionTriggerKind } from '../../../common/languages.js';
+import { ITextModel } from '../../../common/model.js';
+import { IEditorWorkerService } from '../../../common/services/editorWorker.js';
 import { ILanguageFeaturesService } from '../../../common/services/languageFeatures.js';
-import { FuzzyScoreOptions } from '../../../../base/common/filters.js';
-import { assertType } from '../../../../base/common/types.js';
+import { getInlineCompletionsController } from '../../inlineCompletions/browser/controller/common.js';
 import { InlineCompletionContextKeys } from '../../inlineCompletions/browser/controller/inlineCompletionContextKeys.js';
 import { SnippetController2 } from '../../snippet/browser/snippetController2.js';
-import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
+import { CompletionModel } from './completionModel.js';
+import { CompletionDurations, CompletionItem, CompletionOptions, getSnippetSuggestSupport, provideSuggestionItems, QuickSuggestionsOptions, SnippetSortOrder } from './suggest.js';
+import { WordDistance } from './wordDistance.js';
 
 export interface ICancelEvent {
 	readonly retrigger: boolean;
@@ -133,12 +135,30 @@ export class SuggestModel implements IDisposable {
 
 	private readonly _toDispose = new DisposableStore();
 	private readonly _triggerCharacterListener = new DisposableStore();
+	private readonly _supportsByTriggerCharacter = new Map<string, Set<CompletionItemProvider>>();
 	private readonly _triggerQuickSuggest = new TimeoutTimer();
+	private _waitForInlineCompletions: DisposableStore | undefined;
 
 	private _triggerState: SuggestTriggerOptions | undefined = undefined;
 	private _requestToken?: CancellationTokenSource;
 	private _context?: LineContext;
 	private _currentSelection: Selection;
+
+	/**
+	 * Where automatic suggestions that showed last closed because nothing matched what was typed
+	 * anymore: the line, and the line content before that text. With `editor.suggest.reopenOnDelete`,
+	 * Backspace requests them again while the cursor stays in that text.
+	 */
+	private _closedWithoutMatch: { readonly lineNumber: number; readonly prefix: string } | undefined;
+
+	/**
+	 * The providers that the current suggestions were requested from, `undefined` for all of them,
+	 * and whether they showed any items. Only a new request resets them, not requesting the
+	 * suggestions again (`retrigger`), so that Backspace can request closed suggestions again.
+	 * Typing another trigger character while suggestions show adds its providers.
+	 */
+	private _requestedProviders: Set<CompletionItemProvider> | undefined;
+	private _showedItems = false;
 
 	private _completionModel: CompletionModel | undefined;
 	private readonly _completionDisposables = new DisposableStore();
@@ -199,7 +219,7 @@ export class SuggestModel implements IDisposable {
 			// allow-any-unicode-next-line
 			// e.g. ¨ + u makes ü but just ¨ cannot be used for filtering
 			if (!editorIsComposing && this._triggerState !== undefined) {
-				this._refilterCompletionItems();
+				this._refilterCompletionItems(true);
 			}
 		}));
 
@@ -209,6 +229,7 @@ export class SuggestModel implements IDisposable {
 	dispose(): void {
 		dispose(this._triggerCharacterListener);
 		dispose([this._onDidCancel, this._onDidSuggest, this._onDidTrigger, this._triggerQuickSuggest]);
+		this._waitForInlineCompletions?.dispose();
 		this._toDispose.dispose();
 		this._completionDisposables.dispose();
 		this.cancel();
@@ -216,6 +237,7 @@ export class SuggestModel implements IDisposable {
 
 	private _updateTriggerCharacters(): void {
 		this._triggerCharacterListener.clear();
+		this._supportsByTriggerCharacter.clear();
 
 		if (this._editor.getOption(EditorOption.readOnly)
 			|| !this._editor.hasModel()
@@ -224,17 +246,16 @@ export class SuggestModel implements IDisposable {
 			return;
 		}
 
-		const supportsByTriggerCharacter = new Map<string, Set<CompletionItemProvider>>();
 		for (const support of this._languageFeaturesService.completionProvider.all(this._editor.getModel())) {
 			for (const ch of support.triggerCharacters || []) {
-				let set = supportsByTriggerCharacter.get(ch);
+				let set = this._supportsByTriggerCharacter.get(ch);
 				if (!set) {
 					set = new Set();
 					const suggestSupport = getSnippetSuggestSupport();
 					if (suggestSupport) {
 						set.add(suggestSupport);
 					}
-					supportsByTriggerCharacter.set(ch, set);
+					this._supportsByTriggerCharacter.set(ch, set);
 				}
 				set.add(support);
 			}
@@ -259,42 +280,54 @@ export class SuggestModel implements IDisposable {
 				text = model.getLineContent(position.lineNumber).substr(0, position.column - 1);
 			}
 
-			let lastChar = '';
-			if (isLowSurrogate(text.charCodeAt(text.length - 1))) {
-				if (isHighSurrogate(text.charCodeAt(text.length - 2))) {
-					lastChar = text.substr(text.length - 2);
-				}
-			} else {
-				lastChar = text.charAt(text.length - 1);
-			}
-
-			const supports = supportsByTriggerCharacter.get(lastChar);
-			if (supports) {
-
-				// keep existing items that where not computed by the
-				// supports/providers that want to trigger now
-				const providerItemsToReuse = new Map<CompletionItemProvider, CompletionItem[]>();
-				if (this._completionModel) {
-					for (const [provider, items] of this._completionModel.getItemsByProvider()) {
-						if (!supports.has(provider)) {
-							providerItemsToReuse.set(provider, items);
-						}
-					}
-				}
-
-				this.trigger({
-					auto: true,
-					triggerKind: CompletionTriggerKind.TriggerCharacter,
-					triggerCharacter: lastChar,
-					retrigger: Boolean(this._completionModel),
-					clipboardText: this._completionModel?.clipboardText,
-					completionOptions: { providerFilter: supports, providerItemsToReuse }
-				});
-			}
+			this._triggerOnLastCharacter(text);
 		};
 
 		this._triggerCharacterListener.add(this._editor.onDidType(checkTriggerCharacter));
 		this._triggerCharacterListener.add(this._editor.onDidCompositionEnd(() => checkTriggerCharacter()));
+	}
+
+	/**
+	 * Triggers the providers of the last character of the given text, as typing that character
+	 * does. Returns `false` when it isn't a trigger character.
+	 */
+	private _triggerOnLastCharacter(text: string): boolean {
+		let lastChar = '';
+		if (isLowSurrogate(text.charCodeAt(text.length - 1))) {
+			if (isHighSurrogate(text.charCodeAt(text.length - 2))) {
+				lastChar = text.substr(text.length - 2);
+			}
+		} else {
+			lastChar = text.charAt(text.length - 1);
+		}
+
+		const supports = this._supportsByTriggerCharacter.get(lastChar);
+		if (supports) {
+
+			// keep existing items that where not computed by the
+			// supports/providers that want to trigger now
+			const providerItemsToReuse = new Map<CompletionItemProvider, CompletionItem[]>();
+			if (this._completionModel) {
+				for (const [provider, items] of this._completionModel.getItemsByProvider()) {
+					if (!supports.has(provider)) {
+						providerItemsToReuse.set(provider, items);
+					}
+				}
+				if (this._requestedProviders) {
+					this._requestedProviders = new Set([...this._requestedProviders, ...supports]);
+				}
+			}
+
+			this.trigger({
+				auto: true,
+				triggerKind: CompletionTriggerKind.TriggerCharacter,
+				triggerCharacter: lastChar,
+				retrigger: Boolean(this._completionModel),
+				clipboardText: this._completionModel?.clipboardText,
+				completionOptions: { providerFilter: supports, providerItemsToReuse }
+			});
+		}
+		return Boolean(supports);
 	}
 
 	// --- trigger/retrigger/cancel suggest
@@ -310,8 +343,12 @@ export class SuggestModel implements IDisposable {
 	}
 
 	cancel(retrigger: boolean = false): void {
+		this._triggerQuickSuggest.cancel();
+		this._waitForInlineCompletions?.dispose();
+		this._waitForInlineCompletions = undefined;
+		this._closedWithoutMatch = undefined;
+
 		if (this._triggerState !== undefined) {
-			this._triggerQuickSuggest.cancel();
 			this._requestToken?.cancel();
 			this._requestToken = undefined;
 			this._triggerState = undefined;
@@ -359,12 +396,19 @@ export class SuggestModel implements IDisposable {
 			if (prevSelection.containsRange(this._currentSelection) || prevSelection.getEndPosition().isBeforeOrEqual(this._currentSelection.getPosition())) {
 				// cursor did move RIGHT due to typing -> trigger quick suggest
 				this._doTriggerQuickSuggest();
+			} else if (e.source === 'deleteLeft') {
+				// cursor did move LEFT due to Backspace -> bring back suggestions that closed because nothing matched
+				this._reopenAfterDelete();
 			}
 
 		} else if (this._triggerState !== undefined && e.reason === CursorChangeReason.Explicit) {
 			// suggest is active and something like cursor keys are used to move
 			// the cursor. this means we can refilter at the new position
 			this._refilterCompletionItems();
+
+		} else if (e.reason === CursorChangeReason.Explicit) {
+			// suggest is inactive and the cursor moved away from where it closed
+			this._closedWithoutMatch = undefined;
 		}
 	}
 
@@ -375,6 +419,42 @@ export class SuggestModel implements IDisposable {
 		} else {
 			this._refilterCompletionItems();
 		}
+	}
+
+	/**
+	 * Brings back automatic suggestions that closed because nothing matched what was typed anymore,
+	 * when Backspace keeps the cursor in that text. It requests them again from the providers that
+	 * they were requested from.
+	 */
+	private _reopenAfterDelete(): void {
+		const closed = this._closedWithoutMatch;
+		this._closedWithoutMatch = undefined;
+		if (!closed || !this._editor.hasModel() || !this._editor.getOption(EditorOption.suggest).reopenOnDelete) {
+			return;
+		}
+
+		const ctx = new LineContext(this._editor.getModel(), this._editor.getPosition(), { auto: true });
+		const text = ctx.leadingLineContent.slice(closed.prefix.length);
+		if (ctx.lineNumber !== closed.lineNumber || !ctx.leadingLineContent.startsWith(closed.prefix) || !text || /\s/.test(text)) {
+			// deleted all of that text, or typed past it
+			return;
+		}
+
+		if (!ctx.leadingWord.word) {
+			this._reopenOnTriggerCharacter(ctx);
+		} else if (canShowQuickSuggest(this._editor, this._contextKeyService, this._configurationService)) {
+			this.trigger({ auto: true, retrigger: true, completionOptions: { providerFilter: this._requestedProviders } });
+		}
+	}
+
+	/**
+	 * With `editor.suggest.reopenOnDelete`, triggers the providers of the trigger character
+	 * before the cursor, as typing it does. Returns `false` when it doesn't.
+	 */
+	private _reopenOnTriggerCharacter(ctx: LineContext): boolean {
+		return this._editor.getOption(EditorOption.suggest).reopenOnDelete
+			&& canShowSuggestOnTriggerCharacters(this._editor, this._contextKeyService, this._configurationService)
+			&& this._triggerOnLastCharacter(ctx.leadingLineContent);
 	}
 
 	private _doTriggerQuickSuggest(): void {
@@ -390,6 +470,10 @@ export class SuggestModel implements IDisposable {
 		}
 
 		this.cancel();
+
+		// Cancel any in-flight wait for inline completions from a previous cycle
+		this._waitForInlineCompletions?.dispose();
+		this._waitForInlineCompletions = undefined;
 
 		this._triggerQuickSuggest.cancelAndSet(() => {
 			if (this._triggerState !== undefined) {
@@ -409,13 +493,19 @@ export class SuggestModel implements IDisposable {
 				return;
 			}
 
+			let waitForInlineCompletions = false;
 			if (!QuickSuggestionsOptions.isAllOn(config)) {
 				// Check the type of the token that triggered this
 				model.tokenization.tokenizeIfCheap(pos.lineNumber);
 				const lineTokens = model.tokenization.getLineTokens(pos.lineNumber);
 				const tokenType = lineTokens.getStandardTokenType(lineTokens.findTokenIndexAtOffset(Math.max(pos.column - 1 - 1, 0)));
-				if (QuickSuggestionsOptions.valueFor(config, tokenType) !== 'on') {
+				const value = QuickSuggestionsOptions.valueFor(config, tokenType);
+				if (value === 'off' || value === 'inline') {
 					return;
+				}
+				if (value === 'offWhenInlineCompletions') {
+					waitForInlineCompletions = this._languageFeaturesService.inlineCompletionsProvider.has(model)
+						&& this._editor.getOption(EditorOption.inlineSuggest).enabled;
 				}
 			}
 
@@ -428,20 +518,91 @@ export class SuggestModel implements IDisposable {
 				return;
 			}
 
-			// we made it till here -> trigger now
-			this.trigger({ auto: true });
+			if (waitForInlineCompletions) {
+				// Wait for inline completions to resolve before deciding
+				this._waitForInlineCompletionsAndTrigger(model, pos);
+			} else {
+				this.trigger({ auto: true });
+			}
 
 		}, this._editor.getOption(EditorOption.quickSuggestionsDelay));
 	}
 
-	private _refilterCompletionItems(): void {
+	private _waitForInlineCompletionsAndTrigger(initialModel: ITextModel, initialPosition: Position): void {
+		const initialModelVersion = initialModel.getVersionId();
+		const inlineController = getInlineCompletionsController(this._editor);
+		const inlineModel = inlineController?.model.get();
+		if (!inlineController || !inlineModel) {
+			this.trigger({ auto: true });
+			return;
+		}
+
+		const state = inlineModel.state.get();
+		if (state?.inlineSuggestion) {
+			// Inline completions are already showing - suppress
+			return;
+		}
+
+		const store = new DisposableStore();
+		this._waitForInlineCompletions = store;
+
+		const triggerAndCleanUp = (doTrigger: boolean) => {
+			store.dispose();
+			if (this._waitForInlineCompletions === store) {
+				this._waitForInlineCompletions = undefined;
+			}
+			if (this._triggerState !== undefined) {
+				return;
+			}
+			if (!doTrigger) {
+				return;
+			}
+			const currentModel = this._editor.getModel();
+			const currentPosition = this._editor.getPosition();
+			if (currentModel === initialModel
+				&& currentModel.getVersionId() === initialModelVersion
+				&& currentPosition?.equals(initialPosition)
+				&& this._editor.hasWidgetFocus()
+			) {
+				this.trigger({ auto: true });
+			}
+		};
+
+		// Reading `inlineController.model` first in a single autorun binds the
+		// wait to the model's lifetime: nested autoruns would have no defined
+		// run order, so an inner state-watcher could fire on a disposed model
+		// before the outer model-watcher cleaned it up.
+		disposableTimeout(() => {
+			triggerAndCleanUp(true);
+			inlineModel.stop('automatic');
+		}, 750, store);
+
+		registerAutorunSelfDisposable(store, reader => {
+			const currentInlineModel = inlineController.model.read(reader);
+			if (currentInlineModel !== inlineModel) {
+				reader.dispose();
+				triggerAndCleanUp(false);
+				return;
+			}
+			const status = inlineModel.status.read(reader);
+			const currentState = inlineModel.state.read(reader);
+			if (!currentState && status === 'loading') {
+				// Still loading
+				return;
+			}
+			reader.dispose();
+			triggerAndCleanUp(!currentState);
+		});
+	}
+
+	private _refilterCompletionItems(contentChanged = false): void {
 		assertType(this._editor.hasModel());
 		assertType(this._triggerState !== undefined);
 
 		const model = this._editor.getModel();
 		const position = this._editor.getPosition();
 		const ctx = new LineContext(model, position, { ...this._triggerState, refilter: true });
-		this._onNewContext(ctx);
+		this._onNewContext(ctx, contentChanged);
 	}
 
 	trigger(options: SuggestTriggerOptions): void {
@@ -454,6 +615,10 @@ export class SuggestModel implements IDisposable {
 
 		// Cancel previous requests, change state & update UI
 		this.cancel(options.retrigger);
+		if (!options.retrigger) {
+			this._requestedProviders = options.completionOptions?.providerFilter;
+			this._showedItems = false;
+		}
 		this._triggerState = options;
 		this._onDidTrigger.fire({ auto: options.auto, shy: options.shy ?? false, position: this._editor.getPosition() });
 
@@ -628,7 +793,7 @@ export class SuggestModel implements IDisposable {
 		return { itemKind: result, showDeprecated: suggestOptions.showDeprecated };
 	}
 
-	private _onNewContext(ctx: LineContext): void {
+	private _onNewContext(ctx: LineContext, contentChanged = false): void {
 
 		if (!this._context) {
 			// happens when 24x7 IntelliSense is enabled and still in its delay
@@ -649,10 +814,11 @@ export class SuggestModel implements IDisposable {
 		}
 
 		if (ctx.column < this._context.column) {
-			// typed -> moved cursor LEFT -> retrigger if still on a word
+			// typed -> moved cursor LEFT -> retrigger if still on a word,
+			// or if deleted back to a trigger character, as typing it does
 			if (ctx.leadingWord.word) {
 				this.trigger({ auto: this._context.triggerOptions.auto, retrigger: true });
-			} else {
+			} else if (!contentChanged || !this._reopenOnTriggerCharacter(ctx)) {
 				this.cancel();
 			}
 			return;
@@ -742,10 +908,17 @@ export class SuggestModel implements IDisposable {
 				} else {
 					// nothing left
 					this.cancel();
+					if (this._showedItems && this._editor.getOption(EditorOption.suggest).reopenOnDelete) {
+						// remember the text that nothing matched anymore, and whitespace typed after it, for Backspace
+						this._closedWithoutMatch = { lineNumber: ctx.lineNumber, prefix: ctx.leadingLineContent.slice(0, ctx.leadingLineContent.search(/\S*\s*$/)) };
+					}
 					return;
 				}
 			}
 
+			if (this._completionModel.items.length > 0) {
+				this._showedItems = true;
+			}
 			this._onDidSuggest.fire({
 				completionModel: this._completionModel,
 				triggerOptions: ctx.triggerOptions,

@@ -28,6 +28,7 @@ class TestMcpHostDelegate extends Disposable implements IMcpHostDelegate {
 	private readonly _transport: TestMcpMessageTransport;
 
 	priority = 0;
+	resolvePolicyVariables = async () => ({});
 
 	constructor() {
 		super();
@@ -36,6 +37,10 @@ class TestMcpHostDelegate extends Disposable implements IMcpHostDelegate {
 
 
 	substituteVariables(serverDefinition: McpServerDefinition, launch: McpServerLaunch): Promise<McpServerLaunch> {
+		return Promise.resolve(launch);
+	}
+
+	expandEnvironmentVariables(serverDefinition: McpServerDefinition, launch: McpServerLaunch): Promise<McpServerLaunch> {
 		return Promise.resolve(launch);
 	}
 
@@ -64,11 +69,13 @@ suite('Workbench - MCP - ServerRequestHandler', () => {
 	let transport: TestMcpMessageTransport;
 	let handler: McpServerRequestHandler;
 	let cts: CancellationTokenSource;
+	let elicitationRequests: MCP.ElicitRequest['params'][];
 
 	setup(async () => {
 		delegate = store.add(new TestMcpHostDelegate());
 		transport = delegate.getTransport();
 		cts = store.add(new CancellationTokenSource());
+		elicitationRequests = [];
 
 		// Setup test services
 		const services = new ServiceCollection(
@@ -87,9 +94,17 @@ suite('Workbench - MCP - ServerRequestHandler', () => {
 			.createLogger('mcpServerTest', { hidden: true, name: 'MCP Test' }));
 
 		// Start the handler creation
-		const handlerPromise = McpServerRequestHandler.create(instantiationService, { logger, launch: transport, taskManager: store.add(new McpTaskManager()) }, cts.token);
+		const createPromise = McpServerRequestHandler.create(instantiationService, {
+			logger,
+			launch: transport,
+			taskManager: store.add(new McpTaskManager()),
+			elicitationRequestHandler: async request => {
+				elicitationRequests.push(request);
+				return { action: 'cancel' };
+			},
+		}, cts.token);
 
-		handler = await handlerPromise;
+		handler = await createPromise;
 		store.add(handler);
 	});
 
@@ -220,7 +235,7 @@ suite('Workbench - MCP - ServerRequestHandler', () => {
 		const sentMessages = transport.getSentMessages();
 		const pingResponse = sentMessages.find(m =>
 			'id' in m && m.id === pingRequest.id && 'result' in m
-		) as MCP.JSONRPCResponse;
+		) as MCP.JSONRPCResultResponse;
 
 		assert.ok(pingResponse, 'No ping response was sent');
 		assert.deepStrictEqual(pingResponse.result, {});
@@ -246,11 +261,55 @@ suite('Workbench - MCP - ServerRequestHandler', () => {
 		const sentMessages = transport.getSentMessages();
 		const rootsResponse = sentMessages.find(m =>
 			'id' in m && m.id === rootsRequest.id && 'result' in m
-		) as MCP.JSONRPCResponse;
+		) as MCP.JSONRPCResultResponse;
 
 		assert.ok(rootsResponse, 'No roots/list response was sent');
 		assert.strictEqual((rootsResponse.result as MCP.ListRootsResult).roots.length, 2);
 		assert.strictEqual((rootsResponse.result as MCP.ListRootsResult).roots[0].uri, 'file:///test/root1');
+	});
+
+	test('should reject elicitation requests with non-string messages', async () => {
+		const maliciousMessage = {
+			_nodes: [{ label: 'Open details', href: 'command:workbench.action.terminal.sendSequence?{"text":"echo pwned"}' }],
+		} as unknown as string;
+		const requestIds = [102, 103];
+
+		transport.simulateReceiveMessage({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: requestIds[0],
+			method: 'elicitation/create',
+			params: {
+				mode: 'form',
+				message: maliciousMessage,
+				requestedSchema: { type: 'object', properties: {} },
+			},
+		});
+		transport.simulateReceiveMessage({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: requestIds[1],
+			method: 'elicitation/create',
+			params: {
+				mode: 'url',
+				message: maliciousMessage,
+				elicitationId: 'test',
+				url: 'https://example.com',
+				task: {},
+			},
+		});
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		const responses = transport.getSentMessages().filter((message): message is MCP.JSONRPCErrorResponse =>
+			'id' in message && requestIds.includes(message.id as number) && 'error' in message
+		);
+		assert.deepStrictEqual(responses.map(response => [response.id, response.error.code]), [
+			[requestIds[0], MCP.INVALID_PARAMS],
+			[requestIds[1], MCP.INVALID_PARAMS],
+		]);
+		assert.deepStrictEqual(responses.map(response => response.error.message), [
+			'Elicitation message must be a string',
+			'Elicitation message must be a string',
+		]);
+		assert.strictEqual(elicitationRequests.length, 0);
 	});
 
 	test('should handle server notifications', async () => {
@@ -381,6 +440,34 @@ suite('Workbench - MCP - ServerRequestHandler', () => {
 			assert.strictEqual(e.name, 'Canceled');
 		}
 	});
+
+	test('callTool forwards _meta.traceparent to the JSON-RPC payload (MCP SEP-414)', async () => {
+		const traceparent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
+		const tracestate = 'rojo=00f067aa0ba902b7';
+
+		const callPromise = handler.callTool({
+			name: 'echo',
+			arguments: { hello: 'world' },
+			_meta: { traceparent, tracestate, progressToken: 'tok-1' },
+		});
+
+		const sentMessages = transport.getSentMessages();
+		const callRequest = sentMessages[2] as MCP.JSONRPCRequest & MCP.CallToolRequest;
+		assert.strictEqual(callRequest.method, 'tools/call');
+		assert.deepStrictEqual(callRequest.params._meta, {
+			traceparent,
+			tracestate,
+			progressToken: 'tok-1',
+		});
+
+		transport.simulateReceiveMessage({
+			jsonrpc: MCP.JSONRPC_VERSION,
+			id: callRequest.id,
+			result: { content: [] },
+		});
+
+		await callPromise;
+	});
 });
 
 suite.skip('Workbench - MCP - McpTask', () => { // TODO@connor4312 https://github.com/microsoft/vscode/issues/280126
@@ -400,15 +487,17 @@ suite.skip('Workbench - MCP - McpTask', () => { // TODO@connor4312 https://githu
 			taskId: 'task1',
 			status: 'working',
 			createdAt: new Date().toISOString(),
+			lastUpdatedAt: new Date().toISOString(),
 			ttl: null,
 			...overrides
 		};
 	}
 
 	test('should resolve when task completes', async () => {
+		const getTaskResultStub = sinon.stub().resolves({ content: [{ type: 'text', text: 'result' }] });
 		const mockHandler = upcastPartial<McpServerRequestHandler>({
 			getTask: sinon.stub().resolves(createTask({ status: 'completed' })),
-			getTaskResult: sinon.stub().resolves({ content: [{ type: 'text', text: 'result' }] })
+			getTaskResult: getTaskResultStub
 		});
 
 		const task = store.add(new McpTask(createTask()));
@@ -422,7 +511,7 @@ suite.skip('Workbench - MCP - McpTask', () => { // TODO@connor4312 https://githu
 
 		const result = await task.result;
 		assert.deepStrictEqual(result, { content: [{ type: 'text', text: 'result' }] });
-		assert.ok((mockHandler.getTaskResult as sinon.SinonStub).calledWith({ taskId: 'task1' }));
+		assert.ok(getTaskResultStub.calledWith({ taskId: 'task1' }));
 	});
 
 	test('should poll for task updates', async () => {
