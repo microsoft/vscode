@@ -77,7 +77,7 @@ import { ISessionsChatBackground, ISessionsChatBackgroundService } from '../../.
 import { DefaultChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chat/defaultChatViewFactory.js';
 import { defaultNewSessionPresentation } from '../../../../../workbench/contrib/sessions/browser/chat/defaultNewSessionPresentation.js';
 import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../../../../workbench/contrib/sessions/common/layoutConstants.js';
-import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
+import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, getRunningSessionSecondaryToolbar, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
 import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../../workbench/contrib/sessions/common/theme.js';
 import { SessionsChatViewStateService } from '../../../../../workbench/contrib/sessions/browser/chat/chatViewStateService.js';
 import { NewChatInSessionWidget } from '../../../../../workbench/contrib/sessions/browser/chat/newChatInSessionWidget.js';
@@ -1087,11 +1087,11 @@ suite('Sessions - Chat View', () => {
 		), [undefined, 'Judge Instructions', 'Synthesis Instructions', undefined]);
 	});
 
-	test('does not render the running-session secondary toolbar for the experimental composer', () => {
+	test('running sessions keep only secondary menu actions on phone and no secondary toolbar on desktop', () => {
 		assert.deepStrictEqual([
-			shouldRenderRunningSessionSecondaryToolbar(false),
-			shouldRenderRunningSessionSecondaryToolbar(true),
-		], [true, false]);
+			getRunningSessionSecondaryToolbar(false),
+			getRunningSessionSecondaryToolbar(true),
+		], ['menuOnly', false]);
 	});
 
 	test('reserves only the collapsed context usage widget width in the experimental composer', () => {

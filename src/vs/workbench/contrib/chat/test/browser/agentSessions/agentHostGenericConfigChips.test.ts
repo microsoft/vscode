@@ -1001,20 +1001,6 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 		});
 	});
 
-	test('removes only the Stay in Autopilot chip on phone and restores it on desktop', () => {
-		const config = makeConfig();
-		config.schema.properties.stayInAutopilot = { type: 'boolean', title: 'Stay in Autopilot', sessionMutable: true };
-		config.values.stayInAutopilot = true;
-		const { lane, container, host } = setup(config);
-		const toggles = (phone: boolean) => {
-			lane.render(container, phone);
-			return [...container.querySelectorAll('[role="button"]')].map(button => button.getAttribute('aria-label')).filter(label => label?.startsWith('Toggle:') || label?.startsWith('Stay in Autopilot:'));
-		};
-		assert.deepStrictEqual({ phone: toggles(true), desktop: toggles(false), writes: host.connection.dispatches }, {
-			phone: ['Toggle: Off'], desktop: ['Toggle: Off', 'Stay in Autopilot: On'], writes: [],
-		});
-	});
-
 	test('hides the input request timeout picker without changing host configuration', () => {
 		const config = makeConfig();
 		config.schema.properties.inputRequestTimeout = { type: 'string', title: 'Question timeout', enum: ['5m', '4h', 'none'], default: '5m', sessionMutable: true };

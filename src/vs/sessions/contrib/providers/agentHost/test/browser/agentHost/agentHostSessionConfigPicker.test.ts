@@ -617,7 +617,7 @@ suite('Agent Host Session Config Picker', () => {
 		assert.deepStrictEqual(Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).map(element => element.dataset.sessionConfigProperty), ['autoApprove']);
 	});
 
-	test('only the phone layout omits the Stay in Autopilot picker from new-session controls', () => {
+	test('new-session controls render the same host-advertised toggles on phone and desktop', () => {
 		const services = setupServices(store);
 		services.provider.isNew = true;
 		services.provider.config = {
@@ -634,7 +634,8 @@ suite('Agent Host Session Config Picker', () => {
 			const { container } = renderPicker(store, services);
 			return Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]'), slot => slot.dataset.sessionConfigProperty);
 		};
-		assert.deepStrictEqual([properties(true), properties(false)], [['customToggle'], ['stayInAutopilot', 'customToggle']]);
+		const advertised = ['stayInAutopilot', 'customToggle'];
+		assert.deepStrictEqual([properties(true), properties(false)], [advertised, advertised]);
 	});
 
 	for (const isNew of [true, false]) {

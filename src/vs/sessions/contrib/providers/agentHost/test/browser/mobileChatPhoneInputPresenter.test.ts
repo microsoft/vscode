@@ -1077,30 +1077,35 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		});
 	});
 
-	test('Configure Session keeps Autopilot mode and other host toggles but omits Stay in Autopilot', async () => {
-		const harness = createHarness(2, { approvals: true });
-		harness.updateConfig({
-			schema: {
-				type: 'object', properties: {
-					mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan', 'autopilot'], enumLabels: ['Interactive', 'Plan', 'Autopilot'], sessionMutable: true },
-					stayInAutopilot: { type: 'boolean', title: 'Stay in Autopilot', sessionMutable: true },
-					notifyOnCompletion: { type: 'boolean', title: 'Notifications', sessionMutable: true },
-				}
-			},
-			values: { mode: 'interactive', stayInAutopilot: false, notifyOnCompletion: true },
+	for (const draft of [false, true]) {
+		test(`Configure Session ${draft ? 'shows extra host settings in a draft' : 'omits extra host settings in a running session'} but keeps mode and permissions`, async () => {
+			const harness = createHarness(2, { approvals: true, unpublishedDraft: draft });
+			harness.updateConfig({
+				schema: {
+					type: 'object', properties: {
+						mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan', 'autopilot'], enumLabels: ['Interactive', 'Plan', 'Autopilot'], sessionMutable: true },
+						approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], sessionMutable: true },
+						stayInAutopilot: { type: 'boolean', title: 'Stay in Autopilot', sessionMutable: true },
+						notifications: { type: 'string', title: 'Notifications', enum: ['quiet', 'all'], enumLabels: ['Quiet', 'Every update'], sessionMutable: true },
+					}
+				},
+				values: { mode: 'interactive', approvalMode: 'manual', stayInAutopilot: false, notifications: 'quiet' },
+			});
+			const closed = harness.open(harness.session);
+			const sheet = harness.currentSheet()!;
+			const sections = Array.from(sheet.querySelectorAll('.mobile-picker-sheet-section-title'), element => element.textContent);
+			const labels = Array.from(sheet.querySelectorAll('.mobile-picker-sheet-label'), element => element.textContent);
+			harness.close();
+			await closed;
+			assert.deepStrictEqual({
+				mode: labels.includes('Autopilot'),
+				permissions: labels.includes('Allow all'),
+				extraSections: sections.filter(title => title === 'Stay in Autopilot' || title === 'Notifications'),
+				extraRows: labels.filter(label => label === 'On' || label === 'Off' || label === 'Quiet' || label === 'Every update'),
+				writes: harness.configWrites,
+			}, { mode: true, permissions: true, extraSections: draft ? ['Stay in Autopilot', 'Notifications'] : [], extraRows: draft ? ['On', 'Off', 'Quiet', 'Every update'] : [], writes: [] });
 		});
-		const closed = harness.open(harness.session);
-		const sheet = harness.currentSheet()!;
-		const sections = Array.from(sheet.querySelectorAll('.mobile-picker-sheet-section-title'), element => element.textContent);
-		const labels = Array.from(sheet.querySelectorAll('.mobile-picker-sheet-label'), element => element.textContent);
-		harness.close();
-		await closed;
-		assert.deepStrictEqual({
-			hostToggles: sections.filter(title => title === 'Stay in Autopilot' || title === 'Notifications'),
-			choices: labels.filter(label => label === 'Autopilot' || label === 'On' || label === 'Off'),
-			writes: harness.configWrites,
-		}, { hostToggles: ['Notifications'], choices: ['Autopilot', 'On', 'Off'], writes: [] });
-	});
+	}
 
 	for (const worktreeFolders of [false, true]) {
 		// Without the property (one folder) this is a control; with it, it guards the hidden choice

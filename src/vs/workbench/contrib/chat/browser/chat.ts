@@ -321,8 +321,8 @@ export interface IChatWidgetViewOptions {
 	renderArtifactsWidget?: boolean;
 	renderStyle?: 'compact' | 'minimal';
 	renderInputToolbarBelowInput?: boolean;
-	/** Whether to create the toolbar backed by {@link MenuId.ChatInputSecondary}. */
-	renderSecondaryToolbar?: boolean;
+	/** Whether to render the secondary toolbar. `'menuOnly'` shows {@link MenuId.ChatInputSecondary} without extra host settings. */
+	renderSecondaryToolbar?: boolean | 'menuOnly';
 	/** Whether to create the toolbar backed by {@link MenuId.ChatInputStatus}. A host can render its own. */
 	renderStatusToolbar?: boolean;
 	/**

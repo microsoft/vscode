@@ -20,12 +20,11 @@ const copilotApprovalValues = new Set(['manual', 'assisted', 'allow-all']);
 const vscodeIsolationValues = new Set(['folder', 'worktree']);
 const copilotIsolationValues = new Set(['workspace', 'worktree']);
 
-/** Whether the client omits the property's own picker without changing its host-provided value. */
-export function isHiddenSessionConfigProperty(key: string, phoneLayout: boolean): boolean {
-	// Match the desktop running-session UI for this one option; prefer rendering host-advertised pickers over adding client-side exceptions.
-	if (phoneLayout && key === 'stayInAutopilot') {
-		return true;
-	}
+/**
+ * Properties that never get a picker of their own: Copilot creation-time integration options, and the host's
+ * `worktreeFolders` and `worktreeFolderBranches`, which are not shown as separate choices.
+ */
+export function isHiddenSessionConfigProperty(key: string): boolean {
 	return key === SessionConfigKey.WorktreeFolders
 		|| key === SessionConfigKey.WorktreeFolderBranches
 		|| key === 'remoteSession'

@@ -122,8 +122,8 @@ export function shouldShowSessionChatTip(sessionStatus: SessionStatus | undefine
 	return sessionStatus === undefined || !isActiveSessionStatus(sessionStatus);
 }
 
-export function shouldRenderRunningSessionSecondaryToolbar(usesExperimentalComposerLayout: boolean): boolean {
-	return !usesExperimentalComposerLayout;
+export function getRunningSessionSecondaryToolbar(usesExperimentalComposerLayout: boolean): false | 'menuOnly' {
+	return usesExperimentalComposerLayout ? false : 'menuOnly';
 }
 
 export function getSessionComparisonRequestSummary(comparisons: readonly ISessionComparison[], sessionResource: URI | undefined, chatResource: URI | undefined, mainChatResource: URI | undefined): string | undefined {
@@ -566,7 +566,7 @@ export class ChatView extends AbstractChatView {
 					return !!session && session.status.read(reader) !== SessionStatus.Untitled
 						&& !session.isArchived.read(reader) && !!session.capabilities.read(reader).supportsSideChat;
 				}),
-				renderSecondaryToolbar: shouldRenderRunningSessionSecondaryToolbar(initiallyUsesExperimentalComposerLayout),
+				renderSecondaryToolbar: getRunningSessionSecondaryToolbar(initiallyUsesExperimentalComposerLayout),
 				inputEditorMinLines: options.input?.minLines ?? 2,
 				inputPlaceholder: options.input?.placeholder,
 				inputEditorOptions: options.inputEditorOptions,

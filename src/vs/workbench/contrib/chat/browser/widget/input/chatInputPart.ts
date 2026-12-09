@@ -147,7 +147,7 @@ import { DefaultChatAttachmentWidget, DebugSessionAttachmentWidget, ElementChatA
 import { ChatImplicitContexts } from '../../attachments/chatImplicitContext.js';
 import { ImplicitContextAttachmentWidget, isImplicitContextAlreadyAttached } from '../../attachments/implicitContextAttachment.js';
 import { getAddedImageIds, IChatUserImageAttachmentService } from '../../attachments/chatUserImageAttachments.js';
-import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent, ISessionTypePickerDelegate, isIChatResourceViewContext, isIChatViewViewContext } from '../../chat.js';
+import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent, IChatWidgetViewOptions, ISessionTypePickerDelegate, isIChatResourceViewContext, isIChatViewViewContext } from '../../chat.js';
 import { ChatEditingShowChangesAction, ViewPreviousEditsAction } from '../../chatEditing/chatEditingActions.js';
 import { resizeImage } from '../../chatImageUtils.js';
 import { ChatSessionPickerActionItem, IChatSessionPickerDelegate } from '../../chatSessions/chatSessionPickerActionItem.js';
@@ -323,7 +323,7 @@ export interface IChatInputPartOptions {
 	renderInputRequests?: boolean;
 	renderStyle?: 'compact';
 	renderInputToolbarBelowInput: boolean;
-	renderSecondaryToolbar?: boolean;
+	renderSecondaryToolbar?: IChatWidgetViewOptions['renderSecondaryToolbar'];
 	/** Whether to create the toolbar backed by {@link MenuId.ChatInputStatus}. A host can render its own. */
 	renderStatusToolbar?: boolean;
 	menus: {
@@ -4694,12 +4694,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		// secondary toolbar has no lane, and the lane doesn't subscribe to
 		// that host's sessions.
 		const genericChipsContainer = dom.$('.chat-secondary-generic-chips');
-		const genericChipsLane = this.options.renderSecondaryToolbar !== false
+		const renderSecondaryToolbar = this.options.renderSecondaryToolbar ?? true;
+		const genericChipsLane = renderSecondaryToolbar === true
 			? this._register(this.instantiationService.createInstance(AgentHostGenericConfigChips, widget))
 			: undefined;
-		if (genericChipsLane) {
-			this._register(autorun(reader => genericChipsLane.render(genericChipsContainer, this.chatPhoneInputPresenter.enabled.read(reader))));
-		}
+		genericChipsLane?.render(genericChipsContainer);
 		const getSecondaryToolbarAvailableWidth = (): number => {
 			const laneWidth = responsivePickerContainer.getBoundingClientRect().width;
 			if (genericChipsContainer.parentElement !== responsivePickerContainer || genericChipsContainer.getClientRects().length === 0) {
@@ -4710,7 +4709,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		};
 		const agentHostPermissions = this._register(new MutableDisposable<AgentHostChatInputPicker>());
 		let folderPicker: AgentHostFolderPickerActionItem | undefined;
-		if (this.options.renderSecondaryToolbar !== false) {
+		if (renderSecondaryToolbar) {
 			this.secondaryToolbar = this._register(this.instantiationService.createInstance(MenuWorkbenchToolBar, responsivePickerContainer, MenuId.ChatInputSecondary, {
 				telemetrySource: this.options.menus.telemetrySource,
 				menuOptions: { shouldForwardArgs: true },
@@ -4863,8 +4862,10 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				this.sandboxToggleSource.set(agentHostPermissions.value?.sandboxToggleChecked ?? (this.secondaryToolbar.hasPrimaryAction(OpenPermissionPickerAction.ID) ? this.localSandboxToggleChecked : undefined), undefined);
 			}));
 		}
-		dom.append(responsivePickerContainer, genericChipsContainer);
-		if (this.options.renderSecondaryToolbar !== false) {
+		if (genericChipsLane) {
+			dom.append(responsivePickerContainer, genericChipsContainer);
+		}
+		if (renderSecondaryToolbar) {
 			this._register(this.secondaryToolbar.onDidChangeMenuItems(() => {
 				this.updateChatSessionPickerContainer();
 			}));
@@ -4889,7 +4890,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			relayout: () => this.inputActionsToolbar.relayout(),
 		}));
 
-		if (this.options.renderSecondaryToolbar !== false) {
+		if (renderSecondaryToolbar) {
 			this._secondaryPickerResponsiveLayout = this._register(new ChatInputPickerResponsiveLayout('ChatInputPart.secondaryPicker', responsivePickerContainer, {
 				getItems: () => [
 					...getToolbarPickerResponsiveItems(this.secondaryToolbar, secondaryPickerCompactStates),

@@ -90,7 +90,7 @@ const SETTINGS_LOADING_ITEM_ID = 'chat-phone-picker-settings-loading';
  * rendered as generic rows in the combined sheet.
  */
 function isGenericPhoneSessionConfigProperty(property: string, schema: SessionConfigPropertySchema, isNewSession: boolean): boolean {
-	if (isHiddenSessionConfigProperty(property, true) || !isSessionConfigWritable(schema, isNewSession)) {
+	if (isHiddenSessionConfigProperty(property) || !isSessionConfigWritable(schema, isNewSession)) {
 		return false;
 	}
 	if (schema.type === 'boolean') {
@@ -426,13 +426,15 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 			this._pushSpeedItems(items, models, currentModel, registerAction);
 		}
 
-		// Remaining session settings the agent exposes (e.g. isolation, sandbox,
-		// network access). Each enum becomes a radio section; a boolean becomes
-		// an On/Off radio section, so the row the user taps carries the value it
-		// sets and the check always reflects the current state.
 		if (config) {
 			for (const [property, schema] of Object.entries(config.schema.properties)) {
 				if (!isGenericPhoneSessionConfigProperty(property, schema, isNewSession) || property === getSessionApprovalProperty(config.schema)?.key || property === SessionConfigKey.SandboxEnabled) {
+					continue;
+				}
+				const permissions = property === ClaudeSessionConfigKey.PermissionMode && isWellKnownClaudePermissionModeSchema(schema)
+					|| property === CodexSessionConfigKey.PermissionsPreset && isWellKnownCodexApprovalsSchema(schema);
+				// Match the desktop running composer without blacklisting individual options; drafts should render the choices the host advertises.
+				if (!isNewSession && !permissions) {
 					continue;
 				}
 				const current = config.values[property] ?? schema.default;
@@ -447,8 +449,6 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 					}));
 					continue;
 				}
-				const permissions = property === ClaudeSessionConfigKey.PermissionMode && isWellKnownClaudePermissionModeSchema(schema)
-					|| property === CodexSessionConfigKey.PermissionsPreset && isWellKnownCodexApprovalsSchema(schema);
 				(schema.enum ?? []).forEach((value, index) => items.push({
 					id: registerAction({ kind: permissions ? 'providerPermissions' : 'sessionConfig', property, value }),
 					label: schema.enumLabels?.[index] ?? String(value),
