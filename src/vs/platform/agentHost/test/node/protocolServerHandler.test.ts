@@ -2124,7 +2124,7 @@ suite('ProtocolServerHandler', () => {
 		];
 		const actions = (transport: MockProtocolTransport) => findNotifications(transport.sent, 'action').map(({ params }) => {
 			const envelope = params as ActionEnvelope;
-			return `${envelope.channel} ${envelope.action.type} ${envelope.serverSeq > fromSeq}`;
+			return `${envelope.channel} ${envelope.action.type} ${envelope.serverSeq}`;
 		});
 		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/changed' });
 		for (const transport of [direct, passive]) {
@@ -2139,8 +2139,8 @@ suite('ProtocolServerHandler', () => {
 		assert.deepStrictEqual({ meta: initialize.result._meta?.['vscode.customChannels'], subscribed, direct: actions(direct), passive: actions(passive), log, serverSeq: stateManager.serverSeq - fromSeq }, {
 			meta: ['x-test'],
 			subscribed: [{ clientId: 'custom-direct' }, AHP_SESSION_NOT_FOUND, { clientId: 'custom-passive' }],
-			direct: ['x-test:/a x-test/changed true'],
-			serverSeq: 1,
+			direct: ['x-test:/a x-test/changed 1'],
+			serverSeq: 0,
 			passive: [],
 			log: [
 				'open x-test:/a custom-direct',

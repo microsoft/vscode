@@ -83,7 +83,7 @@ import { AgentChatMoveRefusedError, type AgentChatMoveDestination } from '../com
 import type { CommandMap } from '../common/state/protocol/messages.js';
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import { MessageAttachmentKind, type AutomationEntry, type ChatState, type RootConfigState } from '../common/state/protocol/state.js';
-import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction, type StateAction } from '../common/state/sessionActions.js';
+import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction } from '../common/state/sessionActions.js';
 import { compareProtocolVersions, isActionKnownToVersion, PROTOCOL_VERSION } from '../common/state/protocol/version/registry.js';
 import { AgentHostTcpBudget } from '../common/agentHostTcpConnection.js';
 import { agentHostStateReceiveLimits, negotiateChannelFlowControl } from '../common/agentHostChannel.js';
@@ -5559,15 +5559,16 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			opened.dispose();
 			throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Resource not available to this client: ${channel}`);
 		}
-		const fromSeq = this._stateManager.serverSeq;
+		// The channel's actions have a sequence of their own, apart from the host's state.
+		let serverSeq = 0;
 		const listener = opened.onDidAction(action => {
 			if (visible()) {
-				this._sendAction(client, this._stateManager.createServerActionEnvelope(channel, action as unknown as StateAction));
+				client.channels.send({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: ++serverSeq, action } });
 			}
 		});
 		// Replaces an earlier subscription to the channel, which a failed one leaves in place.
 		(client.customChannels ??= client.disposables.add(new DisposableMap())).set(channel, { channel: opened, dispose: () => dispose([listener, opened]) });
-		return { snapshot: { resource: channel, state: opened.state as IStateSnapshot['state'], fromSeq } };
+		return { snapshot: { resource: channel, state: opened.state as IStateSnapshot['state'], fromSeq: 0 } };
 	}
 
 	/**
