@@ -26,3 +26,7 @@ Apple's services must run (`container system start`), and Apple's `container` ne
 ## Limits
 
 Docker Compose, `--privileged` (approximated with all capabilities), `--security-opt`, devices, GPUs and host networking are not supported. A volume can't be mounted by two running containers at once: each container is a VM, and a volume is a disk image.
+
+## Keeping up with the Dev Containers CLI
+
+`dockerCLITypes.d.ts` is the Dev Containers CLI's description of every Docker command, option and fixed option value it runs, and of the conditions under which it runs them (e.g. only with BuildKit or Podman). The wrapper's tests sample all of them, run each sample through the wrapper and list the ones it ignores or rejects, so they stop compiling when a CLI version uses something new. The file is a copy until VS Code updates to a CLI release that ships it; to update it, copy the release's `dist/spec-shutdown/dockerCLITypes.d.ts` over it, below its header.

@@ -417,7 +417,7 @@ async function logs(args: readonly string[], host: IContainerWrapperHost): Promi
 }
 
 /** A Docker event of a container, as `docker events --format '{{json .}}'` prints it. */
-function toDockerEvent(action: string, container: IAppleContainer, now: number) {
+export function toDockerEvent(action: string, container: IAppleContainer, now: number) {
 	const image = toDockerImageName(container.configuration.image?.reference ?? '');
 	return {
 		status: action,

@@ -4,14 +4,21 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import type { ContainerDetails, DockerCommand, DockerCondition, DockerConditions, DockerConditionsOf, DockerEvent, DockerJoinedOption, DockerOptionName, DockerOptionValue, DockerUsageKey, ImageDetails } from '../../../node/containerWrapper/dockerCLITypes.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AppleErrorTranslator, translateAppleErrors, type IAppleContainerCli, type ICommandResult, type IPassthroughOptions } from '../../../node/containerWrapper/appleContainerCli.js';
-import { IContainerWrapperHost, runContainerWrapper } from '../../../node/containerWrapper/containerWrapper.js';
-import type { IAppleContainer, IAppleVolume } from '../../../node/containerWrapper/dockerModel.js';
+import { IContainerWrapperHost, runContainerWrapper, toDockerEvent } from '../../../node/containerWrapper/containerWrapper.js';
+import { toDockerContainer, toDockerImage, type IAppleContainer, type IAppleImage, type IAppleVolume } from '../../../node/containerWrapper/dockerModel.js';
 import { GoTemplate } from '../../../node/containerWrapper/goTemplate.js';
 import { getDefaultResources, toAppleBuildCommand, toAppleExecCommand, toAppleRunCommand } from '../../../node/containerWrapper/translateArgs.js';
 
 const resources = { memoryBytes: 64 * 2 ** 30, cpus: 10, architecture: 'arm64' };
+
+const image: IAppleImage = {
+	id: 'f59a',
+	configuration: { name: 'docker.io/library/alpine:latest', descriptor: { digest: 'sha256:f59a' } },
+	variants: [{ platform: { architecture: 'arm64', os: 'linux', variant: 'v8' }, config: { architecture: 'arm64', os: 'linux', config: { User: '', Env: ['PATH=/bin'], Cmd: ['/bin/sh'] } } }],
+};
 
 function container(id: string, state: 'running' | 'stopped', labels: Record<string, string>, startedDate?: string): IAppleContainer {
 	return {
@@ -32,6 +39,86 @@ function container(id: string, state: 'running' | 'stopped', labels: Record<stri
 	};
 }
 
+/** Samples of a command's options: `true` for a flag, otherwise values, which must include the option's fixed values. */
+type OptionSamples<Command extends DockerCommand> = {
+	readonly [Name in DockerOptionName<Command>]: [DockerOptionValue<Command, Name>] extends [never] ? true : readonly DockerOptionValue<Command, Name>[];
+};
+
+/** Samples of every command and option of the Dev Containers CLI's Docker invocations, with the arguments after the options. */
+type DevContainersCliSamples = {
+	readonly [Command in DockerCommand]: { readonly args: readonly string[]; readonly options: OptionSamples<Command> };
+};
+
+/** The `command`, `command option` and `command option value` keys of samples, like `DockerUsageKey`. */
+type SampledKeys<Samples extends DevContainersCliSamples> = {
+	[Command in DockerCommand]: Command | {
+		[Name in keyof Samples[Command]['options'] & string]: `${Command} ${Name}` | `${Command} ${Name} ${Samples[Command]['options'][Name] extends readonly (infer Value extends string)[] ? Value : never}`;
+	}[keyof Samples[Command]['options'] & string];
+}[DockerCommand];
+
+/**
+ * A sample of everything that the Dev Containers CLI passes to the Docker CLI, as its types document it: every command,
+ * option and fixed option value. Not compiling when the CLI starts to use more, this tells which samples to add.
+ */
+const devContainersCliSamples = {
+	'-v': { args: [], options: {} },
+	'version': { args: [], options: { '--format': ['{{.Server.Version}}'] } },
+	'info': { args: [], options: { '-f': ['{{.Runtimes.nvidia}}', '{{.Host.Security.SELinuxEnabled}}'] } },
+	'buildx version': { args: [], options: {} },
+	'build': {
+		args: ['/Users/me/project/.devcontainer'],
+		options: {
+			'-f': ['Dockerfile'], '-t': ['vsc-project'], '--target': ['dev_containers_target_stage'], '--platform': ['linux/arm64'], '--build-arg': ['A=1'],
+			'--cache-from': ['vsc-project'], '--label': ['a=1'], '--no-cache': true, '--pull': true,
+		},
+	},
+	'buildx build': {
+		args: ['/Users/me/project/.devcontainer'],
+		options: {
+			'-f': ['Dockerfile'], '-t': ['vsc-project'], '--target': ['dev_containers_target_stage'], '--platform': ['linux/arm64'], '--build-arg': ['A=1'],
+			'--cache-from': ['vsc-project'], '--label': ['a=1'], '--no-cache': true, '--pull': true, '--build-context': ['dev_containers_feature_content_source=/tmp/features'],
+			'--security-opt': ['label=disable'], '--output': ['type=image'], '--cache-to': ['type=inline'], '--load': true, '--push': true,
+		},
+	},
+	'run': {
+		args: ['alpine', 'true'],
+		options: {
+			'--sig-proxy': ['false'], '-a': ['STDOUT', 'STDERR'], '-p': ['127.0.0.1:3000:3000'], '--mount': ['type=bind,source=/Users/me/project,target=/workspaces/project'],
+			'-v': ['/Users/me/project:/workspaces/project'], '-l': ['devcontainer.local_folder=/Users/me/project'], '-e': ['A=1'], '-u': ['vscode'], '--userns': ['keep-id'],
+			'--gpus': ['all'], '--init': true, '--privileged': true, '--cap-add': ['SYS_PTRACE'], '--security-opt': ['seccomp=unconfined'], '--entrypoint': ['/bin/sh'],
+		},
+	},
+	'exec': { args: ['project', 'true'], options: { '-i': true, '-t': true, '-u': ['vscode'], '-e': ['A=1'], '-w': ['/workspaces/project'] } },
+	'inspect': { args: ['project'], options: { '--type': ['container', 'image'] } },
+	'ps': { args: [], options: { '-q': true, '-a': true, '--filter': ['label=devcontainer.local_folder=/Users/me/project'], '--format': ['{{.ID}}'] } },
+	'events': { args: [], options: { '--format': ['{{json .}}', 'json'], '--filter': ['container=project', 'event=start', 'event=destroy'] } },
+	'start': { args: ['project'], options: {} },
+	'stop': { args: ['project'], options: { '-t': ['0'] } },
+	'rm': { args: ['project'], options: { '-f': true } },
+	'tag': { args: ['alpine', 'alpine:copy'], options: {} },
+	'pull': { args: ['alpine'], options: {} },
+} as const satisfies DevContainersCliSamples;
+
+/** Whether the wrapper meets the Dev Containers CLI's conditions: it reports itself as Docker without BuildKit and GPUs, on macOS. */
+const conditionsMet = {
+	podman: false, notPodman: true, wslc: false, notWslc: true, linux: false, selinux: false, buildkit: false, gpu: false,
+	// `devcontainer features test` runs `docker` from the `PATH` rather than the wrapper.
+	featuresTest: false,
+} as const satisfies Record<DockerCondition, boolean>;
+
+type UnmetCondition = { [Condition in DockerCondition]: typeof conditionsMet[Condition] extends false ? Condition : never }[DockerCondition];
+
+/** What the Dev Containers CLI never sends to the wrapper, as `DockerUsageKey`s. */
+type UnsentKey = { [Key in keyof DockerConditions]: [Extract<DockerConditionsOf<Key>, UnmetCondition>] extends [never] ? never : Key }[keyof DockerConditions];
+
+const unsentKeys: ReadonlySet<string> = new Set(Object.keys({
+	'info -f {{.Host.Security.SELinuxEnabled}}': true, 'buildx build': true, 'buildx build --security-opt': true, 'run -v': true, 'run --userns': true, 'run --gpus': true,
+	'events --format json': true, 'ps --format': true,
+} satisfies Record<UnsentKey, true>));
+
+/** Options that the Dev Containers CLI passes as `name=value`, as `command option` keys. */
+const joinedOptions: ReadonlySet<string> = new Set(Object.keys({ 'run --sig-proxy': true, 'run --userns': true } satisfies Record<DockerJoinedOption, true>));
+
 class TestHost implements IContainerWrapperHost {
 	readonly resources = resources;
 	stdout = '';
@@ -41,6 +128,7 @@ class TestHost implements IContainerWrapperHost {
 	/** The containers of consecutive `container list` calls; the last one repeats. */
 	containers: IAppleContainer[][] = [[]];
 	volumes: IAppleVolume[] = [];
+	images: IAppleImage[] = [];
 	/** How many of the next `container list` calls fail. */
 	listFailures = 0;
 	private _delays = 0;
@@ -66,7 +154,8 @@ class TestHost implements IContainerWrapperHost {
 				return { stdout: '', stderr: `Error: volume '${args[args.length - 1]}' already exists\n`, code: 1 };
 			}
 			if (args[0] === 'image' && args[1] === 'inspect') {
-				return { stdout: '', stderr: translateAppleErrors(`Error: image not found: ${args[2]}`), code: 1 };
+				const found = this.images.filter(image => image.configuration.name === `docker.io/library/${args[2]}:latest`);
+				return found.length ? { stdout: JSON.stringify(found), stderr: '', code: 0 } : { stdout: '', stderr: translateAppleErrors(`Error: image not found: ${args[2]}`), code: 1 };
 			}
 			return { stdout: '', stderr: '', code: 0 };
 		},
@@ -235,6 +324,66 @@ suite('Container wrapper', () => {
 		host.containers = [[container('earlier', 'running', {}, '2026-11-30T09:30:02Z'), container('project', 'running', {}, '2026-11-30T09:40:02Z')]];
 		await assert.rejects(runContainerWrapper(['events', '--format', '{{.Action}} {{.Actor.ID}}', '--filter', 'event=start'], host), /stop polling/);
 		assert.deepStrictEqual(host.stdout, 'start project\n');
+	});
+
+	test('handles every command, option and fixed option value that the Dev Containers CLI passes to Docker', async () => {
+		// Fails to compile, naming them, when the samples leave out a command, option or fixed value that the Dev Containers CLI passes.
+		type Unsampled = Exclude<DockerUsageKey, SampledKeys<typeof devContainersCliSamples>>;
+		const allSampled: [Unsampled] extends [never] ? true : Unsampled = true;
+		// The invocations that the wrapper does not run as Docker would, apart from options that it rejects with their command,
+		// and what the Dev Containers CLI never sends to the wrapper.
+		const outcomes: Record<string, string> = {};
+		for (const [command, { args, options }] of Object.entries(devContainersCliSamples)) {
+			// Each command without options, and with each option value on its own, so that one rejected option hides no other.
+			const samples: { readonly keys: readonly string[]; readonly argv: readonly string[] }[] = [{ keys: [command], argv: [] }];
+			for (const [name, values] of Object.entries<true | readonly string[]>(options)) {
+				const key = `${command} ${name}`;
+				samples.push(...values === true ? [{ keys: [command, key], argv: [name] }] : values.map(value => ({
+					keys: [command, key, `${key} ${value}`],
+					argv: joinedOptions.has(key) ? [`${name}=${value}`] : [name, value],
+				})));
+			}
+			let commandOutcome: string | undefined;
+			for (const sample of samples) {
+				if (sample.keys.some(key => unsentKeys.has(key))) {
+					continue;
+				}
+				const argv = [...command.split(' '), ...sample.argv, ...args];
+				const host = new TestHost();
+				host.containers = [[container('project', 'running', {}, '2026-11-30T09:30:02Z')]];
+				host.images = [{ ...image, configuration: { name: 'docker.io/library/project:latest' } }];
+				let outcome: string;
+				try {
+					const code = await runContainerWrapper(argv, host);
+					const stderr = host.stderr.trim().replaceAll('VS Code Container Wrapper: ', '');
+					outcome = code === 0 ? stderr || 'ok' : `exit ${code}: ${stderr}`;
+				} catch (error) {
+					// `events` polls until the test host stops it.
+					outcome = error instanceof Error && error.message === 'stop polling' ? 'ok' : String(error);
+				}
+				commandOutcome ??= outcome;
+				if (outcome !== 'ok' && (!sample.argv.length || outcome !== commandOutcome)) {
+					outcomes[argv.join(' ')] = outcome;
+				}
+			}
+		}
+		// The Docker objects that the Dev Containers CLI reads; fails to compile when it reads a field that they lack.
+		const outputs: { readonly container: ContainerDetails; readonly image: ImageDetails; readonly event: DockerEvent } = {
+			container: toDockerContainer(container('project', 'running', {}, '2026-11-30T09:30:02Z')),
+			image: toDockerImage(image, 'arm64'),
+			event: toDockerEvent('start', container('project', 'running', {}, '2026-11-30T09:30:02Z'), Date.parse('2026-11-30T09:40:02Z')),
+		};
+		assert.deepStrictEqual({ allSampled, outcomes, read: { state: outputs.container.State.Status, os: outputs.image.Os, action: outputs.event.Action } }, {
+			allSampled: true,
+			outcomes: {
+				// The Dev Containers CLI then builds without BuildKit.
+				'buildx version': 'exit 1: docker buildx is not supported by the VS Code Container Wrapper.',
+				'build --cache-from vsc-project /Users/me/project/.devcontainer': 'Ignoring --cache-from, which Apple container does not support.',
+				'run --privileged alpine true': 'Ignoring --privileged (added all capabilities instead), which Apple container does not support.',
+				'run --security-opt seccomp=unconfined alpine true': 'Ignoring --security-opt, which Apple container does not support.',
+			},
+			read: { state: 'running', os: 'linux', action: 'start' },
+		});
 	});
 
 	test('translates Apple\'s errors to Docker\'s, passing other partial output through right away', () => {
