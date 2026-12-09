@@ -124,8 +124,8 @@ MenuRegistry.appendMenuItems([
 
 /**
  * Creates the named layouts service as the window restored, so that the active named layout saves the changes of the window
- * as it closes, and keeps the context keys of the named layouts up to date. Names the active layout in the title of the button
- * of the layout control in the title bar, and lists the layouts in its menu, with the active layout checked.
+ * periodically and as it closes, and keeps the context keys of the named layouts up to date. Names the active layout in the title
+ * of the button of the layout control in the title bar, and lists the layouts in its menu, with the active layout checked.
  */
 export class NamedLayoutsContribution extends Disposable implements IWorkbenchContribution {
 
@@ -376,7 +376,7 @@ registerAction2(class extends Action2 {
 		super({
 			id: 'workbench.action.saveLayout',
 			title: localize2('saveLayout', "Save Layout"),
-			metadata: { description: localize2('saveLayout.description', "Saves the changes of the active layout. They are also saved when the window switches to another layout or closes.") },
+			metadata: { description: localize2('saveLayout.description', "Saves the changes of the active layout right away. They are also saved periodically, and when the window switches to another layout or closes.") },
 			category: Categories.View,
 			precondition: NamedLayoutActiveContext,
 			f1: true,
