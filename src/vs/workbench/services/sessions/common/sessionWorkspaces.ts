@@ -7,15 +7,22 @@ import { ErrorNoTelemetry } from '../../../../base/common/errors.js';
 import { isValidBasename } from '../../../../base/common/extpath.js';
 import type { IObservable } from '../../../../base/common/observable.js';
 import { isWindows } from '../../../../base/common/platform.js';
-import { dirname, joinPath } from '../../../../base/common/resources.js';
+import { dirname, extUriBiasedIgnorePathCase, joinPath } from '../../../../base/common/resources.js';
 import type { URI } from '../../../../base/common/uri.js';
-import { localize } from '../../../../nls.js';
+import type { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { WORKSPACE_SUFFIX } from '../../../../platform/workspace/common/workspace.js';
+import { isSavedWorkspace, WORKSPACE_SUFFIX } from '../../../../platform/workspace/common/workspace.js';
+import { localize } from '../../../../nls.js';
+import type { ISessionWorkspace } from './session.js';
 
-/** The folder the workspace files that the Agents window owns are kept in, beside VS Code's untitled workspaces. */
-export function getOwnedSessionWorkspacesHome(untitledWorkspacesHome: URI): URI {
-	return joinPath(dirname(untitledWorkspacesHome), 'AgentsWorkspaces');
+/** The folder of the workspace files that the Agents window owns, next to the folder of VS Code's untitled workspaces. */
+export function getOwnedSessionWorkspacesHome(environmentService: IEnvironmentService): URI {
+	return joinPath(dirname(environmentService.untitledWorkspacesHome), 'AgentsWorkspaces');
+}
+
+/** Whether `uri` is a workspace file that {@link ISessionWorkspacesService.createWorkspace} wrote: `<home>/<id>/<name>.code-workspace`. */
+function isOwnedSessionWorkspaceFile(uri: URI, environmentService: IEnvironmentService): boolean {
+	return extUriBiasedIgnorePathCase.isEqual(dirname(dirname(uri)), getOwnedSessionWorkspacesHome(environmentService));
 }
 
 /**
@@ -32,6 +39,34 @@ export function toOwnedSessionWorkspaceFileName(name: string, isWindowsOS: boole
 	const fileName = `${sanitized}${WORKSPACE_SUFFIX}`;
 	// Names that the file system reserves, such as `CON` on Windows
 	return sanitized && isValidBasename(fileName, isWindowsOS) ? fileName : `workspace${WORKSPACE_SUFFIX}`;
+}
+
+/**
+ * Whether trusting a session's workspace `workspaceFile` takes trusting the file itself, with its folders, as an editor
+ * window trusts a workspace: a saved workspace file can carry settings and tasks of its own. An untitled workspace's file
+ * is VS Code's own, and a file the Agents window owns is one it wrote itself, in the user data folder, whose trust is
+ * that of its folders.
+ */
+export function isSessionWorkspaceFileTrustRequired(workspaceFile: URI, environmentService: IEnvironmentService): boolean {
+	return isSavedWorkspace(workspaceFile, environmentService) && !isOwnedSessionWorkspaceFile(workspaceFile, environmentService);
+}
+
+/** What a dialog that asks to trust the folders of an agent session says, for one folder and for several. */
+export function getSessionFoldersTrustMessages(): { readonly message: string; readonly pluralMessage: string } {
+	return {
+		message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
+		pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
+	};
+}
+
+/**
+ * The name of the workspace file a session workspace was created in: the name the workspace has in `workspaces` now, also
+ * after a rename, else the name the session recorded. `undefined` for a workspace created for folders alone, which is
+ * named after its default folder. A session keeps the name after its folders change, as it keeps the workspace.
+ */
+export function getSessionWorkspaceFileName(workspace: ISessionWorkspace | undefined, workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>): string | undefined {
+	const workspaceConfig = workspace?.workspaceConfig;
+	return workspaceConfig && (workspaces?.getWorkspace(workspaceConfig.uri)?.name || workspaceConfig.name || undefined);
 }
 
 /**
@@ -64,6 +99,12 @@ export interface IRecentSessionWorkspace {
 	readonly previousUris?: readonly URI[];
 	readonly icon?: string;
 	readonly color?: string;
+}
+
+/** A workspace file as it is read now. */
+export interface IResolvedSessionWorkspaceFile extends IRecentSessionWorkspace {
+	/** Whether folder entries of the file were not read, such as invalid ones or paths on a remote, so {@link folders} are not all of its folders. */
+	readonly skippedFolders: boolean;
 }
 
 /** Appearance saved in a workspace file, or in application storage for a standalone folder. */
@@ -110,7 +151,7 @@ export interface ISessionWorkspacesService {
 	getWorkspace(uri: URI): IRecentSessionWorkspace | undefined;
 
 	/** Reads the current workspace file without adding it to the catalogue. */
-	resolveWorkspaceFile(workspaceFile: URI): Promise<IRecentSessionWorkspace>;
+	resolveWorkspaceFile(workspaceFile: URI): Promise<IResolvedSessionWorkspaceFile>;
 
 	/**
 	 * Creates a workspace with at least one folder, in an owned workspace file of its own also for one folder, so it is never

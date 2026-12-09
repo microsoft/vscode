@@ -256,7 +256,7 @@ abstract class BaseOpenRecentAction extends Action2 {
 			fullLabel = recent.label || labelService.getUriLabel(resource, { appendWorkspaceSuffix: true });
 		}
 
-		const { name, parentPath } = isRecentWorkspace(recent) && (isEqual(recent.workspace.configPath, environmentService.agentSessionsWorkspace) || (!!recent.label && isEqualOrParent(recent.workspace.configPath, getOwnedSessionWorkspacesHome(environmentService.untitledWorkspacesHome))))
+		const { name, parentPath } = isRecentWorkspace(recent) && (isEqual(recent.workspace.configPath, environmentService.agentSessionsWorkspace) || (!!recent.label && isEqualOrParent(recent.workspace.configPath, getOwnedSessionWorkspacesHome(environmentService))))
 			? { name: fullLabel, parentPath: undefined }
 			: splitRecentLabel(fullLabel);
 

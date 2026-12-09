@@ -223,7 +223,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
 				workspaces,
 				getWorkspace: uri => workspaces.get().find(workspace => isEqual(workspace.uri, uri)),
-				resolveWorkspaceFile: uri => unlisted && isEqual(unlisted.uri, uri) ? Promise.resolve(unlisted) : Promise.reject(new Error('not found')),
+				resolveWorkspaceFile: uri => unlisted && isEqual(unlisted.uri, uri) ? Promise.resolve({ ...unlisted, skippedFolders: false }) : Promise.reject(new Error('not found')),
 			}));
 			instantiationService.stub(IThemeService, themeService);
 			const title = disposables.add(instantiationService.createInstance(WindowTitle, mainWindow));
@@ -322,7 +322,7 @@ suite('Folder Location in Window Title and Command Center', () => {
 
 			assert.deepStrictEqual({ colors, fallbackIcon: window.title.sessionWorkspaceTitle?.icon?.id, fallbackColor: window.title.sessionWorkspaceTitle?.color }, {
 				colors: ['#0000ff', undefined, undefined, undefined],
-				fallbackIcon: Codicon.folder.id,
+				fallbackIcon: Codicon.project.id,
 				fallbackColor: undefined,
 			});
 		});

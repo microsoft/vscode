@@ -215,7 +215,7 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 			return true; // keep veto, nothing was saved
 		}
 
-		const target = joinPath(getOwnedSessionWorkspacesHome(this.environmentService.untitledWorkspacesHome), generateUuid(), toOwnedSessionWorkspaceFileName(newName));
+		const target = joinPath(getOwnedSessionWorkspacesHome(this.environmentService), generateUuid(), toOwnedSessionWorkspaceFileName(newName));
 		return this.saveUntitledWorkspaceTo(workspaceIdentifier, target, getAgentsWorkspaceLabel(newName));
 	}
 

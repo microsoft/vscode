@@ -14,11 +14,12 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostService, readDisconnectedRemoteAgentHostAddresses, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { ISSHRemoteAgentHostService, SSHAuthMethod, type ISSHAgentHostConfig, type ISSHAgentHostConnection, type SSHAgentHostConnectionRequest } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { MockKeybindingService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
@@ -28,7 +29,7 @@ import { connectWithProgress, parseSSHHostInput } from '../../browser/remoteAgen
 import { RemoteAgentHostCommandIds } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remoteAgentHostCommandIds.js';
 import { getCopyableRemoteAddress } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remoteHostOptions.js';
 import { INotificationTelemetrySource } from '../../../../../../platform/notification/common/notificationTelemetry.js';
-import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { NotificationService } from '../../../../../../workbench/services/notification/common/notificationService.js';
 import { NotificationChangeType } from '../../../../../../workbench/common/notifications.js';
 import { ICommandService, CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
@@ -356,6 +357,38 @@ suite('Remote Agent Host actions', () => {
 			}],
 			sessionCalls: [],
 		});
+	});
+
+	test('Add WebSocket Host connects an address the user disconnected again', async () => {
+		const instantiation = store.add(new TestInstantiationService());
+		const inputs = ['ws://desktop:8089?tkn=new-token', 'Kith'];
+		const events: string[] = [];
+		const storage = store.add(new InMemoryStorageService());
+		setRemoteAgentHostDisconnected(storage, 'desktop:8089', true);
+		const marked = () => JSON.stringify([...readDisconnectedRemoteAgentHostAddresses(storage)]);
+		const configuration = new class extends TestConfigurationService {
+			override async updateValue(key: string, value: unknown): Promise<void> {
+				// Saved while still marked, so no connection starts with the previous token.
+				events.push(`updated ${key} with ${JSON.stringify(value)} while marked ${marked()}`);
+				await this.setUserConfiguration(key, value);
+			}
+		}({ [RemoteAgentHostsSettingId]: [{ name: 'Kith', address: 'desktop:8089', connectionToken: 'old-token' }] });
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		instantiation.stub(IConfigurationService, configuration);
+		instantiation.stub(IStorageService, storage);
+		instantiation.stub(INotificationService, new TestNotificationService());
+		instantiation.stub(IQuickInputService, { input: async () => inputs.shift() });
+		instantiation.stub(IRemoteAgentHostService, {
+			waitForConnection: async address => {
+				events.push(`waited for ${address} while marked ${marked()}`);
+				return { address, name: 'Kith', status: RemoteAgentHostConnectionStatus.connected };
+			},
+		});
+		await instantiation.invokeFunction(accessor => CommandsRegistry.getCommand(RemoteAgentHostCommandIds.addRemoteAgentHost)!.handler(accessor));
+		assert.deepStrictEqual(events, [
+			`updated ${RemoteAgentHostsSettingId} with [{"address":"desktop:8089","name":"Kith","connectionToken":"new-token"}] while marked ["desktop:8089"]`,
+			'waited for desktop:8089 while marked []',
+		]);
 	});
 
 	test('reuses an existing SSH connection when reopening the folder picker', async () => {

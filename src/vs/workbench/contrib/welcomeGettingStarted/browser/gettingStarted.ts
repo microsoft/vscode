@@ -1133,7 +1133,7 @@ export class GettingStartedPage extends EditorPane {
 			}
 
 			// A window of the Agents kept in a workspace file is listed by its name alone, as Open Recent lists it
-			const { name, parentPath } = recent.label && isEqualOrParent(resourceUri, getOwnedSessionWorkspacesHome(this.environmentService.untitledWorkspacesHome))
+			const { name, parentPath } = recent.label && isEqualOrParent(resourceUri, getOwnedSessionWorkspacesHome(this.environmentService))
 				? { name: recent.label, parentPath: '' }
 				: splitRecentLabel(fullPath);
 

@@ -15,7 +15,6 @@ pub mod singleton_server;
 
 pub mod agent_host;
 pub mod agent_host_registry;
-pub mod agent_host_wake;
 #[cfg(windows)]
 mod agent_host_registry_acl_windows;
 mod challenge;

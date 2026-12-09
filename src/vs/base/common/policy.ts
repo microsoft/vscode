@@ -23,6 +23,11 @@ export type ManagedSettingsData = Readonly<Record<string, ManagedSettingValue>>;
 
 export interface IManagedSettingPolicyDefinition {
 	readonly type: 'string' | 'number' | 'boolean';
+	/**
+	 * Apply this key only when native MDM delivers it. Set for keys whose server and file values
+	 * already reach their enforcement point another way, so the policy covers just the gap.
+	 */
+	readonly nativeMdmOnly?: boolean;
 }
 
 export type IManagedSettingsPolicyDefinitions = Readonly<Record<string, IManagedSettingPolicyDefinition>>;
