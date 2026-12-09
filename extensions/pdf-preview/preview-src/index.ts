@@ -415,6 +415,8 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 				find('again', data.previous);
 				break;
 			}
+			// Find takes the focus instead of a Go to Page that waits for the document
+			pendingFocusPage = false;
 			findInput.focus();
 			findInput.select();
 			break;
