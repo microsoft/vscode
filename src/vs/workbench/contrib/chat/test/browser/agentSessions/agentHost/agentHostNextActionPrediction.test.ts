@@ -34,7 +34,6 @@ import type { ICodeEditorService } from '../../../../../../../editor/browser/ser
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import { AgentHostNextActionPredictionContribution, reportForDraftResolution, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { AgentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
-import type { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
 import { type IActiveChatSession, type IChatSessionAttention, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionObserverService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
@@ -225,7 +224,6 @@ suite('AgentHostNextActionPrediction', () => {
 				get activeSessions() { return activeSessions; },
 				onDidChangeActiveSessions: activeChanged.event,
 			});
-			const widgets: IChatWidget[] = [];
 			let focusedAnswer: URI | undefined;
 			let hasFocus = true;
 			const focusChanged = store.add(new Emitter<boolean>());
@@ -234,7 +232,6 @@ suite('AgentHostNextActionPrediction', () => {
 				drafts,
 				attention,
 				observer,
-				upcastPartial<IChatWidgetService>({ getAllWidgets: () => widgets, onDidAddWidget: Event.None, onDidRemoveWidget: Event.None }),
 				upcastPartial<IHostService>({ get hasFocus() { return hasFocus; }, onDidChangeFocus: focusChanged.event }),
 				configuration,
 				upcastPartial<IInstantiationService>({
@@ -263,10 +260,6 @@ suite('AgentHostNextActionPrediction', () => {
 				disposables.add(agentHostNextActionPredictionRegistry.bind(peerResource, chat, peer.connection));
 				return { ...peer, resource: peerResource };
 			};
-			const setComposer = (resource: URI, text: string) => widgets.push(upcastPartial<IChatWidget>({
-				viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: resource }),
-				inputEditor: upcastPartial<IChatWidget['inputEditor']>({ getModel: () => upcastPartial<ITextModel>({ getValue: () => text }) }),
-			}));
 			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'state'>) => {
 				const current = suggestions.getSuggestion(e.session ?? resource)!;
 				// Tab takes a composer reply into the composer, which holds it until it no longer starts from it.
@@ -285,7 +278,7 @@ suite('AgentHostNextActionPrediction', () => {
 			};
 			const focusAnswer = (uri: URI | undefined) => focusedAnswer = uri;
 			const setFocus = (focused: boolean) => focusChanged.fire(hasFocus = focused);
-			return { feeder, ...host, attention, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, setComposer, connections, focusAnswer, setFocus };
+			return { feeder, ...host, attention, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, connections, focusAnswer, setFocus };
 		}
 
 		test('renders the reply and reports each outcome once', () => {
@@ -328,7 +321,6 @@ suite('AgentHostNextActionPrediction', () => {
 
 		test('disabling AI revokes sharing and clears offers until AI is enabled again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const host = setup();
-			host.setComposer(host.resource, 'my unsent text');
 			host.push([suggestion('reply'), suggestion('steer', { kind: 'steer' })]);
 			await timeout(80);
 			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
@@ -355,7 +347,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection), true);
 			assert.strictEqual(host.suggestions.getSuggestion(host.resource)?.text, 'text new-reply');
 			assert.strictEqual(host.drafts.getDrafts(host.resource)[0]?.text, 'text new-steer');
-			assert.strictEqual(host.presence.at(-1)?.[0]?.draft, 'my unsent text');
+			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
 		}));
 
 		test('an answer from the suggestion is reported accepted, then applied, before it completes the request', () => {
@@ -489,7 +481,6 @@ suite('AgentHostNextActionPrediction', () => {
 			const registry = agentHostNextActionPredictionRegistry;
 			const hosts = [local, remote];
 			for (const [i, host] of hosts.entries()) {
-				local.setComposer(host.resource, `composer ${i}`);
 				host.push([suggestion('reply', { text: `reply ${i}` }), suggestion('steer', { kind: 'steer', text: `steer ${i}` })]);
 			}
 			local.activeSessions.push({ resource: local.resource, windowFocused: true, inputFocused: true });
@@ -501,7 +492,7 @@ suite('AgentHostNextActionPrediction', () => {
 				presence: host.presence.at(-1),
 			})), hosts.map((_, i) => ({
 				reply: `reply ${i}`, drafts: [`steer ${i}`],
-				presence: [{ chat: local.chat, sessionVisible: i === 0, inputFocused: i === 0, clientFocused: true, shareClientData: true, draft: `composer ${i}` }],
+				presence: [{ chat: local.chat, sessionVisible: i === 0, inputFocused: i === 0, clientFocused: true, shareClientData: true }],
 			})));
 			assert.deepStrictEqual(local.notifications.map(n => n.body), ['steer 0', 'steer 1']);
 
@@ -536,9 +527,8 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual([registry.isServed(remoteCatalog, remote.connection), registry.isServed(local.resource, remote.connection)], [false, false]);
 		});
 
-		test('a served host only receives local drafts after explicit opt-in, and loses its grant immediately on reset', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		test('a served host only gets the window\'s data after explicit opt-in, and loses its grant immediately on reset', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const host = setup({ enabled: 'unset' });
-			host.setComposer(host.resource, 'unsent');
 			host.push([suggestion('offered')]);
 			await timeout(3_000);
 			const sharing = () => ({
@@ -550,7 +540,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(host.suggestions.getSuggestion(host.resource)?.text, 'text offered');
 
 			await host.setEnabled(true);
-			assert.deepStrictEqual(sharing(), { served: true, presence: { ...presence, shareClientData: true, draft: 'unsent' } });
+			assert.deepStrictEqual(sharing(), { served: true, presence: { ...presence, shareClientData: true } });
 			await timeout(3_000);
 			await host.setEnabled(undefined);
 			assert.deepStrictEqual(sharing(), { served: false, presence });

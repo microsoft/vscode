@@ -29,7 +29,6 @@ import { ICodeEditorService } from '../../../../../../editor/browser/services/co
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, optionalService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
-import { IChatWidgetService } from '../../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { IAgentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 
@@ -88,7 +87,6 @@ class ChatEntry {
 	suggestions: readonly IAgentHostNextActionSuggestion[] = [];
 	served = false;
 	servedResource: URI | undefined;
-	resendDraft = true;
 	notifier: string | undefined;
 	/** What the input-suggestion service holds of the reply, so a republish with new request ids sets it again. */
 	replyKey: string | undefined;
@@ -182,7 +180,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IChatDraftRequestService private readonly _drafts: IChatDraftRequestService,
 		@IChatSessionAttentionService private readonly _attention: IChatSessionAttentionService,
 		@IChatSessionObserverService private readonly _observer: IChatSessionObserverService,
-		@IChatWidgetService private readonly _widgets: IChatWidgetService,
 		@IHostService private readonly _hostService: IHostService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -307,7 +304,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 					const resource = this._resourceFor(entry);
 					this._updateServed(entry, resource);
 					if (aiChanged && resource) {
-						entry.resendDraft = true;
 						this._render(entry, resource);
 						const editing = this._drafts.editingDraft(resource);
 						if (!this._aiFeaturesEnabled() && editing && entry.suggestionId(editing.id) !== undefined) {
@@ -373,13 +369,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 			this._syncChannels(connection);
 		}));
-		// The host closes the channels when the connection drops, then the window subscribes again and shares its drafts again.
+		// The host closes the channels when the connection drops, then the window subscribes again.
 		store.add(autorun(reader => {
 			if (connection.connectionAvailable?.read(reader) === false) {
 				for (const entry of this._entries.values()) {
 					if (entry.connection === connection) {
 						entry.served = false;
-						entry.resendDraft = true;
 						this._updateServed(entry, undefined);
 					}
 				}
@@ -463,13 +458,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		store.add(subscription);
 		const channel: IChatChannel = { connection, chat, subscription, presenceKey: undefined, dispose: () => store.dispose() };
 		this._channels.set(key, channel);
-		// Each snapshot starts afresh: the host forgot what the window sent before, drafts too.
+		// Each snapshot starts afresh: the host forgot what the window sent before.
 		store.add(subscription.onDidSnapshot(state => {
 			channel.presenceKey = undefined;
-			const entry = this._entries.get(key);
-			if (entry) {
-				entry.resendDraft = true;
-			}
 			this._onState(channel, key, state, 'list');
 			this._presenceScheduler.schedule();
 		}));
@@ -709,9 +700,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (entry && resource && this._aiFeaturesEnabled() && this._supports(channel.connection)) {
 				const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
 				const shareClientData = this._takesClientData(entry);
-				const draft = shareClientData && entry.resendDraft ? this._draftOf(resource) : undefined;
 				const focusedAnswer = shareClientData ? this._focusedAnswer(resource) : undefined;
-				presence = { clientFocused: active ? active.windowFocused : focused, sessionVisible: !!active, inputFocused: !!active?.inputFocused, ...(focusedAnswer ? { focusedAnswer } : {}), ...(shareClientData ? { shareClientData: true } : {}), ...(draft ? { draft } : {}) };
+				presence = { clientFocused: active ? active.windowFocused : focused, sessionVisible: !!active, inputFocused: !!active?.inputFocused, ...(focusedAnswer ? { focusedAnswer } : {}), ...(shareClientData ? { shareClientData: true } : {}) };
 			}
 			const presenceKey = JSON.stringify(presence ?? null);
 			// Before its snapshot, a channel drops what it is sent: the window sends it again with the snapshot.
@@ -720,9 +710,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 			channel.subscription.dispatch({ type: NextActionPredictionActionType.PresenceChanged, ...(presence ? { presence } : {}) });
 			channel.presenceKey = presenceKey;
-			if (entry && presence?.shareClientData) {
-				entry.resendDraft = false;
-			}
 		}
 	}
 
@@ -730,11 +717,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const uri = this._codeEditors.getFocusedCodeEditor()?.getModel()?.uri;
 		const question = uri && isEqual(getChatQuestionAnswerSessionResource(uri), resource) ? getChatQuestionAnswerQuestion(uri) : undefined;
 		return question?.requestId !== undefined ? { requestId: question.requestId, question: question.index } : undefined;
-	}
-
-	private _draftOf(resource: URI): string | undefined {
-		const widget = this._widgets.getAllWidgets().find(w => w.viewModel && isEqual(w.viewModel.sessionResource, resource));
-		return widget?.inputEditor.getModel()?.getValue() || undefined;
 	}
 
 	override dispose(): void {
