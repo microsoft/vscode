@@ -2388,11 +2388,15 @@ export class NewChatWidget extends Disposable {
 			const chat = session.mainChat.read(reader);
 			const modelId = chat.modelId.read(reader);
 			if (modelId && chat.modelSource.read(reader) === ChatModelSource.Chosen) {
+				// Its models can load after it shows: what the model is, to find it under another identifier, is read once they do
+				observableSignalFromEvent(this, provider.onDidChangeModels).read(reader);
 				const snapshot = provider.getModelsSnapshot(session.sessionId, modelId, chat.resource);
 				const model = snapshot.desiredModelResolution.kind === 'available'
 					? snapshot.desiredModelResolution.model
 					: snapshot.models.find(candidate => candidate.identifier === modelId);
-				this._composerModel = { draft: session, modelId, model, awaiting: false };
+				const previous = this._composerModel;
+				// Kept while its models are briefly unavailable
+				this._composerModel = { draft: session, modelId, model: model ?? (previous?.modelId === modelId ? previous.model : undefined), awaiting: false };
 				return;
 			}
 			let kept = this._composerModel;

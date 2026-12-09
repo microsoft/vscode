@@ -5842,6 +5842,19 @@ suite('NewChatWidget', () => {
 			assert.deepStrictEqual(applied, ['b: local:opus (chosen)', 'c: remote:opus (chosen)', 'e: local:opus (chosen)', 'g: local:sonnet (chosen)']);
 		});
 
+		test('a chosen model whose draft shows before its models load is kept under another identifier once they do, also across a gap in them', () => {
+			const { show, applied, pools, modelsChanged } = createComposer();
+			// Such as a restored draft, which has its model before its agent lists its models
+			show('a', [], 'local:opus');
+			pools.set('a', [model('local', 'opus')]);
+			modelsChanged.fire();
+			pools.set('a', []);
+			modelsChanged.fire();
+			show('b', [model('remote', 'opus')]);
+
+			assert.deepStrictEqual(applied, ['b: remote:opus (chosen)']);
+		});
+
 		test('the draft after a sent one starts on its default, also while a background send keeps it as it is', () => {
 			const { show, applied, accepted } = createComposer();
 			const local = [model('local', 'opus')];
