@@ -21,111 +21,59 @@ references:
 
 ## Introduction
 
-Give expressive moments in product UI, such as backgrounds, recaps, celebrations, and share cards, a recognizable VS Code identity. This guidance does not cover controls, status, or everyday workflows.
+Use one VS Code identity everywhere and scale its intensity to the context. Use expression to welcome, teach, or celebrate, and to make work easier or more satisfying without competing with the task.
 
-> **Draft guidance.** Treat recipes as examples to learn from, not approved system-wide styles. `[TBD]` marks incomplete guidance.
+## Match intensity to the context
 
-## Why this needs art direction
+Keep the identity constant; change its size, saturation, detail, and motion.
 
-Expressive work has the most freedom and the least existing guidance. Generated or improvised visuals can drift from the product's design language, and that drift costs trust.
-
-VS Code is a professional tool. Expression should make it feel crafted and personal without looking like a different product, a marketing page, or a novelty app. Apply [Delight earns its keep](principles.design.md#7-delight-earns-its-keep) first: expression must still help someone recognize, understand, or remember something.
-
-## Choose the level of expression
-
-Start with the person's goal, not the effect. Choose the quietest treatment that helps. If nothing needs highlighting, leave the surface plain.
-
-| Level | Where it fits | What it looks like | Keep in check |
-| --- | --- | --- | --- |
-| **Quiet** | Persistent surfaces people work beside | Subtle texture or detail that rewards attention | Never competes with content or reads as interactive |
-| **Accent** | A moment the person chose, such as a personalized background | One motif, theme-aware, calm ambient motion | Opt-in; easy to turn off |
-| **Moment** | Occasional experiences such as a welcome, a milestone, or a seasonal recap | A deliberate composition with a story and one focal point | Bound the treatment; never block the task |
-
-For onboarding, decide what someone should be able to do next. Show the introduction where it helps with that task, and make the benefit clear before they open it. Let people skip optional moments and find them again while they're available.
-
-Keep errors, warnings, and routine progress plain. Use the owning components and [iconography](iconography.design.md) for dense, repeated UI such as menus and lists. A scoped primary working state follows [Motion](motion.design.md#expression-and-delight).
-
-A more prominent entry point borrows attention from the workbench, even when the destination is optional. When considering a seasonal accent, decide what earns that attention and when the accent should go away.
-
-**Seasonal entry points and lifetime:** [TBD]
-
-## Start from the identity
-
-- Use the official product name and icon from the [brand guidelines](https://code.visualstudio.com/brand). Keep the logo intact.
-- Build from theme [color tokens](colors.design.md), [Codicons](iconography.design.md), and product typography before inventing colors, icons, or type.
-- Don't coin a new product or feature name inside an expressive moment; flag it for review.
-- Expression should read as VS Code with the logo covered. If it could ship unchanged on any product, rework it or cut it.
-
-**Brand palette and its relationship to theme colors:** [TBD]
-
-## Choose a motif
-
-VS Code's expressive vocabulary draws from the material of code and screens. Pick one or two motifs that fit the idea rather than combining all of them.
-
-| Motif | Reads as | Use it to |
+| Context | Intensity | Examples |
 | --- | --- | --- |
-| **Binary** | 0s and 1s | Hint at the code underneath, often as quiet detail |
-| **Dithering** | Ordered pixel patterns and tonal steps | Build shape and gradient without photographic effects |
-| **ASCII and ANSI glyphs** | Characters drawn as imagery | Draw a real subject in text characters |
-| **Pixels** | A visible grid that resolves into an image | Show something forming or arriving |
+| **Outside the product** | Bold | Marketing, website, release posts, documentation, and social. Full-bleed motifs, saturated gradients, and large type fit here. |
+| **Between tasks in the product** | Measured | Walkthroughs, welcome, milestones, recaps, personalized backgrounds, empty and idle surfaces, and easter eggs. |
+| **Working surfaces** | Quiet by default | Keep standard treatments unless expression supports the task, such as an image reveal that connects the loading state to the result. |
 
-Make texture mean something. Glyphs and dithering should form a real shape or result, such as a koi drawn in characters. A random code overlay that could sit on any product doesn't count.
+**Campaign treatments allowed in the product, and where:** [TBD]
 
-**Shared style for expressive art and explanatory illustration, including gradients and texture:** [TBD]
+## Bring expression into the product
 
-### Reuse existing recipes
+- **Translate, don't paste.** Keep the campaign motif; drop its full-bleed composition and fixed colors. Use [theme tokens](colors.design.md) so it holds up in light, dark, high-contrast, and custom themes.
+- **Treat the entry point as a working surface.** A badge, banner, or highlighted button leading to an optional experience sits beside someone's work. Keep it quiet and give it an end date.
+- **Design for the hundredth view.** Let anything seen often settle after the first view. Stop ambient motion when work resumes or the surface leaves view.
+- **Never block or delay.** Let people skip, dismiss, and return. Keep features usable without finding an easter egg.
+- **Keep decoration inert.** Art must not look clickable, glow like focus, or compete with the next action.
 
-Start with an existing recipe when it fits the purpose. These are scoped examples, not an approved library or a reason to add the same effect elsewhere.
+**Seasonal lifetime, idle behavior, and easter egg review:** [TBD]
 
-| Recipe | Shows | Source |
-| --- | --- | --- |
-| **Koi backgrounds** | A meaningful glyph texture with light and dark versions and reduced-motion stills | [Chat background media](../../../../src/vs/sessions/services/chatBackground/browser/media/) and [renderer](../../../../src/vs/workbench/contrib/sessions/browser/chatBackgroundRenderer.ts) |
-| **Image generation reveal** | One material from loading to result: a square that grows into the image | [Generation progress](../../../../src/vs/workbench/contrib/chat/browser/widget/chatContentParts/toolInvocationParts/chatImageGenerationProgressPart.ts) |
-| **Working logo** | An illustrated primary working state | [Working logo](../../../../src/vs/workbench/contrib/chat/browser/widget/chatWorkingLogo.ts) |
-| **Download page detail** | Quiet binary detail that appears on hover | [Download page](https://code.visualstudio.com/download) |
-| **Minimap gradient and ASCII art** | Brand assets used in documentation and newsletters | [TBD] |
+## Stay recognizable
 
-**Shared asset library and reusable recipes:** [TBD]
+- **Start from the identity.** Use the [official name and icon](https://code.visualstudio.com/brand), [Codicons](iconography.design.md), and [product typography](typography.design.md). Don't coin product names or new mascots; keep the [chat pet](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts) in its companion role.
+- **Use code-native motifs.** Choose one or two: binary, dithering, ASCII and ANSI glyphs, or pixels. Make the texture form a real subject, such as a koi drawn in glyphs, not a random code overlay.
+- **Avoid generic styling.** Ornamental glows, glass, stock sparkles, and emoji-heavy copy could belong to any product.
+- **Cover the logo.** The work should still read as VS Code, including when cropped or shared.
 
-## Keep characters in their role
+**Shared assets and owners, brand palette versus theme colors, and shared style with [explanatory illustration](illustration.design.md):** [TBD]
 
-The chat pet brings character to its companion experience. Most work doesn't need one. For a small reaction or celebration, reuse its existing design, colors, and [component](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts). Keep the main content in focus.
+### Start from existing work
 
-Don't invent a new mascot, restyle the existing one for a single feature, or use it to explain errors. The [sprite workflow](../../chat-pet-sprite-creation/SKILL.md) owns character art.
+Treat these as references, not defaults for other surfaces.
 
-**Character usage beyond the companion experience:** [TBD]
+- [Koi backgrounds](../../../../src/vs/workbench/contrib/sessions/browser/chatBackgroundRenderer.ts): meaningful glyph texture with theme variants and reduced-motion stills.
+- [Image generation reveal](../../../../src/vs/workbench/contrib/chat/browser/widget/chatContentParts/toolInvocationParts/chatImageGenerationProgressPart.ts): one material carried from loading to result.
+- [Working logo](../../../../src/vs/workbench/contrib/chat/browser/widget/chatWorkingLogo.ts): an illustrated primary working state.
+- [Download page](https://code.visualstudio.com/download): quiet binary detail on hover.
+- Minimap gradient and ASCII art for editorial use: [TBD]
 
-## Move as one material
+## Brief generated work
 
-Carry the motif through the movement rather than adding an unrelated flourish. Follow [Motion](motion.design.md#expression-and-delight) to choose and evaluate the choreography, including its reduced-motion alternative.
-
-## Tell a true story
-
-Let the artwork and motion reinforce the story, not introduce a second one. [Content](content.design.md#choose-what-story-to-tell) owns story selection, voice, and the handling of personal data. Expression must never make data look more certain, complete, or public than it is.
-
-## Design for where it ends up
-
-- **Themes:** Check light, dark, and high-contrast themes. Adjust density and contrast for each; don't just invert.
-- **Size and crop:** Check small sizes, crops, and real content. Shareable work should still read as VS Code when cropped or screenshotted.
-- **Reduced motion:** Provide a deliberate still, not a frozen mid-animation frame.
-- **Assistive technology:** Keep decorative texture out of the accessibility tree. Never put required information only in a hover or an animation.
-- **Affordance:** No glow, fake buttons, or decoration that looks clickable.
-
-## Direct generated work
-
-Agents and generators produce plausible visuals quickly, which makes drift easy. Give them a direction, not an open brief.
-
-- Name the level of expression, the one or two motifs, and the recipe to start from.
-- Supply the real tokens, assets, and components; don't let the generator invent a palette or iconography.
-- Reject generic styling that could belong to any product, such as decorative gradients, glows, glass effects, emoji-heavy copy, or stock sparkle imagery.
-- Evaluate the result against the checklist below.
+Give agents and image generators a brief, not an open prompt: the surface, the person's goal, the intensity, the motif, when it ends, and the real tokens and assets. Reject output that invents a palette, icons, or names.
 
 **Use of generated artwork and image models:** [TBD]
 
 ## Review checklist
 
-- **Story:** One sentence states what someone should learn or remember, and every element supports it.
-- **Identity:** With the logo covered, the work still feels like VS Code.
-- **Restraint:** The level of expression fits the surface, and the task stays in focus.
-- **Trust:** Data is accurate, its source is clear, and nothing private is exposed or shared without preview.
-- **Access:** The moment works in every theme, with reduced motion, and without the visuals.
+- **Restraint:** The task stays in focus with real content, at small sizes, and on repeat visits.
+- **Themes:** Light, dark, and high-contrast versions each have adjusted density and contrast, not just inverted colors.
+- **Motion:** It follows [Motion](motion.design.md#expression-and-delight), and reduced motion shows a deliberate still that keeps the meaning.
+- **Access:** Decorative texture is hidden from assistive technology; nothing required lives only in art, hover, or motion.
+- **Content:** The art supports one true story, following [Content](content.design.md#choose-what-story-to-tell) for facts, privacy, and sharing.

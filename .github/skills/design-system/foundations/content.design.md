@@ -43,9 +43,7 @@ Keep the information needed to understand an action visible. A tooltip may add c
 
 ## Choose what story to tell
 
-Expressive and personalized moments, such as recaps, milestones, and share cards, tell a story about the person and the product. Choose it deliberately; [Brand expression](brand-expression.design.md) owns how it looks.
-
-> **Draft guidance.** `[TBD]` marks incomplete guidance.
+Use this guidance for recaps, milestones, and share cards. Choose the visual treatment with [Brand expression](brand-expression.design.md).
 
 - **Lead with one point.** State in one sentence what someone should learn or remember. Cut details that don't support it.
 - **Curate for the customer.** Show what matters to the person using VS Code, not every metric the product can count.
@@ -54,15 +52,13 @@ Expressive and personalized moments, such as recaps, milestones, and share cards
 
 ### Show only what is true
 
-Every number and claim must come from a real, verified source. Don't ship placeholder, sample, or inferred values as if they were measured.
+Verify the source for every number and claim. Don't present placeholder, sample, or inferred values as measurements.
 
-If a value is estimated or incomplete, say so or leave it out. A delightful moment with one wrong fact undermines trust in everything else the product reports.
+Label estimates and incomplete values, or leave them out.
 
 **Product promises to reinforce through expressive moments:** [TBD]
 
 ### Handle personal data with care
-
-People expect a professional tool to respect their privacy. A surprising personal insight can feel like surveillance if its source is unclear.
 
 - **Explain the source.** Identify the source before or alongside the first personal insight, for example "Based on activity stored on this device".
 - **Keep private details private.** Leave project names, file paths, repository names, and other identifying details off anything shareable by default.
@@ -75,7 +71,7 @@ People expect a professional tool to respect their privacy. A surprising persona
 
 ### Find the voice
 
-A starting point for VS Code's voice is plain, helpful, and direct. Keep that voice consistent and shift the tone to match what someone is doing and how they might feel.
+Use a plain, helpful, direct voice as a starting point. Adjust the tone to the situation.
 
 | Situation | Tone | Illustrative copy |
 | --- | --- | --- |
@@ -85,7 +81,7 @@ A starting point for VS Code's voice is plain, helpful, and direct. Keep that vo
 
 Keep data disclosures and product promises precise, even when the surrounding copy is playful. Don't rely on jokes, slang, or cultural references for the message to make sense.
 
-The voice and tone examples are proposals, not approved copy.
+Use these examples to choose a tone, not as approved copy.
 
 **VS Code voice traits and the range of expressive tone:** [TBD]
 

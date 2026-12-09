@@ -283,17 +283,15 @@ Keep the listening boundary around the input surface rather than moving its cont
 
 ### Expression and delight
 
-Reserve expressive motion for an occasional welcome, a primary working moment, or a deliberate milestone. Use one focal point and a bounded footprint; everyday interaction remains restrained.
+Check [Brand expression](brand-expression.design.md#match-intensity-to-the-context) before adding expressive motion. Use one focal point and keep motion within the surface it supports.
 
-Reuse complete choreography with its existing drawing, timing, and scope. Expression is not an interchangeable loading speed or a source for ordinary transition durations.
+Reuse complete choreography with its existing drawing, timing, and scope. Don't copy its timing into ordinary transitions or loading indicators.
 
-Let the visual idea carry through the change. A pixel pattern can resolve into an image without a separate effect to announce the reveal.
+Carry one motif through the change. For example, resolve a pixel pattern into an image without adding a separate reveal effect.
 
-Judge the movement in the full workflow and on repeat visits. If it competes with reading, the next action, or nearby motion, simplify it or use stillness.
+Check the movement in the full workflow and on repeat visits. If it competes with reading, the next action, or nearby motion, simplify it or use stillness.
 
-Apply the [design principles](principles.design.md#7-delight-earns-its-keep), including immediate task access and one leading cue. Brand and personality do not create an exception to accessibility. [Brand expression](brand-expression.design.md) owns the visual identity and motifs of expressive moments.
-
-Existing examples retain scoped product choreography, not a claim of system-wide consistency. Their visual languages need refinement before broader reuse.
+Keep the task immediately accessible and follow the [accessibility rules](#accessibility).
 
 #### Established expressive examples
 

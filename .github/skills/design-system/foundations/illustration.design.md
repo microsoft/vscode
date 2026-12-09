@@ -74,7 +74,7 @@ Reuse shared UI parts to apply [Sameness signals sameness](principles.design.md#
 
 These simplified shapes describe illustration artwork, not geometry for real controls or windows. Keep real labels short, localized, and limited to meaning the picture depends on.
 
-The gradient and texture restrictions apply to explanatory illustration. **Shared style with [expressive brand artwork](brand-expression.design.md#choose-a-motif):** [TBD]
+The gradient and texture restrictions apply to explanatory illustration. **Shared style with [expressive brand artwork](brand-expression.design.md#stay-recognizable):** [TBD]
 
 ### Color and theming
 
