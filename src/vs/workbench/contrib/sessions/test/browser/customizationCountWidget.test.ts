@@ -308,6 +308,41 @@ suite('CustomizationCountWidget', () => {
 		});
 	});
 
+	test('keeps section and total counts still through a refetch scheduled by the first snapshot', async () => {
+		const session = constObservable(URI.parse('test:/session'));
+		const skills = observableValue(store, 3);
+		const mcpCount = observableValue(store, 1);
+		const snapshot = new DeferredPromise<void>();
+		const refetch = new DeferredPromise<void>();
+		let sectionLoad = Promise.resolve();
+		const harness = upcastPartial<ICustomizationHarnessService>({ activeSessionResource: session, activeHarness: constObservable('test') });
+		const items = upcastPartial<IAICustomizationItemsModel>({ whenSectionLoaded: () => sectionLoad });
+		const mcp = upcastPartial<IAICustomizationMcpServerCountService>({ whenSessionLoaded: () => snapshot.p });
+		const sectionConfigs = CUSTOMIZATION_ITEMS.filter(config => config.modelSection === AICustomizationManagementSection.Skills);
+		const totalConfigs = [...sectionConfigs, ...CUSTOMIZATION_ITEMS.filter(config => config.isMcp)];
+		const observe = (configs: typeof sectionConfigs) => {
+			const updates: [number, boolean][] = [];
+			store.add(observeCustomizationCount(harness, items, mcp, () => configs, (config, reader) => (config.isMcp ? mcpCount : skills).read(reader),
+				(count, animate) => updates.push([count, animate])));
+			return updates;
+		};
+		const sectionUpdates = observe(sectionConfigs);
+		const totalUpdates = observe(totalConfigs);
+		await timeout(0);
+		sectionLoad = refetch.p;
+		await snapshot.complete();
+		await timeout(0);
+		skills.set(5, undefined);
+		await refetch.complete();
+		await timeout(0);
+		skills.set(6, undefined);
+
+		assert.deepStrictEqual({ sectionUpdates, totalUpdates }, {
+			sectionUpdates: [[3, false], [5, false], [6, true]],
+			totalUpdates: [[4, false], [6, false], [7, true]],
+		});
+	});
+
 	test('stops active motion immediately when reduced motion is enabled and on disposal', async () => {
 		counter.setCount(124);
 		counter.setCount(125);

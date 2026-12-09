@@ -131,11 +131,12 @@ export function observeCustomizationCount(
 				if (token.isCancellationRequested) {
 					return;
 				}
-				const pending = sections.map(section => itemsModel.whenSectionLoaded(section));
-				if (includesMcp) {
-					pending.push(mcpServerCountService.whenSessionLoaded(session, token));
+				await mcpServerCountService.whenSessionLoaded(session, token);
+				if (token.isCancellationRequested) {
+					return;
 				}
-				await Promise.all(pending);
+				// The first snapshot can schedule a new section fetch, even for rows without an MCP count.
+				await Promise.all(sections.map(section => itemsModel.whenSectionLoaded(section)));
 				loaded = !token.isCancellationRequested;
 			}).catch(onUnexpectedError);
 		}

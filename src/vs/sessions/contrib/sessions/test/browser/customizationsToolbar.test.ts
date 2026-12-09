@@ -780,7 +780,9 @@ suite('Customizations toolbar', () => {
 			}
 			override async whenSectionLoaded(): Promise<void> { }
 		});
-		instantiationService.stub(IAICustomizationMcpServerCountService, new class extends mock<IAICustomizationMcpServerCountService>() { });
+		instantiationService.stub(IAICustomizationMcpServerCountService, new class extends mock<IAICustomizationMcpServerCountService>() {
+			override async whenSessionLoaded(): Promise<void> { }
+		});
 		instantiationService.stub(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() { });
 		instantiationService.stub(IAgentHostToolSetEnablementService, new class extends mock<IAgentHostToolSetEnablementService>() { });
 		instantiationService.stub(IHoverService, NullHoverService);
