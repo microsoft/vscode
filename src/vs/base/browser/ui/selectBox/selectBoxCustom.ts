@@ -607,6 +607,22 @@ export class SelectBoxList extends Disposable implements ISelectBoxDelegate, ILi
 		return maxDetailsPaneHeight;
 	}
 
+	/**
+	 * Returns the total height of the leading list rows that fit within `maxHeight`,
+	 * so a height-constrained list ends on a row boundary even when rows differ in height.
+	 */
+	private getFittingListHeight(maxHeight: number): number {
+		let height = 0;
+		for (let index = 0; index < this.selectList.length; index++) {
+			const rowHeight = this.getHeight(this.selectList.element(index));
+			if (height + rowHeight > maxHeight) {
+				break;
+			}
+			height += rowHeight;
+		}
+		return height;
+	}
+
 	private layoutSelectDropDown(preLayoutPosition?: boolean): boolean {
 
 		// Avoid recursion from layout called in onListFocus
@@ -638,7 +654,7 @@ export class SelectBoxList extends Disposable implements ISelectBoxDelegate, ILi
 			// Get initial list height and determine space above and below
 			this.selectList.getHTMLElement().style.height = '';
 			this.selectList.layout();
-			let listHeight = Math.min(this.selectList.contentHeight, (this.selectBoxOptions.maxVisibleOptions ?? Infinity) * SELECT_OPTION_HEIGHT);
+			let listHeight = Math.min(this.selectList.contentHeight, this.getFittingListHeight((this.selectBoxOptions.maxVisibleOptions ?? Infinity) * SELECT_OPTION_HEIGHT));
 
 			if (this._hasDetails && this._cachedMaxDetailsHeight === undefined) {
 				this._cachedMaxDetailsHeight = this.measureMaxDetailsHeight();
@@ -720,11 +736,11 @@ export class SelectBoxList extends Disposable implements ISelectBoxDelegate, ILi
 
 				// Adjust list height to max from select bottom to margin (default/minBottomMargin)
 				if (minRequiredDropDownHeight > maxSelectDropDownHeightBelow) {
-					listHeight = (maxVisibleOptionsBelow * SELECT_OPTION_HEIGHT);
+					listHeight = this.getFittingListHeight(maxSelectDropDownHeightBelow - maxDetailsPaneHeight);
 				}
 			} else {
 				if (minRequiredDropDownHeight > maxSelectDropDownHeightAbove) {
-					listHeight = (maxVisibleOptionsAbove * SELECT_OPTION_HEIGHT);
+					listHeight = this.getFittingListHeight(maxSelectDropDownHeightAbove - maxDetailsPaneHeight);
 				}
 			}
 
