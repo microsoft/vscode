@@ -9,6 +9,7 @@ import { IAgentHostWorktreeSendChoiceService } from '../../../../browser/agentSe
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
+import { IAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuItemAction, MenuRegistry } from '../../../../../../../platform/actions/common/actions.js';
@@ -29,6 +30,7 @@ import { IChatWidget } from '../../../../browser/chat.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
+import { WindowHasLocalFolderContext, WindowHasLocalFolderContribution } from '../../../../browser/agentSessions/agentHost/agentHostWindowFolder.js';
 
 suite('AgentHostWorktreeFolderChoices', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -39,7 +41,7 @@ suite('AgentHostWorktreeFolderChoices', () => {
 	const session = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/untitled-1' });
 
 	/** The choices in a window whose folder is at `at`, recording the folders and isolation it sets for the session. */
-	async function createChoices(options: { readonly enabled: boolean; readonly at: URI; readonly isolation?: string; readonly state?: WorkbenchState; readonly listed?: readonly URI[]; readonly sessionsList?: boolean; readonly read?: boolean; readonly isolations?: readonly string[] | 'unresolved'; readonly resolveLocation?: (location: URI) => Promise<IResolvedFolderLocation | undefined> }) {
+	async function createChoices(options: { readonly enabled: boolean; readonly at: URI; readonly isolation?: string; readonly state?: WorkbenchState; readonly listed?: readonly URI[]; readonly sessionsList?: boolean; readonly read?: boolean; readonly isolations?: readonly string[] | 'unresolved'; readonly resolveLocation?: (location: URI) => Promise<IResolvedFolderLocation | undefined>; readonly agentsMode?: { readonly windowFolders: readonly URI[] } }) {
 		const config = { values: { isolation: options.isolation ?? 'folder' } as Record<string, unknown>, isolations: options.isolations ?? ['folder', 'worktree'] };
 		const changes: string[] = [];
 		const listed = { locations: options.listed ?? [feature, other], reads: 0 };
@@ -52,10 +54,12 @@ suite('AgentHostWorktreeFolderChoices', () => {
 		const configDirectories: string[] = [];
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: options.enabled, 'chat.viewSessions.sessionsList.enabled': options.sessionsList ?? false }));
+		// In Agents mode the window shows the session's folder, `at`, in the Agents window's workspace, whatever its own folders
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
-			getWorkspace: () => upcastPartial<IWorkspace>({ uri: primary, folders: [upcastPartial<IWorkspaceFolder>({ uri: options.at })] }),
-			getWorkbenchState: () => options.state ?? WorkbenchState.FOLDER,
+			getWorkspace: () => upcastPartial<IWorkspace>({ uri: options.agentsMode ? URI.file('/user/agent-sessions.code-workspace') : primary, folders: [upcastPartial<IWorkspaceFolder>({ uri: options.at })] }),
+			getWorkbenchState: () => options.agentsMode ? WorkbenchState.WORKSPACE : options.state ?? WorkbenchState.FOLDER,
 		}));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: !!options.agentsMode, windowFolders: options.agentsMode?.windowFolders ?? [], onDidChange: Event.None }));
 		instantiationService.stub(IWorkspaceFolderLocationService, upcastPartial<IWorkspaceFolderLocationService>({
 			onDidChangeProviders: Event.None,
 			onDidChangeLocation: Event.None,
@@ -101,6 +105,11 @@ suite('AgentHostWorktreeFolderChoices', () => {
 		};
 		return { choices, actions, items, changes, configDirectories, listed, onDidChangeLocations, instantiationService, resolve };
 	}
+
+	test('is active in Agents mode with worktree support off', async () => {
+		const active = async (enabled: boolean, agentsMode: boolean) => (await createChoices({ enabled, at: primary, agentsMode: agentsMode ? { windowFolders: [primary] } : undefined })).choices.isActive();
+		assert.deepStrictEqual({ off: await active(false, false), agentsMode: await active(false, true) }, { off: false, agentsMode: true });
+	});
 
 	test('offers the folder and New Worktree, each with what it does, then under Worktrees the worktrees, with where the folder is now first', async () => {
 		const atWorktree = await createChoices({ enabled: true, at: other });
@@ -227,6 +236,65 @@ suite('AgentHostWorktreeFolderChoices', () => {
 		}, { on: true, off: false, multiRoot: false });
 	});
 
+	test('tells whether the window has one local folder of its own: a folder window, also in Agents mode, and live as the mode switches', () => {
+		const run = (state: WorkbenchState, windowFolders: readonly URI[]) => {
+			const agentsMode = { isActive: false };
+			const onDidChange = store.add(new Emitter<boolean>());
+			const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
+			store.add(new WindowHasLocalFolderContribution(contextKeyService,
+				upcastPartial<IWorkspaceContextService>({
+					onDidChangeWorkbenchState: Event.None, onDidChangeWorkspaceFolders: Event.None,
+					getWorkbenchState: () => agentsMode.isActive ? WorkbenchState.WORKSPACE : state,
+					getWorkspace: () => upcastPartial<IWorkspace>({ folders: windowFolders.map(uri => upcastPartial<IWorkspaceFolder>({ uri })) }),
+				}),
+				upcastPartial<IAgentsModeService>({ get isActive() { return agentsMode.isActive; }, windowFolders, onDidChange: onDidChange.event })));
+			const value = () => contextKeyService.getContextKeyValue<boolean>(WindowHasLocalFolderContext.key);
+			const outside = value();
+			agentsMode.isActive = true;
+			onDidChange.fire(true);
+			return { outside, inMode: value() };
+		};
+		assert.deepStrictEqual({
+			folder: run(WorkbenchState.FOLDER, [primary]),
+			empty: run(WorkbenchState.EMPTY, []),
+			multiRoot: run(WorkbenchState.WORKSPACE, [primary, feature]),
+			remoteFolder: run(WorkbenchState.FOLDER, [primary.with({ scheme: 'vscode-remote' })]),
+		}, {
+			folder: { outside: true, inMode: true },
+			empty: { outside: false, inMode: false },
+			multiRoot: { outside: false, inMode: false },
+			// Outside the mode as before: the remote check is the menus' own
+			remoteFolder: { outside: true, inMode: false },
+		});
+	});
+
+	test('in Agents mode, offers the worktrees of the folder the window was opened with, whatever folder it shows, and none in an empty window', async () => {
+		const folderWindow = await createChoices({ enabled: true, at: URI.file('/work/other-project'), agentsMode: { windowFolders: [primary] } });
+		const newWorktree = async () => {
+			await folderWindow.actions(primary).find(action => action.label === 'New Worktree')!.run();
+			return { changes: folderWindow.changes, directories: folderWindow.configDirectories };
+		};
+		const emptyWindow = await createChoices({ enabled: true, at: URI.file('/work/other-project'), agentsMode: { windowFolders: [] } });
+		const remoteWindow = await createChoices({ enabled: true, at: primary, agentsMode: { windowFolders: [primary.with({ scheme: 'vscode-remote' })] } });
+
+		assert.deepStrictEqual({
+			folderWindow: { active: folderWindow.choices.isActive(), items: folderWindow.items(primary) },
+			newWorktree: await newWorktree(),
+			emptyWindow: emptyWindow.choices.isActive(),
+			remoteWindow: remoteWindow.choices.isActive(),
+			settingOff: (await createChoices({ enabled: false, at: primary, agentsMode: { windowFolders: [primary] } })).choices.isActive(),
+		}, {
+			// The window's own folder stays where it is in the mode: it is the current choice
+			folderWindow: { active: true, items: ['vscode (Current) *', 'New Worktree', '[Worktrees] feature', '[Worktrees] other'] },
+			// The new worktree is of the window's own folder
+			newWorktree: { changes: ['isolation worktree'], directories: ['/work/vscode'] },
+			emptyWindow: false,
+			remoteWindow: false,
+			// Worktree support is always on in Agents mode
+			settingOff: true,
+		});
+	});
+
 	test('offers a worktree that a session comes to work in meanwhile, such as one in the background', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { items, listed, onDidChangeLocations } = await createChoices({ enabled: true, at: primary, listed: [feature] });
 		const before = items(primary);
@@ -248,7 +316,7 @@ suite('AgentHostWorktreeFolderChoices', () => {
 			contextKeyService.createKey(ChatContextKeys.enabled.key, true);
 			contextKeyService.createKey(ChatContextKeys.chatIsAgentHostSession.key, true);
 			contextKeyService.createKey(ChatContextKeys.chatSessionType.key, SessionType.AgentHostCopilot);
-			contextKeyService.createKey('workbenchState', 'folder');
+			contextKeyService.createKey('windowHasLocalFolder', true);
 			contextKeyService.createKey('remoteName', '');
 			const widget = upcastPartial<IChatWidget>({ viewModel: upcastPartial<IChatWidget['viewModel']>({ sessionResource: session, model: upcastPartial<IChatModel>({}) }), onDidChangeViewModel: Event.None, scopedContextKeyService: contextKeyService });
 			store.add(instantiationService.createInstance(AgentHostNewWorktreeToggle, widget));
@@ -289,7 +357,7 @@ suite('AgentHostWorktreeFolderChoices', () => {
 			contextKeyService.createKey(ChatContextKeys.enabled.key, true);
 			contextKeyService.createKey(ChatContextKeys.chatIsAgentHostSession.key, true);
 			contextKeyService.createKey(ChatContextKeys.chatSessionType.key, SessionType.AgentHostCopilot);
-			contextKeyService.createKey('workbenchState', 'folder');
+			contextKeyService.createKey('windowHasLocalFolder', true);
 			contextKeyService.createKey('remoteName', '');
 			const widget = upcastPartial<IChatWidget>({ viewModel: upcastPartial<IChatWidget['viewModel']>({ sessionResource: session, model: upcastPartial<IChatModel>({}) }), onDidChangeViewModel: Event.None, scopedContextKeyService: contextKeyService });
 			store.add(instantiationService.createInstance(AgentHostNewWorktreeToggle, widget));

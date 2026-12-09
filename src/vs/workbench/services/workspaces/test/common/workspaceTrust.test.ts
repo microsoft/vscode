@@ -20,7 +20,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { IRemoteAuthorityResolverService, WebSocketRemoteConnection } from '../../../../../platform/remote/common/remoteAuthorityResolver.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
-import { IWorkspaceContextService, toWorkspaceFolder, Workspace as BaseWorkspace, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, toWorkspaceFolder, Workspace as BaseWorkspace, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustInfo, IWorkspaceTrustManagementService, WorkspaceTrustUriResponse } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { Memento } from '../../../../common/memento.js';
@@ -28,7 +28,7 @@ import { IWorkbenchEnvironmentService } from '../../../environment/common/enviro
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 import { WorkspaceTrustEnablementService, WorkspaceTrustManagementService, WorkspaceTrustRequestService, WORKSPACE_TRUST_STORAGE_KEY } from '../../common/workspaceTrust.js';
-import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, toAgentHostContentUri, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { TestContextService, TestStorageService, TestWorkspaceTrustEnablementService } from '../../../../test/common/workbenchTestServices.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Mutable } from '../../../../../base/common/types.js';
@@ -36,59 +36,28 @@ import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ICanonicalUriService } from '../../../../../platform/workspace/common/canonicalUri.js';
 import { CanonicalUriService } from '../../common/canonicalUriService.js';
-import { IAgentsModeService, NullAgentsModeService } from '../../../agentsMode/common/agentsMode.js';
 import { encodeHex, VSBuffer } from '../../../../../base/common/buffer.js';
 import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 
-const agentSessionsWorkspace = URI.file('/agent-sessions.code-workspace');
-
 /**
- * An editor window that switches into Agents mode, whose workspace carries the Agents window's workspace file.
+ * A window that shows another workspace in place under its own workspace id, as an editor window in Agents mode does.
  */
-class AgentsModeTestContextService extends TestContextService implements IDisposable {
+class ShowingTestContextService extends TestContextService implements IDisposable {
 
-	private readonly workbenchStateEmitter = new Emitter<WorkbenchState>();
-	override get onDidChangeWorkbenchState(): Event<WorkbenchState> { return this.workbenchStateEmitter.event; }
+	private readonly workspaceNameEmitter = new Emitter<void>();
+	override get onDidChangeWorkspaceName(): Event<void> { return this.workspaceNameEmitter.event; }
 
-	private readonly workbenchModeEmitter = new Emitter<WorkbenchMode>();
-	override readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = this.workbenchModeEmitter.event;
-
-	/** The window's Agents mode, active while the window is in the mode. */
-	readonly agentsModeService = new class extends NullAgentsModeService {
-		override isActive = false;
-	};
-
-	private get inMode(): boolean { return this.agentsModeService.isActive; }
-
-	override getWorkbenchState(): WorkbenchState {
-		return this.inMode ? WorkbenchState.WORKSPACE : super.getWorkbenchState();
-	}
-
-	override getWorkbenchMode(): WorkbenchMode {
-		return this.inMode ? WorkbenchMode.Agents : super.getWorkbenchMode();
-	}
-
-	/** Switches to the mode's workspace, which has `folders` mounted and the Agents window's workspace file. */
-	enterAgentsMode(folders: URI[] = []): void {
-		this.agentsModeService.isActive = true;
-		this.setWorkspace(new Workspace('agents-mode-workspace', folders.map(folder => toWorkspaceFolder(folder)), agentSessionsWorkspace));
-		this.workbenchStateEmitter.fire(WorkbenchState.WORKSPACE);
-		this.workbenchModeEmitter.fire(WorkbenchMode.Agents);
-	}
-
-	/** Switches back to the window's own `workspace`, which is in the same state and has the same folders as the mode's. */
-	leaveAgentsMode(workspace: Workspace): void {
-		this.agentsModeService.isActive = false;
+	/** Shows `workspace`, which has the same folders and state as the workspace shown: only its name changes. */
+	show(workspace: Workspace): void {
 		this.setWorkspace(workspace);
-		this.workbenchModeEmitter.fire(WorkbenchMode.Editor);
+		this.workspaceNameEmitter.fire();
 	}
 
 	dispose(): void {
-		this.workbenchStateEmitter.dispose();
-		this.workbenchModeEmitter.dispose();
+		this.workspaceNameEmitter.dispose();
 	}
 }
 
@@ -119,7 +88,6 @@ suite('Workspace Trust', () => {
 		canonicalUriService = store.add(new CanonicalUriService());
 		instantiationService.stub(ICanonicalUriService, canonicalUriService);
 		instantiationService.stub(ILogService, new NullLogService());
-		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		notifications = [];
 		instantiationService.stub(INotificationService, new class extends TestNotificationService {
 			override error(error: NotificationMessage) {
@@ -269,57 +237,24 @@ suite('Workspace Trust', () => {
 			});
 		});
 
-		test('entering Agents mode from a saved workspace without folders - trusted like an empty window', async () => {
-			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
-			const modeWorkspaceService = store.add(new AgentsModeTestContextService(new Workspace('saved-workspace', [], URI.file('/saved.code-workspace'))));
-			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
-			instantiationService.stub(IAgentsModeService, modeWorkspaceService.agentsModeService);
-			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces'), agentSessionsWorkspace });
-			const testObject = await initializeTestObject();
-			const isTrustedBefore = testObject.isWorkspaceTrusted();
-			const trusted = Event.toPromise(testObject.onDidChangeTrust);
-
-			modeWorkspaceService.enterAgentsMode();
-
-			assert.deepStrictEqual({ isTrustedBefore, trusted: await trusted, isTrusted: testObject.isWorkspaceTrusted() }, { isTrustedBefore: false, trusted: true, isTrusted: true });
-		});
-
-		test('entering Agents mode from an empty window - untrusted like an empty window', async () => {
-			await configurationService.setUserConfiguration('security', getUserSettings(true, false));
-			const modeWorkspaceService = store.add(new AgentsModeTestContextService(new Workspace('empty-workspace')));
-			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
-			instantiationService.stub(IAgentsModeService, modeWorkspaceService.agentsModeService);
-			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces'), agentSessionsWorkspace });
-			const testObject = await initializeTestObject();
-			const trustChanges: boolean[] = [];
-			store.add(testObject.onDidChangeTrust(trusted => trustChanges.push(trusted)));
-
-			modeWorkspaceService.enterAgentsMode();
-			await timeout(50);
-
-			assert.deepStrictEqual({ trustChanges, isTrusted: testObject.isWorkspaceTrusted() }, { trustChanges: [], isTrusted: false });
-		});
-
-		test('leaving Agents mode for a saved workspace with the same folders checks the workspace file\'s trust again', async () => {
+		test('showing another workspace file with the same folders checks the workspace file\'s trust again', async () => {
 			await configurationService.setUserConfiguration('security', getUserSettings(true, false));
 			const folder = URI.file('/repo');
-			const savedWorkspace = new Workspace('saved-workspace', [toWorkspaceFolder(folder)], URI.file('/saved.code-workspace'));
-			const modeWorkspaceService = store.add(new AgentsModeTestContextService(savedWorkspace));
-			instantiationService.stub(IWorkspaceContextService, modeWorkspaceService);
-			instantiationService.stub(IAgentsModeService, modeWorkspaceService.agentsModeService);
-			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces'), agentSessionsWorkspace });
+			const trustedWorkspace = new Workspace('window', [toWorkspaceFolder(folder)], URI.file('/trusted.code-workspace'));
+			const contextService = store.add(new ShowingTestContextService(trustedWorkspace));
+			instantiationService.stub(IWorkspaceContextService, contextService);
+			instantiationService.stub(IWorkbenchEnvironmentService, { ...environmentService, untitledWorkspacesHome: URI.file('/untitled-workspaces') });
 			const testObject = await initializeTestObject();
-			modeWorkspaceService.enterAgentsMode([folder]);
-			await testObject.setUrisTrust([folder], true);
-			const isTrustedInMode = testObject.isWorkspaceTrusted();
+			await testObject.setUrisTrust([folder, URI.file('/trusted.code-workspace')], true);
+			const isTrustedBefore = testObject.isWorkspaceTrusted();
 			const trustChanged = Event.toPromise(testObject.onDidChangeTrust);
 
-			modeWorkspaceService.leaveAgentsMode(savedWorkspace);
+			contextService.show(new Workspace('window', [toWorkspaceFolder(folder)], URI.file('/other.code-workspace')));
 
 			const notCheckedAgain = timeout(50);
-			const trustAfterLeaving = await Promise.race([trustChanged, notCheckedAgain.then(() => 'not checked again')]);
+			const trustAfterShowing = await Promise.race([trustChanged, notCheckedAgain.then(() => 'not checked again')]);
 			notCheckedAgain.cancel();
-			assert.deepStrictEqual({ isTrustedInMode, trustAfterLeaving, isTrusted: testObject.isWorkspaceTrusted() }, { isTrustedInMode: true, trustAfterLeaving: false, isTrusted: false });
+			assert.deepStrictEqual({ isTrustedBefore, trustAfterShowing, isTrusted: testObject.isWorkspaceTrusted() }, { isTrustedBefore: true, trustAfterShowing: false, isTrusted: false });
 		});
 
 		suite('virtual repository source trust', () => {
@@ -1654,6 +1589,161 @@ suite('Workspace Trust', () => {
 				forced: false,
 				canSetTrust: true,
 				savedUris: [],
+			});
+		});
+
+		test('authority mapping shares trust between vscode-remote and agent host folders, including parents, alternates, and legacy entries', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			workspaceService.setWorkspace(new Workspace('empty-workspace'));
+			const remoteParent = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/home/dev' });
+			const tunnelAltFolder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'tunnel+id123.usw2', path: '/work/app' });
+			const legacyAgentHost = toAgentHostUri(URI.file('/legacy/repo'), 'ssh__mybox').with({ query: null });
+			const trustInfo: IWorkspaceTrustInfo = {
+				uriTrustInfo: [
+					{ uri: remoteParent, trusted: true },
+					{ uri: tunnelAltFolder, trusted: true },
+					{ uri: legacyAgentHost, trusted: true },
+				],
+			};
+			storageService.store(WORKSPACE_TRUST_STORAGE_KEY, JSON.stringify(trustInfo), StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+			const testObject = await initializeTestObject();
+
+			const sshMapping = store.add(testObject.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'ssh__mybox',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'ssh-remote+mybox',
+			}));
+			store.add(testObject.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'tunnel__id123',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'tunnel+my-laptop',
+				alternateTargetAuthorities: ['tunnel+id123.usw2'],
+			}));
+
+			const sshChild = toAgentHostUri(URI.file('/home/dev/project'), 'ssh__mybox');
+			const sshUntrusted = toAgentHostUri(URI.file('/other/project'), 'ssh__mybox');
+			const sshOtherHost = toAgentHostUri(URI.file('/home/dev/project'), 'ssh__otherbox');
+			const sshNonFile = toAgentHostUri(URI.from({ scheme: 'git-blob', path: '/home/dev/project' }), 'ssh__mybox');
+			const sshContentRef = toAgentHostContentUri(URI.file('/home/dev/project'), 'ssh__mybox');
+			const tunnelChild = toAgentHostUri(URI.file('/work/app/sub'), 'tunnel__id123');
+			const legacyChild = toAgentHostUri(URI.file('/legacy/repo/src'), 'ssh__mybox');
+
+			const beforeGrant = {
+				sshChild: (await testObject.getUriTrustInfo(sshChild)).trusted,
+				sshUntrusted: (await testObject.getUriTrustInfo(sshUntrusted)).trusted,
+				sshOtherHost: (await testObject.getUriTrustInfo(sshOtherHost)).trusted,
+				sshNonFile: (await testObject.getUriTrustInfo(sshNonFile)).trusted,
+				sshContentRef: (await testObject.getUriTrustInfo(sshContentRef)).trusted,
+				tunnelChild: (await testObject.getUriTrustInfo(tunnelChild)).trusted,
+				legacyChild: (await testObject.getUriTrustInfo(legacyChild)).trusted,
+			};
+
+			// Granting trust on an agent-host folder persists the canonical vscode-remote URI so Editor windows inherit it.
+			await testObject.setUrisTrust([sshUntrusted], true);
+			const remoteOfNewlyTrusted = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/other/project' });
+			const afterGrant = {
+				agentHostTrusted: (await testObject.getUriTrustInfo(sshUntrusted)).trusted,
+				editorRemoteTrusted: (await testObject.getUriTrustInfo(remoteOfNewlyTrusted)).trusted,
+				persistedCanonical: testObject.getTrustedUris().some(uri => uri.toString() === remoteOfNewlyTrusted.toString()),
+			};
+
+			// Revoking clears both canonical vscode-remote and legacy vscode-agent-host entries.
+			await testObject.setUrisTrust([legacyAgentHost, sshUntrusted], false);
+			const afterRevoke = {
+				legacyTrusted: (await testObject.getUriTrustInfo(legacyChild)).trusted,
+				revokedTrusted: (await testObject.getUriTrustInfo(sshUntrusted)).trusted,
+				remoteRevokedTrusted: (await testObject.getUriTrustInfo(remoteOfNewlyTrusted)).trusted,
+			};
+
+			// Disposing the mapping stops inheriting remote trust for that host.
+			sshMapping.dispose();
+			const afterDispose = (await testObject.getUriTrustInfo(sshChild)).trusted;
+
+			assert.deepStrictEqual({ beforeGrant, afterGrant, afterRevoke, afterDispose }, {
+				beforeGrant: {
+					sshChild: true,
+					sshUntrusted: false,
+					sshOtherHost: false,
+					sshNonFile: false,
+					sshContentRef: false,
+					tunnelChild: true,
+					legacyChild: true,
+				},
+				afterGrant: {
+					agentHostTrusted: true,
+					editorRemoteTrusted: true,
+					persistedCanonical: true,
+				},
+				afterRevoke: {
+					legacyTrusted: false,
+					revokedTrusted: false,
+					remoteRevokedTrusted: false,
+				},
+				afterDispose: false,
+			});
+		});
+
+		test('separate Agents and Editor trust services share verified remote trust without leaking across ambiguous tunnels or distinct SSH ports', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			workspaceService.setWorkspace(new Workspace('empty-workspace'));
+
+			// Agents window trust service registers host authority mappings.
+			const agentsTrust = await initializeTestObject();
+			const hexPlainMybox = `ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'mybox' })))}`;
+			const explicitPort22 = `ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'box.example.com', user: 'dev', port: 22 })))}`;
+			const omittedPort = `ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'box.example.com', user: 'dev' })))}`;
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'ssh__mybox',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'ssh-remote+mybox',
+				alternateTargetAuthorities: [hexPlainMybox],
+			}));
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'ssh__box22',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: explicitPort22,
+			}));
+			// Two tunnels sharing a display label register only their unique tunnelId.clusterId primary authorities.
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'tunnel__gh1',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'tunnel+gh1.usw2',
+			}));
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'tunnel__ms2',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'tunnel+ms2.eus',
+			}));
+
+			await agentsTrust.setUrisTrust([
+				toAgentHostUri(URI.file('/home/dev/repo'), 'ssh__mybox'),
+				toAgentHostUri(URI.file('/srv/app'), 'ssh__box22'),
+				toAgentHostUri(URI.file('/work/project'), 'tunnel__gh1'),
+			], true);
+
+			// Separate Editor window trust service sharing the same APPLICATION_SHARED storage, with NO registered mappings.
+			const editorTrust = await initializeTestObject();
+
+			assert.deepStrictEqual({
+				editorPlainSsh: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/home/dev/repo' }))).trusted,
+				editorHexSsh: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: hexPlainMybox, path: '/home/dev/repo' }))).trusted,
+				editorExplicitPort22: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: explicitPort22, path: '/srv/app' }))).trusted,
+				editorOmittedPort: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: omittedPort, path: '/srv/app' }))).trusted,
+				editorTunnelGh1: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: 'tunnel+gh1.usw2', path: '/work/project' }))).trusted,
+				agentsOtherTunnelMs2: (await agentsTrust.getUriTrustInfo(toAgentHostUri(URI.file('/work/project'), 'tunnel__ms2'))).trusted,
+			}, {
+				editorPlainSsh: true,
+				editorHexSsh: true,
+				editorExplicitPort22: true,
+				editorOmittedPort: false,
+				editorTunnelGh1: true,
+				agentsOtherTunnelMs2: false,
 			});
 		});
 

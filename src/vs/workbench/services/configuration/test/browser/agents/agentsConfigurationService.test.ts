@@ -167,13 +167,6 @@ suite('AgentsConfigurationService', () => {
 					scope: ConfigurationScope.RESOURCE,
 					agentsWindow: { default: 'readOnlyDefault', readOnly: true }
 				},
-				'sessionsConfigurationService.agentsModeDefault': {
-					'type': 'string',
-					'default': 'originalDefault',
-					scope: ConfigurationScope.RESOURCE,
-					agentsWindow: { default: 'agentsDefault' },
-					agentsMode: { default: 'agenticDefault', readOnly: true }
-				},
 				'sessionsConfigurationService.agentsWindowDefaultOnly': {
 					'type': 'boolean',
 					'default': false,
@@ -1296,12 +1289,6 @@ suite('AgentsConfigurationService', () => {
 	test('agentsWindow.default overrides the default value', () => {
 		assert.strictEqual(testObject.getValue('sessionsConfigurationService.agentsWindowDefault'), 'agentsDefault');
 	});
-
-	test('agentsMode overrides are ignored in the Agents window', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		const defaultValue = testObject.getValue('sessionsConfigurationService.agentsModeDefault');
-		await testObject.updateValue('sessionsConfigurationService.agentsModeDefault', 'userValue');
-		assert.deepStrictEqual({ defaultValue, written: testObject.getValue('sessionsConfigurationService.agentsModeDefault') }, { defaultValue: 'agentsDefault', written: 'userValue' });
-	}));
 
 	test('in Agents mode the workspace file is neither read nor written as Workspace settings', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const workspaceFileContent = JSON.stringify({ folders: [], settings: { 'sessionsConfigurationService.testSetting': 'workspaceValue' } });

@@ -17,6 +17,7 @@ import { runWithFakedTimers } from '../../../../../../base/test/common/virtualSc
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { INotification, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { InMemoryStorageService, IStorageService, StorageScope } from '../../../../../../platform/storage/common/storage.js';
 import { ChatDynamicVariableModel } from '../../../../chat/browser/attachments/chatDynamicVariables.js';
@@ -65,6 +66,12 @@ suite('SharedChatInputComposer', () => {
 		const requests: { query: string; attachments: string[]; background: boolean }[] = [];
 		const errors: string[] = [];
 		const warnings: string[] = [];
+		const offers: string[] = [];
+		const notificationService = {
+			error: (message: string | Error) => { errors.push(String(message)); },
+			warn: (message: string) => { warnings.push(message); },
+			notify: (notification: INotification) => { offers.push(`${Severity.toString(notification.severity)}: ${notification.message} [${notification.actions?.primary?.map(action => action.label).join(', ')}]`); },
+		};
 		const readinessWait = store.add(new MutableDisposable<DisposableStore>());
 		const attemptIds: (string | undefined)[] = [];
 		let storageWrites = 0;
@@ -157,13 +164,16 @@ suite('SharedChatInputComposer', () => {
 			},
 			storageService,
 			logService: new NullLogService(),
-			notificationService: { error: (message: string | Error) => { errors.push(String(message)); }, warn: (message: string) => { warnings.push(message); } },
+			notificationService,
+			clipboardService: { writeText: async () => { } },
+			sessionsProvidersService: { getProvider: () => undefined },
 			chatSlashCommandService: slashCommands,
 			// As the service answers for its handlers: a handler's `true` handled the request, its `false` went on
 			chatSubmitRequestHandlerService: { tryHandle: async (request: { input: string }) => { const answer = await options.tryHandle?.(request.input) ?? false; return typeof answer === 'boolean' ? { outcome: answer ? ChatSubmitRequestOutcome.Handled : ChatSubmitRequestOutcome.Continue } : answer; } },
-			instantiationService: { createInstance: (ctor: unknown) => ctor === ChatRequestParser ? parser : { cancel: () => { }, disposeSource: () => { } } },
+			// The composer's scoped instantiation service is gone once its pane closed, when a failed send can still give its prompt back.
+			instantiationService: { createInstance: (ctor: unknown) => ctor === ChatRequestParser ? parser : { cancel: () => { }, disposeSource: () => { } }, invokeFunction: () => { throw new Error('InstantiationService has been disposed'); } },
 		});
-		return { composer, widget, executeToolbarElement, readinessWait, inputTransitions, attemptIds, storageWrites: () => storageWrites, state: () => ({ requests, errors, warnings, commands, restoredReferences, input: { text, attachments: attachments.map(entry => entry.id), enabled: inputEnabled }, draftModelState, focusRestored }) };
+		return { composer, widget, executeToolbarElement, readinessWait, inputTransitions, attemptIds, storageWrites: () => storageWrites, state: () => ({ requests, errors, warnings, offers, commands, restoredReferences, input: { text, attachments: attachments.map(entry => entry.id), enabled: inputEnabled }, draftModelState, focusRestored }) };
 	}
 
 	test('scheduled drafts remain editable and save without sending or overwriting ordinary input', async () => {
@@ -456,16 +466,22 @@ suite('SharedChatInputComposer', () => {
 		}
 	}
 
-	for (const { scenario, taken, savedInput, sendResult, saved } of [
-		{ scenario: 'the composer that shows takes it', taken: true, savedInput: undefined, sendResult: false, saved: { inputText: '', attachments: [], references: undefined } },
-		{ scenario: 'the saved draft gets it', taken: false, savedInput: undefined, sendResult: new Error('send failed'), saved: { inputText: 'Fix #a.ts', attachments: ['context'], references: ['file'] } },
-		{ scenario: 'a saved draft with input keeps it', taken: false, savedInput: 'Typed meanwhile', sendResult: false, saved: { inputText: 'Typed meanwhile', attachments: [], references: undefined } },
+	const offered = (message: string) => [`${message} [Restore Prompt, Copy Prompt]`];
+	const cleared = { inputText: '', attachments: [], references: undefined };
+	const typed = { inputText: 'Typed meanwhile', attachments: [], references: undefined };
+	for (const { scenario, taken, savedInput, sendResult, saved, errors, offers } of [
+		{ scenario: 'the composer that shows takes it', taken: 'restored' as const, savedInput: undefined, sendResult: false, saved: cleared, errors: [], offers: [] },
+		{ scenario: 'the composer that shows takes it, and the failure its host left to the composer is reported', taken: 'restored' as const, savedInput: undefined, sendResult: new Error('container failed'), saved: cleared, errors: ['Couldn\'t start the session: container failed'], offers: [] },
+		{ scenario: 'while no composer shows, the saved draft gets it', taken: 'gone' as const, savedInput: undefined, sendResult: new Error('send failed'), saved: { inputText: 'Fix #a.ts', attachments: ['context'], references: ['file'] }, errors: ['Couldn\'t start the session: send failed'], offers: [] },
+		{ scenario: 'a saved draft with input keeps it, and a notification offers the prompt', taken: 'gone' as const, savedInput: 'Typed meanwhile', sendResult: false, saved: typed, errors: [], offers: offered('info: The session wasn\'t started.') },
+		{ scenario: 'a saved draft with input keeps it, and the failure offers the prompt', taken: 'gone' as const, savedInput: 'Typed meanwhile', sendResult: new Error('send failed'), saved: typed, errors: [], offers: offered('error: Couldn\'t start the session: send failed') },
+		{ scenario: 'a composer that shows input of its own, which it saves over the saved draft, leaves that alone, and the failure offers the prompt', taken: 'busy' as const, savedInput: undefined, sendResult: new Error('send failed'), saved: cleared, errors: [], offers: offered('error: Couldn\'t start the session: send failed') },
 	]) {
 		test(`a send that does not go out after its composer is gone gives its input back: ${scenario}`, async () => {
 			const storageService = store.add(new InMemoryStorageService());
 			const reference: IDynamicVariable = { id: 'file', range: new Range(1, 5, 1, 10), data: 'a.ts' };
 			const given: IChatDraft[] = [];
-			const { composer } = createComposer({
+			const { composer, state } = createComposer({
 				storageService, text: 'Fix #a.ts', references: [reference], sendResult, disposeDuringSend: true,
 				// Another composer saves its input after this one saved its input cleared for the send.
 				onSendRequest: () => {
@@ -481,16 +497,20 @@ suite('SharedChatInputComposer', () => {
 			assert.deepStrictEqual({
 				given: given.map(input => ({ ...input, attachments: input.attachments.map(entry => entry.id) })),
 				saved: draft && { inputText: draft.inputText, attachments: draft.attachments.map(entry => entry.id), references: draft.references?.map(entry => entry.id) },
+				errors: state().errors,
+				offers: state().offers,
 			}, {
 				given: [{ inputText: 'Fix #a.ts', attachments: ['context'], references: [reference] }],
 				saved,
+				errors,
+				offers,
 			});
 		});
 	}
 
 	test('gives back no input of a send whose composer is still there, that went out, or whose host keeps its input in a snapshot', async () => {
 		const given: string[] = [];
-		const restoreUnsentInput = (input: IChatDraft) => { given.push(input.inputText); return true; };
+		const restoreUnsentInput = (input: IChatDraft) => { given.push(input.inputText); return 'restored' as const; };
 		await createComposer({ sendResult: false, restoreUnsentInput }).composer.submit(false);
 		await createComposer({ sendResult: true, disposeDuringSend: true, restoreUnsentInput }).composer.submit(false);
 		await createComposer({ sendResult: false, disposeDuringSend: true, restoreUnsentInput, inputSnapshot: new ComposerInputSnapshot() }).composer.submit(false);
@@ -643,7 +663,7 @@ suite('SharedChatInputComposer', () => {
 	suite('with an input snapshot of its host, as its input changes', () => {
 
 		/** A chat widget whose input, attachments, inline references and pills change and say so, as the real one's do. */
-		function createEventfulWidget(text: string, attachments: IChatRequestVariableEntry[], references: IDynamicVariable[]) {
+		function createEventfulWidget(text: string, attachments: IChatRequestVariableEntry[], references: IDynamicVariable[], hasModel = true) {
 			const content = store.add(new Emitter<void>());
 			const attachmentsChanged = store.add(new Emitter<void>());
 			const referencesChanged = store.add(new Emitter<void>());
@@ -653,7 +673,7 @@ suite('SharedChatInputComposer', () => {
 				getInput: () => state.text,
 				setInput: (value: string) => { state.text = value; content.fire(); },
 				inputEditor: { onDidChangeModelContent: content.event, getModel: () => undefined, getValue: () => state.text },
-				viewModel: { sessionResource: URI.parse('draft:/chat') },
+				viewModel: hasModel ? { sessionResource: URI.parse('draft:/chat') } : undefined,
 				supportsFileReferences: true,
 				attachmentModel: {
 					get attachments() { return state.attachments; },
@@ -744,6 +764,54 @@ suite('SharedChatInputComposer', () => {
 			}, {
 				input: { text: 'keep me', attachments: ['context'], references: ['a'] },
 				snapshot: { text: 'keep me', attachments: ['context'], references: ['a'] },
+			});
+		});
+
+		test('keeps restored file references in the snapshot while the chat model loads and binds', async () => {
+			const uri = URI.file('/workspace/a.ts');
+			const fileReference: IDynamicVariable = { id: uri.toString(), range: new Range(1, 5, 1, 10), data: uri, isFile: true };
+			const draft: IChatDraft = { inputText: 'Fix #a.ts', attachments: [], references: [fileReference] };
+			const storage = store.add(new InMemoryStorageService());
+			writeNewChatDraftState(storage, draft);
+			const snapshot = new ComposerInputSnapshot({ input: readNewChatDraftState(storage)! });
+			const { widget, state, pillsChanged } = createEventfulWidget('', [], [], false);
+			const loading = new DeferredPromise<{ object: object; dispose(): void }>();
+			Object.assign(widget, {
+				setModel: () => {
+					widget.viewModel = { sessionResource: URI.parse('draft:/chat') };
+					state.text = '';
+					state.references = [];
+				},
+			});
+			const composer: SharedChatInputComposer = Object.assign(createSnapshotComposer(widget, snapshot), {
+				_store: store.add(new DisposableStore()),
+				_modelRef: store.add(new MutableDisposable()),
+				_modelBinding: 0,
+				chatService: { acquireOrLoadSession: () => loading.p },
+			});
+
+			Reflect.get(SharedChatInputComposer.prototype, '_restoreInput').call(composer, widget);
+			const beforeBinding = snapshot.get().input;
+			const binding = Reflect.get(SharedChatInputComposer.prototype, '_bindModel').call(composer, URI.parse('draft:/chat')) as Promise<void>;
+			state.text = 'Fix \uFFFC';
+			state.references = [];
+			widget.getInput = () => state.text.replace('\uFFFC', '#a.ts');
+			widget.input.inlineAttachments.project = references => ({ references: state.text.includes('\uFFFC') ? [fileReference] : references });
+			pillsChanged.fire();
+			const whileCollapsed = snapshot.get().input;
+			await loading.complete({ object: {}, dispose: () => { } });
+			await binding;
+			writeNewChatDraftState(storage, snapshot.get().input);
+			const reopened = readNewChatDraftState(storage);
+
+			const summarize = (input: IChatDraft | undefined) => ({
+				text: input?.inputText,
+				attachments: input?.attachments.map(entry => entry.id),
+				references: input?.references?.map(entry => ({ id: entry.id, range: { ...entry.range }, data: entry.data, isFile: entry.isFile })),
+			});
+			const expected = summarize(draft);
+			assert.deepStrictEqual({ beforeBinding: summarize(beforeBinding), whileCollapsed: summarize(whileCollapsed), bound: summarize(composer.getDraft()), reopened: summarize(reopened) }, {
+				beforeBinding: expected, whileCollapsed: expected, bound: expected, reopened: expected,
 			});
 		});
 

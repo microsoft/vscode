@@ -7,7 +7,7 @@ import assert from 'assert';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { suite, test } from 'node:test';
-import { fetchUrl } from '../fetch.ts';
+import { fetchGithub, fetchUrl } from '../fetch.ts';
 
 async function withServer<T>(handler: http.RequestListener, callback: (url: string) => Promise<T>): Promise<T> {
 	const server = http.createServer(handler);
@@ -48,5 +48,17 @@ suite('fetchUrl', () => {
 			stalled: { message: 'No data received for 300 ms', abortedBeforeTheWholeDownloadTimeout: true },
 			slow: '01234567891011121314',
 		});
+	});
+});
+
+suite('fetchGithub', () => {
+	test('rejects missing or malformed release asset checksums before downloading', () => {
+		for (const checksumSha256 of ['', 'not-a-digest']) {
+			assert.throws(() => fetchGithub('publisher/repo', {
+				version: '1.0.0',
+				name: 'extension.vsix',
+				checksumSha256,
+			}), /Missing or invalid SHA-256 for GitHub release asset/);
+		}
 	});
 });

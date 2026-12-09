@@ -30,6 +30,7 @@ import { Registry } from '../../../../../../platform/registry/common/platform.js
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
+import { isOnInAgentsMode } from '../../../common/agentsModeSettings.js';
 import { logSettingExperimentTrigger } from '../../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IResolvedFolderLocation, IWorkspaceFolderLocationService } from '../../../../../../platform/workspace/common/folderLocations.js';
@@ -184,6 +185,8 @@ export class AgentHostWorktreeContribution extends Disposable implements IWorkbe
 				this._updateEnablement();
 			}
 		}));
+		// Worktree support is always on in Agents mode
+		this._register(_agentsModeService.onDidChange(() => this._updateEnablement()));
 		this._register(_contextKeyService.onDidChangeContext(e => {
 			if (e.affectsSome(CHAT_ENABLED_KEYS)) {
 				this._updateEnablement();
@@ -279,7 +282,7 @@ export class AgentHostWorktreeContribution extends Disposable implements IWorkbe
 	}
 
 	private _isEnabledBySettings(): boolean {
-		return !!this._configurationService.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree)
+		return isOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this._configurationService, this._agentsModeService)
 			&& !!this._contextKeyService.getContextKeyValue<boolean>(ChatContextKeys.enabled.key);
 	}
 
@@ -473,11 +476,6 @@ export class AgentHostWorktreeContribution extends Disposable implements IWorkbe
 
 	/** Moves the folder to where the shown chat works: on the user's behalf, or on its own (`automatic`). */
 	private _follow(shown: IShownChat, automatic: boolean): void {
-		// In Agents mode the window mounts the folder of the chat shown itself
-		if (this._agentsModeService.isActive) {
-			this._trace(`not followed: the window is in Agents mode`);
-			return;
-		}
 		const folder = this._workspaceContextService.getWorkspace().folders[0];
 		const primary = this._workspaceContextService.getWorkspace().uri;
 		if (!folder || !primary || !this._folderLocationService.canSetLocation(folder)) {
@@ -534,7 +532,7 @@ export class AgentHostWorktreeContribution extends Disposable implements IWorkbe
 	 */
 	private _logTrigger(): void {
 		if (this._agentsModeService.isActive) {
-			// Agents mode changes the setting's default, so the window is not in the experiment's population
+			// Agents mode turns worktree support on whatever the setting, so the window is not in the experiment's population
 			return;
 		}
 		const folder = this._workspaceContextService.getWorkspace().folders[0];
@@ -845,7 +843,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
-			agentsMode: { default: true },
 			markdownDescription: localize('chat.editorWindow.enableWorktree', "Controls whether a window with a single local folder moves that folder to the worktree that the chat you open works in, such as a worktree its agent created, and back to the folder's own location for a local chat."),
 		},
 	},

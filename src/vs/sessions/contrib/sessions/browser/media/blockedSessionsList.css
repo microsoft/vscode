@@ -86,6 +86,11 @@
 	width: 100%;
 }
 
+.agent-sessions-command-center-list .agent-sessions-blocked-list-rows .sessions-list-control .monaco-list-row:last-child {
+	border-bottom-left-radius: var(--vscode-cornerRadius-large);
+	border-bottom-right-radius: var(--vscode-cornerRadius-large);
+}
+
 /* Requires-input state of the sessions titlebar widget: shown when the primary
 	side bar is hidden and at least one session is blocked. The command center box
 	(owned by SessionsTitleBarWidget) adopts a light orange accent — enough to draw

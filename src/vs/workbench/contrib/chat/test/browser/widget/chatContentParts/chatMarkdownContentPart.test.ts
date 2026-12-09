@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { spy, stub } from 'sinon';
+import { spy, stub, useFakeTimers } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
 import { IAction, Separator } from '../../../../../../../base/common/actions.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../../base/common/buffer.js';
@@ -1322,6 +1322,20 @@ suite('ChatMarkdownContentPart', () => {
 			return action;
 		}
 
+		async function changeConfiguration(values: Record<string, unknown>): Promise<void> {
+			const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			const keys = Object.keys(values);
+			for (const key of keys) {
+				await configuration.setUserConfiguration(key, values[key]);
+			}
+			configuration.onDidChangeConfigurationEmitter.fire({
+				affectsConfiguration: key => keys.includes(key),
+				affectedKeys: new Set(keys),
+				source: 1,
+				change: { keys, overrides: [] },
+			});
+		}
+
 		setup(() => {
 			webviews = [];
 			contextMenu = undefined;
@@ -1379,7 +1393,7 @@ suite('ChatMarkdownContentPart', () => {
 			});
 		});
 
-		test('keeps inline chrome transparent and uses short content height without a card minimum', () => {
+		test('frames the inline preview with a workbench label and uses short content height without a card minimum', () => {
 			const part = createMarkdownPart(fenced('<p>Short report</p>'), undefined, false, false, options);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1389,25 +1403,26 @@ suite('ChatMarkdownContentPart', () => {
 			assert.deepStrictEqual({
 				background: style.backgroundColor,
 				border: style.borderTopWidth,
+				frame: [...preview.querySelector<HTMLElement>('.chat-html-preview-frame')!.children].map(child => ({ class: child.className, text: child.textContent, shown: !(child as HTMLElement).hidden, hiddenFromScreenReaders: child.getAttribute('aria-hidden') })),
 				height: part.domNode.querySelector('.chat-html-preview-content')!.getBoundingClientRect().height,
 				label: preview.getAttribute('aria-label'),
 				webviewActions: webviews[0].init.options.getContextMenuActions!().filter(action => !(action instanceof Separator)).map(action => action.label),
-			}, { background: 'rgba(0, 0, 0, 0)', border: '0px', height: 24, label: 'HTML preview for code block 1', webviewActions: ['Open Preview', 'Show Source', 'Save HTML...'] });
+			}, {
+				background: 'rgba(0, 0, 0, 0)', border: '0px',
+				frame: [
+					{ class: 'chat-html-preview-label', text: 'HTML preview', shown: true, hiddenFromScreenReaders: 'true' },
+					{ class: 'chat-html-preview-content', text: '', shown: true, hiddenFromScreenReaders: null },
+					{ class: 'chat-html-preview-cut-off', text: 'This preview is cut off. Use Open Preview from its context menu to see the whole document.', shown: false, hiddenFromScreenReaders: null },
+				],
+				height: 24, label: 'HTML preview for code block 1', webviewActions: ['Open Preview', 'Show Source', 'Save HTML...'],
+			});
 		});
 
 		test('uses chat typography and refreshes it when chat font settings change', async () => {
 			const part = createMarkdownPart(fenced(), undefined, false, false, options);
 			const theme = { 'vscode-font-family': 'system-ui', 'vscode-font-size': '13px', 'vscode-foreground': '#123456' };
 			const before = webviews[0].init.options.transformCssVariables!(theme);
-			const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
-			await configuration.setUserConfiguration('chat.fontFamily', 'serif');
-			await configuration.setUserConfiguration('chat.fontSize', 18);
-			configuration.onDidChangeConfigurationEmitter.fire({
-				affectsConfiguration: key => key === 'chat.fontFamily' || key === 'chat.fontSize',
-				affectedKeys: new Set(['chat.fontFamily', 'chat.fontSize']),
-				source: 1,
-				change: { keys: ['chat.fontFamily', 'chat.fontSize'], overrides: [] },
-			});
+			await changeConfiguration({ 'chat.fontFamily': 'serif', 'chat.fontSize': 18 });
 			assert.deepStrictEqual({
 				before,
 				after: webviews.at(-1)!.init.options.transformCssVariables!(theme),
@@ -1499,6 +1514,32 @@ suite('ChatMarkdownContentPart', () => {
 			});
 		});
 
+		test('leaves focus where it is when the frame is pressed or a context menu that the mouse opened there is cancelled', () => {
+			const part = createMarkdownPart(fenced(), undefined, false, false, options);
+			mainWindow.document.body.appendChild(part.domNode);
+			disposables.add(toDisposable(() => part.domNode.remove()));
+			const preview = part.domNode.querySelector<HTMLElement>('.chat-html-preview')!;
+			const isFocused = () => mainWindow.document.activeElement === preview;
+			// By default, a press on the frame focuses the preview, which is the closest element that takes focus.
+			const pressMovesFocus = ['.chat-html-preview-frame', '.chat-html-preview-label', '.chat-html-preview-cut-off'].map(selector => {
+				const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+				preview.querySelector(selector)!.dispatchEvent(press);
+				return !press.defaultPrevented;
+			});
+
+			preview.querySelector('.chat-html-preview-label')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+			contextMenu!.onHide!(true);
+			const afterMouseMenu = isFocused();
+
+			part.codeblocks[0].focus();
+			preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', keyCode: 121, shiftKey: true, bubbles: true, cancelable: true }));
+			preview.blur();
+			contextMenu!.onHide!(true);
+			assert.deepStrictEqual({ pressMovesFocus, afterMouseMenu, afterKeyboardMenu: isFocused() }, {
+				pressMovesFocus: [false, false, false], afterMouseMenu: false, afterKeyboardMenu: true,
+			});
+		});
+
 		test('preserves the source toggle and webview while the rest of the response streams', async () => {
 			const part = createMarkdownPart(fenced(), createRenderContext(false), true, false, options);
 			const sourceAction = action(part, 'Show Source');
@@ -1511,7 +1552,7 @@ suite('ChatMarkdownContentPart', () => {
 				sameAction: sourceAction === action(part, 'Show Source'),
 				checked: sourceAction.checked,
 				sourceHidden: part.domNode.querySelector<HTMLElement>('.chat-html-preview-source')?.hidden,
-				previewHidden: part.domNode.querySelector<HTMLElement>('.chat-html-preview-content')?.hidden,
+				previewHidden: part.domNode.querySelector<HTMLElement>('.chat-html-preview-frame')?.hidden,
 				sourceRenders: renderedCodeBlocks.length,
 				remounts: webviews[0].webview.remounts,
 			}, { updated: true, webviews: 1, disposed: false, sameAction: true, checked: true, sourceHidden: false, previewHidden: true, sourceRenders: 1, remounts: 0 });
@@ -1523,7 +1564,7 @@ suite('ChatMarkdownContentPart', () => {
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			mainWindow.document.body.appendChild(part.domNode);
 			const webview = webviews[0].webview;
-			webview.intrinsicContentSize.set({ width: 500, height: 100_000 }, undefined);
+			webview.intrinsicContentSize.set({ width: 500, height: 12_000 }, undefined);
 			const preview = part.domNode.querySelector<HTMLElement>('.chat-html-preview-content')!;
 			const height = preview.style.height;
 			const measuredHeight = preview.getBoundingClientRect().height;
@@ -1541,7 +1582,125 @@ suite('ChatMarkdownContentPart', () => {
 				created: webviews.length,
 				reusedDetachedFrame: webviews.some(view => view.webview.remounts > 0),
 				allDisposed: webviews.every(view => view.webview.disposed),
-			}, { height: '100000px', measuredHeight: 100000, loadingHeight: '100000px', previousDisposed: true, created: 3, reusedDetachedFrame: false, allDisposed: true });
+			}, { height: '12000px', measuredHeight: 12000, loadingHeight: '12000px', previousDisposed: true, created: 3, reusedDetachedFrame: false, allDisposed: true });
+		});
+
+		test('limits the height that a document can request, also when restoring a stored height, and says when it is cut off', () => {
+			const state = (part: ChatMarkdownContentPart) => ({
+				height: part.domNode.querySelector<HTMLElement>('.chat-html-preview-content')!.style.height,
+				cutOff: !part.domNode.querySelector<HTMLElement>('.chat-html-preview-cut-off')!.hidden,
+			});
+			const context = createRenderContext();
+			const part = createMarkdownPart(fenced(), context, false, false, options);
+			webviews[0].webview.intrinsicContentSize.set({ width: 500, height: 50_000_000 }, undefined);
+			const requested = state(part);
+			part.dispose();
+			for (const stored of outputStateCache.values()) {
+				stored.height = 50_000_000;
+			}
+			const restoredPart = createMarkdownPart(fenced(), context, false, false, options);
+			const restored = state(restoredPart);
+			webviews[1].webview.intrinsicContentSize.set({ width: 500, height: 300 }, undefined);
+			const limit = `${ChatHtmlPreviewPart.maxPreviewHeight}px`;
+			assert.deepStrictEqual({ requested, restored, fitting: state(restoredPart) }, {
+				requested: { height: limit, cutOff: true }, restored: { height: limit, cutOff: false }, fitting: { height: '300px', cutOff: false },
+			});
+		});
+
+		test('stops following a document that keeps resizing itself, unless the changes are slow and the preview has focus', () => {
+			const limit = ChatHtmlPreviewPart.maxPreviewHeight;
+			const scenarios = [
+				{ name: 'fast with focus', heights: [600, 100], focused: true, pause: 0 },
+				{ name: 'slow with focus', heights: [600, 100], focused: true, pause: 1000 },
+				{ name: 'slow without focus', heights: [600, 100], focused: false, pause: 1000 },
+				// This document only makes the cut-off note come and go.
+				{ name: 'above the limit', heights: [50_000_000, limit], focused: false, pause: 0 },
+			];
+			const clock = useFakeTimers({ toFake: ['Date'] });
+			try {
+				const results = scenarios.map(({ name, heights, focused, pause }) => {
+					outputStateCache.clear();
+					const part = createMarkdownPart(fenced(), undefined, false, false, options);
+					let heightChanges = 0;
+					disposables.add(part.onDidChangeHeight(() => heightChanges++));
+					const webview = webviews.at(-1)!.webview;
+					webview.isFocused = focused;
+					for (let index = 0; index < 1000; index++) {
+						clock.tick(pause);
+						webview.intrinsicContentSize.set({ width: 500, height: heights[index % 2] }, undefined);
+					}
+					const result = {
+						name,
+						height: part.domNode.querySelector<HTMLElement>('.chat-html-preview-content')!.style.height,
+						cutOff: !part.domNode.querySelector<HTMLElement>('.chat-html-preview-cut-off')!.hidden,
+						heightChanges,
+					};
+					part.dispose();
+					return result;
+				});
+				assert.deepStrictEqual(results, [
+					{ name: 'fast with focus', height: '600px', cutOff: false, heightChanges: ChatHtmlPreviewPart.maxUnsettledHeightChanges - 1 },
+					{ name: 'slow with focus', height: '100px', cutOff: false, heightChanges: 1000 },
+					{ name: 'slow without focus', height: '600px', cutOff: false, heightChanges: ChatHtmlPreviewPart.maxUnsettledHeightChanges - 1 },
+					{ name: 'above the limit', height: `${limit}px`, cutOff: true, heightChanges: ChatHtmlPreviewPart.maxUnsettledHeightChanges + 1 },
+				]);
+			} finally {
+				clock.restore();
+			}
+		});
+
+		test('keeps a held height in a new webview and in a rebuilt part, until the chat width, the chat font or the document changes', async () => {
+			const currentWidth = observableValue('currentWidth', 500);
+			const context = { ...createRenderContext(), currentWidth };
+			const height = (part: ChatMarkdownContentPart) => part.domNode.querySelector<HTMLElement>('.chat-html-preview-content')!.style.height;
+			const report = (height: number) => webviews.at(-1)!.webview.intrinsicContentSize.set({ width: 500, height }, undefined);
+			const keepResizing = () => {
+				for (let index = 0; index < 1000; index++) {
+					report(index % 2 ? 100 : 600);
+				}
+			};
+
+			const part = createMarkdownPart(fenced(), context, false, false, options);
+			keepResizing();
+			part.onDidRemount();
+			report(100);
+			const inNewWebview = height(part);
+			part.dispose();
+
+			const rebuilt = createMarkdownPart(fenced(), context, false, false, options);
+			report(100);
+			const inRebuiltPart = height(rebuilt);
+			rebuilt.dispose();
+
+			// The same block of the same response, with another document.
+			const replacement = '<p>Replacement</p>';
+			const replaced = createMarkdownPart(fenced(replacement), context, false, false, options);
+			report(1200);
+			const withReplacedDocument = height(replaced);
+			keepResizing();
+			currentWidth.set(700, undefined);
+			report(300);
+			const afterResize = height(replaced);
+			keepResizing();
+			replaced.dispose();
+
+			currentWidth.set(800, undefined);
+			const rebuiltAtNewWidth = createMarkdownPart(fenced(replacement), context, false, false, options);
+			report(100);
+			const atNewWidth = height(rebuiltAtNewWidth);
+			keepResizing();
+			await changeConfiguration({ 'chat.fontSize': 18 });
+			report(900);
+			const afterFontChange = height(rebuiltAtNewWidth);
+			keepResizing();
+			rebuiltAtNewWidth.dispose();
+
+			await changeConfiguration({ 'chat.fontSize': 20 });
+			const rebuiltInNewFont = createMarkdownPart(fenced(replacement), context, false, false, options);
+			report(100);
+			assert.deepStrictEqual({ inNewWebview, inRebuiltPart, withReplacedDocument, afterResize, atNewWidth, afterFontChange, rebuiltInNewFont: height(rebuiltInNewFont) }, {
+				inNewWebview: '600px', inRebuiltPart: '600px', withReplacedDocument: '1200px', afterResize: '300px', atNewWidth: '100px', afterFontChange: '900px', rebuiltInNewFont: '100px',
+			});
 		});
 
 		test('keeps source mode on remount and creates a fresh webview when returning to preview', async () => {
@@ -1557,7 +1716,7 @@ suite('ChatMarkdownContentPart', () => {
 			assert.deepStrictEqual({
 				inSource,
 				createdAfterToggle: webviews.length,
-				previewHidden: part.domNode.querySelector<HTMLElement>('.chat-html-preview-content')?.hidden,
+				previewHidden: part.domNode.querySelector<HTMLElement>('.chat-html-preview-frame')?.hidden,
 				sourceChecked: action(part, 'Show Source').checked,
 			}, { inSource: { created: 1, oldDisposed: true, sourceHidden: false }, createdAfterToggle: 2, previewHidden: false, sourceChecked: false });
 		});
@@ -1583,7 +1742,7 @@ suite('ChatMarkdownContentPart', () => {
 			assert.deepStrictEqual({
 				beforeToggle,
 				createdAfterToggle: webviews.length,
-				previewHidden: restored.domNode.querySelector<HTMLElement>('.chat-html-preview-content')?.hidden,
+				previewHidden: restored.domNode.querySelector<HTMLElement>('.chat-html-preview-frame')?.hidden,
 				separateSourceHidden: separate.domNode.querySelector<HTMLElement>('.chat-html-preview-source')?.hidden,
 				separateHeight: separate.domNode.querySelector<HTMLElement>('.chat-html-preview-content')?.style.height,
 			}, {
@@ -1599,7 +1758,7 @@ suite('ChatMarkdownContentPart', () => {
 			webviews[1].webview.intrinsicContentSize.set({ width: 500, height: 480 }, undefined);
 			const state = () => ({
 				sourceHidden: retained.domNode.querySelector<HTMLElement>('.chat-html-preview-source')?.hidden,
-				previewHidden: retained.domNode.querySelector<HTMLElement>('.chat-html-preview-content')?.hidden,
+				previewHidden: retained.domNode.querySelector<HTMLElement>('.chat-html-preview-frame')?.hidden,
 				checked: action(retained, 'Show Source').checked,
 				height: retained.domNode.querySelector<HTMLElement>('.chat-html-preview-content')?.style.height,
 				created: webviews.length,
@@ -1626,7 +1785,7 @@ suite('ChatMarkdownContentPart', () => {
 			assert.deepStrictEqual({
 				created: webviews.length,
 				sourceHidden: failed.domNode.querySelector<HTMLElement>('.chat-html-preview-source')?.hidden,
-				previewHidden: failed.domNode.querySelector<HTMLElement>('.chat-html-preview-content')?.hidden,
+				previewHidden: failed.domNode.querySelector<HTMLElement>('.chat-html-preview-frame')?.hidden,
 				checked: action(failed, 'Show Source').checked,
 				enabled: action(failed, 'Show Source').enabled,
 			}, { created: 2, sourceHidden: false, previewHidden: true, checked: true, enabled: false });
@@ -1806,10 +1965,11 @@ suite('ChatMarkdownContentPart', () => {
 			help.onClose();
 			assert.deepStrictEqual({
 				content: view.provideContent(),
+				untrustedContent: [view.options.untrustedContent, help.options.untrustedContent],
 				help: help.provideContent().includes('Save HTML exports a sanitized, self-contained document'),
 				findCommand: help.provideContent().includes('<keybinding:editor.action.webvieweditor.showFind>'),
 				focusRestored: focus.calledOnce,
-			}, { content: '# Plan\nReview this change.\n\nRisks\n\nOffline only.\n\nArea | Status\n\nPreview | Ready', help: true, findCommand: true, focusRestored: true });
+			}, { content: '# Plan\nReview this change.\n\nRisks\n\nOffline only.\n\nArea | Status\n\nPreview | Ready', untrustedContent: [true, false], help: true, findCommand: true, focusRestored: true });
 		});
 
 		test('leaves accessibility commands with chat and Find when the preview content is not focused', () => {
@@ -2013,6 +2173,13 @@ suite('ChatMarkdownContentPart', () => {
 			}, {
 				before: { sameRow: true, separateColumns: true }, stickyTop: 0, titleColor: 'rgb(255, 0, 0)', linkColor: 'rgb(0, 128, 0)', timelineWeight: '600', variantWeight: '600', unicodeStyle: 'italic', literal: '"#title"', children: ['NAV', 'MAIN'],
 			});
+		});
+
+		test('rewrites CSS that follows a long unterminated reference, without backtracking through it', () => {
+			const repeat = (prefix: string, unit: string) => prefix + unit.repeat(60_000 / unit.length);
+			const unterminated = [repeat('url(#', '\\aa'), repeat('url(#', '\\a\u00a0'), repeat('[id=', '\u00a0'), repeat('[href=#', '\u00a0')];
+			const rewritten = unterminated.map(css => new DOMParser().parseFromString(createHtmlPreviewDocument(`<style>${css}! #title{}</style>`), 'text/html').querySelector('body style')?.textContent);
+			assert.deepStrictEqual(rewritten, unterminated.map(css => `${css}! #vscode-html-preview-title{}`));
 		});
 
 		test('removes active markup, navigations, resource URLs, and webview context while preserving static visuals', () => {

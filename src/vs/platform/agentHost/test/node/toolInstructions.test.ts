@@ -8,6 +8,7 @@ import type { SectionOverride } from '@microsoft/copilot-sdk';
 import { COPILOT_AGENT_HOST_LARGE_OUTPUT_TOOL_INSTRUCTION, COPILOT_AGENT_HOST_SUBAGENT_TOOL_INSTRUCTIONS, resolveToolInstructionsOverride, toolSearchInstructionLines, universalToolInstructions, type IToolInstructionContext } from '../../node/copilot/prompts/toolInstructions.js';
 import type { SchemaValues } from '../../common/agentHostSchema.js';
 import { copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
+import { CopilotConnectorToolName } from '../../common/copilotConnectorToolNames.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME } from '../../common/toolSearchConstants.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 
@@ -71,6 +72,16 @@ suite('toolInstructions', () => {
 					UNCONDITIONAL_TOOL_INSTRUCTIONS,
 				]
 			);
+		});
+
+		test('tells the agent to suggest a connector for an unreachable service only when suggestConnector is present', () => {
+			assert.deepStrictEqual({
+				withTool: universalToolInstructions(hasTools(CopilotConnectorToolName.Suggest)),
+				withoutTool: universalToolInstructions(hasTools(CopilotConnectorToolName.List)),
+			}, {
+				withTool: `${UNCONDITIONAL_TOOL_INSTRUCTIONS}\nIf a request needs an external service you have no tools for, such as Slack or email, do what you can, then offer to connect it with ${CopilotConnectorToolName.Suggest}.`,
+				withoutTool: UNCONDITIONAL_TOOL_INSTRUCTIONS,
+			});
 		});
 	});
 
