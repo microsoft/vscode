@@ -272,7 +272,7 @@ export async function showRunRecentQuickPick(
 	disposables.add(quickPick.onDidTriggerItemButton(async e => {
 		if (e.button === removeFromCommandHistoryButton) {
 			if (type === 'command') {
-				instantiationService.invokeFunction(getCommandHistory)?.remove(e.item.label);
+				instantiationService.invokeFunction(getCommandHistory)?.remove(e.item.rawLabel);
 			} else {
 				instantiationService.invokeFunction(getDirectoryHistory)?.remove(e.item.rawLabel);
 			}
