@@ -1810,7 +1810,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (start < end) {
 			const viewRange = narrow ? visible : new Range(start + 1, viewModel.getLineMinColumn(start + 1), end, viewModel.getLineMaxColumn(end));
 			// With the Rust editor core, the renderer paints the decorations' content from the trees itself.
-			const inPlace = this._syncDecorationsInPlace(viewRange);
+			const inPlace = this._syncDecorationsInPlace(viewRange, narrow);
 			paintedInPlace = inPlace !== undefined;
 			for (const decoration of inPlace ?? viewModel.getDecorationsInViewport(viewRange)) {
 				const foldingControl = this._foldingControlForDecoration(decoration);
@@ -1858,8 +1858,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * content itself, each options key resolved once. Returns, as `getDecorationsInViewport` would, the
 	 * decorations painted here: those with folding controls, line-number classes or inline paint, and
 	 * those of the model's decoration providers. `undefined` without in-place decorations.
+	 *
+	 * When `viewRange` is the visible range, the DOM view parts (glyph margin, line numbers, overlays) query
+	 * the view model for its decorations anyway, which caches them by range: those are returned instead of
+	 * building them again from the renderer's records.
 	 */
-	private _syncDecorationsInPlace(viewRange: Range): ViewModelDecoration[] | undefined {
+	private _syncDecorationsInPlace(viewRange: Range, isVisibleRange: boolean): ViewModelDecoration[] | undefined {
 		const editorView = this._editorView;
 		const viewModel = this._context.viewModel;
 		const source = this._paintsDecorationsInPlace && this._readsViewLines && editorView?.syncDecorations ? viewModel.getRustViewLines() : undefined;
@@ -1881,6 +1885,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			onUnexpectedError(err);
 			this._paintsDecorationsInPlace = false;
 			return undefined;
+		}
+		if (isVisibleRange) {
+			return viewModel.getDecorationsInViewport(viewRange);
 		}
 		const result: ViewModelDecoration[] = [];
 		for (const record of synced.records) {
