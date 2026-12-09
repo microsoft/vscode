@@ -69,7 +69,7 @@ function chapterScene(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot, 
 		case 'year':
 			return snapshot.daily?.length
 				? {
-					scene: layout => unwrappedDailyScene({ daily: snapshot.daily!, year: snapshot.year, last, describe: count => count === 1 ? localize('unwrapped.scene.turn', "1 chat turn") : localize('unwrapped.scene.turns', "{0} chat turns", formatUnwrappedNumber(count)) }, layout),
+					scene: layout => unwrappedDailyScene({ daily: snapshot.daily!, year: snapshot.year, last, describe: count => count === 0 ? localize('unwrapped.scene.noTurns', "no chat turns") : count === 1 ? localize('unwrapped.scene.turn', "1 chat turn") : localize('unwrapped.scene.turns', "{0} chat turns", formatUnwrappedNumber(count)) }, layout),
 					note: localize('unwrapped.note.year', "Every 1 is a day you showed up. Gold is your longest streak."),
 				}
 				: { scene: layout => unwrappedYearDigitsScene(snapshot.activeDays, layout), note: localize('unwrapped.note.yearDays', "That's how many days you showed up.") };
@@ -104,7 +104,7 @@ function chapterScene(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot, 
 		case 'editor':
 			return !hasChat && editor?.daily?.length
 				? {
-					scene: layout => unwrappedDailyScene({ daily: editor.daily!, year: snapshot.year, last, describe: count => count === 1 ? localize('unwrapped.scene.save', "1 save") : localize('unwrapped.scene.saves', "{0} saves", formatUnwrappedNumber(count)) }, layout),
+					scene: layout => unwrappedDailyScene({ daily: editor.daily!, year: snapshot.year, last, describe: count => count === 0 ? localize('unwrapped.scene.noSaves', "no saves") : count === 1 ? localize('unwrapped.scene.save', "1 save") : localize('unwrapped.scene.saves', "{0} saves", formatUnwrappedNumber(count)) }, layout),
 					note: localize('unwrapped.note.editor', "Every 1 is a day you saved something. Gold is your longest streak."),
 				}
 				: { scene: layout => unwrappedFloppyScene(layout) };

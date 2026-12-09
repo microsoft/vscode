@@ -83,7 +83,7 @@
 	box-shadow: var(--unwrapped-shadow);
 	cursor: pointer;
 	user-select: none;
-	font-size: 13px;
+	font-size: var(--vscode-fontSize-body1);
 	line-height: 1.4;
 }
 
@@ -175,7 +175,7 @@
 	flex: 1;
 	height: 2px;
 	overflow: hidden;
-	border-radius: 2px;
+	border-radius: var(--vscode-cornerRadius-xSmall);
 	background: color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
 }
 
@@ -216,9 +216,9 @@
 	left: 18px;
 	display: flex;
 	align-items: center;
-	gap: 7px;
+	gap: var(--vscode-spacing-size80);
 	color: var(--vscode-descriptionForeground);
-	font-size: 12px;
+	font-size: var(--vscode-fontSize-label1);
 }
 
 .unwrapped-view .unwrapped-logo {
@@ -257,7 +257,7 @@
 
 .unwrapped-view .unwrapped-eyebrow {
 	color: var(--vscode-descriptionForeground);
-	font-size: 11px;
+	font-size: var(--vscode-fontSize-body2);
 	letter-spacing: 0.09em;
 	text-transform: uppercase;
 }
@@ -266,7 +266,7 @@
 	margin: 8px 0 0;
 	color: var(--vscode-foreground);
 	font-size: 30px;
-	font-weight: 600;
+	font-weight: var(--vscode-fontWeight-semiBold);
 	line-height: 1.12;
 	letter-spacing: -0.01em;
 	outline: none;
@@ -276,7 +276,7 @@
 	margin: 10px 0 6px;
 	color: var(--unwrapped-accent);
 	font-size: 60px;
-	font-weight: 650;
+	font-weight: var(--vscode-fontWeight-semiBold);
 	line-height: 1;
 	letter-spacing: -0.03em;
 	font-variant-numeric: tabular-nums;
@@ -296,13 +296,13 @@
 .unwrapped-view .unwrapped-note {
 	margin: 8px 0 0;
 	color: var(--vscode-descriptionForeground);
-	font-size: 12px;
+	font-size: var(--vscode-fontSize-label1);
 }
 
 .unwrapped-view .unwrapped-evidence {
 	display: grid;
 	gap: 8px;
-	margin: 18px 0 0;
+	margin: var(--vscode-spacing-size200) 0 0;
 	padding: 0;
 	list-style: none;
 }
@@ -315,8 +315,8 @@
 
 .unwrapped-view .unwrapped-evidence strong {
 	color: var(--unwrapped-accent);
-	font-size: 18px;
-	font-weight: 600;
+	font-size: var(--vscode-fontSize-heading2);
+	font-weight: var(--vscode-fontWeight-semiBold);
 	font-variant-numeric: tabular-nums;
 }
 
@@ -325,7 +325,7 @@
 }
 
 .unwrapped-view .unwrapped-action {
-	margin-top: 14px;
+	margin-top: var(--vscode-spacing-size160);
 }
 
 .unwrapped-view .unwrapped-action .monaco-button {
@@ -348,7 +348,7 @@
 .unwrapped-view .unwrapped-page.gift .unwrapped-caption {
 	margin-top: 10px;
 	color: var(--vscode-descriptionForeground);
-	font-size: 13px;
+	font-size: var(--vscode-fontSize-body1);
 }
 
 /* The last page sits inside its frame of bits. */
@@ -371,8 +371,8 @@
 
 .unwrapped-view .unwrapped-stats {
 	display: grid;
-	gap: 11px;
-	margin: 26px 0 0;
+	gap: var(--vscode-spacing-size120);
+	margin: var(--vscode-spacing-size280) 0 0;
 	font-size: 14px;
 }
 
@@ -399,7 +399,7 @@
 
 .unwrapped-view .unwrapped-stats dd {
 	margin: 0;
-	font-weight: 600;
+	font-weight: var(--vscode-fontWeight-semiBold);
 	font-variant-numeric: tabular-nums;
 }
 
@@ -407,9 +407,9 @@
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	margin-top: 26px;
+	margin-top: var(--vscode-spacing-size280);
 	color: var(--vscode-descriptionForeground);
-	font-size: 13px;
+	font-size: var(--vscode-fontSize-body1);
 }
 
 .unwrapped-view .unwrapped-sign .unwrapped-logo {
@@ -450,7 +450,7 @@
 	min-height: 14px;
 	color: var(--vscode-foreground);
 	font-family: var(--monaco-monospace-font);
-	font-size: 11px;
+	font-size: var(--vscode-fontSize-body2);
 	text-align: center;
 	pointer-events: none;
 }
@@ -536,7 +536,7 @@
 	align-items: center;
 	gap: var(--vscode-spacing-size80);
 	color: var(--vscode-descriptionForeground);
-	font-size: 12px;
+	font-size: var(--vscode-fontSize-label1);
 }
 
 .unwrapped-view .unwrapped-hint {
@@ -550,7 +550,7 @@
 .unwrapped-view .unwrapped-about {
 	max-width: 560px;
 	color: var(--vscode-descriptionForeground);
-	font-size: 12px;
+	font-size: var(--vscode-fontSize-label1);
 }
 
 .unwrapped-view .unwrapped-about summary {
@@ -561,7 +561,7 @@
 .unwrapped-view .unwrapped-about h3 {
 	margin: var(--vscode-spacing-size160) 0 var(--vscode-spacing-size40);
 	color: var(--vscode-foreground);
-	font-size: 12px;
+	font-size: var(--vscode-fontSize-label1);
 }
 
 .unwrapped-view .unwrapped-about ul {

@@ -110,7 +110,7 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 			y += u(23.8);
 		}
 	}
-	y += u(26);
+	y += u(28);
 	for (const stat of image.stats) {
 		context.font = `600 ${u(14)}px ${uiFont}`;
 		const valueWidth = context.measureText(stat.value).width;
@@ -127,9 +127,9 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 			context.fillRect(dot, y + u(14.5), u(1), u(1));
 		}
 		context.globalAlpha = 1;
-		y += u(19.6 + 11);
+		y += u(19.6 + 12);
 	}
-	y += u(26 - 11);
+	y += u(28 - 12);
 	if (logo) {
 		context.drawImage(logo, x, y, u(18), u(18));
 	}
