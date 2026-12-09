@@ -2988,8 +2988,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		});
 	}
 
-	async completions(params: CompletionsParams): Promise<CompletionsResult> {
-		const result = await this._sendRequest('completions', params);
+	async completions(chat: URI, params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult> {
+		const result = await this._sendRequest('completions', { ...params, channel: chat.toString() });
 		const root = this.rootState.value;
 		return {
 			...result,
