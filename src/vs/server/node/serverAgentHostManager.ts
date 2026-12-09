@@ -166,6 +166,11 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		this._register(this._serverLifetimeService.onDidAbortShutdown(() => {
 			if (this._startMode === 'eager') {
 				void this.ensureStarted().catch(error => this._logService.error('ServerAgentHostManager: failed to restart after aborted server shutdown', error));
+			} else if (!this._startPromise && this._hasScheduledWork) {
+				// A lazy host starts only for a client, so scheduled work reported by the host that just stopped waits for the next one.
+				this._logService.info('ServerAgentHostManager: scheduled Automation work no longer keeps the server alive because its agent host stopped');
+				this._hasScheduledWork = false;
+				this._updateLifetimeToken();
 			}
 		}));
 		if (this._startMode === 'eager') {

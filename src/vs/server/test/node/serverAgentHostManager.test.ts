@@ -74,6 +74,8 @@ class MockAgentHostStarter implements IAgentHostStarter {
 	readonly connectionTrackerChannel = new MockChannel();
 	/** Replaces {@link connectionTrackerChannel} for tests that need the real proxy channel's event handling. */
 	connectionTrackerOverride: IChannel | undefined;
+	/** Runs while the host is shutting down, before shutdown resolves. */
+	onShutdown: (() => void) | undefined;
 	readonly managementChannel = new MockChannel();
 
 	constructor() {
@@ -111,7 +113,10 @@ class MockAgentHostStarter implements IAgentHostStarter {
 			client,
 			store,
 			onDidProcessExit: this._onDidProcessExit.event,
-			shutdown: async () => { this.shutdownCount++; },
+			shutdown: async () => {
+				this.shutdownCount++;
+				this.onShutdown?.();
+			},
 		};
 	}
 
@@ -621,6 +626,19 @@ suite('ServerAgentHostManager', () => {
 		await start;
 
 		assert.deepStrictEqual({ starts: starter.startCount, held: lifetimeService.hasActiveConsumers }, { starts: 2, held: false });
+	});
+
+	test('a lazy manager does not stay alive for scheduled Automation work its stopped host reported during shutdown', async () => {
+		const manager = createManager({ startMode: 'lazy' });
+		await manager.ensureStarted();
+		starter.onShutdown = () => fireScheduledWork(true);
+
+		await lifetimeService.requestShutdown();
+		const states = [lifetimeService.hasActiveConsumers];
+		lifetimeService.abortShutdown();
+		states.push(lifetimeService.hasActiveConsumers);
+
+		assert.deepStrictEqual({ states, starts: starter.startCount }, { states: [true, false], starts: 1 });
 	});
 
 	test('process exit resets all signals and clears token', async () => {
