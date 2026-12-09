@@ -492,15 +492,15 @@ suite('SessionsChatAccessibilityHelp', () => {
 			const help = getHelp(undefined, undefined, undefined, contextKeys);
 			return {
 				addFolders: help.includes('choose Folder... to add folders'),
-				workspacesGroup: help.includes('the workspace picker lists your workspaces, named sets of folders, under Workspaces'),
+				workspaces: help.includes('the workspace picker lists your workspaces, named sets of folders, with the recent folders, most recently used first'),
 				worktreeForAllFolders: help.includes('the isolation picker also offers New Worktree for All Folders'),
 				newWorkspace: help.includes('run New Workspace... from the Command Palette'),
 			};
 		}), [
-			{ addFolders: !isWeb, workspacesGroup: false, worktreeForAllFolders: false, newWorkspace: false },
-			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: true },
-			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
-			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+			{ addFolders: !isWeb, workspaces: false, worktreeForAllFolders: false, newWorkspace: false },
+			{ addFolders: !isWeb, workspaces: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: true },
+			{ addFolders: !isWeb, workspaces: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+			{ addFolders: !isWeb, workspaces: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
 		]);
 	});
 

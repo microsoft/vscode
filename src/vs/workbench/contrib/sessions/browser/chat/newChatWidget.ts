@@ -216,7 +216,7 @@ interface IPendingWorktreePlacement {
 /** The workspace selected in an environment, to select again when the user returns to it. */
 interface IEnvironmentWorkspaceSelection {
 	readonly folderUri: URI;
-	/** The workspace, of the Workspaces group, whose default folder was {@link folderUri}. */
+	/** The workspace, of those the workspace picker lists, whose default folder was {@link folderUri}. */
 	readonly sessionWorkspaceUri: URI | undefined;
 	/** The folders the user added to the session, besides the folder and its workspace's folders. */
 	readonly addedSessionFolders: readonly URI[];

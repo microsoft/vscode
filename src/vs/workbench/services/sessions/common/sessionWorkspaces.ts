@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ResourceMap } from '../../../../base/common/map.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { ErrorNoTelemetry } from '../../../../base/common/errors.js';
 import type { IObservable } from '../../../../base/common/observable.js';
@@ -87,6 +88,28 @@ export interface IRecentSessionWorkspace {
 	readonly color?: string;
 }
 
+/**
+ * When a recent folder or workspace was last used, so that the two can be listed together, most recently used first. The
+ * Agents window's own uses are more recent than what only VS Code's history has.
+ */
+export interface IWorkspaceRecency {
+	/**
+	 * When the Agents window last used it, in milliseconds since the epoch; 0 for one it used but did not record when, such
+	 * as a version before it recorded the time.
+	 */
+	readonly lastUsed?: number;
+	/** Its position in VS Code's recently opened folders and workspaces, for one the Agents window did not use. */
+	readonly historyIndex?: number;
+}
+
+/** Orders `a` before `b` when it was used more recently, see {@link IWorkspaceRecency}. */
+export function compareWorkspaceRecency(a: IWorkspaceRecency, b: IWorkspaceRecency): number {
+	if (a.lastUsed !== undefined || b.lastUsed !== undefined) {
+		return (b.lastUsed ?? -1) - (a.lastUsed ?? -1);
+	}
+	return (a.historyIndex ?? Number.MAX_SAFE_INTEGER) - (b.historyIndex ?? Number.MAX_SAFE_INTEGER);
+}
+
 /** The workspace's file and the files it had before a rename, which existing sessions may still reference. */
 export function getSessionWorkspaceUris(workspace: IRecentSessionWorkspace): readonly URI[] {
 	return [workspace.uri, ...workspace.previousUris ?? []];
@@ -143,7 +166,7 @@ export interface ISessionWorkspacesService {
 	readonly enabled: IObservable<boolean>;
 	/** Workspaces created or explicitly opened in the Agents window, most recently used first. */
 	readonly managedWorkspaces: IObservable<readonly IRecentSessionWorkspace[]>;
-	/** Eligible, unmanaged `.code-workspace` files from VS Code history, most recently opened first. */
+	/** Eligible, unmanaged `.code-workspace` files from VS Code history: those used in the Agents window first, most recently used first, then the others most recently opened first. */
 	readonly recentWorkspaceFiles: IObservable<readonly IRecentSessionWorkspace[]>;
 	/** The managed workspaces followed by the eligible recent workspace files. */
 	readonly workspaces: IObservable<readonly IRecentSessionWorkspace[]>;
@@ -175,8 +198,11 @@ export interface ISessionWorkspacesService {
 	/** Reads an existing workspace file and adds it to the managed catalogue. */
 	openWorkspace(workspaceFile: URI): Promise<IRecentSessionWorkspace>;
 
-	/** Marks a managed workspace as the most recently used. */
+	/** Records that a workspace was used now: a managed one also becomes the first of {@link managedWorkspaces}. */
 	touchWorkspace(uri: URI): void;
+
+	/** When each workspace of {@link workspaces} was last used, read at once for a list of them. */
+	getRecencies(): ResourceMap<IWorkspaceRecency>;
 
 	/** Reloads workspace files so that edits made outside the Agents window are reflected in the catalogue. */
 	refresh(): Promise<void>;

@@ -292,6 +292,116 @@ suite('SessionWorkspacesService', () => {
 		});
 	});
 
+	test('records when workspaces are used apart from the catalogue, which older versions keep as it is, and orders those used without the time by their place', async () => {
+		const fileService = await createFileService();
+		const storage = disposables.add(new TestStorageService());
+		const platform = localFile('/work/platform.code-workspace');
+		const other = localFile('/work/other.code-workspace');
+		const recentWorkspaceFiles = observableValue<readonly IVSCodeRecentWorkspaceFile[]>('recentWorkspaceFiles', [
+			{ uri: platform, name: 'platform', folders: [vscode, docs], historyIndex: 0 },
+			{ uri: other, name: 'other', folders: [vscode, chat], historyIndex: 3 },
+		]);
+		const { service } = await createService({ storage, fileService, recentWorkspaceFiles });
+		const now = Date.now();
+		const owned = await service.createWorkspace('Owned', [vscode, chat]);
+		const external = localFile('/work/external.code-workspace');
+		await fileService.writeFile(external, VSBuffer.fromString('{ "folders": [{ "path": "/work/vscode-docs" }] }'));
+		await service.openWorkspace(external);
+		const recency = (target = service) => [owned.uri, external, platform, other].map(uri => {
+			const { lastUsed, historyIndex } = target.getRecencies().get(uri) ?? {};
+			return lastUsed === undefined ? `history ${historyIndex}` : lastUsed >= now ? 'now' : lastUsed;
+		});
+		const used = recency();
+		// As a version that did not record when stored them
+		storage.remove('sessions.workspacesLastUsed', StorageScope.APPLICATION);
+		const usedWithoutTime = recency();
+		service.touchWorkspace(platform);
+		service.touchWorkspace(owned.uri);
+		const touched = recency();
+		// As a version that did not record when moves the external workspace first, keeping the catalogue's format
+		const catalogue = JSON.parse(storage.get('sessions.workspaces', StorageScope.APPLICATION)!) as Record<string, unknown>[];
+		storage.store('sessions.workspaces', JSON.stringify([...catalogue].reverse()), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const restarted = recency((await createService({ storage, fileService, recentWorkspaceFiles })).service);
+
+		assert.deepStrictEqual({ used, usedWithoutTime, touched, restarted, catalogue: catalogue.map(entry => Object.keys(entry).sort()) }, {
+			used: ['now', 'now', 'history 0', 'history 3'],
+			usedWithoutTime: [0, 0, 'history 0', 'history 3'],
+			touched: ['now', 0, 'now', 'history 3'],
+			// The external workspace was used after the owned one
+			restarted: ['now', 'now', 'now', 'history 3'],
+			catalogue: [['folders', 'name', 'owned', 'uri'], ['folders', 'name', 'owned', 'uri']],
+		});
+	});
+
+	test('keeps a recent workspace file used in the Agents window listed past the limit, and in its place when an edit adds it to the catalogue', async () => {
+		const fileService = await createFileService();
+		const storage = disposables.add(new TestStorageService());
+		const history = (files: readonly URI[]) => files.map((uri, historyIndex) => ({ uri, name: extUri.basename(uri).replace('.code-workspace', ''), folders: [vscode, docs], historyIndex }));
+		const files = Array.from({ length: 20 }, (_, index) => localFile(`/work/recent${index}.code-workspace`));
+		const recentWorkspaceFiles = observableValue<readonly IVSCodeRecentWorkspaceFile[]>('recentWorkspaceFiles', history(files));
+		const { service } = await createService({ storage, fileService, recentWorkspaceFiles });
+		const oldest = files[19];
+		await fileService.writeFile(oldest, VSBuffer.fromString('{ "folders": [{ "path": "vscode" }, { "path": "vscode-docs" }] }'));
+		// Picked in the Agents window, then a workspace file opened only in an editor window pushes it past the limit of VS Code's history
+		service.touchWorkspace(oldest);
+		recentWorkspaceFiles.set(history([localFile('/work/newest.code-workspace'), ...files]), undefined);
+		const listed = service.recentWorkspaceFiles.get().map(file => file.name);
+		const managed = await service.createWorkspace('Managed', [vscode, chat]);
+		// The recent file was used before the managed workspace, at times the test can tell apart
+		storage.store('sessions.workspacesLastUsed', JSON.stringify({ [extUri.getComparisonKey(managed.uri)]: 2000, [extUri.getComparisonKey(oldest)]: 1000 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+
+		const edited = await service.updateWorkspace(oldest, { icon: 'rocket' });
+		const recencies = service.getRecencies();
+
+		assert.deepStrictEqual({
+			listed: [listed[0], listed[1], listed.length, listed.includes('recent18')],
+			managed: service.managedWorkspaces.get().map(workspace => workspace.name),
+			recencies: [recencies.get(managed.uri), recencies.get(edited.uri)],
+		}, {
+			listed: ['recent19', 'newest', 20, false],
+			managed: ['Managed', 'recent19'],
+			recencies: [{ lastUsed: 2000 }, { lastUsed: 1000 }],
+		});
+	});
+
+	test('orders by the catalogue alone when the stored times cannot be read', async () => {
+		const storage = disposables.add(new TestStorageService());
+		storage.store('sessions.workspacesLastUsed', '{ not json', StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const { service } = await createService({ storage });
+		const older = await service.createWorkspace('Older', [vscode, docs]);
+		storage.store('sessions.workspacesLastUsed', '{ not json', StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const newer = await service.createWorkspace('Newer', [vscode, chat]);
+		const recencies = service.getRecencies();
+		assert.deepStrictEqual({
+			names: service.managedWorkspaces.get().map(workspace => workspace.name),
+			newerFirst: (recencies.get(newer.uri)?.lastUsed ?? 0) >= (recencies.get(older.uri)?.lastUsed ?? 0),
+			repaired: Object.keys(JSON.parse(storage.get('sessions.workspacesLastUsed', StorageScope.APPLICATION)!)).length,
+		}, { names: ['Newer', 'Older'], newerFirst: true, repaired: 1 });
+	});
+
+	test('keeps when a workspace was last used as renaming changes its URI', async () => {
+		const storage = disposables.add(new TestStorageService());
+		const { service } = await createService({ storage });
+		const older = await service.createWorkspace('Older', [vscode, docs]);
+		const owned = await service.createWorkspace('Agents', [vscode, chat]);
+		// At times the test can tell apart, in the catalogue's order: Agents, then Older
+		storage.store('sessions.workspacesLastUsed', JSON.stringify({ [extUri.getComparisonKey(owned.uri)]: 5000, [extUri.getComparisonKey(older.uri)]: 1000 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+
+		const renamed = await service.updateWorkspace(owned.uri, { name: 'Platform' });
+
+		assert.deepStrictEqual({
+			moved: !extUri.isEqual(renamed.uri, owned.uri),
+			renamed: service.getRecencies().get(renamed.uri),
+			older: service.getRecencies().get(older.uri),
+			stored: (Object.values(JSON.parse(storage.get('sessions.workspacesLastUsed', StorageScope.APPLICATION)!)) as number[]).sort((a, b) => a - b),
+		}, {
+			moved: true,
+			renamed: { lastUsed: 5000 },
+			older: { lastUsed: 1000 },
+			stored: [1000, 5000],
+		});
+	});
+
 	test('keeps workspaces most recently used first across restarts, and removing one keeps its file unless asked to delete it', async () => {
 		const fileService = await createFileService();
 		const storage = disposables.add(new TestStorageService());
