@@ -223,12 +223,28 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 		}));
 		this._connectionsService = optionalService(this._instantiationService, IAgentHostConnectionsService);
-		const ambient = this._connectionsService?.ambientConnection;
-		if (ambient) {
-			this._watchConnection(ambient);
-		}
-		for (const { connection } of registry.bindings()) {
-			this._watchConnection(connection);
+		// Every host the window connects to, from the start: a session it runs can have a steer before any chat of it opens here.
+		const syncConnections = () => {
+			const live = new Set<IAgentConnection>();
+			for (const { connection } of this._connectionsService?.connections ?? []) {
+				if (connection) {
+					live.add(connection);
+					this._watchConnection(connection);
+				}
+			}
+			for (const { connection } of registry.bindings()) {
+				live.add(connection);
+				this._watchConnection(connection);
+			}
+			for (const connection of [...this._connections.keys()]) {
+				if (!live.has(connection)) {
+					this._connections.deleteAndDispose(connection);
+				}
+			}
+		};
+		syncConnections();
+		if (this._connectionsService) {
+			this._register(this._connectionsService.onDidChangeConnections(syncConnections));
 		}
 
 		this._register(this._suggestions.onDidChangeSuggestionState(e => this._onSuggestionState(e)));

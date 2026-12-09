@@ -213,8 +213,9 @@ suite('AgentHostNextActionPrediction', () => {
 			const chat = `ahp-chat:/chat-${resourceSeq}`;
 			const host = createHost(store, chat, options);
 			const owners = [{ connection: host.connection, authority: 'local', resource }];
+			const connectionsChanged = store.add(new Emitter<void>());
 			const connections = {
-				ambientConnection: host.connection, connections: owners,
+				ambientConnection: host.connection, connections: owners, onDidChangeConnections: connectionsChanged.event,
 				findSessionResource: (_session: URI, authority = 'local') => owners.find(owner => owner.authority === authority)?.resource,
 				resolveSessionResource: (resource: URI) => ({ connection: owners.find(owner => isEqual(owner.resource, resource))?.connection, backendSession: URI.parse('ahp-session:/s') }),
 			};
@@ -265,7 +266,9 @@ suite('AgentHostNextActionPrediction', () => {
 				const peer = createHost(store, chat, options);
 				const peerResource = resource.with({ scheme: `remote-${authority}-copilot` });
 				owners.push({ connection: peer.connection, authority, resource: peerResource });
-				disposables.add(agentHostNextActionPredictionRegistry.bind(peerResource, chat, peer.connection));
+				if (!options.unbound) {
+					disposables.add(agentHostNextActionPredictionRegistry.bind(peerResource, chat, peer.connection));
+				}
 				return { ...peer, resource: peerResource };
 			};
 			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'state'>) => {
@@ -293,7 +296,7 @@ suite('AgentHostNextActionPrediction', () => {
 				suggestions.focusChanged.fire(session);
 			};
 			const setFocus = (focused: boolean) => focusChanged.fire(hasFocus = focused);
-			return { feeder, ...host, attention, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, connections, focusAnswer, setFocus };
+			return { feeder, ...host, attention, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, connections, connectionsChanged, focusAnswer, setFocus };
 		}
 
 		test('renders the reply and reports each outcome once', () => {
@@ -647,6 +650,19 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual({ subscribed, both, after: [isSubscribed(), isSubscribed('ahp-chat:/other'), isSubscribed('ahp-chat:/replaced')], reply: suggestions.getSuggestion(resource) }, {
 				subscribed: [chat, 'ahp-chat:/other', 'ahp-chat:/replaced'], both: [true, true], after: [false, false, true], reply: undefined,
 			});
+		});
+
+		test('a remote host is watched for steers as soon as the window connects to it, and let go when it goes away', async () => {
+			const local = setup({ ambient: true, unbound: true });
+			const remote = local.addHost('remote', { unbound: true, running: true });
+			local.connectionsChanged.fire();
+			await timeout(0);
+			remote.push([suggestion('steer', { kind: 'steer' })]);
+			await timeout(80);
+			const watched = { subscribed: remote.isSubscribed(), notifications: local.notifications.map(n => n.body) };
+			local.connections.connections.splice(1, 1);
+			local.connectionsChanged.fire();
+			assert.deepStrictEqual({ watched, after: remote.isSubscribed() }, { watched: { subscribed: true, notifications: ['text steer'] }, after: false });
 		});
 
 		test('a running chat the window doesn\'t show gets a channel for its steer, which marks its session and notifies, until its turn ends', async () => {
