@@ -99,6 +99,10 @@ export function toAppleMount(mount: string): { readonly option: '--mount' | '--v
 		if (['type', 'source', 'src', 'target', 'dst', 'destination', 'readonly', 'ro'].includes(key)) {
 			return true;
 		}
+		// Leaving these out would mount other content, e.g. a whole volume rather than its subfolder.
+		if (['volume-subpath', 'image-subpath', 'volume-driver', 'volume-opt'].includes(key)) {
+			throw new UsageError(`--mount ${key} is not supported by Apple container.`);
+		}
 		// Hints and defaults like `consistency=cached` and `bind-propagation` don't change what the mount contains.
 		if (!['consistency', 'bind-propagation', 'volume-nocopy', 'bind-nonrecursive'].includes(key)) {
 			ignored.push(`--mount ${key}`);

@@ -217,6 +217,8 @@ suite('Container wrapper', () => {
 			exec: toAppleExecCommand(['-i', '-t', '-u', 'vscode', '-e', 'A=1', '-w', '/workspaces', '--privileged', 'id', 'sh', '-c', 'echo -e']),
 			build: toAppleBuildCommand(['-f', 'Dockerfile', '-t', 'vsc-project', '--target', 'dev_containers_target_stage', '--build-arg', 'A=1', '--load', '--cache-from', 'x', '.']),
 			buildContext: errorOf(() => toAppleBuildCommand(['--build-context', 'a=/b', '.'])),
+			// Apple's mounts have no subfolders of volumes, so the whole volume would be mounted.
+			volumeSubpath: errorOf(() => toAppleRunCommand('run', ['--mount', 'type=volume,source=shared,target=/workspaces,volume-subpath=project', 'alpine'], resources)),
 			// Like Docker's CLI, the last occurrence of a boolean option decides it.
 			lastFlags: {
 				run: toAppleRunCommand('run', ['--rm', '--rm=false', '--privileged', '--privileged=false', '-d', '--detach=false', '--init=false', '--init', 'alpine'], resources),
@@ -238,6 +240,7 @@ suite('Container wrapper', () => {
 			exec: { args: ['exec', '--interactive', '--tty', '--user', 'vscode', '--env', 'A=1', '--workdir', '/workspaces', 'id', 'sh', '-c', 'echo -e'], ignored: ['--privileged'], interactive: true },
 			build: { args: ['build', '--file', 'Dockerfile', '--tag', 'vsc-project', '--target', 'dev_containers_target_stage', '--build-arg', 'A=1', '--progress', 'plain', '.'], ignored: ['--cache-from'] },
 			buildContext: 'Error: --build-context is not supported by Apple container.',
+			volumeSubpath: 'Error: --mount volume-subpath is not supported by Apple container.',
 			lastFlags: {
 				run: { args: ['run', '--init', '--memory', '8G', '--cpus', '10', '--progress', 'none', 'alpine'], ignored: [], detach: false, interactive: false, sigProxy: true },
 				exec: { args: ['exec', 'project', 'sh'], ignored: [], interactive: false },
