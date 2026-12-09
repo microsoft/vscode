@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../../../base/common/event.js';
-import { IAssignmentFilter, ITreatmentWithAssignment, IWorkbenchAssignmentService } from '../../common/assignmentService.js';
+import { IAssignmentFilter, IScopedAssignment, ITreatmentWithAssignment, IWorkbenchAssignmentService } from '../../common/assignmentService.js';
 
 export class NullWorkbenchAssignmentService implements IWorkbenchAssignmentService {
 	_serviceBrand: undefined;
@@ -23,8 +23,8 @@ export class NullWorkbenchAssignmentService implements IWorkbenchAssignmentServi
 		return { value: await this.getTreatment<T>(name), hasAssignment: Promise.resolve(false) };
 	}
 
-	async getScopedTreatments(scope: string): Promise<Record<string, string | number | boolean>> {
-		return {};
+	async getScopedAssignment(scope: string): Promise<IScopedAssignment> {
+		return { assignmentContext: '', treatments: {} };
 	}
 
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void { }

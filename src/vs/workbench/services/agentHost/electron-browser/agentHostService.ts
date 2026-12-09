@@ -110,18 +110,15 @@ class AgentHostPrewarmer extends Disposable {
 
 	private async doUpdateAssignmentContext(): Promise<void> {
 		const request = ++this._assignmentContextRequest;
-		const [experiments, runtimeExpParameters] = await Promise.all([
-			this.assignmentService.getCurrentExperiments(),
-			this.assignmentService.getScopedTreatments('default'),
-		]);
+		const { assignmentContext, treatments } = await this.assignmentService.getScopedAssignment('default');
 		if (request !== this._assignmentContextRequest) {
 			return;
 		}
 		this.agentHostService.dispatch(ROOT_STATE_URI, {
 			type: ActionType.RootConfigChanged,
 			config: {
-				[CopilotCliVSCodeAssignmentContextKey]: experiments?.join(';') ?? '',
-				[CopilotCliRuntimeExpParametersKey]: runtimeExpParameters,
+				[CopilotCliVSCodeAssignmentContextKey]: assignmentContext,
+				[CopilotCliRuntimeExpParametersKey]: treatments,
 			},
 		});
 	}

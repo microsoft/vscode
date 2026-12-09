@@ -95,10 +95,16 @@ export interface IWorkbenchAssignmentService extends IAssignmentService {
 	/** Resolves the effective value without delaying developer overrides; assignment metadata always comes from TAS. */
 	getTreatmentWithAssignment<T extends string | number | boolean>(name: string): Promise<ITreatmentWithAssignment<T>>;
 	/**
-	 * Feature variables from the latest assignments, keyed by their `/<scope>/` name without the scope. Reads are not logged as treatment queries.
+	 * The latest fetched assignment: its filtered assignment context and its feature variables keyed by their `/<scope>/` name without the scope,
+	 * read together so they always describe the same fetch. Reads are not logged as treatment queries.
 	 * VS Code's own `/vscode/` treatments are stored without their scope and are read with {@link getTreatment}.
 	 */
-	getScopedTreatments(scope: string): Promise<Record<string, string | number | boolean>>;
+	getScopedAssignment(scope: string): Promise<IScopedAssignment>;
+}
+
+export interface IScopedAssignment {
+	readonly assignmentContext: string;
+	readonly treatments: Readonly<Record<string, string | number | boolean>>;
 }
 
 export interface ITreatmentWithAssignment<T extends string | number | boolean> {
@@ -115,14 +121,18 @@ export async function resolveTreatmentWithAssignment<T extends string | number |
 	return { value, hasAssignment: Promise.resolve(value !== undefined) };
 }
 
-/** The config parameters of the feature data tas-client persists after each fetch. */
-function readAssignmentParameters(featureData: unknown): Record<string, unknown>[] {
-	if (!isObject(featureData) || !Array.isArray((featureData as { configs?: unknown }).configs)) {
-		return [];
+/** The assignment context and config parameters of the feature data tas-client persists after each fetch. */
+function readPersistedAssignment(featureData: unknown): { readonly assignmentContext: string; readonly parameters: Record<string, unknown>[] } {
+	if (!isObject(featureData)) {
+		return { assignmentContext: '', parameters: [] };
 	}
-	return ((featureData as { configs: unknown[] }).configs)
-		.map(config => isObject(config) ? (config as { Parameters?: unknown }).Parameters : undefined)
-		.filter((parameters): parameters is Record<string, unknown> => isObject(parameters));
+	const { assignmentContext, configs } = featureData as { assignmentContext?: unknown; configs?: unknown };
+	return {
+		assignmentContext: typeof assignmentContext === 'string' ? assignmentContext : '',
+		parameters: (Array.isArray(configs) ? configs : [])
+			.map(config => isObject(config) ? (config as { Parameters?: unknown }).Parameters : undefined)
+			.filter((parameters): parameters is Record<string, unknown> => isObject(parameters)),
+	};
 }
 
 class MementoKeyValueStorage implements IKeyValueStorage {
@@ -761,23 +771,26 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 		return this.telemetry.assignmentContext;
 	}
 
-	async getScopedTreatments(scope: string): Promise<Record<string, string | number | boolean>> {
+	async getScopedAssignment(scope: string): Promise<IScopedAssignment> {
 		const treatments: Record<string, string | number | boolean> = {};
 		if (!this.tasClient || !this.experimentsEnabled) {
-			return treatments;
+			return { assignmentContext: '', treatments };
 		}
 
 		await this.tasClient;
 
+		// Once a treatment is read, tas-client keeps serving its live assignment but persists each new fetch,
+		// so the context and the values both come from the persisted fetch rather than mixing the two.
+		const persisted = readPersistedAssignment(await this.keyValueStorage.getValue<unknown>(ASSIGNMENT_STORAGE_KEY));
 		const prefix = `/${scope}/`;
-		for (const parameters of readAssignmentParameters(await this.keyValueStorage.getValue<unknown>(ASSIGNMENT_STORAGE_KEY))) {
+		for (const parameters of persisted.parameters) {
 			for (const [key, value] of Object.entries(parameters)) {
 				if (key.startsWith(prefix) && key.length > prefix.length && (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')) {
 					treatments[key.substring(prefix.length)] = value;
 				}
 			}
 		}
-		return treatments;
+		return { assignmentContext: persisted.assignmentContext && this.contextFilter.filter(persisted.assignmentContext), treatments };
 	}
 
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void {

@@ -21,7 +21,7 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { ManagedSettingsFreshnessFailure, ManagedSettingsFreshnessState } from '../../../../../platform/policy/common/managedSettingsFreshness.js';
 import { AgentHostPrewarmContribution, createAgentHostOTelPolicyReadiness } from '../../electron-browser/agentHostService.js';
-import { IWorkbenchAssignmentService } from '../../../assignment/common/assignmentService.js';
+import { IScopedAssignment, IWorkbenchAssignmentService } from '../../../assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../assignment/test/common/nullAssignmentService.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
 import { AccountPolicyGateState, AccountPolicyGateUnsatisfiedReason, IAccountPolicyGateInfo, IAccountPolicyGateService } from '../../../policies/common/accountPolicyService.js';
@@ -115,25 +115,19 @@ class TestAgentHostService extends NullAgentHostService {
 
 class TestWorkbenchAssignmentService extends NullWorkbenchAssignmentService {
 	override readonly onDidRefetchAssignments: Event<void>;
-	experiments: string[] | undefined = ['experiment:1'];
-	runtimeExpParameters: Record<string, string | number | boolean> = { copilot_cli_flag: true };
+	assignment: IScopedAssignment = { assignmentContext: 'experiment:1', treatments: { copilot_cli_flag: true } };
 
 	constructor(private readonly _onDidRefetchAssignments: Emitter<void>) {
 		super();
 		this.onDidRefetchAssignments = _onDidRefetchAssignments.event;
 	}
 
-	override async getCurrentExperiments(): Promise<string[] | undefined> {
-		return this.experiments;
+	override async getScopedAssignment(scope: string): Promise<IScopedAssignment> {
+		return scope === 'default' ? this.assignment : { assignmentContext: this.assignment.assignmentContext, treatments: {} };
 	}
 
-	override async getScopedTreatments(scope: string): Promise<Record<string, string | number | boolean>> {
-		return scope === 'default' ? this.runtimeExpParameters : {};
-	}
-
-	setExperiments(experiments: string[] | undefined, runtimeExpParameters: Record<string, string | number | boolean> = this.runtimeExpParameters): void {
-		this.experiments = experiments;
-		this.runtimeExpParameters = runtimeExpParameters;
+	setAssignment(assignment: IScopedAssignment): void {
+		this.assignment = assignment;
 		this._onDidRefetchAssignments.fire();
 	}
 }
@@ -231,7 +225,7 @@ suite('AgentHostPrewarmContribution', () => {
 		const { agentHostService, assignmentService } = createContribution(true);
 		await flushPrewarmer();
 
-		assignmentService.setExperiments(undefined, {});
+		assignmentService.setAssignment({ assignmentContext: '', treatments: {} });
 		await flushPrewarmer();
 
 		assert.deepStrictEqual(agentHostService.dispatches, [
@@ -250,8 +244,7 @@ suite('AgentHostPrewarmContribution', () => {
 		const { agentHostService, assignmentService } = createContribution(true);
 		await flushPrewarmer();
 
-		assignmentService.experiments = ['experiment:2'];
-		assignmentService.runtimeExpParameters = { copilot_cli_flag: false };
+		assignmentService.assignment = { assignmentContext: 'experiment:2', treatments: { copilot_cli_flag: false } };
 		agentHostService.fireAgentHostStart();
 		await flushPrewarmer();
 
