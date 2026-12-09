@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -549,6 +549,29 @@ suite('Copilot SDK bump', () => {
 		assert.deepEqual(full.calls, [1, 2, 3, 4, 5]);
 	});
 
+	test('the firewall log cleanup empties what it can\'t remove in both directories, then fails', { skip: spawnSync('bash', ['--version']).error !== undefined }, () => {
+		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { jobs: Record<string, { steps: { name?: string; run?: string }[] }> };
+		const run = lock.jobs.detection.steps.find(step => step.name === 'Remove the Copilot model list from the firewall logs')!.run!;
+		const base = mkdtempSync(path.join(tmpdir(), 'copilot-sdk-bump-firewall-'));
+		try {
+			const roots = ['sandbox', 'threat-detection/sandbox'].map(root => path.join(base, root).replace(/\\/g, '/'));
+			for (const dir of roots) {
+				mkdirSync(path.join(dir, 'firewall/logs/api-proxy-logs'), { recursive: true });
+				writeFileSync(path.join(dir, 'firewall/logs/api-proxy-logs/models.json'), 'catalog');
+				writeFileSync(path.join(dir, 'firewall/logs/api-proxy-logs/token-usage.jsonl'), 'usage');
+			}
+			// Deleting fails, as the runner user and with sudo, so only truncation can help.
+			const stubs = 'find() { case " $* " in *" -delete "*) return 1;; esac; command find "$@"; }\nsudo() { return 1; }\n';
+			const result = spawnSync('bash', ['-c', stubs + run.replace('/tmp/gh-aw/sandbox /tmp/gh-aw/threat-detection/sandbox', roots.map(dir => `'${dir}'`).join(' '))], { encoding: 'utf8' });
+			assert.equal(result.status, 1, result.stderr);
+			for (const dir of roots) {
+				assert.equal(readFileSync(path.join(dir, 'firewall/logs/api-proxy-logs/models.json'), 'utf8'), '');
+				assert.equal(readFileSync(path.join(dir, 'firewall/logs/api-proxy-logs/token-usage.jsonl'), 'utf8'), 'usage');
+			}
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
 	test('the compiled workflow keeps the agent away from the manifests, the token and other pull requests', () => {
 		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { permissions: Record<string, string>; concurrency: { group: string }; jobs: Record<string, { if?: string; permissions?: Record<string, string>; outputs?: Record<string, string>; steps?: { id?: string; name?: string; uses?: string; if?: string; env?: Record<string, string>; with?: Record<string, string> }[] }> };
 		// A job without its own permissions gets none, rather than the repository's default token permissions.
@@ -617,7 +640,7 @@ suite('Copilot SDK bump', () => {
 			const steps = lock.jobs[job].steps!;
 			const cleanup = steps.findIndex(step => step.name === 'Remove the Copilot model list from the firewall logs');
 			const run = (steps[cleanup] as { run?: string }).run ?? '';
-			assert.ok(cleanup !== -1 && /left="\$\(sudo -n find/.test(run) && run.includes('truncate -s 0') && run.includes('exit 1'), job);
+			assert.ok(cleanup !== -1 && /left="\$\(sudo -n find/.test(run) && run.includes('truncate -s 0') && run.includes('exit "$failed"'), job);
 			const uploads = steps.map((step, index) => [step, index] as const).filter(([step]) => step.uses?.startsWith('actions/upload-artifact@') && /firewall|api-proxy/.test(String((step as { with?: Record<string, string> }).with?.path)));
 			assert.ok(uploads.length > 0 && uploads.every(([, index]) => index > cleanup), job);
 		}

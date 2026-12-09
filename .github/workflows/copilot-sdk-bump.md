@@ -266,12 +266,13 @@ steps:
 # The firewall's API proxy saves the models that the Copilot token can use, and the firewall logs are
 # uploaded in public artifacts. Only the token usage that gh-aw reports is kept. gh-aw generates those uploads
 # with its own conditions, so this step can't gate them: it removes the files as the runner user or with sudo,
-# then empties anything left and fails the job.
+# then empties anything left in either directory and fails the job.
 post-steps:
     - name: Remove the Copilot model list from the firewall logs
       if: always()
       run: |
           set -euo pipefail
+          failed=0
           for dir in /tmp/gh-aw/sandbox /tmp/gh-aw/threat-detection/sandbox; do
               [ -d "$dir" ] || continue
               find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl -print -delete \
@@ -285,9 +286,10 @@ post-steps:
                       truncate -s 0 "$file" 2>/dev/null || sudo -n truncate -s 0 "$file" || true
                   done
                   echo "::error::The Copilot model list is still in the firewall logs: $left"
-                  exit 1
+                  failed=1
               fi
           done
+          exit "$failed"
 tools:
     bash: true
     edit:
@@ -326,6 +328,7 @@ safe-outputs:
               if: always()
               run: |
                   set -euo pipefail
+                  failed=0
                   for dir in /tmp/gh-aw/sandbox /tmp/gh-aw/threat-detection/sandbox; do
                       [ -d "$dir" ] || continue
                       find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl -print -delete \
@@ -339,9 +342,10 @@ safe-outputs:
                               truncate -s 0 "$file" 2>/dev/null || sudo -n truncate -s 0 "$file" || true
                           done
                           echo "::error::The Copilot model list is still in the firewall logs: $left"
-                          exit 1
+                          failed=1
                       fi
                   done
+                  exit "$failed"
     # Only to the draft pull request of this run, and only under src/ and test/. Package manifests,
     # lockfiles and .github/ stay protected, so only the prepare job changes the SDK pins. No extra
     # empty commit with GH_AW_CI_TRIGGER_TOKEN: CI starts only when a maintainer starts it.
