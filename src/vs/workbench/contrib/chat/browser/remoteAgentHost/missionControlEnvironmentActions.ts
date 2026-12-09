@@ -232,7 +232,8 @@ registerAction2(class extends Action2 {
 				defaultUri: agentHostUri(agentHostAuthority(address), defaultDirectory),
 			});
 			if (selected?.[0]) {
-				await host.openWindow([{ folderUri: selected[0] }]);
+				// A remote window would otherwise open the folder in a window on its own remote.
+				await host.openWindow([{ folderUri: selected[0] }], { remoteAuthority: null });
 			}
 		} catch (error) {
 			if (!isCancellationError(error)) {

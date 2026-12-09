@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { timeout } from '../../../../../base/common/async.js';
+import { rejectIfNotCanceled, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableMap, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -18,6 +18,7 @@ import { isPassiveRelayConnection } from '../../../../../platform/agentHost/comm
 import { GitHubEnvironmentsEnabledSettingId, IMissionControlEnvironmentService, MissionControlConnectBlockedError, MissionControlConnectBlockedReason } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { EditorActivation } from '../../../../../platform/editor/common/editor.js';
 import { isRetryableMissionControlError, missionControlRetryDelay } from '../../../../../platform/github/common/missionControl/missionControlError.js';
@@ -164,13 +165,13 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 	}
 
 	private _update(): void {
-		const environmentIds = new Set(getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService).keys());
+		const workspaceFolders = getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService);
 		for (const environmentId of [...this._environments.keys()]) {
-			if (!environmentIds.has(environmentId)) {
+			if (!workspaceFolders.has(environmentId)) {
 				this._environments.deleteAndDispose(environmentId);
 			}
 		}
-		for (const environmentId of environmentIds) {
+		for (const environmentId of workspaceFolders.keys()) {
 			if (!this._environments.has(environmentId)) {
 				this._environments.set(environmentId, this._instantiationService.createInstance(GitHubEnvironmentWorkspaceConnection, environmentId));
 			}
@@ -201,6 +202,8 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		@IDefaultAccountService private readonly _defaultAccountService: IDefaultAccountService,
 		@IPreferencesService private readonly _preferencesService: IPreferencesService,
 		@ICommandService private readonly _commandService: ICommandService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IEditorService private readonly _editorService: IEditorService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@ILogService private readonly _logService: ILogService,
@@ -226,7 +229,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 				this._connect('hostOnline');
 			}
 		}));
-		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._checkConnectionLost()));
+		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._onDidChangeConnections()));
 
 		// Lets the remote indicator show the state of the window's connection.
 		const connectionsChanged = observableSignalFromEvent(this, this._remoteAgentHostService.onDidChangeConnections);
@@ -240,14 +243,8 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 	}
 
 	async whenConnected(token: CancellationToken): Promise<boolean> {
-		try {
-			return await waitForState(this._state, state => state !== 'connecting', undefined, token) === 'connected';
-		} catch (error) {
-			if (isCancellationError(error)) {
-				return false;
-			}
-			throw error;
-		}
+		const state = await waitForState(this._state, state => state !== 'connecting', undefined, token).catch(rejectIfNotCanceled);
+		return state === 'connected';
 	}
 
 	connect(token: CancellationToken): Promise<boolean> {
@@ -287,13 +284,8 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		// Another part of the window may have connected to it, such as the chat sessions of a managed sandbox.
 		if (error === undefined || this._isConnected()) {
 			// The connection's registration releases the reservation.
-			this._state.set('connected', undefined);
 			this._logWorkspaceRestore(trigger, 'success', 'none', retried, stopWatch);
-			this._cacheLabel();
-			this._reopenFailedEditors();
-			if (trigger !== 'startup') {
-				this._commandService.executeCommand(REFRESH_EXPLORER_COMMAND_ID).catch(onUnexpectedError);
-			}
+			this._onConnected(trigger !== 'startup');
 			return;
 		}
 
@@ -325,7 +317,28 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		}
 	}
 
-	private _checkConnectionLost(): void {
+	private _onConnected(afterStartup: boolean): void {
+		this._state.set('connected', undefined);
+		this._cacheLabel();
+		this._reopenFailedEditors();
+		if (afterStartup) {
+			// What the window read before it connected failed.
+			this._commandService.executeCommand(REFRESH_EXPLORER_COMMAND_ID).catch(onUnexpectedError);
+			for (const folder of this._workspaceContextService.getWorkspace().folders) {
+				if (folder.uri.scheme === AGENT_HOST_SCHEME && cloudSandboxEnvironmentIdFromAuthority(folder.uri.authority) === this._environmentId) {
+					this._configurationService.reloadConfiguration(folder).catch(onUnexpectedError);
+				}
+			}
+		}
+	}
+
+	private _onDidChangeConnections(): void {
+		// Another part of the window, such as the remote picker, connected after a failed attempt.
+		if (this._state.get() === 'failed' && !this._attempt && this._isConnected()) {
+			this._notification.clear();
+			this._onConnected(true);
+			return;
+		}
 		if (this._state.get() !== 'connected') {
 			return;
 		}
@@ -335,6 +348,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 			return;
 		}
 		// Reconnecting here would undo a disconnect the user asked for.
+		this._reservation.clear();
 		this._state.set('failed', undefined);
 		this._showNotification(Severity.Warning, localize('gitHubEnvironmentWorkspace.connectionLost', "Lost the connection to the GitHub Environment '{0}' that this window's folder is on.", this._displayName()), [this._retryChoice(localize('gitHubEnvironmentWorkspace.reconnect', "Reconnect"))], NotificationTelemetryId.RemoteAgentHostGitHubEnvironmentConnectionLost);
 	}
@@ -428,6 +442,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		for (const pane of this._editorService.visibleEditorPanes) {
 			const resource = EditorResourceAccessor.getOriginalUri(pane.input, { supportSideBySide: SideBySideEditor.PRIMARY });
 			if (pane.getId() === ErrorPlaceholderEditor.DESCRIPTOR.typeId && resource?.scheme === AGENT_HOST_SCHEME && cloudSandboxEnvironmentIdFromAuthority(resource.authority) === this._environmentId) {
+				// The pane's own group, because `IEditorService` moves an editor out of an open modal part.
 				pane.group.openEditor(pane.input, { ...pane.options, preserveFocus: true, activation: EditorActivation.PRESERVE }).catch(onUnexpectedError);
 			}
 		}

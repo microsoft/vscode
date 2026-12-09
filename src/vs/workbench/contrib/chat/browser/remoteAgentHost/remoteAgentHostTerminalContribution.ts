@@ -40,7 +40,7 @@ export class RemoteAgentHostTerminalContribution extends Disposable implements I
 	private readonly _remoteEntries = this._register(new DisposableMap<string, IAgentHostEntryRegistration>());
 	private readonly _isSessionsWindow: boolean;
 	/** In an editor window, the workspace folder on each GitHub Environment. */
-	private _workspaceFolders = new Map<string, URI>();
+	private _workspaceFolders?: Map<string, URI>;
 	/** The registered host that new terminals open on, if not this computer. */
 	private readonly _defaultHost = observableValue<string | undefined>(this, undefined);
 
@@ -90,22 +90,16 @@ export class RemoteAgentHostTerminalContribution extends Disposable implements I
 	}
 
 	private _reconcileRemote(): void {
-		let workspaceFolders: Map<string, URI> | undefined;
-		if (!this._isSessionsWindow) {
-			workspaceFolders = new Map();
-			for (const [environmentId, folder] of getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService)) {
-				workspaceFolders.set(cloudSandboxAddress(environmentId), folder);
-			}
-		}
-		this._workspaceFolders = workspaceFolders ?? new Map();
+		this._workspaceFolders = this._isSessionsWindow ? undefined : getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService);
 		const registeredAddresses = new Set<string>();
 
-		if (workspaceFolders) {
-			for (const address of workspaceFolders.keys()) {
+		if (this._workspaceFolders) {
+			for (const environmentId of this._workspaceFolders.keys()) {
+				const address = cloudSandboxAddress(environmentId);
 				registeredAddresses.add(address);
 				this._registerEntry(address, this._getWorkspaceEnvironmentName(address), () => this._remoteAgentHostService.getConnection(address), {
 					waitForConnection: async () => await this._gitHubEnvironmentWorkspaceService.connect(agentHostAuthority(address), CancellationToken.None) ? this._remoteAgentHostService.getConnection(address) : undefined,
-					getDefaultCwd: () => this._workspaceFolders.get(address),
+					getDefaultCwd: () => this._workspaceFolders?.get(environmentId),
 				});
 			}
 		} else {
@@ -129,7 +123,7 @@ export class RemoteAgentHostTerminalContribution extends Disposable implements I
 			}
 		}
 
-		const workspaceAddresses = [...this._workspaceFolders.keys()];
+		const workspaceAddresses = this._workspaceFolders ? [...registeredAddresses] : [];
 		this._defaultHost.set(workspaceAddresses.find(address => this._isWorkspaceEnvironmentAvailable(address)) ?? workspaceAddresses[0], undefined);
 	}
 

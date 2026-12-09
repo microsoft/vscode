@@ -137,8 +137,6 @@ class ConnectionState extends Disposable {
 	prepareSession: RemoteAgentHostSessionPreparation | undefined;
 	/** Set for hosts whose sessions the editor window lists itself. */
 	sessionList: AgentHostSessionListStore | undefined;
-	/** Whether {@link sessionList} lists the sessions of a GitHub Environment the workspace is on. */
-	listsWorkspaceSessions = false;
 
 	constructor(
 		address: string,
@@ -396,11 +394,9 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 
 		// The Agents window and the cloud sandbox contribution list their own sessions. An editor
 		// window whose workspace is on a GitHub Environment lists that environment's sessions in it.
-		if (this._listsGitHubEnvironmentWorkspaceSessions(address)) {
-			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, { filterToWorkspace: true, connectionAuthority: authority }));
-			connState.listsWorkspaceSessions = true;
-		} else if (!this._isSessionsWindow && !isCloudSandboxConnectionAddress(address)) {
-			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, { filterToWorkspace: false, connectionAuthority: authority }));
+		const filterToWorkspace = this._listsGitHubEnvironmentWorkspaceSessions(address);
+		if (filterToWorkspace || !this._isSessionsWindow && !isCloudSandboxConnectionAddress(address)) {
+			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, { filterToWorkspace, connectionAuthority: authority }));
 		}
 
 		// React to root state changes (agent discovery)
@@ -498,6 +494,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		};
 		const isNewSession = (sessionResource: URI): boolean => this._workingDirectoryResolver.isNewSession(sessionResource);
 		const customization = this._connectionCustomizations.get(address);
+		const cloud = isCloudSandboxConnectionAddress(address);
 
 		if (connState.sessionList) {
 			const listController = agentStore.add(this._instantiationService.createInstance(AgentHostSessionListController, sessionType, agent.provider, connState.sessionList, hostLabel, sanitized, false));
@@ -505,7 +502,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			agentStore.add(listController.onDidMoveChat(({ from, to }) => this._movedChatEditors.retarget(from.chat, to.chat).catch(onUnexpectedError)));
 			// Local workspace folders do not exist on other hosts, so let those choose the directory. A
 			// GitHub Environment the workspace is on owns its folders: `undefined` starts new sessions in them.
-			const requested: RequestedWorkingDirectory = connState.listsWorkspaceSessions ? undefined : null;
+			const requested: RequestedWorkingDirectory = cloud ? undefined : null;
 			agentStore.add(this._workingDirectoryResolver.registerResolver(sessionType, () => requested, sessionResource => listController.isNewSession(sessionResource)));
 		}
 
@@ -518,7 +515,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			inputPlaceholder: customization?.inputPlaceholder?.(agent.provider),
 			icon: isCopilotAgentHostProvider(agent.provider) ? Codicon.copilot.id : undefined,
 			// Editor windows leave cloud sandboxes to the Agents window, except a GitHub Environment the workspace is on.
-			hideFromSessionTypePicker: !this._isSessionsWindow && isCloudSandboxConnectionAddress(address) && !connState.listsWorkspaceSessions,
+			hideFromSessionTypePicker: !this._isSessionsWindow && cloud && !connState.sessionList,
 			canDelegate: true,
 			requiresCustomModels: true,
 			supportsAutoModel: agentHostProviderSupportsAutoModel(agent.provider),

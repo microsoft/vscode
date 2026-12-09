@@ -22,6 +22,7 @@ import { IMissionControlEnvironmentService, IMissionControlHost, MissionControlC
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { InitializeResult, PathStyle } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { EditorActivation, IEditorOptions } from '../../../../../../platform/editor/common/editor.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -30,7 +31,7 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { INotificationHandle, INotificationService, IPromptChoice, IPromptOptions, NotificationMessage, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
-import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, toWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
 import { ErrorPlaceholderEditor } from '../../../../../browser/parts/editor/editorPlaceholder.js';
 import { IVisibleEditorPane } from '../../../../../common/editor.js';
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
@@ -131,7 +132,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 	});
 
-	test('offers Retry after a failure and refreshes the explorer once connected', async () => {
+	test('offers Retry after a failure and refreshes the explorer and folder settings once connected', async () => {
 		const context = fixture({ hosts: [host('offline')] });
 		await context.fail(new Error('relay unreachable'));
 		context.prompts.at(-1)!.choices[0].run();
@@ -146,6 +147,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			'telemetry retry success none',
 			`cacheLabel ${authority} DEVBOX 2 \\`,
 			'command workbench.files.action.refreshFilesExplorer',
+			`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
 		]);
 	});
 
@@ -221,15 +223,16 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		await context.succeed();
 		assert.deepStrictEqual({ whileReconnecting, lost, reconnect: context.log.slice(lost.length) }, {
 			whileReconnecting: [],
-			lost: [`prompt Warning remoteAgentHost.githubEnvironment.connectionLost [Reconnect] Lost the connection to the GitHub Environment 'DEVBOX 2' that this window's folder is on.`],
+			// Reads fail instead of waiting for a connection that is not coming.
+			lost: ['release', `prompt Warning remoteAgentHost.githubEnvironment.connectionLost [Reconnect] Lost the connection to the GitHub Environment 'DEVBOX 2' that this window's folder is on.`],
 			reconnect: [
 				'closeNotification',
 				`reserve ${authority} 90000`,
-				'release',
 				`connect ${environmentId}`,
 				'telemetry retry success none',
 				`cacheLabel ${authority} DEVBOX 2 \\`,
 				'command workbench.files.action.refreshFilesExplorer',
+				`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
 			],
 		});
 	});
@@ -261,6 +264,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 				'telemetry terminal success none',
 				`cacheLabel ${authority} DEVBOX 2 \\`,
 				'command workbench.files.action.refreshFilesExplorer',
+				`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
 			],
 			whileConnected: true,
 			otherEnvironment: false,
@@ -278,6 +282,28 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			'telemetry startup success none',
 			`cacheLabel ${authority} Managed /`,
 		]);
+	});
+
+	test('adopts a connection that another part of the window makes after a failed attempt', async () => {
+		const context = fixture();
+		await context.fail(new Error('relay unreachable'));
+		context.log.length = 0;
+		context.connections = [{ address, name: 'DEVBOX 2', status: RemoteAgentHostConnectionStatus.connected, pathStyle: PathStyle.Windows }];
+		context.setStatus(RemoteAgentHostConnectionStatus.connected);
+		assert.deepStrictEqual({
+			connected: await context.service.whenConnected(authority, CancellationToken.None),
+			status: context.connectionStatus.getStatus(AGENT_HOST_SCHEME, authority)?.state,
+			log: context.log,
+		}, {
+			connected: true,
+			status: 'connected',
+			log: [
+				'closeNotification',
+				`cacheLabel ${authority} DEVBOX 2 \\`,
+				'command workbench.files.action.refreshFilesExplorer',
+				`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
+			],
+		});
 	});
 
 	test('stays silent when the attempt is cancelled', async () => {
@@ -520,6 +546,11 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 		instantiation.stub(IEditorService, new class extends mock<IEditorService>() {
 			override get visibleEditorPanes() { return context.editors; }
+		});
+		instantiation.stub(IConfigurationService, new class extends mock<IConfigurationService>() {
+			override async reloadConfiguration(target?: ConfigurationTarget | IWorkspaceFolder) {
+				log.push(`reloadConfiguration ${typeof target === 'object' ? target.uri.toString() : target}`);
+			}
 		});
 		instantiation.stub(ILogService, new NullLogService());
 		instantiation.stub(ITelemetryService, new class extends mock<ITelemetryService>() {

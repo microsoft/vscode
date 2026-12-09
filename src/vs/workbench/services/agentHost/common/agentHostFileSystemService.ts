@@ -14,7 +14,7 @@ import { createDecorator, IInstantiationService } from '../../../../platform/ins
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { localize } from '../../../../nls.js';
-import { ISearchComplete, ISearchResultProvider, ISearchService, SearchProviderType, TextSearchCompleteMessageType } from '../../search/common/search.js';
+import { ISearchComplete, ISearchService, SearchProviderType, TextSearchCompleteMessageType } from '../../search/common/search.js';
 import { FileSystemFileSearchProvider } from '../../search/common/fileSystemFileSearchProvider.js';
 
 export { SYNCED_CUSTOMIZATION_DISPLAY_NAME, SYNCED_CUSTOMIZATION_SCHEME };
@@ -48,17 +48,14 @@ export interface IAgentHostFileSystemService {
 }
 
 /**
- * Ends text searches in Agent Host folders right away with a message. Without
- * a text search provider for the scheme, the search service waits for one
- * forever. Reading every file over the connection to search it is too slow.
+ * Searches file names in Agent Host folders through the file system, and ends
+ * text searches right away with a message. Without a text search provider for
+ * the scheme, the search service waits for one forever. Reading every file
+ * over the connection to search it is too slow.
  */
-class AgentHostTextSearchProvider implements ISearchResultProvider {
+class AgentHostSearchProvider extends FileSystemFileSearchProvider {
 
-	async getAIName(): Promise<string | undefined> {
-		return undefined;
-	}
-
-	async textSearch(): Promise<ISearchComplete> {
+	override async textSearch(): Promise<ISearchComplete> {
 		return {
 			results: [],
 			limitHit: false,
@@ -68,12 +65,6 @@ class AgentHostTextSearchProvider implements ISearchResultProvider {
 			}],
 		};
 	}
-
-	async fileSearch(): Promise<ISearchComplete> {
-		throw new Error('Agent Host text search provider does not provide file search');
-	}
-
-	async clearCache(): Promise<void> { }
 }
 
 export class AgentHostFileSystemService extends Disposable implements IAgentHostFileSystemService {
@@ -94,9 +85,9 @@ export class AgentHostFileSystemService extends Disposable implements IAgentHost
 		this._fsProvider = this._register(new AgentHostFileSystemProvider());
 		this._register(_fileService.registerProvider(AGENT_HOST_SCHEME, this._fsProvider));
 		this._register(browserResourceService.registerScheme(AGENT_HOST_SCHEME));
-		const searchProvider = this._register(instantiationService.createInstance(FileSystemFileSearchProvider));
+		const searchProvider = this._register(instantiationService.createInstance(AgentHostSearchProvider));
 		this._register(searchService.registerSearchResultProvider(AGENT_HOST_SCHEME, SearchProviderType.file, searchProvider));
-		this._register(searchService.registerSearchResultProvider(AGENT_HOST_SCHEME, SearchProviderType.text, new AgentHostTextSearchProvider()));
+		this._register(searchService.registerSearchResultProvider(AGENT_HOST_SCHEME, SearchProviderType.text, searchProvider));
 
 		this._register(labelService.registerFormatter(AGENT_HOST_LABEL_FORMATTER));
 	}

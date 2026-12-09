@@ -22,7 +22,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IQuickInputButton, IQuickInputHideEvent, IQuickInputService, IQuickPick, IQuickPickDidAcceptEvent, IQuickPickItem, IQuickPickSeparator, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
-import { isFolderToOpen, IWindowOpenable } from '../../../../../../platform/window/common/window.js';
+import { IOpenWindowOptions, isFolderToOpen, IWindowOpenable } from '../../../../../../platform/window/common/window.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { ConnectGitHubEnvironmentWorkspaceCommand, ConnectMissionControlEnvironmentCommand } from '../../../browser/remoteAgentHost/missionControlEnvironmentActions.js';
 
@@ -326,7 +326,7 @@ suite('Connect to GitHub Environment action', () => {
 
 	function fixture(options: { picked?: string; defaultDirectory?: string; dialog?: () => Promise<URI[] | undefined> }) {
 		const instantiation = store.add(new TestInstantiationService());
-		const calls = { dialogs: [] as { title?: string; defaultUri?: string; availableFileSystems?: readonly string[]; canSelectFolders?: boolean }[], windows: [] as string[][], errors: [] as string[] };
+		const calls = { dialogs: [] as { title?: string; defaultUri?: string; availableFileSystems?: readonly string[]; canSelectFolders?: boolean }[], windows: [] as { folders: string[]; options: IOpenWindowOptions | undefined }[], errors: [] as string[] };
 		instantiation.stub(ICommandService, new class extends mock<ICommandService>() {
 			override async executeCommand<R>(id: string): Promise<R | undefined> {
 				assert.strictEqual(id, ConnectMissionControlEnvironmentCommand);
@@ -346,8 +346,8 @@ suite('Connect to GitHub Environment action', () => {
 			}
 		}());
 		instantiation.stub(IHostService, new class extends mock<IHostService>() {
-			override async openWindow(toOpen?: IWindowOpenable[] | object) {
-				calls.windows.push(Array.isArray(toOpen) ? toOpen.map(openable => isFolderToOpen(openable) ? openable.folderUri.toString() : '') : []);
+			override async openWindow(toOpen?: IWindowOpenable[] | object, options?: IOpenWindowOptions) {
+				calls.windows.push({ folders: Array.isArray(toOpen) ? toOpen.map(openable => isFolderToOpen(openable) ? openable.folderUri.toString() : '') : [], options });
 			}
 		}());
 		instantiation.stub(INotificationService, new class extends TestNotificationService {
@@ -360,13 +360,14 @@ suite('Connect to GitHub Environment action', () => {
 		return { calls, run };
 	}
 
-	test('opens the folder picked on the connected environment in a new window', async () => {
+	test('opens the folder picked on the connected environment in a window without a remote', async () => {
 		const folder = URI.parse('vscode-agent-host://cloudsandbox__devbox/c%3A/Users/me/repo?_ah%3DeyJzY2hlbWUiOiJmaWxlIn0');
 		const { calls, run } = fixture({ picked: 'devbox', defaultDirectory: '/c:/Users/me', dialog: async () => [folder] });
 		await run();
 		assert.deepStrictEqual(calls, {
 			dialogs: [{ title: 'Select Folder on DEVBOX 2', defaultUri: 'vscode-agent-host://cloudsandbox__devbox/c%3A/Users/me?_ah%3DeyJzY2hlbWUiOiJmaWxlIn0', availableFileSystems: ['vscode-agent-host'], canSelectFolders: true }],
-			windows: [[folder.toString()]],
+			// A remote window would otherwise open the folder in a window on its own remote.
+			windows: [{ folders: [folder.toString()], options: { remoteAuthority: null } }],
 			errors: [],
 		});
 	});

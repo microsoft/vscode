@@ -31,7 +31,6 @@ export interface IMissionControlAvailabilityService {
 	/** Evaluated remote-control policy advertised by the local Agent Host, or `undefined` while unknown. */
 	readonly hostPolicy: IObservable<GitHubEnvironmentsHostPolicyState | undefined>;
 }
-
 export const MissionControlUseLocalCredentialsSettingId = 'chat.agentHost.experimentalMissionControl.useLocalCredentials';
 export const MissionControlUseLocalCredentialsConfigKey = 'missionControlUseLocalCredentials';
 /** Logical identity for host-side Mission Control wire logs, including failed handshakes. */
