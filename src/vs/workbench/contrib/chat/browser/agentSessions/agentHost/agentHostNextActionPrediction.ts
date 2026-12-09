@@ -5,11 +5,13 @@
 
 import { RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, toDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../../../base/common/map.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { agentHostNextActionPredictionStateValidator, isNextActionInteractionReason, nextActionPredictionChannel, NextActionPredictionActionType, supportsAgentHostNextActionPrediction, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
@@ -23,10 +25,8 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
-import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
-import { IAgentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 import { ChatSessionObserver } from '../../sessionObserver/chatSessionObserver.js';
 
 const PRESENCE_DEBOUNCE_MS = 50;
@@ -100,7 +100,7 @@ class ChatEntry {
 	replyKey: string | undefined;
 	replyId: string | undefined;
 	steerId: string | undefined;
-	constructor(readonly chat: string, readonly session: string, readonly connection: IAgentConnection, readonly key: string) { }
+	constructor(readonly chat: string, readonly session: string, readonly key: string) { }
 
 	/** Workbench draft IDs are window-wide; only the original suggestion ID goes back on the wire. */
 	localId(id: string): string {
@@ -128,7 +128,6 @@ class ChatEntry {
 
 /** A chat's `x-vscode-nap:` channel on the host that serves the chat. */
 interface IChatChannel {
-	readonly connection: IAgentConnection;
 	readonly chat: string;
 	readonly subscription: IAgentHostCustomChannelSubscription;
 	/** What the window last sent of what it shows of the chat, until the host forgets it. */
@@ -167,23 +166,27 @@ interface ISubmission {
 	readonly at: number;
 }
 
-export class AgentHostNextActionPredictionContribution extends Disposable implements IWorkbenchContribution {
-	static readonly ID = 'workbench.contrib.agentHostNextActionPrediction';
-
+/** Next Action Prediction for the chats of one agent host connection, owned by its Copilot session handler. */
+export class AgentHostNextActionPrediction extends Disposable {
+	/** Draft IDs are window-wide, and another host can have the same chat URIs. */
+	private readonly _id = generateUuid();
+	/** By chat. */
 	private readonly _entries = new Map<string, ChatEntry>();
-	private readonly _connections = this._register(new DisposableMap<IAgentConnection>());
+	/** The chat each session resource shows. */
+	private readonly _shown = new ResourceMap<{ readonly chat: string }>();
 	private readonly _reported = new Set<string>();
 	/** `shown` reports of suggestions that came while the window was in the background, until the user returns to it. */
 	private readonly _unseen = new Map<string, { readonly entry: ChatEntry; readonly report: IAgentHostNextActionPredictionReport }>();
 	private readonly _submissions: ISubmission[] = [];
-	/** Each chat's channel, by chat key: while the window shows the chat or it runs. */
+	/** Each chat's channel, by chat: while the window shows the chat or it runs. */
 	private readonly _channels = this._register(new DisposableMap<string, IChatChannel>());
-	/** By connection, what each session runs. */
-	private readonly _runs = new Map<IAgentConnection, Map<string, SessionRun>>();
+	/** What each session runs, while the host has channels. */
+	private _runs: Map<string, SessionRun> | undefined;
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
 	private readonly _observer: ChatSessionObserver;
 
 	constructor(
+		private readonly _connection: IAgentConnection,
 		@IChatInputSuggestionService private readonly _suggestions: IChatInputSuggestionService,
 		@IChatDraftRequestService private readonly _drafts: IChatDraftRequestService,
 		@IChatSessionAttentionService private readonly _attention: IChatSessionAttentionService,
@@ -192,59 +195,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 		@IStorageService private readonly _storage: IStorageService,
-		@IAgentHostNextActionPredictionRegistry private readonly _registry: IAgentHostNextActionPredictionRegistry,
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 	) {
 		super();
 		this._observer = this._register(this._instantiationService.createInstance(ChatSessionObserver));
-		const registry = this._registry;
-		this._register(registry.registerAttribution((resource, text) => this.attributionFor(resource, text)));
-		this._register(registry.onDidUnbind(({ connection, chat, resource }) => {
-			const entry = this._entries.get(this._registry.chatKey(connection, chat));
-			if (entry) {
-				this._render(entry, resource);
-				const draft = this._drafts.editingDraft(resource);
-				if (draft && entry.suggestionId(draft.id) !== undefined) {
-					this._drafts.resolveDraft(draft.id, 'expired', { reason: 'withdrawn' });
-				}
-				entry.servedResource = undefined;
-				this._sendPresence();
-			}
-			this._syncChannels(connection);
-		}));
-		this._register(registry.onDidBind(binding => {
-			this._watchConnection(binding.connection);
-			this._syncChannels(binding.connection);
-			// Opening a chat can make an unchanged, previously unbound suggestion visible.
-			const entry = this._entries.get(this._registry.chatKey(binding.connection, binding.chat));
-			const resource = entry && this._resourceFor(entry);
-			if (entry && resource) {
-				this._updateServed(entry, resource);
-				this._render(entry, resource);
-				this._presenceScheduler.schedule();
-			}
-		}));
-		// Every host the window connects to, from the start: a session it runs can have a steer before any chat of it opens here.
-		const syncConnections = () => {
-			const live = new Set<IAgentConnection>();
-			for (const { connection } of this._connectionsService.connections) {
-				if (connection) {
-					live.add(connection);
-					this._watchConnection(connection);
-				}
-			}
-			for (const { connection } of registry.bindings()) {
-				live.add(connection);
-				this._watchConnection(connection);
-			}
-			for (const connection of [...this._connections.keys()]) {
-				if (!live.has(connection)) {
-					this._connections.deleteAndDispose(connection);
-				}
-			}
-		};
-		syncConnections();
-		this._register(this._connectionsService.onDidChangeConnections(syncConnections));
+		this._watchConnection();
 
 		this._register(this._suggestions.onDidChangeSuggestionState(e => this._onSuggestionState(e)));
 		this._register(this._suggestions.onDidSubmitRequest(s => {
@@ -275,7 +230,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (entry && suggestionId !== undefined) {
 				this._report(entry, { suggestionId, action: state === 'editing' ? 'accepted' : 'shown' });
 			}
-			if (state === 'editing') {
+			// Another connection's helper marks the sessions it serves.
+			if (entry && state === 'editing') {
 				this._updateMark(draft.session);
 			}
 		}));
@@ -286,7 +242,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (entry && report && suggestionId !== undefined) {
 				this._report(entry, { ...report, suggestionId }, true);
 			}
-			this._updateMark(resolution.draft.session);
+			if (entry) {
+				this._updateMark(resolution.draft.session);
+			}
 		}));
 		this._register(this._observer.onDidChangeActiveSessions(() => this._presenceScheduler.schedule()));
 		this._register(this._suggestions.onDidChangeFocusedAnswer(() => this._presenceScheduler.schedule()));
@@ -296,7 +254,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				this._unseen.clear();
 			}
 			for (const { entry, report } of unseen) {
-				if (this._entries.get(entry.key) === entry && entry.suggestions.some(s => s.id === report.suggestionId && !s.applied)) {
+				if (this._entries.get(entry.chat) === entry && entry.suggestions.some(s => s.id === report.suggestionId && !s.applied)) {
 					this._report(entry, report);
 				}
 			}
@@ -322,15 +280,77 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 					}
 				}
 				this._sendPresence();
-				for (const [connection, runs] of this._runs) {
-					this._listRuns(connection, runs);
-					this._syncChannels(connection);
+				if (this._runs) {
+					this._listRuns(this._runs);
 				}
+				this._syncChannels();
 			}
 		}));
 	}
 
-	private _supports(connection: IAgentConnection): boolean {
+	/** Shows `chat` in `resource`, until the result is disposed or the resource shows another chat. */
+	bind(resource: URI, chat: string): IDisposable {
+		const current = this._shown.get(resource);
+		const changed = current?.chat !== chat;
+		if (changed) {
+			if (current) {
+				this._unbind(resource, current.chat);
+			}
+			const previous = this._resourceOf(chat);
+			if (previous) {
+				this._unbind(previous, chat);
+			}
+		}
+		const binding = { chat };
+		this._shown.set(resource, binding);
+		if (changed) {
+			this._syncChannels();
+			// Opening a chat can make an unchanged, previously unbound suggestion visible.
+			const entry = this._entries.get(chat);
+			if (entry) {
+				this._updateServed(entry, resource);
+				this._render(entry, resource);
+				this._presenceScheduler.schedule();
+			}
+		}
+		return toDisposable(() => {
+			if (this._shown.get(resource) === binding) {
+				this._unbind(resource, chat);
+			}
+		});
+	}
+
+	private _unbind(resource: URI, chat: string): void {
+		this._shown.delete(resource);
+		const entry = this._entries.get(chat);
+		if (entry) {
+			this._render(entry, resource);
+			const draft = this._drafts.editingDraft(resource);
+			if (draft && entry.suggestionId(draft.id) !== undefined) {
+				this._drafts.resolveDraft(draft.id, 'expired', { reason: 'withdrawn' });
+			}
+			entry.servedResource = undefined;
+			this._sendPresence();
+		}
+		this._syncChannels();
+	}
+
+	private _resourceOf(chat: string): URI | undefined {
+		for (const [resource, shown] of this._shown) {
+			if (shown.chat === chat) {
+				return resource;
+			}
+		}
+		return undefined;
+	}
+
+	/** Whether the host takes this window's data for the chat `resource` shows. */
+	isServed(resource: URI): boolean {
+		return [...this._entries.values()].some(entry => isEqual(entry.servedResource, resource));
+	}
+
+	private _supports(): boolean {
+		const connection = this._connection;
 		return !!connection.subscribeCustomChannel && connection.connectionAvailable?.get() !== false && supportsAgentHostNextActionPrediction(connection.initializeResult.get());
 	}
 
@@ -343,27 +363,20 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _takesClientData(entry: ChatEntry): boolean {
-		return this._aiFeaturesEnabled() && this._supports(entry.connection) && entry.served && this._configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true;
+		return this._aiFeaturesEnabled() && this._supports() && entry.served && this._configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true;
 	}
 
 	private _updateServed(entry: ChatEntry, resource: URI | undefined): void {
-		const granted = resource && this._takesClientData(entry) ? resource : undefined;
-		if (entry.servedResource && !isEqual(entry.servedResource, granted)) {
-			this._registry.setServed(entry.servedResource, entry.connection, entry.chat, false);
-		}
-		entry.servedResource = granted;
-		if (granted) {
-			this._registry.setServed(granted, entry.connection, entry.chat, true);
-		}
+		entry.servedResource = resource && this._takesClientData(entry) ? resource : undefined;
 	}
 
-	private _watchConnection(connection: IAgentConnection): void {
-		if (this._connections.has(connection) || !connection.subscribeCustomChannel) {
+	private _watchConnection(): void {
+		const connection = this._connection;
+		if (!connection.subscribeCustomChannel) {
 			return;
 		}
-		const store = new DisposableStore();
 		const runs = new Map<string, SessionRun>();
-		store.add(connection.onDidNotification(notification => {
+		this._register(connection.onDidNotification(notification => {
 			switch (notification.type) {
 				case NotificationType.SessionAdded:
 					runs.set(notification.summary.resource, sessionRun(notification.summary));
@@ -377,47 +390,40 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				default:
 					return;
 			}
-			this._syncChannels(connection);
+			this._syncChannels();
 		}));
 		// The host closes the channels when the connection drops, and the protocol client subscribes again.
-		store.add(autorun(reader => {
+		this._register(autorun(reader => {
 			if (connection.connectionAvailable?.read(reader) === false) {
 				for (const entry of this._entries.values()) {
-					if (entry.connection === connection) {
-						entry.served = false;
-						this._updateServed(entry, undefined);
-					}
+					entry.served = false;
+					this._updateServed(entry, undefined);
 				}
 			}
 		}));
 		// The protocol client keeps each channel across reconnects and host restarts: a handshake only tells whether the
 		// host has channels at all, and what runs there now.
-		store.add(autorun(reader => {
+		this._register(autorun(reader => {
 			const supported = supportsAgentHostNextActionPrediction(connection.initializeResult.read(reader));
 			if (!supported) {
 				// Without its runs, syncing closes every channel of the connection.
-				this._runs.delete(connection);
+				this._runs = undefined;
 				runs.clear();
 			} else {
-				this._runs.set(connection, runs);
-				this._listRuns(connection, runs);
+				this._runs = runs;
+				this._listRuns(runs);
 			}
-			this._syncChannels(connection);
+			this._syncChannels();
 		}));
-		store.add(toDisposable(() => {
-			this._runs.delete(connection);
-			this._syncChannels(connection);
-		}));
-		this._connections.set(connection, store);
 	}
 
 	/** What the host runs when the window starts watching it: sessions that run before then can have steers too. */
-	private _listRuns(connection: IAgentConnection, runs: Map<string, SessionRun>): void {
+	private _listRuns(runs: Map<string, SessionRun>): void {
 		if (!this._enabled()) {
 			return;
 		}
-		connection.listSessions().then(sessions => {
-			if (this._runs.get(connection) !== runs) {
+		this._connection.listSessions().then(sessions => {
+			if (this._runs !== runs) {
 				return;
 			}
 			// What runs there now, also on a host that restarted: a run that ended there is gone.
@@ -427,75 +433,71 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				const defaultChat = session.chats?.find(chat => chat.kind === 'default')?.chat.toString();
 				runs.set(session.session.toString(), { ...(session.status !== undefined ? { status: session.status } : {}), ...(defaultChat ? { defaultChat } : {}), ...(chats ? { chats } : {}) });
 			}
-			this._syncChannels(connection);
+			this._syncChannels();
 		}, error => this._logService.trace('[NAP] listing sessions failed', error));
 	}
 
 	/**
-	 * Subscribes to the chats the window shows on `connection`, and with Next Action Prediction on, to those that run
-	 * there too, for their steers. Unsubscribes from all others.
+	 * Subscribes to the chats the window shows, and with Next Action Prediction on, to those that run on the host too,
+	 * for their steers. Unsubscribes from all others.
 	 */
-	private _syncChannels(connection: IAgentConnection): void {
-		const runs = this._runs.get(connection);
+	private _syncChannels(): void {
+		const runs = this._runs;
 		const wanted = new Set<string>();
 		if (runs) {
-			for (const binding of this._registry.bindings()) {
-				if (binding.connection === connection) {
-					wanted.add(binding.chat);
-				}
+			for (const { chat } of this._shown.values()) {
+				wanted.add(chat);
 			}
 			for (const run of this._enabled() ? runs.values() : []) {
 				runningChats(run).forEach(chat => wanted.add(chat));
 			}
 		}
-		for (const [key, channel] of [...this._channels]) {
-			if (channel.connection === connection && !wanted.has(channel.chat)) {
-				this._channels.deleteAndDispose(key);
-				this._forget(channel.chat, connection);
+		for (const [chat, channel] of [...this._channels]) {
+			if (!wanted.has(chat)) {
+				this._channels.deleteAndDispose(chat);
+				this._forget(channel.chat);
 			}
 		}
 		for (const chat of wanted) {
-			const key = this._registry.chatKey(connection, chat);
-			if (!this._channels.has(key)) {
-				this._openChannel(connection, chat, key);
+			if (!this._channels.has(chat)) {
+				this._openChannel(chat);
 			}
 		}
 	}
 
-	private _openChannel(connection: IAgentConnection, chat: string, key: string): void {
-		const subscription = connection.subscribeCustomChannel!(nextActionPredictionChannel(chat));
+	private _openChannel(chat: string): void {
+		const subscription = this._connection.subscribeCustomChannel!(nextActionPredictionChannel(chat));
 		const store = new DisposableStore();
 		store.add(subscription);
-		const channel: IChatChannel = { connection, chat, subscription, presenceKey: undefined, dispose: () => store.dispose() };
-		this._channels.set(key, channel);
+		const channel: IChatChannel = { chat, subscription, presenceKey: undefined, dispose: () => store.dispose() };
+		this._channels.set(chat, channel);
 		// Each snapshot starts afresh: the host forgot what the window sent before.
 		store.add(subscription.onDidSnapshot(state => {
 			channel.presenceKey = undefined;
-			this._onState(channel, key, state, 'list');
+			this._onState(channel, state, 'list');
 			this._presenceScheduler.schedule();
 		}));
 		store.add(subscription.onDidAction(action => {
 			if (action.type === NextActionPredictionActionType.SuggestionsChanged) {
-				this._onState(channel, key, action, 'push');
+				this._onState(channel, action, 'push');
 			}
 		}));
 	}
 
-	private _onState(channel: IChatChannel, key: string, value: unknown, source: 'push' | 'list'): void {
+	private _onState(channel: IChatChannel, value: unknown, source: 'push' | 'list'): void {
 		const { content, error } = agentHostNextActionPredictionStateValidator.validate(value);
-		const session = content?.session ?? this._entries.get(key)?.session;
+		const session = content?.session ?? this._entries.get(channel.chat)?.session;
 		if (!content || session === undefined) {
 			if (error) {
 				this._logService.warn(`[NAP] invalid suggestions for ${channel.chat}: ${error.message}`);
 			}
 			return;
 		}
-		this._onSnapshot(channel.connection, { ...content, session, chat: channel.chat }, source);
+		this._onSnapshot({ ...content, session, chat: channel.chat }, source);
 	}
 
-	private _forget(chat: string, connection: IAgentConnection): void {
-		const key = this._registry.chatKey(connection, chat);
-		const entry = this._entries.get(key);
+	private _forget(chat: string): void {
+		const entry = this._entries.get(chat);
 		if (!entry) {
 			return;
 		}
@@ -506,17 +508,17 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (resource) {
 			this._render(entry, resource);
 		}
-		this._entries.delete(key);
+		this._entries.delete(chat);
 		this._sendPresence();
 	}
 
 	private _entryForResource(resource: URI): ChatEntry | undefined {
-		const binding = this._registry.forResource(resource);
-		if (binding) {
-			return this._entries.get(this._registry.chatKey(binding.connection, binding.chat));
+		const shown = this._shown.get(resource);
+		if (shown) {
+			return this._entries.get(shown.chat);
 		}
 		for (const entry of this._entries.values()) {
-			if (!this._registry.forChat(entry.connection, entry.chat) && isEqual(this._resourceFor(entry), resource)) {
+			if (!this._resourceOf(entry.chat) && isEqual(this._resourceFor(entry), resource)) {
 				return entry;
 			}
 		}
@@ -524,27 +526,26 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _resourceFor(entry: ChatEntry): URI | undefined {
-		const bound = this._registry.forChat(entry.connection, entry.chat);
+		const bound = this._resourceOf(entry.chat);
 		if (bound) {
-			return bound.resource;
+			return bound;
 		}
 		const service = this._connectionsService;
-		const owner = service.connections.find(info => info.connection === entry.connection);
+		const owner = service.connections.find(info => info.connection === this._connection);
 		if (!owner) {
 			return undefined;
 		}
 		const session = URI.parse(entry.session);
 		const resource = service.findSessionResource(session, owner.authority);
 		const resolved = resource && service.resolveSessionResource(resource);
-		return resource && resolved?.connection === entry.connection && isEqual(resolved.backendSession, session) && !this._registry.forResource(resource) ? resource : undefined;
+		return resource && resolved?.connection === this._connection && isEqual(resolved.backendSession, session) && !this._shown.has(resource) ? resource : undefined;
 	}
 
-	private _onSnapshot(connection: IAgentConnection, snapshot: IAgentHostNextActionPredictionSnapshot, source: 'push' | 'list'): void {
-		const key = this._registry.chatKey(connection, snapshot.chat);
-		let entry = this._entries.get(key);
+	private _onSnapshot(snapshot: IAgentHostNextActionPredictionSnapshot, source: 'push' | 'list'): void {
+		let entry = this._entries.get(snapshot.chat);
 		if (!entry) {
-			entry = new ChatEntry(snapshot.chat, snapshot.session, connection, key);
-			this._entries.set(key, entry);
+			entry = new ChatEntry(snapshot.chat, snapshot.session, JSON.stringify([this._id, snapshot.chat]));
+			this._entries.set(snapshot.chat, entry);
 		}
 		const tookClientData = this._takesClientData(entry);
 		const [epoch, revision] = [entry.epoch, entry.revision];
@@ -566,7 +567,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _render(entry: ChatEntry, resource: URI): void {
-		const bound = this._aiFeaturesEnabled() && !!this._registry.forChat(entry.connection, entry.chat);
+		const bound = this._aiFeaturesEnabled() && !!this._resourceOf(entry.chat);
 		const reply = bound ? entry.reply : undefined;
 		// A chat the window doesn't show has a channel only while it runs: its steer marks the session and notifies.
 		const steer = this._aiFeaturesEnabled() ? entry.steer : undefined;
@@ -600,7 +601,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._updateMark(resource);
 
 		// One notification per unapplied steer, the first time this client sees it, from the window that speaks for the chat.
-		if (steer && (!entry.notifier || entry.notifier === entry.connection.clientId) && this._notifiedSteers()[resource.toString()] !== steer.id) {
+		if (steer && (!entry.notifier || entry.notifier === this._connection.clientId) && this._notifiedSteers()[resource.toString()] !== steer.id) {
 			this._setNotifiedSteer(resource, steer.id);
 			void this._notify(resource, steer);
 		}
@@ -657,7 +658,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _report(entry: ChatEntry, report: IAgentHostNextActionPredictionReport, repeatable = false): void {
-		const channel = this._channels.get(entry.key);
+		const channel = this._channels.get(entry.chat);
 		if (!this._aiFeaturesEnabled() || !channel) {
 			return;
 		}
@@ -703,11 +704,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/** Tells each chat's host what the window shows of it, on the chat's channel, when that changed. */
 	private _sendPresence(): void {
 		const focused = this._hostService.hasFocus;
-		for (const [key, channel] of this._channels) {
-			const entry = this._entries.get(key);
-			const resource = this._registry.forChat(channel.connection, channel.chat)?.resource;
+		for (const [chat, channel] of this._channels) {
+			const entry = this._entries.get(chat);
+			const resource = this._resourceOf(chat);
 			let presence: IAgentHostNextActionPredictionChatPresence | undefined;
-			if (entry && resource && this._aiFeaturesEnabled() && this._supports(channel.connection)) {
+			if (entry && resource && this._aiFeaturesEnabled() && this._supports()) {
 				const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
 				const shareClientData = this._takesClientData(entry);
 				const focusedAnswer = shareClientData ? this._suggestions.getFocusedAnswer(resource) : undefined;
@@ -724,14 +725,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	override dispose(): void {
-		for (const entry of this._entries.values()) {
-			const resource = this._resourceFor(entry);
-			this._updateServed(entry, undefined);
-			if (resource) {
-				this._attention.setAttention(resource, undefined);
-			}
-		}
-		this._entries.clear();
+		// Without its runs, syncing closes every channel and withdraws what the host offered.
+		this._runs = undefined;
+		this._syncChannels();
 		super.dispose();
 	}
 }

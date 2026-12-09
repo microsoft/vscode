@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../../../base/common/async.js';
-import { Emitter, Event } from '../../../../../../../base/common/event.js';
+import { Emitter } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../../base/common/map.js';
 import { observableValue } from '../../../../../../../base/common/observable.js';
@@ -31,8 +31,7 @@ import { InMemoryStorageService, type IStorageService } from '../../../../../../
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import { ChatSessionObserver } from '../../../../browser/sessionObserver/chatSessionObserver.js';
 import type { IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { AgentHostNextActionPredictionContribution, reportForDraftResolution, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
-import { AgentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
+import { AgentHostNextActionPrediction, reportForDraftResolution, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
 import { type IActiveChatSession, type IChatSessionAttention, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
@@ -42,8 +41,6 @@ function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestio
 
 suite('AgentHostNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
-	let agentHostNextActionPredictionRegistry: AgentHostNextActionPredictionRegistry;
-	setup(() => agentHostNextActionPredictionRegistry = disposables.add(new AgentHostNextActionPredictionRegistry()));
 
 	suite('snapshot → chat input suggestions and drafts', () => {
 		test('a legacy question\'s reply picks its options and adds its words, and an empty text never shows', () => {
@@ -117,7 +114,7 @@ suite('AgentHostNextActionPrediction', () => {
 		}
 
 		interface ISetupOptions {
-			/** The connection is the window's ambient one, watched from the start. */
+			/** The window knows the hosts' session resources, for the sessions it doesn't show. */
 			readonly ambient?: boolean;
 			/** The window's agent host serves sessions it doesn't show: the chat isn't bound here. */
 			readonly unbound?: boolean;
@@ -215,9 +212,8 @@ suite('AgentHostNextActionPrediction', () => {
 			const chat = `ahp-chat:/chat-${resourceSeq}`;
 			const host = createHost(store, chat, options);
 			const owners = [{ connection: host.connection, authority: 'local', resource }];
-			const connectionsChanged = store.add(new Emitter<void>());
 			const connections = {
-				ambientConnection: host.connection, connections: owners, onDidChangeConnections: connectionsChanged.event,
+				ambientConnection: host.connection, connections: owners,
 				findSessionResource: (_session: URI, authority = 'local') => owners.find(owner => owner.authority === authority)?.resource,
 				resolveSessionResource: (resource: URI) => ({ connection: owners.find(owner => isEqual(owner.resource, resource))?.connection, backendSession: URI.parse('ahp-session:/s') }),
 			};
@@ -243,7 +239,10 @@ suite('AgentHostNextActionPrediction', () => {
 			});
 			let hasFocus = true;
 			const focusChanged = store.add(new Emitter<boolean>());
-			const feeder = store.add(new AgentHostNextActionPredictionContribution(
+			const storage = options.storage ?? store.add(new InMemoryStorageService());
+			// What each host's Copilot session handler creates for it.
+			const createFeeder = (connection: IAgentConnection) => store.add(new AgentHostNextActionPrediction(
+				connection,
 				suggestions as unknown as IChatInputSuggestionService,
 				drafts,
 				attention,
@@ -251,22 +250,22 @@ suite('AgentHostNextActionPrediction', () => {
 				configuration,
 				upcastPartial<IInstantiationService>({ createInstance: (() => observer) as never }),
 				new NullLogService(),
-				options.storage ?? store.add(new InMemoryStorageService()),
-				agentHostNextActionPredictionRegistry,
-				// Without an ambient host, the window knows no host but those of the chats it shows.
-				(options.ambient ? connections : { connections: [], onDidChangeConnections: Event.None }) as unknown as IAgentHostConnectionsService,
+				storage,
+				(options.ambient ? connections : { connections: [] }) as unknown as IAgentHostConnectionsService,
 			));
+			const feeder = createFeeder(host.connection);
 			if (!options.unbound) {
-				disposables.add(agentHostNextActionPredictionRegistry.bind(resource, chat, host.connection));
+				store.add(feeder.bind(resource, chat));
 			}
 			const addHost = (authority: string, options: ISetupOptions = {}) => {
 				const peer = createHost(store, chat, options);
 				const peerResource = resource.with({ scheme: `remote-${authority}-copilot` });
 				owners.push({ connection: peer.connection, authority, resource: peerResource });
+				const peerFeeder = createFeeder(peer.connection);
 				if (!options.unbound) {
-					disposables.add(agentHostNextActionPredictionRegistry.bind(peerResource, chat, peer.connection));
+					store.add(peerFeeder.bind(peerResource, chat));
 				}
-				return { ...peer, resource: peerResource };
+				return { ...peer, feeder: peerFeeder, resource: peerResource };
 			};
 			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'state'>) => {
 				const current = suggestions.getSuggestion(e.session ?? resource)!;
@@ -293,14 +292,14 @@ suite('AgentHostNextActionPrediction', () => {
 				suggestions.focusChanged.fire(session);
 			};
 			const setFocus = (focused: boolean) => focusChanged.fire(hasFocus = focused);
-			return { feeder, ...host, attention, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, connections, connectionsChanged, focusAnswer, setFocus };
+			return { feeder, ...host, attention, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, connections, focusAnswer, setFocus };
 		}
 
 		test('renders the reply and reports each outcome once', () => {
-			const { resource, connection, reports, suggestions, push, fire } = setup();
+			const { resource, feeder, reports, suggestions, push, fire } = setup();
 			push([suggestion('r1')]);
 			assert.deepStrictEqual(suggestions.set.map(s => s?.text), ['text r1']);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
+			assert.strictEqual(feeder.isServed(resource), true);
 
 			fire({ state: 'shown' });
 			fire({ state: 'shown' });
@@ -341,17 +340,17 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
 			const [draft] = host.drafts.getDrafts(host.resource);
 			host.drafts.takeForEditing(draft.id, URI.parse('vscode-chat-input:composer'));
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection), true);
+			assert.strictEqual(host.feeder.isServed(host.resource), true);
 
 			await host.setAIDisabled(true);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection), false);
+			assert.strictEqual(host.feeder.isServed(host.resource), false);
 			assert.strictEqual(host.suggestions.getSuggestion(host.resource), undefined);
 			assert.deepStrictEqual(host.drafts.getDrafts(host.resource), []);
 			assert.strictEqual(host.drafts.editingDraft(host.resource), undefined);
 			assert.strictEqual(host.attention.getAttention(host.resource), undefined);
 			assert.strictEqual(host.attentionCleared(), 1);
 			assert.deepStrictEqual(host.presence.at(-1), []);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(host.connection, host.resource, 'text reply'), undefined);
+			assert.strictEqual(host.feeder.attributionFor(host.resource, 'text reply'), undefined);
 			const notifications = host.notifications.length;
 			host.push([suggestion('new-reply'), suggestion('new-steer', { kind: 'steer' })]);
 			assert.strictEqual(host.suggestions.getSuggestion(host.resource), undefined);
@@ -359,18 +358,18 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(host.notifications.length, notifications);
 
 			await host.setAIDisabled(false);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection), true);
+			assert.strictEqual(host.feeder.isServed(host.resource), true);
 			assert.strictEqual(host.suggestions.getSuggestion(host.resource)?.text, 'text new-reply');
 			assert.strictEqual(host.drafts.getDrafts(host.resource)[0]?.text, 'text new-steer');
 			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
 		}));
 
 		test('an answer from the suggestion is reported accepted, then applied, before it completes the request', () => {
-			const { resource, connection, reports, suggestions, push, fire } = setup();
+			const { resource, feeder, reports, suggestions, push, fire } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
 			const submission = { session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id } } as const;
 			fire({ state: 'accepted' });
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'unrelated'), undefined);
+			assert.strictEqual(feeder.attributionFor(resource, 'unrelated'), undefined);
 			suggestions.submit.fire({ ...submission, requestId: 'unrelated' });
 			suggestions.submit.fire({ ...submission, kind: 'planDecision' });
 			suggestions.submit.fire(submission);
@@ -387,25 +386,25 @@ suite('AgentHostNextActionPrediction', () => {
 		});
 
 		test('a reply taken with Tab is reported accepted, and a send from the composer that holds it carries its take, also once the runtime withdrew it', () => {
-			const { resource, connection, reports, suggestions, push, fire } = setup();
+			const { resource, feeder, reports, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			const local = suggestions.getSuggestion(resource)!.id;
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests'), undefined);
+			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests'), undefined);
 			fire({ state: 'accepted' });
 			assert.deepStrictEqual(reports, [{ suggestionId: 'r', action: 'accepted' }]);
 			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer' });
 			// A queued message is built before the chat service accepts it: from the services' state. The runtime decides.
-			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'run the tests please'), { id: 'r' });
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'run the tests please'), { id: 'r' });
 			push([]);
-			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests again'), { id: 'r' });
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again'), { id: 'r' });
 			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests again', kind: 'send', fromSuggestion: { id: local } });
 			suggestions.taken.delete(resource);
-			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests again'), { id: 'r' });
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests again'), undefined);
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again'), { id: 'r' });
+			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests again'), undefined);
 		});
 
 		test('renders the steer and marks the session with its text, notifies of it, and reports each outcome', async () => {
-			const { resource, connection, reports, drafts, notifications, push, attention } = setup();
+			const { resource, feeder, reports, drafts, notifications, push, attention } = setup();
 			push([suggestion('s1', { kind: 'steer' })]);
 			const [draft] = drafts.getDrafts(resource);
 			assert.strictEqual(draft.text, 'text s1');
@@ -420,7 +419,7 @@ suite('AgentHostNextActionPrediction', () => {
 			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.
 			push([]);
 			assert.strictEqual(drafts.editingDraft(resource)?.id, draft.id);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Unrelated send during editing'), undefined);
+			assert.strictEqual(feeder.attributionFor(resource, 'Unrelated send during editing'), undefined);
 			assert.strictEqual(attention.getAttention(resource), undefined);
 
 			// One that's withdrawn before anyone took it expires; an applied one is no offer, and never notifies.
@@ -489,10 +488,21 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat)?.focusedAnswer, { requestId: 'ahp-1', question: 1 });
 		});
 
+		test('another host\'s draft changes leave a session\'s steer mark alone', () => {
+			const local = setup();
+			local.addHost('remote');
+			local.push([suggestion('s1', { kind: 'steer' })]);
+			local.drafts.takeForEditing(local.drafts.getDrafts(local.resource)[0].id, URI.parse('vscode-chat-input:composer'));
+			// The host moves on to another steer while the user edits the first.
+			local.push([suggestion('s2', { kind: 'steer' })]);
+			const offered = local.attention.getAttention(local.resource)?.tooltip;
+			local.drafts.resolveDraft(local.drafts.editingDraft(local.resource)!.id, 'expired', { reason: 'cleared' });
+			assert.deepStrictEqual([offered, local.attention.getAttention(local.resource)?.tooltip], ['text s2', 'text s2']);
+		});
+
 		test('identical host chat, session and suggestion IDs keep independent replies, drafts, outcomes and reconnect inputs', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const local = setup();
 			const remote = local.addHost('remote');
-			const registry = agentHostNextActionPredictionRegistry;
 			const hosts = [local, remote];
 			for (const [i, host] of hosts.entries()) {
 				host.push([suggestion('reply', { text: `reply ${i}` }), suggestion('steer', { kind: 'steer', text: `steer ${i}` })]);
@@ -519,8 +529,8 @@ suite('AgentHostNextActionPrediction', () => {
 				[['reply', 'shown'], ['reply', 'accepted']],
 				[['reply', 'shown'], ['steer', 'accepted']],
 			]);
-			assert.deepStrictEqual(hosts.map(host => registry.attributionFor(host.connection, host.resource, 'edited')), [{ id: 'reply' }, undefined]);
-			assert.strictEqual(registry.attributionFor(remote.connection, local.resource, 'edited'), undefined);
+			assert.deepStrictEqual(hosts.map(host => host.feeder.attributionFor(host.resource, 'edited')), [{ id: 'reply' }, undefined]);
+			assert.strictEqual(remote.feeder.attributionFor(local.resource, 'edited'), undefined);
 			remote.push([]);
 			assert.deepStrictEqual(hosts.map(host => [local.suggestions.getSuggestion(host.resource)?.text, local.drafts.getDrafts(host.resource).length]), [['reply 0', 1], [undefined, 0]]);
 		}));
@@ -533,12 +543,11 @@ suite('AgentHostNextActionPrediction', () => {
 			local.connections.connections[1].resource = remoteCatalog;
 			await timeout(0);
 			unbound();
-			const registry = agentHostNextActionPredictionRegistry;
-			assert.deepStrictEqual([registry.isServed(remoteCatalog, remote.connection), registry.isServed(local.resource, local.connection)], [true, false]);
+			assert.deepStrictEqual([remote.feeder.isServed(remoteCatalog), local.feeder.isServed(local.resource)], [true, false]);
 
 			local.connections.findSessionResource = () => local.resource;
 			unbound();
-			assert.deepStrictEqual([registry.isServed(remoteCatalog, remote.connection), registry.isServed(local.resource, remote.connection)], [false, false]);
+			assert.deepStrictEqual([remote.feeder.isServed(remoteCatalog), remote.feeder.isServed(local.resource)], [false, false]);
 		});
 
 		test('a served host only gets the window\'s data after explicit opt-in, and loses its grant immediately on reset', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -546,7 +555,7 @@ suite('AgentHostNextActionPrediction', () => {
 			host.push([suggestion('offered')]);
 			await timeout(3_000);
 			const sharing = () => ({
-				served: agentHostNextActionPredictionRegistry.isServed(host.resource, host.connection),
+				served: host.feeder.isServed(host.resource),
 				presence: host.presence.at(-1)?.[0],
 			});
 			const presence = { chat: host.chat, clientFocused: true, sessionVisible: false, inputFocused: false };
@@ -564,12 +573,12 @@ suite('AgentHostNextActionPrediction', () => {
 		}));
 
 		test('a served session reads as served from its first snapshot, while nothing is on offer', () => {
-			const { resource, connection, chat, suggestions, pushSnapshot } = setup();
+			const { resource, feeder, chat, suggestions, pushSnapshot } = setup();
 			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true });
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
+			assert.strictEqual(feeder.isServed(resource), true);
 			// The same snapshot again (a window's reconnect) changes nothing, and still reads as served.
 			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true });
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
+			assert.strictEqual(feeder.isServed(resource), true);
 			assert.deepStrictEqual(suggestions.set, []);
 		});
 
@@ -584,7 +593,7 @@ suite('AgentHostNextActionPrediction', () => {
 
 		test('after a reconnect to a restarted host, the chat\'s one channel takes what the host sends afresh, and a chat it no longer serves loses the served flag (B)', async () => {
 			let served = true;
-			const { resource, connection, chat, suggestions, presence, pushSnapshot, reinitialize, resubscribe, subscribed } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], served: true }] : [] });
+			const { resource, feeder, chat, suggestions, presence, pushSnapshot, reinitialize, resubscribe, subscribed } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], served: true }] : [] });
 			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [suggestion('r')], served: true });
 			assert.deepStrictEqual(suggestions.set.map(x => x?.text), ['text r']);
 			// The restarted host has nothing on offer.
@@ -592,16 +601,16 @@ suite('AgentHostNextActionPrediction', () => {
 			resubscribe();
 			await timeout(0);
 			assert.deepStrictEqual(suggestions.set.map(x => x?.text), ['text r', undefined]);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
+			assert.strictEqual(feeder.isServed(resource), true);
 			served = false;
 			reinitialize();
 			resubscribe();
 			await timeout(80);
-			assert.deepStrictEqual([agentHostNextActionPredictionRegistry.isServed(resource, connection), presence.at(-1)?.[0]?.shareClientData, subscribed], [false, undefined, [chat]]);
+			assert.deepStrictEqual([feeder.isServed(resource), presence.at(-1)?.[0]?.shareClientData, subscribed], [false, undefined, [chat]]);
 		});
 
 		test('opening a chat shows its already published suggestions, and decides once on its steer\'s notification', async () => {
-			const { resource, chat, connection, suggestions, drafts, notifications, pushSnapshot } = setup({ ambient: true, unbound: true });
+			const { resource, chat, feeder, suggestions, drafts, notifications, pushSnapshot } = setup({ ambient: true, unbound: true });
 			const snapshot = () => pushSnapshot({
 				session: 'ahp-session:/s', chat, epoch: 1, revision: 1, served: true,
 				suggestions: [suggestion('reply'), suggestion('steer', { kind: 'steer' })],
@@ -610,7 +619,7 @@ suite('AgentHostNextActionPrediction', () => {
 			await timeout(0);
 			assert.deepStrictEqual([suggestions.set, drafts.getDrafts(resource), notifications], [[], [], []]);
 
-			disposables.add(agentHostNextActionPredictionRegistry.bind(resource, chat, connection));
+			disposables.add(feeder.bind(resource, chat));
 			snapshot();
 			await timeout(0);
 			assert.deepStrictEqual({
@@ -622,44 +631,46 @@ suite('AgentHostNextActionPrediction', () => {
 
 		test('a chat that the host no longer lists after a reconnect loses the served flag (B)', async () => {
 			let served = true;
-			const { resource, connection, reinitialize, resubscribe } = setup({
+			const { resource, feeder, reinitialize, resubscribe } = setup({
 				ambient: true, unbound: true, running: true,
 				list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true }] : [],
 			});
 			await timeout(0);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
+			assert.strictEqual(feeder.isServed(resource), true);
 			// The session ended in the host while the window was away.
 			served = false;
 			reinitialize();
 			resubscribe();
 			await timeout(0);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), false);
+			assert.strictEqual(feeder.isServed(resource), false);
 		});
 
 		test('each chat the window shows has a channel of its own on its host, until the window stops showing it', () => {
-			const { resource, chat, connection, subscribed, isSubscribed, push, suggestions } = setup();
+			const { resource, chat, feeder, subscribed, isSubscribed, push, suggestions } = setup();
 			push([suggestion('r')]);
 			const other = URI.parse('agent-host-copilot:/other');
-			const binding = agentHostNextActionPredictionRegistry.bind(other, 'ahp-chat:/other', connection);
+			const binding = feeder.bind(other, 'ahp-chat:/other');
 			const both = [isSubscribed(), isSubscribed('ahp-chat:/other')];
 			binding.dispose();
-			disposables.add(agentHostNextActionPredictionRegistry.bind(resource, 'ahp-chat:/replaced', connection));
+			disposables.add(feeder.bind(resource, 'ahp-chat:/replaced'));
 			assert.deepStrictEqual({ subscribed, both, after: [isSubscribed(), isSubscribed('ahp-chat:/other'), isSubscribed('ahp-chat:/replaced')], reply: suggestions.getSuggestion(resource) }, {
 				subscribed: [chat, 'ahp-chat:/other', 'ahp-chat:/replaced'], both: [true, true], after: [false, false, true], reply: undefined,
 			});
 		});
 
-		test('a remote host is watched for steers as soon as the window connects to it, and let go when it goes away', async () => {
+		test('a host is watched for steers from the start, and what it offered is withdrawn when its handler goes away', async () => {
 			const local = setup({ ambient: true, unbound: true });
 			const remote = local.addHost('remote', { unbound: true, running: true });
-			local.connectionsChanged.fire();
 			await timeout(0);
 			remote.push([suggestion('steer', { kind: 'steer' })]);
 			await timeout(80);
-			const watched = { subscribed: remote.isSubscribed(), notifications: local.notifications.map(n => n.body) };
-			local.connections.connections.splice(1, 1);
-			local.connectionsChanged.fire();
-			assert.deepStrictEqual({ watched, after: remote.isSubscribed() }, { watched: { subscribed: true, notifications: ['text steer'] }, after: false });
+			const offered = () => ({ subscribed: remote.isSubscribed(), drafts: local.drafts.getDrafts(remote.resource).map(d => d.text), mark: local.attention.getAttention(remote.resource)?.tooltip });
+			const watched = { ...offered(), notifications: local.notifications.map(n => n.body) };
+			remote.feeder.dispose();
+			assert.deepStrictEqual({ watched, after: offered() }, {
+				watched: { subscribed: true, drafts: ['text steer'], mark: 'text steer', notifications: ['text steer'] },
+				after: { subscribed: false, drafts: [], mark: undefined },
+			});
 		});
 
 		test('a running chat the window doesn\'t show gets a channel for its steer, which marks its session and notifies, until its turn ends', async () => {
@@ -697,28 +708,29 @@ suite('AgentHostNextActionPrediction', () => {
 		});
 
 		test('what the runtime applied itself is never offered', () => {
-			const { suggestions, drafts, resource, connection, chat, pushSnapshot } = setup();
+			const { suggestions, drafts, resource, feeder, chat, pushSnapshot } = setup();
 			pushSnapshot({
 				session: 'ahp-session:/s', chat, epoch: 9, revision: 1, suggestions: [suggestion('r', { applied: true }), suggestion('s', { kind: 'steer', applied: true })], served: true,
 			});
 			assert.deepStrictEqual(suggestions.set, []);
 			assert.deepStrictEqual(drafts.getDrafts(resource), []);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
+			assert.strictEqual(feeder.isServed(resource), true);
 		});
-	});
 
-	test('a chat\'s binding is released with its session, and a stale release leaves the binding that replaced it', () => {
-		const registry = agentHostNextActionPredictionRegistry;
-		const connection = upcastPartial<IAgentConnection>({});
-		const first = URI.parse('agent-host-copilot:/released');
-		const second = URI.parse('agent-host-copilot:/replaced');
-		const released = registry.bind(first, 'ahp-chat:/released', connection);
-		released.dispose();
-		const stale = registry.bind(second, 'ahp-chat:/old', connection);
-		const current = registry.bind(second, 'ahp-chat:/new', connection);
-		stale.dispose();
-		const kept = registry.forResource(second)?.chat;
-		current.dispose();
-		assert.deepStrictEqual({ released: registry.forResource(first), releasedChat: registry.forChat(connection, 'ahp-chat:/released'), kept, afterRelease: registry.forResource(second) }, { released: undefined, releasedChat: undefined, kept: 'ahp-chat:/new', afterRelease: undefined });
+		test('a chat\'s binding is released with its session, and a stale release, also of the same chat, leaves the binding that replaced it', () => {
+			const { feeder, isSubscribed } = setup({ unbound: true });
+			const first = URI.parse('agent-host-copilot:/released');
+			const second = URI.parse('agent-host-copilot:/replaced');
+			feeder.bind(first, 'ahp-chat:/released').dispose();
+			const stale = feeder.bind(second, 'ahp-chat:/old');
+			const replaced = feeder.bind(second, 'ahp-chat:/new');
+			// The session handler binds a resource again each time it resolves its chat.
+			const current = feeder.bind(second, 'ahp-chat:/new');
+			stale.dispose();
+			replaced.dispose();
+			const kept = ['ahp-chat:/released', 'ahp-chat:/old', 'ahp-chat:/new'].map(chat => isSubscribed(chat));
+			current.dispose();
+			assert.deepStrictEqual({ kept, released: isSubscribed('ahp-chat:/new') }, { kept: [false, false, true], released: false });
+		});
 	});
 });

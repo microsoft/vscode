@@ -5,7 +5,6 @@
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
-import { AgentHostNextActionPredictionContribution } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { IChatSessionAttentionService } from '../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -31,4 +30,3 @@ export class SessionAttentionOpenerContribution extends Disposable implements IW
 }
 
 registerWorkbenchContribution2(SessionAttentionOpenerContribution.ID, SessionAttentionOpenerContribution, WorkbenchPhase.AfterRestored);
-registerWorkbenchContribution2(AgentHostNextActionPredictionContribution.ID, AgentHostNextActionPredictionContribution, WorkbenchPhase.AfterRestored);

@@ -202,7 +202,7 @@ import { findSameModel } from '../../widget/input/chatInputModelUtils.js';
 import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
-import { IAgentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
+import { AgentHostNextActionPrediction } from './agentHostNextActionPrediction.js';
 import { readNextActionSuggestion, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
 
@@ -1447,6 +1447,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private readonly _activeSessions = new ResourceMap<AgentHostChatSession>();
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
+	private readonly _nextActionPrediction: AgentHostNextActionPrediction | undefined;
 	private readonly _nextActionPredictionBindings = this._register(new DisposableResourceMap());
 	/** Per-session subscription to chat model pending request changes. */
 	private readonly _pendingMessageSubscriptions = this._register(new DisposableResourceMap());
@@ -1642,7 +1643,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		@ITextFileService textFileService: ITextFileService,
 		@IComputerUseSetupService private readonly _computerUseSetupService: IComputerUseSetupService,
 		@IChatSessionReviewPreferencesService reviewPreferences: IChatSessionReviewPreferencesService,
-		@IAgentHostNextActionPredictionRegistry private readonly _nextActionPredictionRegistry: IAgentHostNextActionPredictionRegistry,
 	) {
 		super();
 		this._config = config;
@@ -1658,6 +1658,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			this._canvases = { provider, available: config.supportsCanvasPresentation };
 		}
 		this._localModels = this._register(this._instantiationService.createInstance(AgentHostLocalModelSupport, config.connection, config.sessionType));
+		// Only the Copilot runtime predicts, on the host's custom channels.
+		this._nextActionPrediction = isCopilotAgentHostProvider(config.provider) && config.connection.subscribeCustomChannel
+			? this._register(this._instantiationService.createInstance(AgentHostNextActionPrediction, config.connection))
+			: undefined;
 
 		const readHideAutoExplainability = () => assignmentService.getTreatment<boolean>(HIDE_AUTO_EXPLAINABILITY_TREATMENT)
 			.then(hidden => this._hideAutoExplainability.set(hidden === true, undefined))
@@ -2698,7 +2702,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const key = JSON.stringify([sessionResource.toString(), pendingId]);
 		let take = this._nextActionSuggestionByPendingId.get(key);
 		if (take === undefined) {
-			take = readNextActionSuggestion(metadata) ?? (known ? undefined : this._nextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text)) ?? null;
+			take = readNextActionSuggestion(metadata) ?? (known ? undefined : this._nextActionPrediction?.attributionFor(sessionResource, text)) ?? null;
 			this._nextActionSuggestionByPendingId.set(key, take);
 			if (this._nextActionSuggestionByPendingId.size > 256) {
 				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
@@ -2970,9 +2974,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private _setChatURI(sessionResource: URI, chatURI: string): void {
 		this._chatURIsBySessionResource.set(sessionResource, chatURI);
-		const bound = this._nextActionPredictionRegistry.forResource(sessionResource);
-		if (!this._nextActionPredictionBindings.has(sessionResource) || bound?.chat !== chatURI || bound.connection !== this._config.connection) {
-			this._nextActionPredictionBindings.set(sessionResource, this._nextActionPredictionRegistry.bind(sessionResource, chatURI, this._config.connection));
+		if (this._nextActionPrediction) {
+			this._nextActionPredictionBindings.set(sessionResource, this._nextActionPrediction.bind(sessionResource, chatURI));
 		}
 	}
 
@@ -4062,7 +4065,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// Dispatch session/turnStarted — the server will call sendMessage on
 		// the provider as a side effect.
 		const metadata = request.isSystemInitiated || readNextActionSuggestion(request.metadata) ? request.metadata
-			: withNextActionSuggestion(request.metadata, this._nextActionPredictionRegistry.attributionFor(this._config.connection, request.sessionResource, request.message));
+			: withNextActionSuggestion(request.metadata, this._nextActionPrediction?.attributionFor(request.sessionResource, request.message));
 		const turnAction: ChatTurnStartedAction = {
 			type: ActionType.ChatTurnStarted,
 			turnId,
@@ -5840,7 +5843,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			pending.clear();
 		}, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
 		carousel.onDidChangeAnswerText = (questionId, text) => {
-			if (part$.get().response === undefined && this._nextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
+			if (part$.get().response === undefined && this._nextActionPrediction?.isServed(opts.sessionResource)) {
 				pending.set(questionId, text);
 				scheduler.schedule();
 			}
@@ -7874,7 +7877,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		};
 		store.add(autorun(reader => {
 			const state = inputModel.state.read(reader);
-			const delay = this._nextActionPredictionRegistry.isServed(sessionResource, this._config.connection) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
+			const delay = this._nextActionPrediction?.isServed(sessionResource) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
 			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));
 		store.add(chatSubscription.onDidChange(() => {
