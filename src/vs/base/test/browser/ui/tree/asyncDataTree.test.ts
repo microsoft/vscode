@@ -958,6 +958,43 @@ suite('AsyncDataTree', function () {
 		assert.deepStrictEqual(Array.from(container.querySelectorAll('.monaco-list-row')).map(e => e.textContent), ['a', 'b', 'b.txt']);
 	});
 
+	test('deeply nested elements do not overflow the call stack (#233056)', async () => {
+		const container = document.createElement('div');
+		const depth = 20000;
+		const other: Element = { id: 'other' };
+		const root: Element = { id: 'root', children: [other] };
+		const chain: Element[] = [];
+
+		for (let i = 0, parent = root; i < depth; i++) {
+			const child: Element = { id: `${i}`, children: [] };
+			parent.children!.unshift(child);
+			chain.push(child);
+			parent = child;
+		}
+
+		const deepest = chain[depth - 1];
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), { identityProvider: new IdentityProvider(), collapseByDefault: () => false }));
+		tree.layout(200);
+
+		await tree.setInput(root);
+		tree.setFocus([deepest]);
+		const loaded = { deepestDepth: tree.getNode(deepest).depth, focus: tree.getFocus().map(e => e.id) };
+
+		// Refreshing `other` while the parent of `deepest` refreshes walks all the ancestors of that parent, to check whether the two refreshes overlap
+		await Promise.all([tree.updateChildren(chain[depth - 2]), tree.updateChildren(other)]);
+		const refreshed = { deepestDepth: tree.getNode(deepest).depth, focus: tree.getFocus().map(e => e.id) };
+
+		root.children = [other];
+		await tree.updateChildren(root);
+		const removed = { hasDeepest: tree.hasNode(deepest), focus: tree.getFocus().map(e => e.id) };
+
+		assert.deepStrictEqual({ loaded, refreshed, removed }, {
+			loaded: { deepestDepth: depth, focus: [`${depth - 1}`] },
+			refreshed: { deepestDepth: depth, focus: [`${depth - 1}`] },
+			removed: { hasDeepest: false, focus: [] },
+		});
+	});
+
 	test('Tree Navigation: AsyncDataTree', async () => {
 		const container = document.createElement('div');
 

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IIdentityProvider } from '../list/list.js';
-import { ICollapseStateChangeEvent, ITreeElement, ITreeFilter, ITreeFilterDataResult, ITreeListSpliceData, ITreeModel, ITreeModelSpliceEvent, ITreeNode, TreeError, TreeVisibility } from './tree.js';
+import { forEachNodeInSubtree, ICollapseStateChangeEvent, ITreeElement, ITreeFilter, ITreeFilterDataResult, ITreeListSpliceData, ITreeModel, ITreeModelSpliceEvent, ITreeNode, TreeError, TreeVisibility } from './tree.js';
 import { splice, tail } from '../../../common/arrays.js';
 import { Delayer } from '../../../common/async.js';
 import { MicrotaskDelay } from '../../../common/symbols.js';
@@ -300,20 +300,7 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 
 		if (deletedNodes.length > 0 && onDidDeleteNode) {
 			for (const deletedNode of deletedNodes) {
-				const stack: { node: ITreeNode<T, TFilterData>; index: number }[] = [{ node: deletedNode, index: 0 }];
-				onDidDeleteNode(deletedNode);
-
-				while (stack.length > 0) {
-					const frame = stack[stack.length - 1];
-
-					if (frame.index < frame.node.children.length) {
-						const child = frame.node.children[frame.index++];
-						onDidDeleteNode(child);
-						stack.push({ node: child, index: 0 });
-					} else {
-						stack.pop();
-					}
-				}
+				forEachNodeInSubtree(deletedNode, onDidDeleteNode);
 			}
 		}
 
@@ -439,26 +426,15 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 	}
 
 	private _setNodeCollapseState(node: IIndexTreeNode<T, TFilterData>, update: CollapseStateUpdate, deep: boolean): boolean {
-		let result = this._setSingleNodeCollapseState(node, update, deep);
-
 		if (isCollapsibleStateUpdate(update) || !update.recursive) {
-			return result;
+			return this._setSingleNodeCollapseState(node, update, deep);
 		}
 
-		// Iterative pre-order traversal, so that deeply nested trees don't overflow the call stack
-		const stack: { node: IIndexTreeNode<T, TFilterData>; index: number }[] = [{ node, index: 0 }];
+		let result = false;
 
-		while (stack.length > 0) {
-			const frame = stack[stack.length - 1];
-
-			if (frame.index < frame.node.children.length) {
-				const child = frame.node.children[frame.index++];
-				result = this._setSingleNodeCollapseState(child, update, true) || result;
-				stack.push({ node: child, index: 0 });
-			} else {
-				stack.pop();
-			}
-		}
+		forEachNodeInSubtree(node, descendant => {
+			result = this._setSingleNodeCollapseState(descendant, update, descendant === node ? deep : true) || result;
+		});
 
 		return result;
 	}

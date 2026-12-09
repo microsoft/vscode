@@ -244,6 +244,23 @@ export class TreeError extends Error {
 	}
 }
 
+/**
+ * Calls `fn` for `node` and all its descendants, depth-first, each node before its children. It doesn't recurse, so
+ * that deeply nested trees don't overflow the call stack.
+ */
+export function forEachNodeInSubtree<TNode extends { readonly children: readonly TNode[] }>(node: TNode, fn: (node: TNode) => void): void {
+	const stack = [node];
+
+	while (stack.length > 0) {
+		const current = stack.pop()!;
+		fn(current);
+
+		for (let i = current.children.length - 1; i >= 0; i--) {
+			stack.push(current.children[i]);
+		}
+	}
+}
+
 export class WeakMapper<K extends object, V> {
 
 	constructor(private fn: (k: K) => V) { }
