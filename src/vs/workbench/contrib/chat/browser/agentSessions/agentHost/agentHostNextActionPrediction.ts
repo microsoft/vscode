@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { agentHostNextActionPredictionStateValidator, isNextActionInteractionReason, nextActionPredictionChannel, NextActionPredictionActionType, supportsAgentHostNextActionPrediction, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { agentHostNextActionPredictionStateValidator, isNextActionInteractionReason, nextActionPredictionChannel, NextActionPredictionActionType, nextActionPredictionSuggestionRequestSettledValidator, supportsAgentHostNextActionPrediction, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionSuggestOutcome, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentHostConnectionChannelSubscription } from '../../../../../../platform/agentHost/common/agentHostConnectionChannel.js';
 import { NotificationType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -139,6 +139,8 @@ interface IChatChannel {
 	readonly subscription: IAgentHostConnectionChannelSubscription;
 	/** What the window last sent of what it shows of the chat, until the host forgets it. */
 	presenceKey: string | undefined;
+	/** The window's requests for a suggestion, by id, until the host settles them. */
+	readonly requests: Map<string, (outcome: IAgentHostNextActionPredictionSuggestOutcome) => void>;
 	dispose(): void;
 }
 
@@ -476,19 +478,46 @@ export class AgentHostNextActionPrediction extends Disposable {
 		const subscription = this._connection.subscribeConnectionChannel!(nextActionPredictionChannel(chat));
 		const store = new DisposableStore();
 		store.add(subscription);
-		const channel: IChatChannel = { chat, subscription, presenceKey: undefined, dispose: () => store.dispose() };
+		const channel: IChatChannel = { chat, subscription, presenceKey: undefined, requests: new Map(), dispose: () => store.dispose() };
 		this._channels.set(chat, channel);
+		const settle = (id: string, outcome: IAgentHostNextActionPredictionSuggestOutcome) => {
+			channel.requests.get(id)?.(outcome);
+			channel.requests.delete(id);
+		};
+		const cancelRequests = () => [...channel.requests.keys()].forEach(id => settle(id, { outcome: 'abstained', reason: 'cancelled' }));
+		store.add(toDisposable(cancelRequests));
 		// Each snapshot starts afresh: the host forgot what the window sent before.
 		store.add(subscription.onDidSnapshot(state => {
 			channel.presenceKey = undefined;
+			cancelRequests();
 			this._onState(channel, state, 'list');
 			this._presenceScheduler.schedule();
 		}));
 		store.add(subscription.onDidAction(action => {
 			if (action.type === NextActionPredictionActionType.SuggestionsChanged) {
 				this._onState(channel, action, 'push');
+			} else if (action.type === NextActionPredictionActionType.SuggestionRequestSettled) {
+				const { content } = nextActionPredictionSuggestionRequestSettledValidator.validate(action);
+				if (content) {
+					const { type: _type, id, ...outcome } = content;
+					settle(id, outcome);
+				}
 			}
 		}));
+	}
+
+	/** Asks the host for a suggestion for the chat `resource` shows, now: what came of it once the host settled it. */
+	suggest(resource: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome> | undefined {
+		const chat = this._shown.get(resource)?.chat;
+		const channel = chat !== undefined && this._entries.has(chat) ? this._channels.get(chat) : undefined;
+		if (!channel || !this._aiFeaturesEnabled()) {
+			return undefined;
+		}
+		const id = generateUuid();
+		return new Promise(resolve => {
+			channel.requests.set(id, resolve);
+			channel.subscription.dispatch({ type: NextActionPredictionActionType.SuggestionRequested, id });
+		});
 	}
 
 	private _onState(channel: IChatChannel, value: unknown, source: 'push' | 'list'): void {

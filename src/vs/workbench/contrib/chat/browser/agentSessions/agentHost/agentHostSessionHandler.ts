@@ -1468,6 +1468,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
 	private readonly _nextActionPrediction: AgentHostNextActionPrediction | undefined;
 	private readonly _nextActionPredictionBindings = this._register(new DisposableResourceMap());
+	/** By session, what sends the input the user just typed now instead of after its debounce. */
+	private readonly _inputFlushes = new ResourceMap<Set<() => unknown>>();
 	/** Per-session subscription to chat model pending request changes. */
 	private readonly _pendingMessageSubscriptions = this._register(new DisposableResourceMap());
 	private readonly _remotePendingMessageProjections = new ResourceSet();
@@ -1806,6 +1808,28 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private _isAutoModelFusion(sessionResource: URI): boolean {
 		const autoModelId = this._toLanguageModelId(sessionResource, AUTO_RAW_MODEL_ID);
 		return !!autoModelId && !!this._languageModelsService.lookupLanguageModel(autoModelId)?.autoModelFusion;
+	}
+
+	async requestInputSuggestion(sessionResource: URI): Promise<boolean | undefined> {
+		if (!this._nextActionPrediction) {
+			return undefined;
+		}
+		// The runtime suggests from the input the host holds: what the user just typed goes there first.
+		await Promise.all([...this._inputFlushes.get(sessionResource) ?? []].map(flush => flush()));
+		const outcome = await this._nextActionPrediction.suggest(sessionResource);
+		return outcome && outcome.outcome !== 'abstained';
+	}
+
+	private _flushOnRequest(sessionResource: URI, flush: () => unknown): IDisposable {
+		const flushes = this._inputFlushes.get(sessionResource) ?? new Set();
+		this._inputFlushes.set(sessionResource, flushes);
+		flushes.add(flush);
+		return toDisposable(() => {
+			flushes.delete(flush);
+			if (!flushes.size && this._inputFlushes.get(sessionResource) === flushes) {
+				this._inputFlushes.delete(sessionResource);
+			}
+		});
 	}
 
 	async provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined> {
@@ -5891,6 +5915,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 			pending.clear();
 		}, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
+		store.add(this._flushOnRequest(opts.sessionResource, () => scheduler.flush()));
 		carousel.onDidChangeAnswerText = (questionId, text) => {
 			if (part$.get().response === undefined && this._nextActionPrediction?.isServed(opts.sessionResource)) {
 				pending.set(questionId, text);
@@ -7948,6 +7973,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const delay = this._nextActionPrediction?.isServed(sessionResource) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
 			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));
+		store.add(this._flushOnRequest(sessionResource, () => delayer.isTriggered() ? delayer.trigger(() => syncDraft(inputModel.state.get()), 0) : undefined));
 		store.add(chatSubscription.onDidChange(() => {
 			const remoteDraft = readRemoteDraft();
 			if (remoteDraft === lastRemoteDraft) {

@@ -142,6 +142,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const channels = new Map<string, Emitter<IAgentHostConnectionChannelAction>>();
 			const snapshots = new Map<string, () => void>();
 			const subscribed: string[] = [];
+			const requested: string[] = [];
 			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostConnectionChannelsMetaKey]: [NextActionPredictionChannelScheme] } }) as never;
 			const initializeResult = observableValue('init', initialized());
 			const state = ({ chat: _chat, ...snapshot }: IAgentHostNextActionPredictionSnapshot) => snapshot;
@@ -179,6 +180,8 @@ suite('AgentHostNextActionPrediction', () => {
 								presence.push(p ? [{ chat: subscribedChat, ...p }] : []);
 							} else if (sent.type === NextActionPredictionActionType.InteractionReported) {
 								reports.push(sent.report as IAgentHostNextActionPredictionReport);
+							} else if (sent.type === NextActionPredictionActionType.SuggestionRequested) {
+								requested.push(sent.id as string);
 							}
 						},
 						dispose: () => {
@@ -205,7 +208,9 @@ suite('AgentHostNextActionPrediction', () => {
 			// The protocol client subscribes each channel again after a reconnect: the host sends its state afresh.
 			const resubscribe = () => [...snapshots.values()].forEach(fire => fire());
 			const isSubscribed = (subscribedChat = chat) => channels.has(nextActionPredictionChannel(subscribedChat));
-			return { connection, reports, presence, push, pushSnapshot, reinitialize, resubscribe, notificationsEmitter, isSubscribed, subscribed };
+			// The host settles the latest request the window sent, to that window only.
+			const settleRequest = (outcome: object) => channels.get(nextActionPredictionChannel(chat))?.fire({ type: NextActionPredictionActionType.SuggestionRequestSettled, id: requested.at(-1), ...outcome });
+			return { connection, reports, presence, push, pushSnapshot, reinitialize, resubscribe, notificationsEmitter, isSubscribed, subscribed, requested, settleRequest };
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -489,6 +494,19 @@ suite('AgentHostNextActionPrediction', () => {
 			focusAnswer(resource, { requestId: 'ahp-1', question: 1 });
 			await timeout(80);
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat)?.focusedAnswer, { requestId: 'ahp-1', question: 1 });
+		});
+
+		test('a suggestion the user asks for is requested on the chat\'s channel, and settles with what the host made of it', async () => {
+			const { feeder, resource, push, requested, settleRequest, resubscribe } = setup();
+			push([]);
+			const produced = feeder.suggest(resource);
+			settleRequest({ outcome: 'produced', suggestionId: 'r' });
+			// A reconnect loses a request the host hasn't settled.
+			const lost = feeder.suggest(resource);
+			resubscribe();
+			assert.deepStrictEqual({ requested: requested.length, produced: await produced, lost: await lost, elsewhere: feeder.suggest(URI.parse('agent-host-copilot:/other')) }, {
+				requested: 2, produced: { outcome: 'produced', suggestionId: 'r' }, lost: { outcome: 'abstained', reason: 'cancelled' }, elsewhere: undefined,
+			});
 		});
 
 		test('another host\'s draft changes leave a session\'s steer mark alone', () => {
