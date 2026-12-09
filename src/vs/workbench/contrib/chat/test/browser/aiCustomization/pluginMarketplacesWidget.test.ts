@@ -6,7 +6,7 @@
 import assert from 'assert';
 import * as DOM from '../../../../../../base/browser/dom.js';
 import { IAction } from '../../../../../../base/common/actions.js';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
@@ -325,6 +325,46 @@ suite('PluginMarketplacesWidget', () => {
 			errors: [],
 		});
 	});
+
+	for (const outcome of ['success', 'failure', 'external focus'] as const) {
+		test(`preserves marketplace switch focus after ${outcome} without stealing focus`, async () => {
+			const pending = new DeferredPromise<void>();
+			const operations = new TestMarketplaceOperations([marketplace('mine', { autoUpdate: false })]);
+			operations.setAutoUpdate = async () => {
+				await pending.p;
+				if (outcome === 'failure') {
+					throw new Error('Offline');
+				}
+				operations.marketplaces.set({ resolved: true, items: [marketplace('mine', { autoUpdate: true })] }, undefined);
+			};
+			const fixture = await createFixture(operations);
+			const toggle = () => fixture.widget.element.querySelector<HTMLButtonElement>('.monaco-switch')!;
+			toggle().focus();
+			toggle().click();
+			const whilePending = {
+				disabled: toggle().disabled,
+				rowFocused: fixture.widget.element.querySelector('.monaco-list') === DOM.getActiveElement(),
+			};
+			if (outcome === 'external focus') {
+				fixture.widget.focus();
+			}
+			pending.complete();
+			await timeout(0);
+			assert.deepStrictEqual({
+				whilePending,
+				disabled: toggle().disabled,
+				focused: DOM.getActiveElement() === (outcome === 'external focus' ? fixture.widget.element.querySelector('input') : toggle()),
+				checked: toggle().getAttribute('aria-checked'),
+				errors: fixture.errors,
+			}, {
+				whilePending: { disabled: true, rowFocused: true },
+				disabled: false,
+				focused: true,
+				checked: outcome === 'failure' ? 'false' : 'true',
+				errors: outcome === 'failure' ? ['Offline'] : [],
+			});
+		});
+	}
 
 	test('leaves out marketplaces that another Discover source includes and returns to Plugins with Escape', async () => {
 		const fixture = await createFixture(new TestMarketplaceOperations([marketplace('awesome-copilot', { source: 'github/superseded' }), marketplace('team')]));

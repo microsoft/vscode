@@ -15,7 +15,7 @@ import { Action, IAction, Separator } from '../../../../../base/common/actions.j
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
-import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { autorun, derived, IObservable, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
@@ -89,6 +89,7 @@ export class PluginMarketplacesWidget extends Disposable {
 	private height = 0;
 	private width = 0;
 	private readonly pending = new Set<string>();
+	private readonly autoUpdateSwitches = new Map<string, Switch>();
 
 	constructor(
 		private readonly goBack: () => void,
@@ -303,6 +304,8 @@ export class PluginMarketplacesWidget extends Disposable {
 			title: localize('marketplaces.autoUpdateTitle', "Update installed plugins from this marketplace when a chat session starts"),
 			disabled: this.pending.has(entry.id),
 		}));
+		this.autoUpdateSwitches.set(entry.id, toggle);
+		store.add(toDisposable(() => this.autoUpdateSwitches.delete(entry.id)));
 		container.appendChild(toggle.domNode);
 		// Keep Enter and Space on the switch from also opening the row.
 		store.add(DOM.addDisposableListener(toggle.domNode, DOM.EventType.KEY_DOWN, event => {
@@ -442,14 +445,24 @@ export class PluginMarketplacesWidget extends Disposable {
 		if (!this.isCurrentEntry(entry) || this.pending.has(entry.id)) {
 			return;
 		}
+		const switchFocused = this.autoUpdateSwitches.get(entry.id)?.domNode === DOM.getActiveElement();
 		this.pending.add(entry.id);
 		this.render();
+		if (switchFocused) {
+			// The pending switch is disabled, so keep keyboard focus on its row until it can be used again.
+			this.tree.setFocus([entry]);
+			this.tree.domFocus();
+		}
 		try {
 			await this.run(action);
 		} finally {
 			this.pending.delete(entry.id);
 			if (!this._store.isDisposed) {
+				const restoreSwitchFocus = switchFocused && this.isCurrentEntry(entry) && DOM.isActiveElement(this.tree.getHTMLElement()) && this.tree.getFocus()[0]?.id === entry.id;
 				this.render();
+				if (restoreSwitchFocus) {
+					this.autoUpdateSwitches.get(entry.id)?.domNode.focus();
+				}
 			}
 		}
 	}

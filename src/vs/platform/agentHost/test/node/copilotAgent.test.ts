@@ -4143,6 +4143,35 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	test('reports the environment auto-update override without attributing it to enterprise policy', async () => {
+		const previous = process.env['COPILOT_AUTO_UPDATE'];
+		afterTest(async () => {
+			if (previous === undefined) {
+				delete process.env['COPILOT_AUTO_UPDATE'];
+			} else {
+				process.env['COPILOT_AUTO_UPDATE'] = previous;
+			}
+		});
+		const client = new TestCopilotClient([]);
+		client.pluginMarketplaces = [
+			{ name: 'awesome-copilot', source: 'GitHub: github/awesome-copilot', isDefault: true },
+			{ name: 'mine', source: 'GitHub: owner/mine' },
+		];
+		client.userSettings = {
+			settings: { extraKnownMarketplaces: { value: { mine: { source: { source: 'github', repo: 'owner/mine' }, autoUpdate: true } }, default: {}, isDefault: false } }
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const list = async () => (await agent.listPluginMarketplaces()).map(({ name, autoUpdate, autoUpdateManaged }) => [name, autoUpdate, autoUpdateManaged]);
+		process.env['COPILOT_AUTO_UPDATE'] = 'false';
+		const disabled = await list();
+		process.env['COPILOT_AUTO_UPDATE'] = 'true';
+		assert.deepStrictEqual({ disabled, enabled: await list() }, {
+			disabled: [['awesome-copilot', false, undefined], ['mine', false, undefined]],
+			enabled: [['awesome-copilot', true, undefined], ['mine', true, undefined]],
+		});
+	});
+
 	test('reports and protects auto-update that managed settings determine', async () => {
 		const client = new TestCopilotClient([]);
 		client.pluginMarketplaces = [

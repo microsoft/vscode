@@ -4139,7 +4139,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const managedSources = liveSession ? undefined : getManagedMarketplaceSources(managedSettings);
 		// Like the auto-update pass, treat unresolved or fail-closed policy as turning auto-update off.
 		const autoUpdateOffByPolicy = !managedPolicy || managedPolicy.failClosed || isPluginAutoUpdateOffByPolicy(managedSettings);
-		const autoUpdating = autoUpdateOffByPolicy ? new Set<string>() : getAutoUpdatingMarketplaces(marketplaces, userSettings?.settings, managedSettings);
+		const autoUpdating = autoUpdateOffByPolicy || process.env['COPILOT_AUTO_UPDATE'] === 'false' ? new Set<string>() : getAutoUpdatingMarketplaces(marketplaces, userSettings?.settings, managedSettings);
 		return marketplaces.map(marketplace => {
 			// Built-in marketplaces win same-name collisions with managed extraKnownMarketplaces.
 			const policyManaged = marketplace.managed !== true && !marketplace.isDefault && managedSources?.has(marketplace.name) === true;
