@@ -74,14 +74,35 @@ export function unwrappedNoise(c: number, r: number, seed = 0): number {
 	return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-function isBlock(ch: string): boolean {
-	return ch === '█' || ch === '▓' || ch === '▒' || ch === '░' || ch === '■' || ch === '▌';
-}
+/**
+ * Characters the field draws itself instead of with the font: blocks fill their cell, and box-drawing lines and
+ * commit dots join their neighbors the way a terminal draws them. Written as escapes so the source stays ASCII.
+ */
+export const unwrappedChars = {
+	full: '\u2588',
+	dark: '\u2593',
+	medium: '\u2592',
+	light: '\u2591',
+	square: '\u25a0',
+	half: '\u258c',
+	horizontal: '\u2500',
+	vertical: '\u2502',
+	teeRight: '\u251c',
+	teeLeft: '\u2524',
+	arcDownRight: '\u256d',
+	arcDownLeft: '\u256e',
+	arcUpRight: '\u2570',
+	arcUpLeft: '\u256f',
+	commit: '\u25cf',
+	cornerUpRight: '\u2514',
+	minus: '\u2212',
+	check: '\u2713',
+	middleDot: '\u00b7',
+	ellipsis: '\u2026',
+} as const;
 
-/** Box-drawing characters are stroked across the whole cell so neighbors join into one line, like a terminal does. */
-function isLine(ch: string): boolean {
-	return ch === '─' || ch === '│' || ch === '╭' || ch === '╮' || ch === '╰' || ch === '╯' || ch === '├' || ch === '┤' || ch === '●';
-}
+const blocks = new Map<string, number>([[unwrappedChars.full, 1], [unwrappedChars.square, 1], [unwrappedChars.half, 1], [unwrappedChars.dark, 0.72], [unwrappedChars.medium, 0.45], [unwrappedChars.light, 0.22]]);
+const lines = new Set<string>([unwrappedChars.horizontal, unwrappedChars.vertical, unwrappedChars.teeRight, unwrappedChars.teeLeft, unwrappedChars.arcDownRight, unwrappedChars.arcDownLeft, unwrappedChars.arcUpRight, unwrappedChars.arcUpLeft, unwrappedChars.commit]);
 
 /**
  * The material every page is made of: a grid of monospace characters drawn on a canvas. Pages swap scenes; cells
@@ -233,7 +254,7 @@ export class UnwrappedField extends Disposable {
 					x, y,
 					vx: dx / distance * velocity + (Math.random() - 0.5) * 0.08,
 					vy: dy / distance * velocity - 0.12 - Math.random() * 0.1,
-					ch: this.glyph.ch === '█' ? (Math.random() < 0.5 ? '0' : '1') : this.glyph.ch,
+					ch: this.glyph.ch === unwrappedChars.full ? (Math.random() < 0.5 ? '0' : '1') : this.glyph.ch,
 					tone: this.glyph.tone,
 					born: now,
 					life: 700 + Math.random() * 700,
@@ -376,20 +397,20 @@ export class UnwrappedField extends Disposable {
 		if (alpha <= 0.01 || !this.palette) {
 			return;
 		}
-		if (isBlock(ch)) {
-			const shade = ch === '█' || ch === '■' || ch === '▌' ? 1 : ch === '▓' ? 0.72 : ch === '▒' ? 0.45 : 0.22;
+		const shade = blocks.get(ch);
+		if (shade !== undefined) {
 			context.globalAlpha = alpha * shade;
 			context.fillStyle = this.palette[tone];
-			if (ch === '■') {
+			if (ch === unwrappedChars.square) {
 				context.fillRect(Math.round((x + 2) * device), Math.round((y + 3) * device), Math.round((unwrappedCellWidth - 4) * device), Math.round((unwrappedCellHeight - 6) * device));
-			} else if (ch === '▌') {
+			} else if (ch === unwrappedChars.half) {
 				context.fillRect(Math.round((x + 1) * device), Math.round((y + 1) * device), Math.round((unwrappedCellWidth - 3) * device), Math.round((unwrappedCellHeight - 1) * device));
 			} else {
 				context.fillRect(Math.round((x + 0.5) * device), Math.round((y + 2) * device), Math.round((unwrappedCellWidth - 1) * device), Math.round((unwrappedCellHeight - 4) * device));
 			}
 			return;
 		}
-		if (isLine(ch)) {
+		if (lines.has(ch)) {
 			this.drawLine(context, x, y, ch, this.palette[tone], alpha, device);
 			return;
 		}
@@ -416,7 +437,7 @@ export class UnwrappedField extends Disposable {
 		context.lineCap = 'butt';
 		context.beginPath();
 		switch (ch) {
-			case '●':
+			case unwrappedChars.commit:
 				// A commit on its lane, as in `git log --graph`: the line runs through the dot.
 				context.moveTo(cx, top);
 				context.lineTo(cx, bottom);
@@ -425,34 +446,34 @@ export class UnwrappedField extends Disposable {
 				context.arc(cx, cy, 3 * device, 0, Math.PI * 2);
 				context.fill();
 				return;
-			case '─':
+			case unwrappedChars.horizontal:
 				context.moveTo(left, cy);
 				context.lineTo(right, cy);
 				break;
-			case '│':
+			case unwrappedChars.vertical:
 				context.moveTo(cx, top);
 				context.lineTo(cx, bottom);
 				break;
-			case '├':
-			case '┤':
+			case unwrappedChars.teeRight:
+			case unwrappedChars.teeLeft:
 				context.moveTo(cx, top);
 				context.lineTo(cx, bottom);
 				context.moveTo(cx, cy);
-				context.lineTo(ch === '├' ? right : left, cy);
+				context.lineTo(ch === unwrappedChars.teeRight ? right : left, cy);
 				break;
-			case '╭':
+			case unwrappedChars.arcDownRight:
 				context.moveTo(right, cy);
 				context.quadraticCurveTo(cx, cy, cx, bottom);
 				break;
-			case '╮':
+			case unwrappedChars.arcDownLeft:
 				context.moveTo(left, cy);
 				context.quadraticCurveTo(cx, cy, cx, bottom);
 				break;
-			case '╰':
+			case unwrappedChars.arcUpRight:
 				context.moveTo(cx, top);
 				context.quadraticCurveTo(cx, cy, right, cy);
 				break;
-			case '╯':
+			case unwrappedChars.arcUpLeft:
 				context.moveTo(cx, top);
 				context.quadraticCurveTo(cx, cy, left, cy);
 				break;

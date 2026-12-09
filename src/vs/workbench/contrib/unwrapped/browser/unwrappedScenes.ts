@@ -5,7 +5,7 @@
 
 import { localize } from '../../../../nls.js';
 import { daysInYear, dayOfYear } from '../common/unwrapped.js';
-import { IUnwrappedGlyph, IUnwrappedScene, IUnwrappedSceneContext, UnwrappedTone, unwrappedCols, unwrappedNoise } from './unwrappedField.js';
+import { IUnwrappedGlyph, IUnwrappedScene, IUnwrappedSceneContext, UnwrappedTone, unwrappedChars, unwrappedCols, unwrappedNoise } from './unwrappedField.js';
 import { formatUnwrappedNumber } from './unwrappedPresentation.js';
 
 /** Rows a scene may draw in, below or around the page's text. */
@@ -13,6 +13,8 @@ export interface IUnwrappedSceneLayout {
 	readonly top: number;
 	readonly bottom: number;
 }
+
+const { full, dark, medium, light, square, half, horizontal, vertical, teeRight, cornerUpRight, arcDownLeft, arcUpLeft, commit, minus, check, middleDot, ellipsis } = unwrappedChars;
 
 /** "HAPPY CODING!" in ASCII binary. Bits that are just texture spell this, so the 0s and 1s say something. */
 export const unwrappedMessage = [...'HAPPY CODING!'].map(ch => ch.charCodeAt(0).toString(2).padStart(8, '0')).join('');
@@ -50,7 +52,7 @@ function textAt(text: string, c: number, column: number): string | undefined {
 }
 
 function truncate(text: string, length: number): string {
-	return text.length > length ? `${text.slice(0, Math.max(1, length - 1))}…` : text;
+	return text.length > length ? `${text.slice(0, Math.max(1, length - 1))}${ellipsis}` : text;
 }
 
 const bayer = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]].map(row => row.map(v => (v + 0.5) / 16));
@@ -145,7 +147,7 @@ export function unwrappedGiftScene(state: UnwrappedGiftState, layout: IUnwrapped
 				return set(out, '0', loading ? 0.22 + lit * 0.5 : 1, 'gold');
 			}
 			if (r >= top + 3 && r < lid.top && x >= center - 1 && x < center + 1) {
-				return set(out, '█', loading ? 0.18 + lit * 0.4 : 1, 'gold');
+				return set(out, full, loading ? 0.18 + lit * 0.4 : 1, 'gold');
 			}
 			const inLid = r >= lid.top && r < lid.bottom && x >= lid.left && x < lid.right;
 			const inBox = r >= box.top && r < box.bottom && x >= box.left && x < box.right;
@@ -153,7 +155,7 @@ export function unwrappedGiftScene(state: UnwrappedGiftState, layout: IUnwrapped
 				return false;
 			}
 			if (ribbon(x) || (inBox && band(r))) {
-				return set(out, '█', loading ? 0.18 + lit * 0.4 : 1, 'gold');
+				return set(out, full, loading ? 0.18 + lit * 0.4 : 1, 'gold');
 			}
 			if (loading) {
 				return set(out, livelyBit(c, r, t, context.reduced), 0.2 + lit * 0.65, lit > 0.3 ? 'accent' : 'muted');
@@ -266,7 +268,7 @@ export function unwrappedDailyScene(options: IUnwrappedDailyOptions, layout: IUn
 				return false;
 			}
 			if (cell.day > last) {
-				return set(out, '·', 0.3, 'muted');
+				return set(out, middleDot, 0.3, 'muted');
 			}
 			const count = daily[cell.day] ?? 0;
 			if (t < appear + 120) {
@@ -333,14 +335,14 @@ export function unwrappedBarsScene(options: IUnwrappedBarsOptions, layout: IUnwr
 				return false;
 			}
 			if (r === axis) {
-				return set(out, '─', 0.35, 'muted');
+				return set(out, horizontal, 0.35, 'muted');
 			}
 			const grow = context.reduced ? 1 : ease((t - index * 30) / 650);
 			const bounce = context.reduced || t < settle || index === peak ? 1 : 0.93 + 0.07 * Math.sin(t / 260 + index * 0.8);
 			const bar = values[index] ? Math.max(1, Math.round(values[index] / max * height * grow * bounce)) : 0;
 			const fromBottom = axis - r;
 			return fromBottom >= 1 && fromBottom <= bar
-				? set(out, '▌', index === peak ? 1 : 0.55 + 0.45 * values[index] / max, index === peak ? 'gold' : 'accent')
+				? set(out, half, index === peak ? 1 : 0.55 + 0.45 * values[index] / max, index === peak ? 'gold' : 'accent')
 				: false;
 		},
 		describe(c, r) {
@@ -379,7 +381,7 @@ export function unwrappedLevelScene(layers: readonly { readonly share: number; r
 					const surface = Math.min(level, layerTop) + (layerTop >= level - 0.5 ? wave : 0);
 					if (depth < surface) {
 						const shade = Math.min(1, 0.35 + (surface - depth) / 4);
-						return shade > bayer[r % 4][c % 4] ? set(out, '■', 0.9, layer.tone) : false;
+						return shade > bayer[r % 4][c % 4] ? set(out, square, 0.9, layer.tone) : false;
 					}
 				}
 				base = layerTop;
@@ -397,7 +399,7 @@ export function unwrappedHourglassScene(duration: string, layout: IUnwrappedScen
 	const bottom = glass + half * 2;
 	const center = unwrappedCols / 2;
 	const widest = 8.5;
-	const done = `✓ ${localize('unwrapped.scene.done', "done in {0}", duration)}`;
+	const done = `${check} ${localize('unwrapped.scene.done', "done in {0}", duration)}`;
 	const doneColumn = Math.floor(center - done.length / 2);
 	/** Half the glass's width at a row, from the wide ends to a narrow neck. */
 	const width = (row: number) => {
@@ -411,12 +413,12 @@ export function unwrappedHourglassScene(duration: string, layout: IUnwrappedScen
 			const p = context.reduced ? 1 : ease(Math.max(0, t - 200) / 2200);
 			const x = Math.abs(c + 0.5 - center);
 			if ((r === top || r === bottom) && x < widest + 2) {
-				return set(out, '█', 0.55, 'muted');
+				return set(out, full, 0.55, 'muted');
 			}
 			if (r > top && r < bottom) {
 				const w = width(r);
 				if (x >= w && x < w + 1) {
-					return set(out, '▒', 0.6, 'muted');
+					return set(out, medium, 0.6, 'muted');
 				}
 				if (x >= w) {
 					return false;
@@ -441,7 +443,7 @@ export function unwrappedHourglassScene(duration: string, layout: IUnwrappedScen
 					return c === Math.floor(center) ? set(out, status, 0.7, 'muted') : false;
 				}
 				const ch = textAt(done, c, doneColumn);
-				return ch ? set(out, ch, 1, ch === '✓' ? 'add' : 'fg') : false;
+				return ch ? set(out, ch, 1, ch === check ? 'add' : 'fg') : false;
 			}
 			return false;
 		},
@@ -486,7 +488,7 @@ export function unwrappedRankingScene(items: readonly IUnwrappedRankItem[], layo
 			}
 			if (line === 1 && c >= left && c < right) {
 				const length = Math.max(1, Math.round(item.count / max * (right - left)) * (context.reduced ? 1 : ease((t - start - 200) / 700)));
-				return c - left < length ? set(out, '▌', index === 0 ? 1 : 0.5, 'accent') : set(out, '░', 0.8, 'muted');
+				return c - left < length ? set(out, half, index === 0 ? 1 : 0.5, 'accent') : set(out, light, 0.8, 'muted');
 			}
 			return false;
 		},
@@ -505,9 +507,9 @@ export function unwrappedTreeScene(items: readonly IUnwrappedRankItem[], layout:
 	const spacing = 2;
 	const top = layout.top + Math.max(0, Math.floor((layout.bottom - layout.top - (shown.length + 1) * spacing) / 2));
 	const lines = shown.map((item, index) => {
-		const branch = index === shown.length - 1 ? '└── ' : '├── ';
+		const branch = `${index === shown.length - 1 ? cornerUpRight : teeRight}${horizontal}${horizontal} `;
 		const name = truncate(item.name, right - left - branch.length - item.value.length - 3);
-		const dots = '·'.repeat(Math.max(1, right - left - branch.length - name.length - item.value.length - 2));
+		const dots = middleDot.repeat(Math.max(1, right - left - branch.length - name.length - item.value.length - 2));
 		return { branch, name, dots, value: item.value };
 	});
 	return {
@@ -571,25 +573,25 @@ export function unwrappedFloppyScene(layout: IUnwrappedSceneLayout): IUnwrappedS
 			}
 			if (r >= label.top && r < label.bottom && c >= label.left && c < label.right) {
 				const filled = context.reduced ? label.bottom : label.bottom - Math.floor(ease((t - 300) / 1300) * (label.bottom - label.top));
-				return r >= filled ? set(out, livelyBit(c, r, t, context.reduced), 0.95, 'accent') : set(out, '·', 0.35, 'muted');
+				return r >= filled ? set(out, livelyBit(c, r, t, context.reduced), 0.95, 'accent') : set(out, middleDot, 0.35, 'muted');
 			}
 			if (r < shutter.bottom && c >= shutter.left && c < shutter.right) {
-				return c === shutter.right - 3 && y >= 1 ? set(out, '█', 0.25, 'fg') : set(out, '█', 0.55, 'muted');
+				return c === shutter.right - 3 && y >= 1 ? set(out, full, 0.25, 'fg') : set(out, full, 0.55, 'muted');
 			}
-			return set(out, '▓', 0.85, 'accent');
+			return set(out, dark, 0.85, 'accent');
 		},
 	};
 }
 
-/** Lines added and removed as a growing pile of + and −, in proportion, with more falling in. */
+/** Lines added and removed as a growing pile of + and minus signs, in proportion, with more falling in. */
 export function unwrappedDiffScene(added: number, removed: number, layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const total = Math.max(1, added + removed);
 	const share = added / total;
 	const bottom = layout.bottom - 1;
 	const pile = Math.max(6, Math.min(16, Math.floor((layout.bottom - layout.top) * 0.55)));
-	const header = `+${formatUnwrappedNumber(added)}  −${formatUnwrappedNumber(removed)}`;
+	const header = `+${formatUnwrappedNumber(added)}  ${minus}${formatUnwrappedNumber(removed)}`;
 	const headerColumn = Math.floor((unwrappedCols - header.length) / 2);
-	const plus = header.indexOf('−');
+	const plus = header.indexOf(minus);
 	return {
 		settle: pile * 90 + 400,
 		ambient: true,
@@ -606,7 +608,7 @@ export function unwrappedDiffScene(added: number, removed: number, layout: IUnwr
 			const columnHeight = grown - Math.floor(unwrappedNoise(c, 0, 4) * 3);
 			if (height >= 0 && height < columnHeight) {
 				const isAdd = unwrappedNoise(c, r, 12) < share;
-				return set(out, isAdd ? '+' : '−', 0.55 + 0.45 * (height / pile), isAdd ? 'add' : 'remove');
+				return set(out, isAdd ? '+' : minus, 0.55 + 0.45 * (height / pile), isAdd ? 'add' : 'remove');
 			}
 			if (!context.reduced && r > layout.top + 2 && height >= columnHeight) {
 				// A light rain of changes keeps falling onto the pile.
@@ -615,7 +617,7 @@ export function unwrappedDiffScene(added: number, removed: number, layout: IUnwr
 				const drop = layout.top + 3 + Math.floor((t * speed + unwrappedNoise(c, 2, 2) * span) % span);
 				if (r === drop && unwrappedNoise(c, 3, 2) < 0.45) {
 					const isAdd = unwrappedNoise(c, Math.floor(t / 1500), 13) < share;
-					return set(out, isAdd ? '+' : '−', 0.45, isAdd ? 'add' : 'remove');
+					return set(out, isAdd ? '+' : minus, 0.45, isAdd ? 'add' : 'remove');
 				}
 			}
 			return false;
@@ -624,10 +626,12 @@ export function unwrappedDiffScene(added: number, removed: number, layout: IUnwr
 }
 
 /** Two stretches of `git log --graph`, newest at the top: pull requests branch off and merge back. */
+const graphChars: Record<string, string> = { '*': commit, '|': vertical, '+': teeRight, '-': horizontal, '\\': arcDownLeft, '/': arcUpLeft };
 const graphLog = [
-	'●', '├─╮', '│ ●', '│ ●', '│ ●', '├─╯', '●', '●', '├─╮', '│ ●', '│ ├─╮', '│ │ ●', '│ │ ●', '│ ├─╯', '│ ●', '├─╯', '●', '├─╮', '│ ●', '├─╯',
-	'●', '├─╮', '│ ●', '├─╯', '●', '●', '├─╮', '│ ●', '│ ●', '│ ●', '│ ●', '├─╯', '●', '├─╮', '│ ●', '├─╯',
-];
+	'*', '+-\\', '| *', '| *', '| *', '+-/', '*', '*', '+-\\', '| *', '| +-\\', '| | *', '| | *', '| +-/', '| *', '+-/', '*', '+-\\', '| *', '+-/',
+	'*', '+-\\', '| *', '+-/', '*', '*', '+-\\', '| *', '| *', '| *', '| *', '+-/', '*', '+-\\', '| *', '+-/',
+].map(row => [...row].map(ch => graphChars[ch] ?? ch).join(''));
+const graphFork = `${teeRight}${horizontal}${arcDownLeft}`;
 
 /**
  * A live `git log --graph`: the log flies by, slows down, then merges keep landing at the top in gold. Subjects are
@@ -637,7 +641,7 @@ export function unwrappedGraphScene(layout: IUnwrappedSceneLayout): IUnwrappedSc
 	const left = 5;
 	const subjectColumn = left + 8;
 	const at = (line: number) => graphLog[((line % graphLog.length) + graphLog.length) % graphLog.length];
-	const isMerge = (line: number) => at(line) === '●' && at(line + 1).startsWith('├─╮');
+	const isMerge = (line: number) => at(line) === commit && at(line + 1).startsWith(graphFork);
 	return {
 		settle: 1800,
 		ambient: true,
@@ -651,15 +655,15 @@ export function unwrappedGraphScene(layout: IUnwrappedSceneLayout): IUnwrappedSc
 			const fade = Math.min(1, (layout.bottom - r) / 6);
 			const ch = textAt(row, c, left);
 			if (ch) {
-				const node = ch === '●';
+				const node = ch === commit;
 				const merge = node && c === left && isMerge(line);
 				return set(out, ch, (node ? 1 : 0.6) * fade, merge ? 'gold' : node ? 'accent' : 'muted');
 			}
-			if (row.includes('●')) {
+			if (row.includes(commit)) {
 				const merge = isMerge(line);
 				const length = merge ? 12 + Math.floor(unwrappedNoise(((line % 997) + 997) % 997, 3, 17) * 8) : 5 + Math.floor(unwrappedNoise(((line % 997) + 997) % 997, 4, 17) * 10);
 				if (c >= subjectColumn && c < subjectColumn + length && c < unwrappedCols - 3) {
-					return set(out, '─', (merge ? 0.7 : 0.3) * fade, merge ? 'gold' : 'muted');
+					return set(out, horizontal, (merge ? 0.7 : 0.3) * fade, merge ? 'gold' : 'muted');
 				}
 			}
 			return false;
@@ -682,7 +686,7 @@ export function unwrappedWaveScene(layout: IUnwrappedSceneLayout): IUnwrappedSce
 				return false;
 			}
 			const shade = Math.min(1, 0.15 + depth * 1.4);
-			return shade > bayer[r % 4][c % 4] ? set(out, '■', 0.9, 'accent') : false;
+			return shade > bayer[r % 4][c % 4] ? set(out, square, 0.9, 'accent') : false;
 		},
 		surface(c, t) {
 			return waveRow(c, t, false);
@@ -701,7 +705,7 @@ export function unwrappedLockScene(layout: IUnwrappedSceneLayout): IUnwrappedSce
 			const y = r - top;
 			const shackle = Math.hypot((c + 0.5 - center) / 6, (r + 0.5 - (top + 7)) / 6.5);
 			if (y >= 0 && y < 8 && Math.abs(shackle - 1) < 0.17) {
-				return set(out, '█', 0.6, 'muted');
+				return set(out, full, 0.6, 'muted');
 			}
 			if (y >= 7 && y < 18 && Math.abs(c + 0.5 - center) < 9) {
 				const keyhole = Math.abs(c + 0.5 - center) < 1.5 && y >= 11 && y < 15;
@@ -764,7 +768,7 @@ export function unwrappedTrophyScene(layout: IUnwrappedSceneLayout): IUnwrappedS
 				if (part === 'cup') {
 					return set(out, livelyBit(c, r, t, context.reduced), (x < -1 ? 1 : 0.8) * shown, 'gold');
 				}
-				return set(out, part === 'handle' ? '0' : '█', shown, 'gold');
+				return set(out, part === 'handle' ? '0' : full, shown, 'gold');
 			}
 			const dx = x;
 			const dy = (r + 0.5 - glow) * 1.33;

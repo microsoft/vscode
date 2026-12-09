@@ -78,6 +78,7 @@ const blobbyReactions: readonly ChatPetState[] = ['love', 'jump', 'cool', 'clapp
 interface IPageView {
 	readonly page: IUnwrappedPage;
 	readonly heading: HTMLElement;
+	readonly caption: HTMLElement | undefined;
 	readonly scene: IUnwrappedScene;
 }
 
@@ -357,9 +358,8 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	private setCaption(text: string): void {
-		const caption = this.current?.heading.parentElement?.querySelector('.unwrapped-caption');
-		if (caption) {
-			caption.textContent = text;
+		if (this.current?.caption) {
+			this.current.caption.textContent = text;
 		}
 	}
 
@@ -421,8 +421,10 @@ export class UnwrappedView extends AbstractCustomView {
 			DOM.append(value, DOM.$('span.unwrapped-sr-only')).textContent = page.value;
 			this.countUp(visible, page);
 		}
+		let caption: HTMLElement | undefined;
 		if (page.caption) {
-			DOM.append(text, DOM.$('p.unwrapped-caption')).textContent = page.caption;
+			caption = DOM.append(text, DOM.$('p.unwrapped-caption'));
+			caption.textContent = page.caption;
 		}
 		if (page.note) {
 			DOM.append(text, DOM.$('p.unwrapped-note')).textContent = page.note;
@@ -453,7 +455,7 @@ export class UnwrappedView extends AbstractCustomView {
 		// The artwork fills what the text leaves free.
 		const layout = this.sceneLayout(page, text);
 		const scene = page.scene(layout);
-		this.current = { page, heading, scene };
+		this.current = { page, heading, caption, scene };
 		this.field.show(scene, how === 'init' && page.kind !== 'gift');
 		this.renderBlobby(page);
 		this.renderBelow(page);
@@ -939,7 +941,7 @@ export class UnwrappedView extends AbstractCustomView {
 			[localize('unwrapped.about.method.rankings.term', "Harnesses, models, skills, and MCP servers"), localize('unwrapped.about.method.rankings', "Ranked by the number of turns that used them. A skill counts once per turn. Projects are ranked by number of sessions.")],
 			[localize('unwrapped.about.method.editor.term', "Editor and languages"), localize('unwrapped.about.method.editor', "From Local History save times: saves, distinct files saved, active days, and your busiest day. Languages are ranked by distinct files saved.")],
 			[localize('unwrapped.about.method.extensions.term', "Extensions"), localize('unwrapped.about.method.extensions', "While a VS Code window is focused, usage is sampled once a minute. Extensions are ranked by the number of days they were active.")],
-			[localize('unwrapped.about.method.commits.term', "Commits and lines"), localize('unwrapped.about.method.commits', "Commits by your configured Git author in local repositories, counted once even if they appear in several clones or worktrees. Only commit times and line counts are used. The pile of + and − characters is in proportion to the lines you added and removed.")],
+			[localize('unwrapped.about.method.commits.term', "Commits and lines"), localize('unwrapped.about.method.commits', "Commits by your configured Git author in local repositories, counted once even if they appear in several clones or worktrees. Only commit times and line counts are used. The pile of plus and minus signs is in proportion to the lines you added and removed.")],
 			[localize('unwrapped.about.method.github.term', "GitHub"), localize('unwrapped.about.method.github', "Totals are GitHub search result counts for public pull requests you opened and merged, public pull requests opened this year that you reviewed, and public issues you opened. Reviews submitted in another year are included. Top repositories come from up to 100 of your public pull requests.")],
 			[localize('unwrapped.about.method.texture.term', "The 0s and 1s"), localize('unwrapped.about.method.texture', "Where the bits are only texture, they spell HAPPY CODING! in binary.")],
 		]) {
