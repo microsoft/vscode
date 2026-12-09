@@ -15,6 +15,10 @@
 	box-shadow: var(--vscode-shadow-lg);
 }
 
+.monaco-workbench.agent-sessions-workbench.session-activity-bar-column-visible > .notifications-center:not(.bottom-left) {
+	right: calc(7px + var(--session-activity-bar-column-width, 34px));
+}
+
 .monaco-workbench.nostatusbar > .notifications-center {
 	bottom: 11px; /* attempt to position at same location as a toast */
 }
@@ -31,6 +35,31 @@
 
 .monaco-workbench > .notifications-center.visible {
 	display: block;
+}
+
+.monaco-workbench.agent-sessions-workbench.monaco-enable-motion > .notifications-center {
+	opacity: 0;
+	pointer-events: none;
+	transform: translateY(var(--vscode-spacing-size80));
+	transition: opacity 100ms ease-out, transform 100ms ease-out, display 100ms allow-discrete;
+}
+
+.monaco-workbench.agent-sessions-workbench.monaco-enable-motion > .notifications-center.visible {
+	opacity: 1;
+	pointer-events: auto;
+	transform: none;
+	transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1), display 150ms allow-discrete;
+}
+
+.monaco-workbench.agent-sessions-workbench:not(.monaco-enable-motion) > .notifications-center {
+	transition: none;
+}
+
+@starting-style {
+	.monaco-workbench.agent-sessions-workbench.monaco-enable-motion > .notifications-center.visible {
+		opacity: 0;
+		transform: translateY(var(--vscode-spacing-size80));
+	}
 }
 
 /* Header */

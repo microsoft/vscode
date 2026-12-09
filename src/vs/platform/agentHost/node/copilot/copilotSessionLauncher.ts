@@ -60,7 +60,7 @@ import { buildCopilotBuiltinAgents, COPILOT_BUILTIN_AGENT_NAMES } from './copilo
 import { createCopilotSkillProvider } from './copilotBuiltinSkills.js';
 import { CopilotSessionWrapper, type ICopilotByokSessionConfig } from './copilotSessionWrapper.js';
 import type { ILocalModelProvider, ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
-import { getModelSourcePlaceholder, isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
+import { getModelSourceDefaultReasoningEffort, getModelSourcePlaceholder, isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { ShellManager, createShellTools, type IUnsandboxedCommandConfirmationRequest } from './copilotShellTools.js';
 import { isAutoModel, isGpt56Model } from './modelIdentifiers.js';
 import { CopilotToolName, EPHEMERAL_DISABLED_COPILOT_TOOLS } from './copilotToolDisplay.js';
@@ -1264,7 +1264,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			state: { enableCrossSessionStore: false, infiniteSessions: { enabled: false }, memory: { enabled: false } },
 			git: { enableHostGitOperations: false },
 			tools: { availableTools: [], excludedTools: ['builtin:*', 'mcp:*', 'custom:*'] },
-			policy: { managedSettings: { permissions: this._managedSettingsService.permissions } },
+			policy: { managedSettings: { permissions: this._managedSettingsService.policy.get().permissions } },
 			experiments: {
 				flags: {
 					...catalogInstallationFeatureFlags,
@@ -1449,7 +1449,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			model: isSelectableAtLaunch(plan.model?.id, config) ? plan.model?.id : undefined,
 			inference: {
 				...openConfig.inference,
-				reasoningEffort: resolveCopilotReasoningEffort(model, this._configurationService, this._logService, plan.sessionId),
+				reasoningEffort: resolveCopilotReasoningEffort(model, this._configurationService, this._logService, plan.sessionId) ?? getModelSourceDefaultReasoningEffort(model?.id, openConfig.inference ?? {}),
 				contextTier: omittedContextDefault ? undefined : getCopilotContextTier(model, plan.longContextWindow, plan.freeLongContext),
 			},
 			// The SDK caches instruction discovery across sessions; refresh it for every new chat.
@@ -1847,7 +1847,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools)).enabled === true;
 		const serverTools = runtime.createServerSdkTools(toolSearchActive);
 		const extensionTools = [...createCopilotExtensionTools(canvasRuntimeEnabled, () => runtime.reloadExtensions(), this._logService), ...runtime.createModelRouterTools?.() ?? []];
-		const bridgedPermissions = this._managedSettingsService.permissions;
+		const bridgedPermissions = this._managedSettingsService.policy.get().permissions;
 		const resolved = await resolveCopilotSessionManagedSettings(plan, runtime.cancellationToken, runtime.reportManagedSettingsActivity);
 		runtime.setApprovalPolicy?.(resolved.resolved, bridgedPermissions);
 		const permissionMode = runtime.resolveInitialPermissionMode?.();

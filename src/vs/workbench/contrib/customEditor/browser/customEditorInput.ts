@@ -192,8 +192,13 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 
 		capabilities |= EditorInputCapabilities.CanDropIntoEditor;
 
-		if (!this.customEditorService.getCustomEditorCapabilities(this.viewType)?.supportsMultipleEditorsPerDocument) {
+		const customEditorCapabilities = this.customEditorService.getCustomEditorCapabilities(this.viewType);
+		if (!customEditorCapabilities?.supportsMultipleEditorsPerDocument) {
 			capabilities |= EditorInputCapabilities.Singleton;
+		}
+
+		if (customEditorCapabilities?.isTextEditor) {
+			capabilities |= EditorInputCapabilities.UsesTextModel;
 		}
 
 		if (this.isReadonly()) {
@@ -357,6 +362,7 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 	}
 
 	public override async resolve(): Promise<null> {
+		const oldCapabilities = this.capabilities;
 		await super.resolve();
 
 		if (this.isDisposed()) {
@@ -364,7 +370,6 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 		}
 
 		if (!this._modelRef) {
-			const oldCapabilities = this.capabilities;
 			this._modelRef = this._register(assertReturnsDefined(await this.customEditorService.models.tryRetain(this.resource, this.viewType)));
 			this._register(this._modelRef.object.onDidChangeDirty(() => this._onDidChangeDirty.fire()));
 			this._register(this._modelRef.object.onDidChangeReadonly(() => this._onDidChangeCapabilities.fire()));
@@ -375,9 +380,10 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 			if (this.isDirty()) {
 				this._onDidChangeDirty.fire();
 			}
-			if (this.capabilities !== oldCapabilities) {
-				this._onDidChangeCapabilities.fire();
-			}
+		}
+
+		if (this.capabilities !== oldCapabilities) {
+			this._onDidChangeCapabilities.fire();
 		}
 
 		return null;

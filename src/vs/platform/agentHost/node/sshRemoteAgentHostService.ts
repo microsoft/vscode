@@ -70,6 +70,7 @@ import {
 	extractAgentHostWebSocketURL,
 	filterLiveAgentHostEndpoints,
 	getNewAgentHostRegistrationTimeoutMs,
+	getRemoteAgentHostLogFile,
 	getRemoteCLIDataDir,
 	redactToken,
 	resolveRemotePlatform,
@@ -1051,6 +1052,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 					return waitForNewStandaloneEndpoint(exec, cliBin, cliDataDir, userDataPath, live, {
 						timeoutMs: getNewAgentHostRegistrationTimeoutMs(cliInstallation.installed),
 						progress: elapsedMs => reportProgress(localize('sshProgressStillAwaitingAgent', "Waiting for the new agent host to register... ({0} seconds elapsed)", Math.floor(elapsedMs / 1000))),
+						logFile: getRemoteAgentHostLogFile(this._serverDataFolderName, this._quality),
 					});
 				};
 

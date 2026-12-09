@@ -552,6 +552,13 @@ export class ButtonWithDescription implements IButtonWithDescription {
 		return this._element;
 	}
 
+	/**
+	 * The focusable button inside the wrapper {@link element}.
+	 */
+	get buttonElement(): HTMLElement {
+		return this._button.element;
+	}
+
 	set label(value: string) {
 		this._button.label = value;
 	}

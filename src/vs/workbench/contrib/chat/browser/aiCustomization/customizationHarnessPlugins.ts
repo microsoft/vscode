@@ -3,10 +3,16 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
+import { derived, IObservable, waitForState } from '../../../../../base/common/observable.js';
 import { localize } from '../../../../../nls.js';
+import { ICustomizationMarketplaceSourceEntry } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ICustomizationItemAction, ICustomizationOrganizationControl } from '../../common/customizationHarnessService.js';
+import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
 import { ICustomizationPlugin, ICustomizationPluginContent, ICustomizationPluginContents, ICustomizationPluginHook, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
-import { IMarketplacePluginItem } from '../agentPluginEditor/agentPluginItems.js';
 
 /**
  * A plugin installed in a harness, shown with the plugin operations of that harness.
@@ -17,15 +23,92 @@ export interface IHarnessPluginDetailInput {
 }
 
 /**
+ * A plugin of a marketplace configured in a harness, as the harness's marketplace query listed it.
+ */
+export interface IHarnessMarketplacePluginItem {
+	readonly marketplace: ICustomizationMarketplace;
+	readonly entry: ICustomizationMarketplaceSourceEntry;
+	/** The plugin's name in the marketplace, which installing it from the marketplace takes. */
+	readonly pluginName: string;
+	/** The operations of the harness whose marketplace listed the plugin. */
+	readonly harnessOperations: ICustomizationHarnessOperations;
+}
+
+/**
  * What the plugin detail page shows: a plugin installed in the active harness, or a marketplace plugin to install.
  */
-export type PluginDetailInput = IHarnessPluginDetailInput | IMarketplacePluginItem;
+export type PluginDetailInput = IHarnessPluginDetailInput | IHarnessMarketplacePluginItem;
+
+/**
+ * Whether `input` is a plugin of a marketplace rather than a plugin installed in a harness.
+ */
+export function isHarnessMarketplacePluginItem(input: PluginDetailInput): input is IHarnessMarketplacePluginItem {
+	return 'entry' in input;
+}
 
 /**
  * Whether `input` is a plugin installed in a harness rather than a marketplace plugin.
  */
 export function isHarnessPluginDetailInput(input: PluginDetailInput): input is IHarnessPluginDetailInput {
-	return 'operations' in input;
+	return !isHarnessMarketplacePluginItem(input);
+}
+
+/**
+ * Whether `plugin` was installed from the plugin of a marketplace that `item` describes.
+ */
+export function isInstalledFromMarketplacePlugin(plugin: ICustomizationPlugin, item: Pick<IHarnessMarketplacePluginItem, 'marketplace' | 'pluginName'>): boolean {
+	return plugin.marketplaceId === item.marketplace.id && plugin.marketplacePlugin === item.pluginName;
+}
+
+/**
+ * The message shown when the active session's harness can't install plugins.
+ */
+export function getPluginInstallUnavailableMessage(): string {
+	return localize('pluginInstallUnavailable', "Plugins can't be installed in this session.");
+}
+
+/**
+ * Installs the marketplace plugin `item` with the plugin operations of the harness whose marketplace listed it.
+ * Resolves with the installed plugin's ID when the harness knows it.
+ */
+export async function installHarnessMarketplacePlugin(item: IHarnessMarketplacePluginItem): Promise<string | undefined> {
+	const operations = item.harnessOperations.plugins.get();
+	if (!operations) {
+		throw new Error(getPluginInstallUnavailableMessage());
+	}
+	return operations.install({ kind: 'marketplace', marketplaceId: item.marketplace.id, plugin: item.pluginName }, CancellationToken.None);
+}
+
+/**
+ * Waits until `operations` has listed its marketplaces, or failed to. Rejects with a cancellation error when `token`
+ * is cancelled first.
+ */
+export function whenMarketplacesListed(operations: ICustomizationMarketplaceOperations, token: CancellationToken): Promise<ICustomizationInventory<ICustomizationMarketplace>> {
+	return waitForState(operations.marketplaces, inventory => inventory.resolved || inventory.error !== undefined, undefined, token);
+}
+
+/**
+ * Waits until the harness whose plugin operations `pluginOperations` holds lists a plugin that `matches`. Resolves
+ * `undefined` when cancelled first.
+ */
+export async function waitForInstalledPlugin(
+	pluginOperations: IObservable<ICustomizationPluginOperations | undefined>,
+	matches: (plugin: ICustomizationPlugin) => boolean,
+	token: CancellationToken,
+): Promise<IHarnessPluginDetailInput | undefined> {
+	const installed = derived(reader => {
+		const operations = pluginOperations.read(reader);
+		const plugin = operations?.plugins.read(reader).items.find(matches);
+		return operations && plugin ? { plugin, operations } : undefined;
+	});
+	try {
+		return await waitForState(installed, input => input !== undefined, undefined, token);
+	} catch (error) {
+		if (isCancellationError(error)) {
+			return undefined;
+		}
+		throw error;
+	}
 }
 
 /**

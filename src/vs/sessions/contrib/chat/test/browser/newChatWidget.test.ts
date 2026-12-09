@@ -1653,6 +1653,7 @@ suite('NewChatWidget', () => {
 				/** The host of a composer outside the main window, if it is one. */
 				_draftHost: undefined as Partial<INewSessionDraftHost> | undefined,
 				_requestTarget(change: (target: INewSessionTarget) => INewSessionTarget) { (Reflect.get(NewChatWidget.prototype, '_requestTarget') as (this: unknown, change: (target: INewSessionTarget) => INewSessionTarget) => void).call(this, change); },
+				_connectEnvironment(environment: ISessionCreationEnvironment) { return (Reflect.get(NewChatWidget.prototype, '_connectEnvironment') as (this: unknown, environment: ISessionCreationEnvironment) => Promise<boolean>).call(this, environment); },
 			};
 			const select = Reflect.get(NewChatWidget.prototype, '_selectEnvironment') as (this: typeof harness, environment: ISessionCreationEnvironment) => Promise<void>;
 			return { harness, calls, workspaces, select: (environment: ISessionCreationEnvironment) => select.call(harness, environment) };
@@ -1688,6 +1689,21 @@ suite('NewChatWidget', () => {
 				afterChange: ['saveDraft', 'cancelUpgrade', 'cancelCreation', 'cancelRestore', 'userSelection', 'workspace:cloud:false', 'createDraft', 'Environment: Cloud'],
 				afterReselection: afterChange,
 			});
+		});
+
+		test('picking the selected remote again reconnects it while its connection is lost', async () => {
+			const { harness, select } = createHarness(true);
+			const remote: ISessionCreationEnvironment = { id: 'agenthost-wsl', kind: 'remote', label: 'WSL', icon: Codicon.remote, providerIds: ['agenthost-wsl'] };
+			const connection = observableValue<RemoteAgentHostConnectionStatus>('connection', RemoteAgentHostConnectionStatus.connected);
+			const connects: string[] = [];
+			const host = upcastPartial<IAgentHostSessionsProvider>({ id: remote.id, connectionStatus: connection, connect: async () => { connects.push(connection.get().kind); } });
+			harness.sessionsProvidersService.getProvider = id => id === host.id ? host : undefined;
+			await select(remote);
+			for (const status of [RemoteAgentHostConnectionStatus.connected, RemoteAgentHostConnectionStatus.connecting, RemoteAgentHostConnectionStatus.reconnecting, RemoteAgentHostConnectionStatus.disconnected]) {
+				connection.set(status, undefined);
+				await select(remote);
+			}
+			assert.deepStrictEqual({ connects, environment: harness._pickedEnvironment.get()?.id }, { connects: ['reconnecting', 'disconnected'], environment: remote.id });
 		});
 
 		test('saves the draft and cancels pending work before clearing an incompatible workspace', async () => {
@@ -4393,10 +4409,10 @@ suite('NewChatWidget', () => {
 		]);
 	});
 
-	test('offers more folders only once the draft says its agent works in them, never before there is a draft', () => {
-		const supportsSessionFolders = Reflect.get(NewChatWidget.prototype, '_supportsSessionFolders') as (this: object, reader: IReader) => boolean;
+	test('offers more folders once the draft says its agent works in them, and does not know before there is a draft', () => {
+		const supportsSessionFolders = Reflect.get(NewChatWidget.prototype, '_supportsSessionFolders') as (this: object, reader: IReader) => boolean | undefined;
 		const draft = (supportsChatFolders: boolean | undefined) => upcastPartial<ISession>({ capabilities: constObservable({ supportsMultipleChats: false, supportsChatFolders }) });
-		assert.deepStrictEqual([undefined, draft(undefined), draft(false), draft(true)].map(session => derived(reader => supportsSessionFolders.call({ _session: constObservable(session) }, reader)).get()), [false, false, false, true]);
+		assert.deepStrictEqual([undefined, draft(undefined), draft(false), draft(true)].map(session => derived(reader => supportsSessionFolders.call({ _session: constObservable(session) }, reader)).get()), [undefined, false, false, true]);
 	});
 
 	test('shows the folders the user added as pills, and keeps them while a send clears the input', () => {

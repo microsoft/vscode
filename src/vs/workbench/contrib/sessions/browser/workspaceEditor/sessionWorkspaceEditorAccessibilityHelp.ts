@@ -27,11 +27,11 @@ export class SessionWorkspaceEditorAccessibilityHelp implements IAccessibleViewI
 	getProvider(_accessor: ServicesAccessor) {
 		const previouslyFocused = getActiveElement();
 		const content = [
-			localize('workspaceEditorHelp.overview', "You are in the Workspace editor. A workspace is a named set of folders that sessions work in, starting in its default folder. Use Tab and Shift+Tab to move between its fields: Icon, Color, Name, Add Folder and Folders."),
-			localize('workspaceEditorHelp.apply', "Nothing is saved until you activate Save, after the fields, for an existing workspace, or Create for a new one. Cancel discards your changes. Closing the editor any other way, such as with Escape, first asks whether to save them."),
+			localize('workspaceEditorHelp.overview', "You are in the Workspace editor. A workspace is a named set of folders that sessions work in, starting in its default folder. Use Tab and Shift+Tab to move between its fields: Icon, Color, Name, Folders and Add Folder. Until you type a name, a new workspace is named after its default folder."),
+			localize('workspaceEditorHelp.apply', "Nothing is saved until you activate Save, after the fields, for an existing workspace, or Create for a new one. Closing the editor, such as with Cancel or Escape, first asks whether to save unsaved changes."),
 			localize('workspaceEditorHelp.icon', "The Icon and Color buttons are at the start of the Name field, before the name: use Shift+Tab from Name to reach them, then Enter or Space to open the icon picker or the colors. The Reset to Default action after the icon picker's search field restores the default icon."),
 			localize('workspaceEditorHelp.color', "The colors are a group of options. Use the arrow keys, Home and End to choose a color, then Enter or Escape to close them. After the colors, Choose Custom Color opens the system color picker; Left Arrow moves back to the colors."),
-			localize('workspaceEditorHelp.folders', "The Folders table lists each folder's name and path; the default folder is announced as such. Use {0} and {1} to move between folders, then Tab to reach the focused folder's actions: Set as Default, which makes the folder the default, and Remove Folder. Use Left and Right Arrow to move between the actions and Enter or Space to run one.", '<keybinding:list.focusUp>', '<keybinding:list.focusDown>'),
+			localize('workspaceEditorHelp.folders', "The Folders table lists each folder's name and path; the default folder is announced as such. The first folder is the default, which sessions start in and whose customizations, such as skills and instructions, they use. Use {0} and {1} to move between folders, then Tab to reach the focused folder's actions: Set as Default, which makes the folder the default, and Remove Folder. Use Left and Right Arrow to move between the actions and Enter or Space to run one.", '<keybinding:list.focusUp>', '<keybinding:list.focusDown>'),
 			localize('workspaceEditorHelp.close', "Use {0} to close the editor. Focus returns to where it was.", '<keybinding:workbench.action.closeModalEditor>'),
 		];
 		return new AccessibleContentProvider(
@@ -60,8 +60,9 @@ export class SessionGroupEditorAccessibilityHelp implements IAccessibleViewImple
 		const previouslyFocused = getActiveElement();
 		const content = [
 			inline
-				? localize('groupEditorHelp.inlineOverview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between Name, Color, Icon and the buttons. Save or Create applies your changes; Cancel discards them. Closing the editor any other way, such as with Escape, first asks whether to save them.")
-				: localize('groupEditorHelp.overview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between its fields: Icon, Color and Name. Nothing is saved until you activate Save, after the fields, for an existing group, or Create for a new one. Cancel discards your changes. Closing the editor any other way, such as with Escape, first asks whether to save them."),
+				? localize('groupEditorHelp.inlineOverview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between Name, Color, Icon and the buttons.")
+				: localize('groupEditorHelp.overview', "You are editing a group of sessions. Use Tab and Shift+Tab to move between its fields: Icon, Color and Name."),
+			localize('groupEditorHelp.apply', "Use Save for an existing group or Create for a new one. Closing the editor, such as with Cancel or Escape, first asks whether to save unsaved changes."),
 			...inline ? [
 				localize('groupEditorHelp.inlineChoices', "Use Left and Right Arrow within the Color and Icon preset rows. Moving focus selects a choice in the draft. More Colors and More Icons are separate Tab stops that expand additional choices with Enter or Space. Reset to Default clears both color and icon."),
 				localize('groupEditorHelp.inlineExpanded', "Press Enter or F2 on the hex color to edit it. Tab reaches the color field: Left and Right change saturation, Up and Down change brightness. The next Tab stop adjusts hue with the arrow keys. In More Icons, search and move through icons to select one, or enter one emoji to use it immediately."),

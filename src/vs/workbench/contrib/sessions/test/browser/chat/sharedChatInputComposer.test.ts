@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import * as dom from '../../../../../../base/browser/dom.js';
-import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
@@ -102,7 +102,7 @@ suite('SharedChatInputComposer', () => {
 				return text;
 			},
 			setInput: (value: string) => { text = value; },
-			inputEditor: { getModel: () => undefined },
+			inputEditor: { getModel: () => undefined, getDomNode: () => null },
 			viewModel: { sessionResource: URI.parse('draft:/chat') },
 			supportsFileReferences: true,
 			getContrib: () => ({
@@ -434,6 +434,76 @@ suite('SharedChatInputComposer', () => {
 				attachments: ['context'],
 				readOnly: false,
 				focused: true,
+			});
+		});
+	}
+
+	for (const confirm of [false, true]) {
+		test(`keeps focus in a picker the declined send opened while the editor still reports focus (confirmation: ${confirm})`, async () => {
+			const root = dom.append(dom.getActiveWindow().document.body, dom.$('div'));
+			store.add(toDisposable(() => root.remove()));
+			const editorHost = dom.append(root, dom.$('div'));
+			const editor = dom.append(editorHost, dom.$<HTMLTextAreaElement>('textarea'));
+			const inputActions = dom.append(root, dom.$('div'));
+			const sendControl = dom.append(root, dom.$('button'));
+			const picker = dom.append(root, dom.$('input'));
+			// Like the code editor's focus tracker, the editor reports gaining focus at once but losing it only after a macrotask.
+			let editorFocused = false;
+			const blurTimeout = store.add(new MutableDisposable());
+			const hasWidgetFocus = () => {
+				if (dom.getWindow(editor).document.activeElement === editor) {
+					blurTimeout.clear();
+					editorFocused = true;
+				} else if (editorFocused && !blurTimeout.value) {
+					blurTimeout.value = disposableTimeout(() => {
+						blurTimeout.clear();
+						editorFocused = false;
+					}, 0);
+				}
+				return editorFocused;
+			};
+			const confirmation = new DeferredPromise<boolean>();
+			confirmation.complete(true);
+			const { composer, widget, state } = createComposer({
+				sendResult: false,
+				confirmSend: confirm ? confirmation : undefined,
+				// Like the new session view without a workspace, which opens the workspace picker instead of sending.
+				onSend: () => picker.focus(),
+			});
+			const input: ChatInputPart = Object.assign(Object.create(widget.input!), {
+				inputEnabled: true,
+				_inputEditor: {
+					hasWidgetFocus,
+					updateOptions: ({ readOnly }: { readOnly: boolean }) => { editor.readOnly = readOnly; },
+					focus: () => editor.focus(),
+				},
+				_inputEditorElement: editorHost,
+				attachmentsContainer: dom.append(root, dom.$('div')),
+				inputActionsToolbar: { getElement: () => inputActions },
+				secondaryToolbarContainer: dom.append(root, dom.$('div')),
+				dnd: { setDisabledOverlay: () => { } },
+				executeToolbar: { focus: () => sendControl.focus() },
+				setInputEnabled: ChatInputPart.prototype.setInputEnabled,
+				hasFocus: ChatInputPart.prototype.hasFocus,
+				focus: ChatInputPart.prototype.focus,
+			});
+			widget.domNode = root;
+			widget.input = input;
+			widget.inputEditor = { getModel: () => undefined, getDomNode: () => editorHost };
+			editor.focus();
+
+			const sent = await composer.submit(false);
+
+			assert.deepStrictEqual({
+				sent,
+				input: state().input.text,
+				readOnly: editor.readOnly,
+				pickerFocused: dom.getWindow(root).document.activeElement === picker,
+			}, {
+				sent: false,
+				input: 'Build it',
+				readOnly: false,
+				pickerFocused: true,
 			});
 		});
 	}

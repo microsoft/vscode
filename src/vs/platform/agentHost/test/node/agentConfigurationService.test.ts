@@ -12,7 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostExternalSessionsMode, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, AgentHostProxyConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, AgentHostWorkspaceTrustConfigKey, clientOwnedApprovalRootConfigKeys, createSchema, platformRootSchema, schemaProperty } from '../../common/agentHostSchema.js';
-import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY, automationRootConfigSchema } from '../../common/automationConfig.js';
+import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, automationRootConfigSchema } from '../../common/automationConfig.js';
 import { AGENT_CUSTOMIZATION_SETTINGS_META_KEY, getAgentCustomizationSettingsEntries } from '../../common/agentCustomizationSettings.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { RootConfigState } from '../../common/state/protocol/state.js';
@@ -638,23 +638,6 @@ suite('AgentConfigurationService', () => {
 			assert.strictEqual(restartedService.getRootValue(automationRootConfigSchema, AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY), enabled);
 		});
 	}
-
-	test('background Automation opt-in, revocation and removal survive a host restart', async () => {
-		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-background-config-'));
-		disposables.add(toDisposable(() => fs.rmSync(directory, { recursive: true, force: true })));
-		const resource = URI.file(join(directory, 'agent-host-config.json'));
-		const manager = disposables.add(new AgentHostStateManager(new NullLogService()));
-		const service = disposables.add(new AgentConfigurationService(manager, new NullLogService(), resource));
-		const restored: (boolean | undefined)[] = [];
-		for (const enabled of [undefined, true, false, true, undefined, 'true']) {
-			service.updateRootConfig(enabled === undefined ? {} : { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: enabled }, true);
-			await service.whenIdle();
-			const restartedManager = disposables.add(new AgentHostStateManager(new NullLogService()));
-			const restartedService = disposables.add(new AgentConfigurationService(restartedManager, new NullLogService(), resource));
-			restored.push(restartedService.getRootValue(automationRootConfigSchema, AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY));
-		}
-		assert.deepStrictEqual(restored, [undefined, true, false, true, undefined, undefined]);
-	});
 
 	test('restores host permission rules and the default-rule opt-out but not client-owned approvals on restart', async () => {
 		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));

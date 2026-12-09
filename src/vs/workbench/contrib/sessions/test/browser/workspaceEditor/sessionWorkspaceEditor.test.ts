@@ -57,10 +57,12 @@ import { IEditorGroup, IEditorGroupsService } from '../../../../../services/edit
 import { EditorService } from '../../../../../services/editor/browser/editorService.js';
 import { CloseAllEditorsAction } from '../../../../../browser/parts/editor/editorActions.js';
 import '../../../browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
-import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { INewSessionWorkspaceOptions, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
-import { EditorWindowSessionsContext } from '../../../browser/views/sessionsView.js';
+import { EditorWindowSessionsContext, ISessionsViewLocator, SessionsView } from '../../../browser/views/sessionsView.js';
+import { SessionsList } from '../../../browser/views/sessionsList.js';
+import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 
@@ -156,7 +158,12 @@ suite('SessionWorkspaceEditor', () => {
 		let saveConfirmAnswer: Promise<ConfirmResult> = Promise.resolve(ConfirmResult.CANCEL);
 		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({
 			showOpenDialog: async options => { dialogs.push(options); return pickedFolders; },
-			showSaveConfirm: async names => { saveConfirms.push(names.map(name => String(name)).join(', ')); return saveConfirmAnswer; },
+		}));
+		instantiationService.stub(IDialogService, upcastPartial<IDialogService>({
+			prompt: async prompt => {
+				saveConfirms.push(prompt.message);
+				return { result: await saveConfirmAnswer } as never;
+			},
 		}));
 		const calls: string[] = [];
 		const errors: string[] = [];
@@ -245,7 +252,7 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label && !candidate.closest('[hidden]'))!;
-		/** Chooses Add Folder, the action at the end of the Folders label's line. */
+		/** Chooses Add Folder, the action under the folders table. */
 		const addFolder = () => container.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')!.click();
 		/** Saves what the user changed, as Save does, and waits for it. */
 		const save = async () => {
@@ -306,7 +313,7 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({ initial, withFolder, callsBeforeCreate, calls, closes }, {
 			initial: { folders: [], create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
 			// Adding a folder names the workspace after it
-			withFolder: { folders: [`${home}/work/vscode`], create: 'enabled', reason: '' },
+			withFolder: { folders: [`${home}/work/vscode (default)`], create: 'enabled', reason: '' },
 			callsBeforeCreate: [],
 			calls: ['create {"name":"Agents","folders":["/work/vscode"]}'],
 			closes: 1,
@@ -365,6 +372,53 @@ suite('SessionWorkspaceEditor', () => {
 
 		// As the simple file dialog shows the label; the system's dialog takes the label with its mnemonic
 		assert.deepStrictEqual(dialogs.map(options => typeof options.openLabel === 'string' ? options.openLabel : options.openLabel?.withoutMnemonic), ['Select']);
+	});
+
+	test('a new workspace\'s empty Name says it is named after its first folder until the user types a name, Add Folder follows the folders, and the Folders field always says what the default folder is for, a sentence on each line', async () => {
+		const run = async (target: SessionWorkspaceEditorTarget, picked: URI[], typed: string[] = []) => {
+			const { container, widget, addFolder, typeName } = createWidget(target, picked);
+			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const table = container.querySelector('.session-workspace-editor-folders-table')!;
+			const view = () => {
+				const description = container.querySelector<HTMLElement>('.session-workspace-editor-description')!;
+				return { name: input.value, placeholder: input.placeholder, description: description.hidden ? undefined : Array.from(description.children, line => line.textContent) };
+			};
+			const before = view();
+			typed.forEach(typeName);
+			addFolder();
+			await widget.flush();
+			const addFolderAfterFolders = !!(table.compareDocumentPosition(container.querySelector('.session-workspace-editor-add-folder')!) & Node.DOCUMENT_POSITION_FOLLOWING);
+			return { before, after: view(), addFolderAfterFolders };
+		};
+		const defaultFolder = [
+			'Sessions start in the default folder and use its customizations.',
+			'The first folder is the default. Use Set as Default to change it.',
+		];
+
+		assert.deepStrictEqual({
+			// From no folder to one
+			oneFolder: await run({ kind: 'new' }, [vscode]),
+			// A name typed and cleared no longer follows the folders
+			typedAndCleared: await run({ kind: 'new' }, [vscode], ['Release', '']),
+			// Several folders
+			existing: await run({ kind: 'edit', workspace: agents }, []),
+		}, {
+			oneFolder: {
+				before: { name: '', placeholder: 'Named after the first folder you add', description: defaultFolder },
+				after: { name: 'vscode', placeholder: 'Named after the first folder you add', description: defaultFolder },
+				addFolderAfterFolders: true,
+			},
+			typedAndCleared: {
+				before: { name: '', placeholder: 'Named after the first folder you add', description: defaultFolder },
+				after: { name: '', placeholder: 'Workspace name', description: defaultFolder },
+				addFolderAfterFolders: true,
+			},
+			existing: {
+				before: { name: 'Agents', placeholder: 'Workspace name', description: defaultFolder },
+				after: { name: 'Agents', placeholder: 'Workspace name', description: defaultFolder },
+				addFolderAfterFolders: true,
+			},
+		});
 	});
 
 	test('adding folders tells screen readers which were added and which the workspace already has', async () => {
@@ -431,7 +485,7 @@ suite('SessionWorkspaceEditor', () => {
 		}, {
 			initial: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`] },
 			defaultSet: { folders: [`${home}/work/vscode-docs (default)`, `${home}/work/vscode`] },
-			lastFolder: { folders: [`${home}/work/vscode`], remove: 'Remove Folder' },
+			lastFolder: { folders: [`${home}/work/vscode (default)`], remove: 'Remove Folder' },
 			noFolder: { folders: [], save: 'Save (disabled)', reason: 'Add a folder: a workspace needs at least one.' },
 			closesWithoutFolder: 0,
 			buttons: ['Cancel', 'Save'],
@@ -775,13 +829,11 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('with the appearance setting, a new group\'s default name is no unsaved change, and Cancel discards a change without asking', () => {
-		const { widget, button, typeName } = createWidget({ kind: 'newGroup' }, [], undefined, undefined, undefined, true);
+	test('with the appearance setting, a new group\'s default name is no unsaved change', () => {
+		const { widget, typeName } = createWidget({ kind: 'newGroup' }, [], undefined, undefined, undefined, true);
 		const opened = widget.hasUnsavedChanges;
 		typeName('Draft');
-		const named = widget.hasUnsavedChanges;
-		button('Cancel').click();
-		assert.deepStrictEqual({ opened, named, cancelled: widget.hasUnsavedChanges }, { opened: false, named: true, cancelled: false });
+		assert.deepStrictEqual({ opened, named: widget.hasUnsavedChanges }, { opened: false, named: true });
 	});
 
 	test('blank group names resolve to a default only when saved', async () => {
@@ -1818,11 +1870,11 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('closing the editor with unsaved changes asks once whether to save them, by Close, Escape or a click outside it, but not by Cancel; Save saves them, or keeps the editor open on the field it still needs', async () => {
+	test('closing the editor with unsaved changes asks once whether to save them, including by Cancel, Close, Escape or a click outside it; Save saves them, or keeps the editor open on the field it still needs', async () => {
 		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
 		/** Opens the editor in an editor group, as the modal does, whose Close closes it, and Escape and a click outside it close all its editors. */
-		const open = async (target: SessionWorkspaceEditorTarget) => {
-			const context = createWidget(target, [vscode]);
+		const open = async (target: SessionWorkspaceEditorTarget, appearanceEnabled = false) => {
+			const context = createWidget(target, [vscode], undefined, undefined, undefined, appearanceEnabled);
 			const part = await createEditorPart(context.instantiationService, disposables.add(new DisposableStore()));
 			context.instantiationService.stub(IEditorGroupsService, part);
 			context.instantiationService.stub(IEditorService, disposables.add(context.instantiationService.createInstance(EditorService, undefined)));
@@ -1834,16 +1886,21 @@ suite('SessionWorkspaceEditor', () => {
 			const input = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
 			await group.openEditor(input, { pinned: true });
 			const container = (group.activeEditorPane as SessionWorkspaceEditor).getContainer()!;
-			const nameInput = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const nameInput = container.querySelector<HTMLInputElement>(appearanceEnabled ? '.appearance-editor-name-field input' : '.session-workspace-editor-name-field input')!;
 			const typeName = (value: string) => {
 				nameInput.value = value;
 				nameInput.dispatchEvent(new Event('input'));
 			};
-			const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
+			const addFolder = async () => {
+				container.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')!.click();
+				await timeout(0);
+			};
+			const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label && !candidate.closest('[hidden]'))!;
 			const focused = () => {
 				const active = mainWindow.document.activeElement;
 				return active === nameInput ? 'Name' : container.querySelector('.session-workspace-editor-add-folder')?.contains(active) ? 'Add Folder' : 'elsewhere';
 			};
+			const outcomes = () => context.actions().map(action => (action as { outcome: string }).outcome);
 			/** What happened, after which the editor closes, without saving, and lets go of its widget. */
 			const result = async () => {
 				const state = { asked: [...context.saveConfirms], open: group.contains(input), name: group.contains(input) ? nameInput.value : undefined, calls: [...context.calls] };
@@ -1854,7 +1911,7 @@ suite('SessionWorkspaceEditor', () => {
 				await input.whenClosed();
 				return state;
 			};
-			return { ...context, group, input, typeName, button, focused, result, closeAll };
+			return { ...context, group, input, typeName, addFolder, button, focused, outcomes, result, closeAll };
 		};
 		const scenarios = {
 			// Opening and closing asks nothing, also a new workspace with nothing typed
@@ -1866,6 +1923,21 @@ suite('SessionWorkspaceEditor', () => {
 			cleanNew: async () => {
 				const { group, result } = await open({ kind: 'new' });
 				await group.closeAllEditors();
+				return result();
+			},
+			// Clicking Cancel with no changes closes immediately without asking
+			cancelCleanNew: async () => {
+				const { group, button, result } = await open({ kind: 'new' });
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				return result();
+			},
+			cancelCleanEdit: async () => {
+				const { group, button, result } = await open({ kind: 'edit', workspace: agents });
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
 				return result();
 			},
 			// Cancel in the question keeps the editor open, with what the user changed
@@ -1888,10 +1960,119 @@ suite('SessionWorkspaceEditor', () => {
 				await closing;
 				return result();
 			},
-			// Cancel in the editor discards the changes without asking
-			cancel: async () => {
-				const { group, typeName, button, result } = await open({ kind: 'edit', workspace: agents });
+			// Cancel in the editor asks whether to save unsaved changes, just as Close and Escape do
+			cancelEditKeep: async () => {
+				const { typeName, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'edit', workspace: agents });
 				typeName('Platform');
+				const answer = new DeferredPromise<ConfirmResult>();
+				answerSaveConfirm(answer.p);
+				button('Cancel').click();
+				await timeout(0);
+				answer.complete(ConfirmResult.CANCEL);
+				await timeout(0);
+				const loggedWhileOpen = outcomes();
+				return { ...await result(), loggedWhileOpen };
+			},
+			cancelEditDiscard: async () => {
+				const { group, typeName, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				answerSaveConfirm(ConfirmResult.DONT_SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				const state = await result();
+				return { ...state, logged: outcomes() };
+			},
+			cancelEditSave: async () => {
+				const { group, typeName, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'edit', workspace: agents });
+				typeName('Platform');
+				answerSaveConfirm(ConfirmResult.SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				const state = await result();
+				return { ...state, logged: outcomes() };
+			},
+			cancelNewKeep: async () => {
+				const { typeName, addFolder, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'new' });
+				typeName('Platform');
+				await addFolder();
+				const answer = new DeferredPromise<ConfirmResult>();
+				answerSaveConfirm(answer.p);
+				button('Cancel').click();
+				await timeout(0);
+				answer.complete(ConfirmResult.CANCEL);
+				await timeout(0);
+				const loggedWhileOpen = outcomes();
+				return { ...await result(), loggedWhileOpen };
+			},
+			cancelNewDiscard: async () => {
+				const { group, typeName, addFolder, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'new' });
+				typeName('Platform');
+				await addFolder();
+				answerSaveConfirm(ConfirmResult.DONT_SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				const state = await result();
+				return { ...state, logged: outcomes() };
+			},
+			cancelNewSave: async () => {
+				const { group, typeName, addFolder, button, answerSaveConfirm, outcomes, result } = await open({ kind: 'new' });
+				typeName('Platform');
+				await addFolder();
+				answerSaveConfirm(ConfirmResult.SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				const state = await result();
+				return { ...state, logged: outcomes() };
+			},
+			cancelNewFolderOnlySave: async () => {
+				const { group, addFolder, button, answerSaveConfirm, result } = await open({ kind: 'new' });
+				await addFolder();
+				answerSaveConfirm(ConfirmResult.SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				return result();
+			},
+			cancelNewSaveWithoutFolder: async () => {
+				const { typeName, button, answerSaveConfirm, focused, result } = await open({ kind: 'new' });
+				typeName('Platform');
+				const answer = new DeferredPromise<ConfirmResult>();
+				answerSaveConfirm(answer.p);
+				button('Cancel').click();
+				await timeout(0);
+				answer.complete(ConfirmResult.SAVE);
+				await timeout(0);
+				const focus = focused();
+				return { ...await result(), focused: focus };
+			},
+			cancelNewGroupDiscard: async () => {
+				const { group, typeName, button, answerSaveConfirm, result } = await open({ kind: 'newGroup' });
+				typeName('Ops');
+				answerSaveConfirm(ConfirmResult.DONT_SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				return result();
+			},
+			cancelEditGroupKeep: async () => {
+				const { typeName, button, answerSaveConfirm, result } = await open({ kind: 'group', group: release });
+				typeName('Release work');
+				const answer = new DeferredPromise<ConfirmResult>();
+				answerSaveConfirm(answer.p);
+				button('Cancel').click();
+				await timeout(0);
+				answer.complete(ConfirmResult.CANCEL);
+				await timeout(0);
+				return result();
+			},
+			cancelInlineGroupSave: async () => {
+				const { group, typeName, button, answerSaveConfirm, result } = await open({ kind: 'group', group: release }, true);
+				typeName('Release work');
+				answerSaveConfirm(ConfirmResult.SAVE);
 				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
 				button('Cancel').click();
 				await closed;
@@ -1974,21 +2155,34 @@ suite('SessionWorkspaceEditor', () => {
 			results[name] = await scenario();
 		}
 
+		const asked = ['Do you want to save the changes you made?'];
 		assert.deepStrictEqual(results, {
 			clean: { asked: [], open: false, name: undefined, calls: [] },
 			cleanNew: { asked: [], open: false, name: undefined, calls: [] },
-			keep: { asked: ['Agents'], open: true, name: 'Platform', calls: [] },
-			discard: { asked: ['Agents'], open: false, name: undefined, calls: [] },
-			cancel: { asked: [], open: false, name: undefined, calls: [] },
-			save: { asked: ['Agents'], open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'] },
-			saveWithoutName: { asked: ['Agents'], open: true, name: '', calls: [], focused: 'Name' },
-			saveWithoutFolder: { asked: ['New Workspace'], open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
-			saveGroup: { asked: ['Release'], open: false, name: undefined, calls: ['renameGroup release Release work'] },
-			discardNewGroup: { asked: ['New Group'], open: false, name: undefined, calls: [] },
-			closeAllDiscard: { asked: ['Agents'], open: false, name: undefined, calls: [] },
-			closeAllSave: { asked: ['Release'], open: false, name: undefined, calls: ['renameGroup release Release work'] },
-			closeAllCancel: { asked: ['Agents'], open: true, name: 'Platform', calls: [] },
-			revertThenEdit: { asked: ['Agents'], open: true, name: 'Docs', calls: [], reverted: { name: 'Agents', asks: false } },
+			cancelCleanNew: { asked: [], open: false, name: undefined, calls: [] },
+			cancelCleanEdit: { asked: [], open: false, name: undefined, calls: [] },
+			keep: { asked, open: true, name: 'Platform', calls: [] },
+			discard: { asked, open: false, name: undefined, calls: [] },
+			cancelEditKeep: { asked, open: true, name: 'Platform', calls: [], loggedWhileOpen: [] },
+			cancelEditDiscard: { asked, open: false, name: undefined, calls: [], logged: ['cancelled'] },
+			cancelEditSave: { asked, open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'], logged: ['done'] },
+			cancelNewKeep: { asked, open: true, name: 'Platform', calls: [], loggedWhileOpen: [] },
+			cancelNewDiscard: { asked, open: false, name: undefined, calls: [], logged: ['cancelled'] },
+			cancelNewSave: { asked, open: false, name: undefined, calls: ['create {"name":"Platform","folders":["/work/vscode"]}'], logged: ['done'] },
+			cancelNewFolderOnlySave: { asked, open: false, name: undefined, calls: ['create {"name":"vscode","folders":["/work/vscode"]}'] },
+			cancelNewSaveWithoutFolder: { asked, open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
+			cancelNewGroupDiscard: { asked, open: false, name: undefined, calls: [] },
+			cancelEditGroupKeep: { asked, open: true, name: 'Release work', calls: [] },
+			cancelInlineGroupSave: { asked, open: false, name: undefined, calls: ['renameGroup release Release work'] },
+			save: { asked, open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'] },
+			saveWithoutName: { asked, open: true, name: '', calls: [], focused: 'Name' },
+			saveWithoutFolder: { asked, open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
+			saveGroup: { asked, open: false, name: undefined, calls: ['renameGroup release Release work'] },
+			discardNewGroup: { asked, open: false, name: undefined, calls: [] },
+			closeAllDiscard: { asked, open: false, name: undefined, calls: [] },
+			closeAllSave: { asked, open: false, name: undefined, calls: ['renameGroup release Release work'] },
+			closeAllCancel: { asked, open: true, name: 'Platform', calls: [] },
+			revertThenEdit: { asked, open: true, name: 'Docs', calls: [], reverted: { name: 'Agents', asks: false } },
 		});
 	});
 
@@ -2156,16 +2350,11 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({
 			owned: await prompt(agents),
 			usersFile: await prompt({ ...agents, uri: URI.file('/work/agents.code-workspace'), owned: false }),
-			folder: await prompt({ ...agents, uri: vscode, folders: [vscode], owned: false }),
-			// A folder of its own, even named like a workspace file, has no file to delete
-			folderNamedLikeFile: await prompt({ ...agents, uri: URI.file('/work/x.code-workspace'), folders: [URI.file('/work/x.code-workspace')], owned: true }),
 			// A workspace whose file is gone has none to delete
 			missingFile: await prompt({ ...agents, missing: true }),
 		}, {
 			owned: { buttons: ['&&Remove Workspace', '&&Delete Workspace and File'], detail: 'Its sessions are kept and listed by their folders. Delete Workspace and File also moves its workspace file to the trash.' },
 			usersFile: { buttons: ['&&Remove Workspace', '&&Delete Workspace and Its File'], detail: `Its sessions are kept and listed by their folders. Delete Workspace and Its File also moves your workspace file ${home}/work/agents.code-workspace to the trash.` },
-			folder: { buttons: ['&&Remove Workspace'], detail: 'Its sessions are kept and listed by their folders.' },
-			folderNamedLikeFile: { buttons: ['&&Remove Workspace'], detail: 'Its sessions are kept and listed by their folders.' },
 			missingFile: { buttons: ['&&Remove Workspace'], detail: 'Its sessions are kept and listed by their folders.' },
 		});
 	});
@@ -2290,19 +2479,26 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('New Workspace... opens a new session in the workspace it created, as a workspace\'s New Session does, whatever the window showed, and nothing when cancelled', async () => {
+	test('New Workspace... opens a new session in the workspace it created, as a workspace\'s New Session does, whatever the window showed, unless the workspace picker selects it itself, reveals it in the sessions list, and does nothing when cancelled', async () => {
 		const run = async (created: IRecentSessionWorkspace | undefined, arg?: unknown) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			const opened: string[] = [];
+			const revealed: string[] = [];
+			let source: string | undefined;
 			// Where the window opens it: the Agents window in its new-session view, an editor window in its composer
 			instantiationService.stub(ISessionsNavigationService, upcastPartial<ISessionsNavigationService>({
 				openNewSessionInWorkspace: async (workspace, like) => {
 					opened.push(`${workspace.uri.path} ${workspace.name} ${workspace.folders.map(folder => folder.path).join(',')} like ${like?.sessionId}`);
 				},
 			}));
+			// The sessions list of the window, which shows the workspace among the others
+			const sessionsView = upcastPartial<SessionsView>({ sessionsControl: upcastPartial<SessionsList>({ revealWorkspace: uri => { revealed.push(uri.path); return true; } }) });
+			instantiationService.stub(IViewsService, upcastPartial<IViewsService>({ getViewWithId: <T>() => sessionsView as T }));
+			instantiationService.stub(ISessionsViewLocator, upcastPartial<ISessionsViewLocator>({ getEmbeddedView: () => undefined }));
 			// The editor creates the workspace, or is closed without, and closes
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
 				openEditor: async input => {
+					source = (input as SessionWorkspaceEditorInput).target.source;
 					if (created) {
 						(input as SessionWorkspaceEditorInput).didApply(created);
 					}
@@ -2311,22 +2507,25 @@ suite('SessionWorkspaceEditor', () => {
 				},
 			}));
 			const workspace = await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(NEW_SESSION_WORKSPACE_COMMAND_ID)!.handler(accessor, arg));
-			return { opened, returned: (workspace as IRecentSessionWorkspace | undefined)?.name };
+			return { source, opened, revealed, returned: (workspace as IRecentSessionWorkspace | undefined)?.name };
 		};
 		// A workspace of one folder has no workspace file: it is the folder
 		const notes = URI.file('/work/notes');
+		const openedAgents = `${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`;
 
 		assert.deepStrictEqual({
 			severalFolders: await run(agents),
 			oneFolder: await run({ uri: notes, name: 'Notes', folders: [notes], owned: true }),
 			// The Workspaces header's +, which passes its section
 			workspacesHeader: await run(agents, { id: WORKSPACES_SECTION_ID, sessions: [] }),
+			picker: await run(agents, { source: 'picker', openNewSession: false } satisfies INewSessionWorkspaceOptions),
 			cancelled: await run(undefined),
 		}, {
-			severalFolders: { opened: [`${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`], returned: 'Agents' },
-			oneFolder: { opened: ['/work/notes Notes /work/notes like undefined'], returned: 'Notes' },
-			workspacesHeader: { opened: [`${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`], returned: 'Agents' },
-			cancelled: { opened: [], returned: undefined },
+			severalFolders: { source: 'newMenuOrCommandPalette', opened: [openedAgents], revealed: [agents.uri.path], returned: 'Agents' },
+			oneFolder: { source: 'newMenuOrCommandPalette', opened: ['/work/notes Notes /work/notes like undefined'], revealed: ['/work/notes'], returned: 'Notes' },
+			workspacesHeader: { source: 'sessionsList', opened: [openedAgents], revealed: [agents.uri.path], returned: 'Agents' },
+			picker: { source: 'picker', opened: [], revealed: [agents.uri.path], returned: 'Agents' },
+			cancelled: { source: 'newMenuOrCommandPalette', opened: [], revealed: [], returned: undefined },
 		});
 	});
 
@@ -2356,7 +2555,7 @@ suite('SessionWorkspaceEditor', () => {
 		]);
 	});
 
-	test('Open in Editor opens a new editor window on the workspace file or a standalone folder, and refuses a missing workspace', async () => {
+	test('Open in Editor opens a new editor window on the workspace file, and refuses a missing workspace', async () => {
 		const open = async (workspace: IRecentSessionWorkspace) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			const opened: (string | { toOpen: string[]; forceNewWindow: boolean | undefined })[] = [];
@@ -2378,17 +2577,12 @@ suite('SessionWorkspaceEditor', () => {
 		const remoteFolder = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/work/remote' });
 		assert.deepStrictEqual({
 			file: await open(agents),
-			folder: await open({ ...agents, uri: vscode, folders: [vscode], owned: false }),
-			// A standalone folder whose name looks like a workspace file is still a folder
-			folderNamedLikeWorkspaceFile: await open({ ...agents, uri: URI.file('/work/x.code-workspace'), folders: [URI.file('/work/x.code-workspace')], owned: false }),
 			missingFile: await open({ ...agents, missing: true }),
 			// An editor window opens only a workspace on this computer
 			remoteFile: await open({ ...agents, uri: URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/ws/remote.code-workspace' }), folders: [remoteFolder] }),
 			remoteFolder: await open({ ...agents, uri: remoteFolder, folders: [remoteFolder], owned: false }),
 		}, {
 			file: [{ toOpen: ['workspace /user/AgentsWorkspaces/Agents.code-workspace'], forceNewWindow: true }],
-			folder: [{ toOpen: ['folder /work/vscode'], forceNewWindow: true }],
-			folderNamedLikeWorkspaceFile: [{ toOpen: ['folder /work/x.code-workspace'], forceNewWindow: true }],
 			missingFile: ['info The workspace file of \'Agents\' is missing. Edit the workspace to repair it, or remove it.'],
 			remoteFile: [],
 			remoteFolder: [],
@@ -2408,5 +2602,31 @@ suite('SessionWorkspaceEditor', () => {
 		}));
 		await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID)!.handler(accessor));
 		assert.deepStrictEqual(offered, ['Agents']);
+	});
+
+	test('the draft compares folders in their order, with the comparer it is given', () => {
+		const ignoreCase = (a: URI, b: URI) => extUriIgnorePathCase.isEqual(a, b);
+		const otherCaseVscode = URI.file('/WORK/VSCODE');
+		const applied = { name: 'Agents', folders: [vscode, docs] };
+		const reordered = new SessionWorkspaceDraftModel({ name: 'Agents', folders: [docs, vscode] }, true, isEqual);
+		const otherCase = new SessionWorkspaceDraftModel({ name: 'Agents', folders: [otherCaseVscode, docs] }, true, ignoreCase);
+		const rebased = new SessionWorkspaceDraftModel(applied, true, isEqual);
+		const rebasedChanged = rebased.rebase(applied, { ...applied, folders: [docs, vscode] });
+
+		assert.deepStrictEqual({
+			reorderedUpdate: reordered.getUpdate(applied)?.folders?.map(folder => folder.path),
+			reorderedHasChanges: reordered.hasChanges(applied),
+			otherCaseUpdate: otherCase.getUpdate(applied),
+			otherCaseHasChanges: otherCase.hasChanges(applied),
+			otherCaseWithCase: new SessionWorkspaceDraftModel({ name: 'Agents', folders: [otherCaseVscode, docs] }, true, isEqual).hasChanges(applied),
+			rebased: { changed: rebasedChanged, folders: rebased.folders.map(folder => folder.path) },
+		}, {
+			reorderedUpdate: ['/work/vscode-docs', '/work/vscode'],
+			reorderedHasChanges: true,
+			otherCaseUpdate: undefined,
+			otherCaseHasChanges: false,
+			otherCaseWithCase: true,
+			rebased: { changed: true, folders: ['/work/vscode-docs', '/work/vscode'] },
+		});
 	});
 });

@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { equals } from '../../../../base/common/arrays.js';
 import { ErrorNoTelemetry } from '../../../../base/common/errors.js';
 import type { IObservable } from '../../../../base/common/observable.js';
-import { dirname, extUriBiasedIgnorePathCase, joinPath } from '../../../../base/common/resources.js';
+import { dirname, extUriBiasedIgnorePathCase, IExtUri, joinPath } from '../../../../base/common/resources.js';
 import type { URI } from '../../../../base/common/uri.js';
 import type { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -18,8 +19,11 @@ export function getOwnedSessionWorkspacesHome(environmentService: IEnvironmentSe
 	return joinPath(dirname(environmentService.untitledWorkspacesHome), 'AgentsWorkspaces');
 }
 
-/** Whether `uri` is a workspace file that {@link ISessionWorkspacesService.createWorkspace} wrote: `<home>/<id>/<name>.code-workspace`. */
-function isOwnedSessionWorkspaceFile(uri: URI, environmentService: IEnvironmentService): boolean {
+/**
+ * Whether `uri` is a workspace file that {@link ISessionWorkspacesService.createWorkspace} wrote: `<home>/<id>/<name>.code-workspace`.
+ * The home is next to the folder of VS Code's untitled workspaces and is compared as `isUntitledWorkspace` compares that one.
+ */
+export function isOwnedSessionWorkspaceFile(uri: URI, environmentService: IEnvironmentService): boolean {
 	return extUriBiasedIgnorePathCase.isEqual(dirname(dirname(uri)), getOwnedSessionWorkspacesHome(environmentService));
 }
 
@@ -66,7 +70,7 @@ export class SessionWorkspaceError extends ErrorNoTelemetry {
 
 /** A workspace known to the sessions catalogue. File-backed names and folders come from the workspace file, never from session metadata. */
 export interface IRecentSessionWorkspace {
-	/** The workspace file, or the folder URI for a standalone folder, which only a workspace created before workspaces always had a file can be. */
+	/** The workspace file. */
 	readonly uri: URI;
 	readonly name: string;
 	/** The default folder is first. */
@@ -83,13 +87,28 @@ export interface IRecentSessionWorkspace {
 	readonly color?: string;
 }
 
+/** The workspace's file and the files it had before a rename, which existing sessions may still reference. */
+export function getSessionWorkspaceUris(workspace: IRecentSessionWorkspace): readonly URI[] {
+	return [workspace.uri, ...workspace.previousUris ?? []];
+}
+
+/** Whether `uri` is the workspace's file, now or before a rename. */
+export function isSessionWorkspaceUri(workspace: IRecentSessionWorkspace, uri: URI, extUri: IExtUri): boolean {
+	return getSessionWorkspaceUris(workspace).some(candidate => extUri.isEqual(candidate, uri));
+}
+
+/** Whether two lists of a workspace's folders have the same folders in the same order: the same default folder first. */
+export function isSameSessionWorkspaceFolders(a: readonly URI[], b: readonly URI[], extUri: Pick<IExtUri, 'isEqual'>): boolean {
+	return equals(a, b, (folder, other) => extUri.isEqual(folder, other));
+}
+
 /** A workspace file as it is read now. */
 export interface IResolvedSessionWorkspaceFile extends IRecentSessionWorkspace {
 	/** Whether folder entries of the file were not read, such as invalid ones or paths on a remote, so {@link folders} are not all of its folders. */
 	readonly skippedFolders: boolean;
 }
 
-/** Appearance saved in a workspace file, or in application storage for a standalone folder. */
+/** Appearance saved in a workspace file, or in application storage when it cannot be written there. */
 export interface ISessionWorkspaceAppearance {
 	/** The ID of a registered icon. */
 	readonly icon?: string;
