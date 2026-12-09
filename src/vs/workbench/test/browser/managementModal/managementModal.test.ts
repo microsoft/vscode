@@ -563,6 +563,17 @@ suite('ManagementModalWidget', () => {
 		assert.strictEqual(widget.domNode.classList.contains('narrow'), true);
 	});
 
+	test('the table\'s scrollbar follows when focus scrolls a table wider than the modal sideways', () => {
+		const { container } = create({}, 300);
+		const viewport = container.querySelector<HTMLElement>('.management-modal-collection-viewport')!;
+		const slider = () => container.querySelector<HTMLElement>('.management-modal-collection > .monaco-scrollable-element > .scrollbar.horizontal > .slider')!.style.left;
+		const before = slider();
+		// As the browser does when focus lands on a cell past the right edge; it sends the scroll event later.
+		viewport.scrollLeft = viewport.scrollWidth;
+		viewport.dispatchEvent(new Event('scroll'));
+		assert.deepStrictEqual({ scrolled: viewport.scrollLeft > 0, before, sliderMoved: slider() !== before }, { scrolled: true, before: '0px', sliderMoved: true });
+	});
+
 	test('names its regions for screen readers and shares its accessibility help', () => {
 		const { container } = create();
 		const headerTable = container.querySelector<HTMLElement>('.monaco-table .monaco-split-view2')!;

@@ -527,6 +527,12 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			horizontalScrollbarSize: 10,
 		}));
 		this.collection.appendChild(this.collectionScrollable.getDomNode());
+		// Focus moving to a cell scrolls a table wider than the modal sideways on its own, so the scrollbar follows it.
+		this._register(dom.addDisposableListener(viewport, dom.EventType.SCROLL, () => {
+			if (this.collectionScrollable.getScrollPosition().scrollLeft !== viewport.scrollLeft) {
+				this.collectionScrollable.setScrollPosition({ scrollLeft: viewport.scrollLeft });
+			}
+		}));
 		this.collectionMessage = dom.append(this.content, dom.$('.management-modal-collection-message'));
 		this.collectionMessage.hidden = true;
 		for (const { item } of this.navigationItems.values()) {
