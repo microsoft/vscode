@@ -26,6 +26,7 @@ import { IUriIdentityService } from '../../../../../../platform/uriIdentity/comm
 import type { ICustomizationSyncProvider } from '../../../common/customizationHarnessService.js';
 import { ILanguageModelToolsService, IToolData, IToolSet } from '../../../common/tools/languageModelToolsService.js';
 import { RenameToolId } from '../../tools/renameTool.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { AgentCustomizationSyncProvider } from './agentCustomizationSyncProvider.js';
 import { resolveCustomizationRefs, resolveLocalCustomAgents } from './agentHostLocalCustomizations.js';
@@ -278,6 +279,7 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 		@IAgentHostToolSetEnablementService private readonly _toolSetEnablementService: IAgentHostToolSetEnablementService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
+		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
 	) {
 		super();
 		this._allToolsObs = this._toolsService.observeTools(undefined);
@@ -441,7 +443,9 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 				const toolSets = this._allToolSetsObs.read(reader);
 				const enablement = this._toolSetEnablementService.observe(sessionType).read(reader);
 				const isCopilotSession = isCopilotAgentHostSessionType(sessionType);
-				const semanticSearchTool = isCopilotSession
+				const canUseSemanticSearch = this._chatEntitlementService.entitlementObs.read(reader) !== ChatEntitlement.Unknown
+					|| this._chatEntitlementService.anonymousObs.read(reader);
+				const semanticSearchTool = isCopilotSession && canUseSemanticSearch
 					? tools.find(tool => tool.id === CLIENT_SEMANTIC_SEARCH_TOOL_ID)
 					: undefined;
 				const enabledToolIds = new Set<string>();
@@ -458,7 +462,13 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 				// This recomputes whenever tools, tool sets or their members change, so the full reference names are
 				// computed once per recompute rather than once per tool.
 				const getAgentFileToolReferenceName = createAgentFileToolReferenceNameResolver(this._toolsService);
-				return coalesce(tools.filter(tool => tool.source.type !== 'mcp' && tool.id !== RenameToolId && (isCopilotSession || !tool.tags?.includes(COPILOT_AGENT_HOST_ONLY_TOOL_TAG)) && (enabledToolIds.has(tool.id) || tool === semanticSearchTool)).map(tool => {
+				return coalesce(tools.filter(tool =>
+					tool.source.type !== 'mcp'
+					&& tool.id !== RenameToolId
+					&& (isCopilotSession || !tool.tags?.includes(COPILOT_AGENT_HOST_ONLY_TOOL_TAG))
+					&& !(isCopilotSession && !canUseSemanticSearch && tool.id === CLIENT_SEMANTIC_SEARCH_TOOL_ID)
+					&& (enabledToolIds.has(tool.id) || tool === semanticSearchTool)
+				).map(tool => {
 					if (!isCopilotSession) {
 						return toolDataToDefinition(tool, getAgentFileToolReferenceName(tool));
 					}
