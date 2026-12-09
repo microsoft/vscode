@@ -69,6 +69,8 @@ export interface IUnwrappedSnapshot {
 	readonly hours: readonly number[];
 	/** Turn starts by local day of week, Sunday first. */
 	readonly weekdays: readonly number[];
+	/** Turn starts by local day of the recap year, January 1 first. Absent from recaps gathered before it was added. */
+	readonly daily?: readonly number[];
 	readonly peakParallelSessions: number | undefined;
 	readonly longestTurnMs: number | undefined;
 	readonly inputTokens: number;
@@ -218,6 +220,8 @@ export interface IUnwrappedEditorSnapshot {
 	readonly hours: readonly number[];
 	/** Saves by local day of week, Sunday first. */
 	readonly weekdays: readonly number[];
+	/** Saves by local day of the recap year, January 1 first. */
+	readonly daily?: readonly number[];
 	/** Languages ranked by distinct files saved. */
 	readonly languages: readonly IUnwrappedRanking[];
 	/** Languages ranked by recently opened or workspace files, used when nothing better is known. */
@@ -253,6 +257,8 @@ export interface IUnwrappedGitActivity {
 	readonly longestStreak: number;
 	/** Commits by local day of week, Sunday first. */
 	readonly weekdays: readonly number[];
+	/** Commits by local day of the recap year, January 1 first. */
+	readonly daily?: readonly number[];
 	readonly insertions: number;
 	readonly deletions: number;
 	/** The local day with the most lines added. */
@@ -266,6 +272,8 @@ export function aggregateCommits(commits: Iterable<IUnwrappedCommit>, year: numb
 	const seen = new Set<string>();
 	const dayNumbers = new Set<number>();
 	const weekdays = Array.from({ length: 7 }, () => 0);
+	const daily = Array.from({ length: daysInYear(year) }, () => 0);
+	const firstDay = dayNumber(new Date(year, 0, 1));
 	const dayLines = new Map<number, number>();
 	let count = 0;
 	let insertions = 0;
@@ -284,6 +292,7 @@ export function aggregateCommits(commits: Iterable<IUnwrappedCommit>, year: numb
 		const date = new Date(commit.timestamp);
 		dayNumbers.add(dayNumber(date));
 		weekdays[date.getDay()]++;
+		daily[dayNumber(date) - firstDay]++;
 		const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 		dayLines.set(midnight, (dayLines.get(midnight) ?? 0) + commit.insertions);
 	}
@@ -291,13 +300,23 @@ export function aggregateCommits(commits: Iterable<IUnwrappedCommit>, year: numb
 		return undefined;
 	}
 	return {
-		commits: count, activeDays: dayNumbers.size, longestStreak: longestStreak(dayNumbers), weekdays, insertions, deletions,
+		commits: count, activeDays: dayNumbers.size, longestStreak: longestStreak(dayNumbers), weekdays, daily, insertions, deletions,
 		biggestDay: busiest(dayLines),
 	};
 }
 
 function dayNumber(date: Date): number {
 	return Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000);
+}
+
+/** The number of calendar days in a year. */
+export function daysInYear(year: number): number {
+	return dayNumber(new Date(year + 1, 0, 1)) - dayNumber(new Date(year, 0, 1));
+}
+
+/** The zero-based local calendar day of `year` that `time` falls on, January 1 first. */
+export function dayOfYear(time: number, year: number): number {
+	return dayNumber(new Date(time)) - dayNumber(new Date(year, 0, 1));
 }
 
 function busiest(days: ReadonlyMap<number, number>): IUnwrappedBusiestDay | undefined {
@@ -337,6 +356,8 @@ export function aggregateUnwrapped(turns: Iterable<IUnwrappedTurn>, year: number
 	const dayNumbers = new Set<number>();
 	const hours = Array.from({ length: 24 }, () => 0);
 	const weekdays = Array.from({ length: 7 }, () => 0);
+	const daily = Array.from({ length: daysInYear(year) }, () => 0);
+	const firstDay = dayNumber(new Date(year, 0, 1));
 	const harnesses = new Map<string, number>();
 	const models = new Map<string, IUnwrappedModelIdentity & IUnwrappedRankTotal>();
 	const skills = new Map<string, number>();
@@ -369,9 +390,10 @@ export function aggregateUnwrapped(turns: Iterable<IUnwrappedTurn>, year: number
 		sessions.add(turn.session);
 		const date = new Date(turn.startedAt);
 		days.add(`${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`);
-		dayNumbers.add(Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000));
+		dayNumbers.add(dayNumber(date));
 		hours[date.getHours()]++;
 		weekdays[date.getDay()]++;
+		daily[dayNumber(date) - firstDay]++;
 		increment(harnesses, turn.harness);
 		if (turn.model) {
 			const { id, attribution, displayName } = turn.model;
@@ -413,7 +435,7 @@ export function aggregateUnwrapped(turns: Iterable<IUnwrappedTurn>, year: number
 	}
 
 	return {
-		year, asOf, sessions: sessions.size, turns: count, activeDays: days.size, longestStreak: longestStreak(dayNumbers), hours, weekdays,
+		year, asOf, sessions: sessions.size, turns: count, activeDays: days.size, longestStreak: longestStreak(dayNumbers), hours, weekdays, daily,
 		peakParallelSessions: timedTurns ? peakParallel(intervals) : undefined,
 		longestTurnMs, inputTokens, outputTokens, cachedTokens, tokenTurns, timedTurns, undatedTurns,
 		harnesses: rank(harnesses),
@@ -435,6 +457,8 @@ export function aggregateEditorActivity(saves: Iterable<IUnwrappedEditorSave>, y
 	const dayNumbers = new Set<number>();
 	const hours = Array.from({ length: 24 }, () => 0);
 	const weekdays = Array.from({ length: 7 }, () => 0);
+	const daily = Array.from({ length: daysInYear(year) }, () => 0);
+	const firstDay = dayNumber(new Date(year, 0, 1));
 	const languageFiles = new Map<string, Set<string>>();
 	const daySaves = new Map<number, number>();
 	let count = 0;
@@ -446,6 +470,7 @@ export function aggregateEditorActivity(saves: Iterable<IUnwrappedEditorSave>, y
 		files.add(save.file);
 		const date = new Date(save.timestamp);
 		dayNumbers.add(dayNumber(date));
+		daily[dayNumber(date) - firstDay]++;
 		const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 		daySaves.set(midnight, (daySaves.get(midnight) ?? 0) + 1);
 		hours[date.getHours()]++;
@@ -461,7 +486,7 @@ export function aggregateEditorActivity(saves: Iterable<IUnwrappedEditorSave>, y
 	}
 	return {
 		usage,
-		saves: count, files: files.size, activeDays: dayNumbers.size, longestStreak: longestStreak(dayNumbers), hours, weekdays,
+		saves: count, files: files.size, activeDays: dayNumbers.size, longestStreak: longestStreak(dayNumbers), hours, weekdays, daily,
 		languages: rank(new Map([...languageFiles].map(([name, set]) => [name, set.size]))),
 		busiestDay: busiest(daySaves),
 	};
