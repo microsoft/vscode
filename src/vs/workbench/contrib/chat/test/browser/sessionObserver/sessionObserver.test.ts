@@ -7,7 +7,7 @@ import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
-import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatInputSuggestionEvent, IChatRequestSubmission, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatInputSuggestionEvent, IChatRequestSubmission, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -38,7 +38,7 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
 import { KeybindingsRegistry } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
+import { IMenuItem, isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { IContext } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 
@@ -540,7 +540,7 @@ suite('chatSessionObserver', () => {
 		const properties = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties();
 		const ids = Object.keys(properties).filter(id => /^chat\.nextActionPrediction\.(suggest|harness)\./.test(id));
 		assert.deepStrictEqual(ids.map(id => [id, properties[id].experiment?.mode, properties[id].experiment && getConfigurationExperimentName(id, properties[id].experiment)]), ids.map(id => [id, 'auto', `config.${id}`]));
-		assert.strictEqual(ids.length, 7);
+		assert.strictEqual(ids.length, 8);
 	});
 
 	test('each kind of automatic suggestion mirrors to its agent host key, on unless the user turns it off', () => {
@@ -573,13 +573,13 @@ suite('chatSessionObserver', () => {
 
 	test('Suggest Next Message has its key and its sparkle in Copilot chats with a session only', () => {
 		const keybinding = KeybindingsRegistry.getDefaultKeybindings().find(item => item.command === NextActionPredictionSuggestCommandId);
-		const sparkle = MenuRegistry.getMenuItems(MenuId.ChatExecute).find(item => isIMenuItem(item) && item.command.id === NextActionPredictionSuggestCommandId);
-		const offered = (provider: string, empty = false) => {
-			const values: Record<string, unknown> = { [ChatContextKeys.enabled.key]: true, [ChatContextKeys.inChatSession.key]: true, [ChatContextKeys.chatIsAgentHostSession.key]: true, [ChatContextKeys.chatAgentHostProviderId.key]: provider, [ChatContextKeys.chatSessionIsEmpty.key]: empty, [`config.${NextActionPredictionEnabledSettingId}`]: true };
+		const sparkle = MenuRegistry.getMenuItems(MenuId.ChatExecute).find((item): item is IMenuItem => isIMenuItem(item) && item.command.id === NextActionPredictionSuggestCommandId);
+		const offered = (provider: string, empty = false, onRequest = true) => {
+			const values: Record<string, unknown> = { [ChatContextKeys.enabled.key]: true, [ChatContextKeys.inChatSession.key]: true, [ChatContextKeys.chatIsAgentHostSession.key]: true, [ChatContextKeys.chatAgentHostProviderId.key]: provider, [ChatContextKeys.chatSessionIsEmpty.key]: empty, [`config.${NextActionPredictionEnabledSettingId}`]: true, [`config.${NextActionPredictionSuggestOnRequestSettingId}`]: onRequest };
 			const context: IContext = { getValue: <T>(key: string) => values[key] as T };
-			return [keybinding?.when?.evaluate(context), sparkle?.when?.evaluate(context)];
+			return [keybinding?.when?.evaluate(context), sparkle?.when?.evaluate(context)].map(offer => offer && sparkle?.command.precondition?.evaluate(context));
 		};
-		// A new chat before its first send has no session to ask: the key falls through, and the sparkle is hidden.
-		assert.deepStrictEqual([offered('copilotcli'), offered('copilot'), offered('claude'), offered('copilotcli', true)], [[true, true], [true, true], [false, false], [false, false]]);
+		// A new chat before its first send has no session to ask, and suggestions on request can be off: the key falls through, and the sparkle is hidden.
+		assert.deepStrictEqual([offered('copilotcli'), offered('copilot'), offered('claude'), offered('copilotcli', true), offered('copilotcli', false, false)], [[true, true], [true, true], [false, false], [false, false], [false, false]]);
 	});
 });

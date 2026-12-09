@@ -6,7 +6,7 @@
 import { localize } from '../../../../../nls.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionNotificationsSettingId, NextActionPredictionWorkIqSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionNotificationsSettingId, NextActionPredictionSuggestOnRequestSettingId, NextActionPredictionWorkIqSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
 import '../agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionEnabledDefault, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionSuggestAnswersConfigKey, AgentHostNextActionPredictionSuggestPlanReviewsConfigKey, AgentHostNextActionPredictionSuggestRedraftsConfigKey, AgentHostNextActionPredictionSuggestRepliesConfigKey, AgentHostNextActionPredictionSuggestSteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 
@@ -100,6 +100,14 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionSuggestPlanReviewsConfigKey },
+		},
+		[NextActionPredictionSuggestOnRequestSettingId]: {
+			type: 'boolean',
+			description: localize('chat.nextActionPrediction.suggest.onRequest', "Suggest a message when you ask for one with Suggest Next Message. Automatic suggestions are not affected."),
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 	},
 });

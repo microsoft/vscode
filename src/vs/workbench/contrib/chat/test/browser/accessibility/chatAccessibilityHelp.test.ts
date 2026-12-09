@@ -31,6 +31,11 @@ suite('Chat Accessibility Help', () => {
 		}, { key: true, setting: true, abstain: true });
 	});
 
+	test('leaves out Suggest Next Message while suggestions on request are off', () => {
+		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false);
+		assert.ok(!help.includes('Suggest Next Message'));
+	});
+
 	test('keeps confirmation and reading guidance without implementation guarantees', () => {
 		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
 		assert.deepStrictEqual({

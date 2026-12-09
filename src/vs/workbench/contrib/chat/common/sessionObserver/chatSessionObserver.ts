@@ -158,6 +158,7 @@ export interface IChatSuggestedRequestService {
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
 /** Asks Next Action Prediction for a suggestion for the focused chat input now. */
 export const NextActionPredictionSuggestCommandId = 'chat.nextActionPrediction.suggest';
+export const NextActionPredictionSuggestOnRequestSettingId = 'chat.nextActionPrediction.suggest.onRequest';
 export const NextActionPredictionNotificationsSettingId = 'chat.nextActionPrediction.notifications.enabled';
 export const NextActionPredictionHarnessAnswerQuestionsSettingId = 'chat.nextActionPrediction.harness.answerQuestions';
 export const NextActionPredictionHarnessApplySteersSettingId = 'chat.nextActionPrediction.harness.applySteers';

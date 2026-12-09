@@ -86,7 +86,7 @@ import { IChatTodoListService } from '../../common/tools/chatTodoListService.js'
 import { recoverAttachmentMentions } from '../../common/attachments/chatInlineAttachments.js';
 import { ChatRequestVariableSet, ChatSessionReferenceVariableId, IChatRequestTranscriptContextVariableEntry, IChatRequestVariableEntry, isPastedTextArtifact, isPromptFileVariableEntry, isPromptTextVariableEntry, isWorkspaceVariableEntry, PromptFileVariableKind, toPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { ChatViewModel, IChatResponseViewModel, IChatScheduledRequestEditing, IChatScheduledRequestViewModel, IChatViewModelChangeEvent, isSuggestedRequestVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
-import { IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
 import { isCopilotAgentHostProvider } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ChatMessageRole, IChatMessage } from '../../common/languageModels.js';
@@ -802,7 +802,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		// The empty input names the key that asks Next Action Prediction for a suggestion, as it is bound now, once the chat has a session.
 		this._register(Event.any(
 			keybindingService.onDidUpdateKeybindings,
-			Event.filter(configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(NextActionPredictionEnabledSettingId)),
+			Event.filter(configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(NextActionPredictionEnabledSettingId) || event.affectsConfiguration(NextActionPredictionSuggestOnRequestSettingId)),
 			Event.filter(contextKeyService.onDidChangeContext, event => event.affectsSome(new Set([ChatContextKeys.chatSessionIsEmpty.key]))),
 		)(() => this._applyInputPlaceholder()));
 		this._persistentContentHeight = viewOptions.persistentContentHeight ?? 0;
@@ -3962,7 +3962,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private _updateInputPlaceholder(placeholder: string | undefined): void {
 		const base = this.viewOptions.inputPlaceholder ?? placeholder;
 		const key = base && isCopilotAgentHostProvider(this._lockedAgent?.agentHostProviderId) && this.configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true
-			&& this._sessionIsEmptyContextKey.get() === false ? this.keybindingService.lookupKeybinding(NextActionPredictionSuggestCommandId)?.getLabel() : undefined;
+			&& this.configurationService.getValue<boolean>(NextActionPredictionSuggestOnRequestSettingId) !== false && this._sessionIsEmptyContextKey.get() === false ? this.keybindingService.lookupKeybinding(NextActionPredictionSuggestCommandId)?.getLabel() : undefined;
 		const hinted = base && key ? localize('chat.input.placeholder.suggestHint', "{0} ({1} to suggest)", base, key) : base;
 		this.inputEditor?.updateOptions({ placeholder: hinted && getSandboxPlaceholder(hinted, this.input.sandboxToggleChecked.get()) });
 	}

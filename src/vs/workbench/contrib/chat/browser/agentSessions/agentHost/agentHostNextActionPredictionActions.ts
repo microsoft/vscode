@@ -19,7 +19,7 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { IProgressService, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
-import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService } from '../../chat.js';
 
 const category = localize2('nextActionPrediction.category', "Next Action Prediction");
@@ -42,7 +42,7 @@ registerAction2(class OpenNextActionPredictionSettingsAction extends Action2 {
 	}
 });
 
-const nextActionPredictionEnabled = ContextKeyExpr.equals(`config.${NextActionPredictionEnabledSettingId}`, true);
+const canSuggest = ContextKeyExpr.and(ContextKeyExpr.equals(`config.${NextActionPredictionEnabledSettingId}`, true), ContextKeyExpr.equals(`config.${NextActionPredictionSuggestOnRequestSettingId}`, true));
 // The providers `isCopilotAgentHostProvider` accepts: Next Action Prediction serves Copilot chats only.
 const inCopilotAgentHostSession = ContextKeyExpr.or(ChatContextKeys.chatAgentHostProviderId.isEqualTo('copilotcli'), ChatContextKeys.chatAgentHostProviderId.isEqualTo('copilot'));
 // A new chat has no session to ask until its first send.
@@ -55,11 +55,11 @@ registerAction2(class SuggestNextMessageAction extends Action2 {
 			title: localize2('nextActionPrediction.suggest', "Suggest Next Message"),
 			category,
 			icon: Codicon.sparkle,
-			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, nextActionPredictionEnabled, hasSession),
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, canSuggest, hasSession),
 			f1: true,
 			// A reply, a steer while the agent works, or how to go on with what the user is typing: the runtime picks.
 			keybinding: { primary: KeyMod.CtrlCmd | KeyCode.Quote, when: ContextKeyExpr.and(ChatContextKeys.inChatSession, inCopilotAgentHostSession), weight: KeybindingWeight.WorkbenchContrib },
-			menu: { id: MenuId.ChatExecute, group: 'navigation', order: -12, when: ContextKeyExpr.and(inCopilotAgentHostSession, nextActionPredictionEnabled, hasSession) },
+			menu: { id: MenuId.ChatExecute, group: 'navigation', order: -12, when: ContextKeyExpr.and(inCopilotAgentHostSession, canSuggest, hasSession) },
 		});
 	}
 

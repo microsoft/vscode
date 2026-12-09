@@ -34,7 +34,7 @@ import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEd
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
 import { ResolvedKeybinding } from '../../../../../../base/common/keybindings.js';
-import { NextActionPredictionEnabledSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -350,9 +350,12 @@ suite('ChatWidget', () => {
 		reapply();
 		key = 'Ctrl+Alt+\'';
 		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, false);
+		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, true);
 		configurationService.setUserConfiguration(NextActionPredictionEnabledSettingId, false);
 		reapply();
-		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (Ctrl+\' to suggest)', 'Chat with Copilot (Ctrl+Alt+\' to suggest)', 'Chat with Copilot']);
+		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (Ctrl+\' to suggest)', 'Chat with Copilot (Ctrl+Alt+\' to suggest)', 'Chat with Copilot', 'Chat with Copilot']);
 	});
 
 	test('unbinding clears running-request controls before refreshing the toolbars', () => {
