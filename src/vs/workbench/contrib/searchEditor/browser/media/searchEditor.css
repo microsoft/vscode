@@ -189,6 +189,7 @@
 	border: 1px dotted var(--vscode-searchEditor-findMatchBorder);
 }
 
-.monaco-editor .search-editor-find-match-inline {
+.monaco-editor.hc-black .search-editor-find-match-inline,
+.monaco-editor.hc-light .search-editor-find-match-inline {
 	color: var(--vscode-editor-findMatchHighlightForeground);
 }
