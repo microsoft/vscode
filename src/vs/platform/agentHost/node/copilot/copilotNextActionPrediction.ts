@@ -49,8 +49,8 @@ export function withoutAutomaticAnswerNote(text: string): string {
 }
 
 /**
- * Labels the answers Next Action Prediction gave as the assistant's, by their tool result's note, with the answer their
- * record holds. Its actor, host automation, is other host automation's too.
+ * Labels the answers Next Action Prediction gave as the assistant's, by their tool result's `predicted` marker, with the
+ * answer their record holds. Its actor, host automation, is other host automation's too.
  */
 export class AutomaticAnswers {
 	private readonly _answers = new Map<string, string>();
@@ -65,7 +65,7 @@ export class AutomaticAnswers {
 	completed(e: SessionEventPayload<'tool.execution_complete'>): ResponsePart | undefined {
 		const answer = this._answers.get(e.data.toolCallId);
 		this._answers.delete(e.data.toolCallId);
-		return answer !== undefined && e.data.result?.content.endsWith(automaticAnswerNote) ? {
+		return answer !== undefined && (e.data.toolTelemetry?.properties as Record<string, unknown> | undefined)?.predicted === 'true' ? {
 			kind: ResponsePartKind.SystemNotification,
 			content: localize('copilot.answeredByAssistant', "Answered by your assistant: {0}", answer),
 			_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }),
