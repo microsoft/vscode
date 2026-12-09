@@ -45,7 +45,7 @@ import { IProductService } from '../../../../../../platform/product/common/produ
 import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { ISandboxDependencyInstallOptions, ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
-import { IStorageService, InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IStorageService, InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import type { IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../../../../../../platform/agentHost/common/agent.js';
 import { ITerminalInstance, ITerminalService, type ICreateTerminalOptions } from '../../../../terminal/browser/terminal.js';
 import { IAgentHostTerminalCreateOptions, IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
@@ -1661,7 +1661,8 @@ suite('AgentHostSandboxNotification', () => {
 			subscription.setCertificate({ ...certificate, detail: '[Install](command:evil)' });
 			const notice = service.notifications.get(id);
 			assert.ok(notice);
-			const { onDismiss, description, ...body } = notice;
+			const { onDismiss, onDidShow, mute, description, ...body } = notice;
+			assert.deepStrictEqual([typeof onDidShow, mute?.tooltip], ['function', 'Don\'t Show Again']);
 			assert.ok(isMarkdownString(description));
 			const openedLinks: string[] = [];
 			const rendered = store.add(renderMarkdown(description, { actionHandler: url => openedLinks.push(url) }));
@@ -1823,6 +1824,145 @@ suite('AgentHostSandboxNotification', () => {
 			subscription.setCertificate(certificate);
 			service.dismissNotification(id);
 			assert.deepStrictEqual([afterClear, [...service.notifications.keys()]], Array(2).fill([`agentHost.sandboxUnsupported.${resource.toString()}`]));
+		});
+
+		function missingCertificate() {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue();
+			subscription.setCertificate(certificate);
+			focus(resource);
+			return subscription;
+		}
+
+		async function muteCertificate(service: NotificationService) {
+			const mute = service.notifications.get(id)?.mute;
+			assert.ok(mute);
+			const command = CommandsRegistry.getCommand(mute.commandId);
+			assert.ok(command);
+			await instantiationService.invokeFunction(command.handler, ...mute.commandArgs ?? []);
+		}
+
+		test('only the first rendered transcript owns the reminder for this host in the window', () => {
+			const subscription = missingCertificate();
+			const service = new NotificationService();
+			const other = resource.with({ path: '/session-b' });
+			instantiationService.stub(IAgentHostConnectionsService, { resolveSessionResource: () => resolution });
+			createNotification(other, subscription, service);
+			focus(other);
+			focus(resource);
+			createNotification(resource, subscription, service);
+			renderWarning(service, [], inputUri, 'transcript');
+			focus(other);
+			subscription.setCertificate({ ...certificate, scopeId: 'restarted' });
+			const repeated = service.notifications.size;
+			focus(resource);
+			const original = service.notifications.has(id);
+			focus(other);
+			const nextWindow = new NotificationService();
+			createNotification(other, subscription, nextWindow);
+			assert.ok(resolution);
+			resolution = { ...resolution, connectionAuthority: 'another-host' };
+			subscription.setCertificate(certificate);
+			assert.deepStrictEqual({ repeated, original, nextWindow: nextWindow.notifications.size, otherHost: service.notifications.size }, {
+				repeated: 0, original: true, nextWindow: 1, otherHost: 1,
+			});
+		});
+
+		for (const host of ['local', 'editor remote', 'remote'] as const) {
+			test(`muting a ${host} host updates open windows and survives a new runtime only in this profile`, async () => {
+				assert.ok(resolution);
+				resolution = { ...resolution, connectionAuthority: host === 'remote' ? 'custom-host' : 'local' };
+				remoteAuthority = host === 'editor remote' ? 'ssh-remote+one' : undefined;
+				const storage = store.add(new InMemoryStorageService());
+				instantiationService.stub(IStorageService, storage);
+				const subscription = missingCertificate();
+				const open = () => {
+					const service = new NotificationService();
+					createNotification(resource, subscription, service);
+					return service;
+				};
+				const first = open();
+				const second = open();
+				await muteCertificate(first);
+				const windows = [first.notifications.size, second.notifications.size];
+				subscription.setCertificate({ ...certificate, scopeId: 'restarted' });
+				const reloaded = open().notifications.size;
+				const original = resolution;
+				resolution = { ...resolution, connectionAuthority: 'local' };
+				remoteAuthority = 'ssh-remote+two';
+				const otherHost = open().notifications.size;
+				resolution = original;
+				remoteAuthority = host === 'editor remote' ? 'ssh-remote+one' : undefined;
+				instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
+				const target = host === 'local' ? StorageTarget.MACHINE : StorageTarget.USER;
+				assert.deepStrictEqual({ windows, reloaded, otherHost, otherProfile: open().notifications.size, stored: storage.keys(StorageScope.PROFILE, target).length }, {
+					windows: [0, 0], reloaded: 0, otherHost: 1, otherProfile: 1, stored: 1,
+				});
+			});
+		}
+
+		for (const operation of ['install', 'rotate', 'remove'] as const) {
+			(isWeb ? test.skip : test)(`a muted host still shows ${operation} progress`, async () => {
+				const subscription = missingCertificate();
+				const service = new NotificationService();
+				let progress: IChatInputNotification | undefined;
+				const run = async () => { progress = service.notifications.get(id); };
+				const enable = operation === 'install' ? enableInstallation : operation === 'rotate' ? enableRotation : enableRemoval;
+				enable(run);
+				createNotification(resource, subscription, service);
+				await muteCertificate(service);
+				if (operation !== 'install') {
+					subscription.setCertificate({ ...certificate, state: 'installed' });
+				}
+				await AgentHostSandboxNotification.tryRunCertificateOperation(resource, service, operation);
+				assert.deepStrictEqual([progress?.progress, progress?.mute, service.notifications.size, installationErrors], [{}, undefined, 0, []]);
+			});
+		}
+
+		for (const key of ['Enter', ' '] as const) {
+			test(`activates Don't Show Again in the transcript with ${key === ' ' ? 'Space' : key}`, async () => {
+				const service = new NotificationService();
+				createNotification(resource, missingCertificate(), service);
+				const commands: Parameters<ICommandService['executeCommand']>[] = [];
+				const widget = renderWarning(service, commands, inputUri, 'transcript');
+				const button = widget.domNode.querySelector<HTMLElement>(`[aria-label="Don't Show Again"]`);
+				assert.ok(button);
+				document.body.appendChild(widget.domNode);
+				try {
+					button.focus();
+					assert.strictEqual(document.activeElement === button, true);
+					button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', keyCode: 9, bubbles: true }));
+					for (const type of ['keydown', 'keyup']) {
+						const event = new KeyboardEvent(type, { key, bubbles: true, cancelable: true });
+						Object.defineProperty(event, 'keyCode', { get: () => key === 'Enter' ? 13 : 32 });
+						button.dispatchEvent(event);
+					}
+					await timeout(0);
+					const mute = service.notifications.get(id)?.mute;
+					assert.deepStrictEqual(commands, [[mute?.commandId, 'custom-host']]);
+				} finally {
+					widget.domNode.remove();
+				}
+			});
+		}
+
+		test('a muted host still shows certificate errors and refresh progress without mute controls', async () => {
+			const subscription = missingCertificate();
+			const service = new NotificationService();
+			const pending = new DeferredPromise<void>();
+			enableRefresh(() => pending.p);
+			createNotification(resource, subscription, service);
+			await muteCertificate(service);
+			subscription.setCertificate({ ...certificate, state: 'error', canInstall: false });
+			const error = service.notifications.get(id);
+			const refreshing = instantiationService.invokeFunction(installCommand(service).handler);
+			const progress = service.notifications.get(id);
+			subscription.setCertificate(certificate);
+			await pending.complete();
+			await refreshing;
+			assert.deepStrictEqual([error?.message, error?.mute, progress?.progress, progress?.mute, service.notifications.size], [
+				'Sandbox certificate status is unavailable', undefined, {}, undefined, 0,
+			]);
 		});
 
 		test('shows only in the focused input and preserves host-scoped dismissal across sessions', () => {
