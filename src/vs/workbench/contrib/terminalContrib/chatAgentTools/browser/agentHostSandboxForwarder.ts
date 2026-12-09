@@ -5,6 +5,7 @@
 
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../base/common/objects.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostSandboxConfigKey } from '../../../../../platform/agentHost/common/sandboxConfigSchema.js';
@@ -53,6 +54,14 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 	private readonly _sandboxSource: AgentHostSandboxSource;
 
 	private _desiredLegacy: Record<string, unknown> | undefined;
+	/**
+	 * True while a profile switch is reloading configuration asynchronously.
+	 * Forwarding stays paused until the new profile's settings finish loading
+	 * so the previous profile's settings are never written under the new profile's source ID.
+	 */
+	private _awaitingProfileLoad = false;
+	private _awaitingProfileSettled = false;
+	private _profileSwitchSeq = 0;
 
 	constructor(
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
@@ -66,6 +75,12 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 		this._sandboxSource = instantiationService.createInstance(AgentHostSandboxSource);
 
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
+			if (this._awaitingProfileLoad && !this._awaitingProfileSettled) {
+				this._awaitingProfileLoad = false;
+				this._desiredLegacy = undefined;
+				this._pushToAllConnections();
+				return;
+			}
 			if (SANDBOX_SETTING_KEYS.some(key => e.affectsConfiguration(key))) {
 				this._desiredLegacy = undefined;
 				this._pushToAllConnections();
@@ -78,9 +93,24 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 			}
 		}));
 
-		this._register(userDataProfileService.onDidChangeCurrentProfile(() => {
+		this._register(userDataProfileService.onDidChangeCurrentProfile(e => {
+			if (isEqual(e.previous.settingsResource, e.profile.settingsResource)) {
+				return;
+			}
+			const seq = ++this._profileSwitchSeq;
 			this._desiredLegacy = undefined;
-			this._pushToAllConnections();
+			this._awaitingProfileLoad = true;
+			this._awaitingProfileSettled = !!e.settled;
+			if (e.settled) {
+				void e.settled.finally(() => {
+					if (!this._store.isDisposed && seq === this._profileSwitchSeq) {
+						this._awaitingProfileLoad = false;
+						this._awaitingProfileSettled = false;
+						this._desiredLegacy = undefined;
+						this._pushToAllConnections();
+					}
+				});
+			}
 		}));
 
 		this._register(this._connectionsService.onDidChangeConnections(() => {
@@ -128,9 +158,13 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 	}
 
 	private _pushToAllConnections(): void {
+		if (this._awaitingProfileLoad) {
+			return;
+		}
 		for (const info of this._connectionsService.connections) {
-			if (info.connection) {
-				this._tryPush(info.connection);
+			if (info.connection && this._tryPush(info.connection)) {
+				this._scheduled.get(info.connection)?.dispose();
+				this._scheduled.set(info.connection, Disposable.None);
 			}
 		}
 	}
@@ -139,9 +173,13 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 	 * Attempt to dispatch the desired sandbox config to `connection`.
 	 * Returns `true` once the host has advertised the sandbox schema
 	 * (whether or not an actual dispatch was needed); `false` if the
-	 * schema is not yet available and the caller should keep waiting.
+	 * schema is not yet available or a profile switch is still loading
+	 * configuration and the caller should keep waiting.
 	 */
 	private _tryPush(connection: IAgentConnection): boolean {
+		if (this._awaitingProfileLoad) {
+			return false;
+		}
 		const rootState = connection.rootState.value;
 		if (!rootState || rootState instanceof Error) {
 			return false;

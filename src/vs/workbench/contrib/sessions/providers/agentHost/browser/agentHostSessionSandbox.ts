@@ -52,7 +52,7 @@ export class AgentHostSessionSandbox {
 			const confirmedEnabled = session && chat && !inDevContainer ? agentHost?.getSessionSandboxEnabled?.(session.sessionId, chat) : undefined;
 			const value = config?.values[SessionConfigKey.SandboxEnabled];
 			settingChanged.read(reader);
-			const hostDefaultEnabled = !inDevContainer ? isChatDefaultSandboxEnabled(agentHost?.getRootConfig(), config?.values) : undefined;
+			const hostDefaultEnabled = !inDevContainer ? isChatDefaultSandboxEnabled(agentHost?.getRootConfig?.(), config?.values) : undefined;
 			return {
 				provider: applicable ? session.sessionType : undefined,
 				hasPermissionPicker,

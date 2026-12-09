@@ -21,6 +21,8 @@ export interface DidChangeUserDataProfileEvent {
 	readonly previous: IUserDataProfile;
 	readonly profile: IUserDataProfile;
 	join(promise: Promise<void>): void;
+	/** Resolves once all {@link join} promises registered for this profile change have settled. */
+	readonly settled?: Promise<void>;
 }
 
 export const IUserDataProfileService = createDecorator<IUserDataProfileService>('IUserDataProfileService');

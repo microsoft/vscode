@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -28,7 +29,8 @@ import { IPathService } from '../../../../../../platform/path/common/pathService
 import { writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
-import { IUserDataProfileService, type DidChangeUserDataProfileEvent } from '../../../../../services/userDataProfile/common/userDataProfile.js';
+import { IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
+import { UserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfileService.js';
 import { toUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { TestPathService } from '../../../../../test/browser/workbenchTestServices.js';
 import { TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
@@ -911,17 +913,10 @@ suite('AgentHostSandboxForwarder', () => {
 	});
 
 	suite('per-source sandbox forwarding (sandboxBySource)', () => {
-		test('writes under sandboxBySource[sourceId] without touching legacy root sandbox and isolates profile switches', async () => {
-			const profileEmitter = disposables.add(new Emitter<DidChangeUserDataProfileEvent>());
+		test('writes under sandboxBySource[sourceId] without touching legacy root sandbox and waits for profile config reload before forwarding', async () => {
 			const profileA = toUserDataProfile('profile-a', 'Default', URI.file('/profiles/a'), URI.file('/profiles/a'));
 			const profileB = toUserDataProfile('profile-b', 'Secondary', URI.file('/profiles/b'), URI.file('/profiles/b'));
-			let activeProfile = profileA;
-			const profileService: IUserDataProfileService = {
-				_serviceBrand: undefined,
-				onDidChangeCurrentProfile: profileEmitter.event,
-				get currentProfile() { return activeProfile; },
-				async updateCurrentProfile() { },
-			};
+			const profileService = disposables.add(new UserDataProfileService(profileA));
 
 			const instantiationService = disposables.add(new TestInstantiationService());
 			const local = new MockAgentHostService();
@@ -933,6 +928,17 @@ suite('AgentHostSandboxForwarder', () => {
 				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.Off,
 				[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true,
 			});
+
+			// Simulate ConfigurationService's async profile reload joined onto onDidChangeCurrentProfile.
+			const reloadB = new DeferredPromise<void>();
+			disposables.add(profileService.onDidChangeCurrentProfile(e => {
+				e.join((async () => {
+					await reloadB.p;
+					await config.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, AgentSandboxEnabledValue.On);
+					await config.setUserConfiguration(AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, false);
+				})());
+			}));
+
 			instantiationService.stub(IAgentHostService, local);
 			instantiationService.stub(IRemoteAgentHostService, remote);
 			instantiationService.stub(IConfigurationService, config);
@@ -966,11 +972,15 @@ suite('AgentHostSandboxForwarder', () => {
 			const firstPatch = (local.dispatched[0] as IRootConfigChangedAction).config;
 			const sourceA = Object.keys(firstPatch[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, unknown>)[0];
 
-			// Switch the window to Secondary profile (with sandbox ON) -> writes a distinct source ID.
-			activeProfile = profileB;
-			await config.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, AgentSandboxEnabledValue.On);
-			await config.setUserConfiguration(AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, false);
-			profileEmitter.fire({ previous: profileA, profile: profileB, join: () => { } });
+			// Switch from profile A to profile B: currentProfile is already B while config still holds A's values.
+			const switchPromise = profileService.updateCurrentProfile(profileB);
+			await Promise.resolve();
+			await Promise.resolve();
+			const dispatchesWhileLoadingB = local.dispatched.length;
+
+			// Finish loading B's configuration and let updateCurrentProfile settle.
+			reloadB.complete();
+			await switchPromise;
 			await Promise.resolve();
 			await Promise.resolve();
 
@@ -979,11 +989,15 @@ suite('AgentHostSandboxForwarder', () => {
 
 			assert.deepStrictEqual({
 				legacyTouched: local.dispatched.some(a => a.type === ActionType.RootConfigChanged && Object.hasOwn(a.config, AgentHostSandboxConfigKey.Sandbox)),
+				dispatchesWhileLoadingB,
+				totalDispatches: local.dispatched.length,
 				distinctSources: sourceA !== sourceB,
 				entryA: (firstPatch[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, unknown>)[sourceA],
 				entryB: (secondPatch[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, unknown>)[sourceB],
 			}, {
 				legacyTouched: false,
+				dispatchesWhileLoadingB: 1,
+				totalDispatches: 2,
 				distinctSources: true,
 				entryA: { rules: { enabled: 'off', allowLocalNetwork: true } },
 				entryB: { rules: { enabled: 'on', allowLocalNetwork: false } },

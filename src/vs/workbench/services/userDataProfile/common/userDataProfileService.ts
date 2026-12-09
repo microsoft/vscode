@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Promises } from '../../../../base/common/async.js';
+import { DeferredPromise, Promises } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { equals } from '../../../../base/common/objects.js';
@@ -34,13 +34,19 @@ export class UserDataProfileService extends Disposable implements IUserDataProfi
 		const previous = this._currentProfile;
 		this._currentProfile = userDataProfile;
 		const joiners: Promise<void>[] = [];
+		const settled = new DeferredPromise<void>();
 		this._onDidChangeCurrentProfile.fire({
 			previous,
 			profile: userDataProfile,
 			join(promise) {
 				joiners.push(promise);
-			}
+			},
+			settled: settled.p,
 		});
-		await Promises.settled(joiners);
+		try {
+			await Promises.settled(joiners);
+		} finally {
+			settled.complete();
+		}
 	}
 }

@@ -3931,6 +3931,7 @@ suite('CopilotAgent', () => {
 			SessionConfigKey.Mode,
 			SessionConfigKey.Permissions,
 			SessionConfigKey.SandboxEnabled,
+			SessionConfigKey.SandboxSource,
 		].sort());
 	});
 
@@ -4225,17 +4226,20 @@ suite('CopilotAgent', () => {
 		});
 	});
 
-	test('sandbox override survives config resolution but is not inherited by forks', async () => {
+	test('sandbox override survives config resolution but is not inherited by forks; sandboxSource is inherited by independent sessions', async () => {
 		const agent = createTestAgent(disposables);
 		afterTest(() => disposeAgent(agent));
 		const fresh = await agent.resolveChatConfig({});
-		const restored = await agent.resolveChatConfig({ config: { sandboxEnabled: 'off', autoApprove: 'default' } });
+		const restored = await agent.resolveChatConfig({ config: { sandboxEnabled: 'off', sandboxSource: 'src-parent', autoApprove: 'default' } });
+		const inherited = agent.getInheritedChatConfig(restored.values);
 		assert.deepStrictEqual({
 			fresh: fresh.values.sandboxEnabled,
 			restored: restored.values.sandboxEnabled,
-			fork: agent.getInheritedChatConfig(restored.values)?.sandboxEnabled,
+			restoredSource: restored.values.sandboxSource,
+			forkEnabled: inherited?.sandboxEnabled,
+			inheritedSource: inherited?.sandboxSource,
 			mutable: restored.schema.properties.sandboxEnabled.sessionMutable,
-		}, { fresh: undefined, restored: 'off', fork: undefined, mutable: true });
+		}, { fresh: undefined, restored: 'off', restoredSource: 'src-parent', forkEnabled: undefined, inheritedSource: 'src-parent', mutable: true });
 	});
 
 	test('sandbox session labels use restored backings and follow actual peer and descendant transfers', async () => {

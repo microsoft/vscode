@@ -81,6 +81,47 @@ suite('AgentHostSandboxSource', () => {
 		});
 	});
 
+	test('readSandboxSourceEntry composes fileSystem scopes field-wise on RemoteExtensionHost without dropping local denials', () => {
+		const settings = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const base = super.inspect<T>(key);
+				if (key === AgentSandboxSettingId.AgentSandboxUserConfiguredPaths) {
+					return {
+						...base,
+						defaultValue: { readwritePaths: [], readonlyPaths: [], deniedPaths: [] } as T,
+						applicationValue: { deniedPaths: ['/app-secret'] } as T,
+						userLocalValue: { readwritePaths: ['/local-work'], deniedPaths: ['/private'] } as T,
+						userRemoteValue: { readonlyPaths: ['/docs'] } as T,
+						policyValue: undefined,
+					};
+				}
+				if (key === AgentSandboxSettingId.AgentSandboxLinuxFileSystem) {
+					return {
+						...base,
+						userLocalValue: { allowWrite: ['/local-tmp'], denyRead: ['/etc/shadow'] } as T,
+						userRemoteValue: { allowRead: ['/remote-read'] } as T,
+					};
+				}
+				if (key === AgentSandboxSettingId.AgentSandboxAllowNetwork) {
+					return { ...base, userLocalValue: true as T, policyValue: false as T };
+				}
+				return base;
+			}
+		}({});
+
+		const remoteExtHost = readSandboxSourceEntry(settings, AgentHostClientConnectionKind.RemoteExtensionHost);
+		assert.deepStrictEqual(remoteExtHost, {
+			rules: {
+				allowNetwork: true,
+				'fileSystem.userConfiguredPaths': { deniedPaths: ['/private'], readonlyPaths: ['/docs'] },
+				'fileSystem.linux': { denyRead: ['/etc/shadow'], allowRead: ['/remote-read'] },
+			},
+			policy: {
+				allowNetwork: false,
+			},
+		});
+	});
+
 	test('concurrent windows share an opaque UUID per profile, skip no-ops, and recreate a missing host entry', async () => {
 		const shared = store.add(new InMemoryStorageService());
 		class WindowStorage extends InMemoryStorageService {

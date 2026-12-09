@@ -61,12 +61,42 @@ function withOnlyDeniedPaths(key: AgentHostSandboxKey, value: unknown): unknown 
 }
 
 /**
+ * Composes an object-valued `fileSystem.*` setting field-wise across
+ * `default` -> `application` -> `userLocal` -> `userRemote` (on `RemoteExtensionHost`),
+ * filtering client-local scopes to denials only on non-local hosts so remote
+ * grants never drop local filesystem denials.
+ */
+function readComposedFileSystemRule(
+	key: AgentHostSandboxKey,
+	inspected: { readonly defaultValue?: unknown; readonly applicationValue?: unknown; readonly userLocalValue?: unknown; readonly userRemoteValue?: unknown },
+	connectionKind: AgentHostClientConnectionKind | undefined,
+): Record<string, unknown> | undefined {
+	const otherMachine = connectionKind !== AgentHostClientConnectionKind.Local;
+	let merged: Record<string, unknown> | undefined;
+	for (const layer of [inspected.defaultValue, inspected.applicationValue, inspected.userLocalValue]) {
+		if (!layer || typeof layer !== 'object' || Array.isArray(layer)) {
+			continue;
+		}
+		const filtered = otherMachine ? withOnlyDeniedPaths(key, layer) : layer;
+		if (filtered && typeof filtered === 'object') {
+			merged = { ...merged, ...(filtered as Record<string, unknown>) };
+		}
+	}
+	if (connectionKind === AgentHostClientConnectionKind.RemoteExtensionHost && inspected.userRemoteValue && typeof inspected.userRemoteValue === 'object' && !Array.isArray(inspected.userRemoteValue)) {
+		merged = { ...merged, ...(inspected.userRemoteValue as Record<string, unknown>) };
+	}
+	return merged && Object.keys(merged).length ? merged : undefined;
+}
+
+/**
  * Reads this profile's sandbox entry (`{ rules, policy }`) for `connectionKind`.
  *
  * - `rules` carries the effective non-policy values (user remote/local,
  *   application, and registered/experiment defaults — never workspace values).
- *   For connections to another machine, only filesystem denials are forwarded;
- *   grants and `advanced.runtime` are omitted.
+ *   Object-valued `fileSystem.*` settings compose field-wise across scopes,
+ *   filtering client-local grants on non-local hosts before overlaying
+ *   `userRemoteValue` on `RemoteExtensionHost`. `advanced.runtime` is omitted
+ *   on non-local hosts unless set in `userRemoteValue` on `RemoteExtensionHost`.
  * - `policy` carries `inspect().policyValue` separately so the host can apply
  *   VS Code policy above both personal rules and an assigned host sandbox profile.
  */
@@ -93,12 +123,19 @@ export function readSandboxSourceEntry(
 			}
 		}
 
+		// Object-valued filesystem settings compose field-wise across scopes so remote values never drop local denials.
+		if (key.startsWith('fileSystem.')) {
+			const composed = readComposedFileSystemRule(key, inspected, connectionKind);
+			if (composed !== undefined) {
+				rules[key] = composed;
+			}
+			continue;
+		}
+
 		// Non-policy effective value: userRemote (on RemoteExtensionHost) > userLocal > application > default (incl. experiments).
 		let rawRule: unknown;
-		let thisMachine = !otherMachine;
 		if (connectionKind === AgentHostClientConnectionKind.RemoteExtensionHost && inspected.userRemoteValue !== undefined) {
 			rawRule = inspected.userRemoteValue;
-			thisMachine = true;
 		} else if (key === AgentHostSandboxKey.AdvancedRuntime && otherMachine) {
 			continue;
 		} else if (inspected.userLocalValue !== undefined) {
@@ -112,15 +149,9 @@ export function readSandboxSourceEntry(
 		if (rawRule === undefined) {
 			continue;
 		}
-		let normalizedRule = normalizeSandboxValue(key, rawRule);
+		const normalizedRule = normalizeSandboxValue(key, rawRule);
 		if (normalizedRule === undefined) {
 			continue;
-		}
-		if (!thisMachine && key.startsWith('fileSystem.')) {
-			normalizedRule = withOnlyDeniedPaths(key, normalizedRule);
-			if (normalizedRule === undefined) {
-				continue;
-			}
 		}
 		rules[key] = normalizedRule;
 	}
