@@ -626,7 +626,7 @@ suite('Agent Host Microsoft credential acquisition', () => {
 		}, { interactiveAccounts: [], tokens: [] });
 	});
 
-	test('recovery tells a host that takes it so that the Microsoft account has no credential for a service', async () => {
+	test('recovery sends an empty token when Microsoft issues the account of the window no credential for a service, to a host that accepts one', async () => {
 		const audience = [...copilotEntraResources.keys()][0];
 		const service: ProtectedResourceMetadata = {
 			resource: copilotEntraResources.get(audience)!, authorization_servers: [copilotEntraAuthorizationServer], scopes_supported: [`${audience}/.default`], required: false,
@@ -657,6 +657,9 @@ suite('Agent Host Microsoft credential acquisition', () => {
 				f.authentication.getSessions = async (_provider, scopes) => scopes === undefined ? [{ ...selected, scopes: [] }, { ...other, scopes: service.scopes_supported! }] : [];
 			}),
 			providerLoading: await recover(f => { f.authentication.getOrActivateProviderIdForServer = async () => { throw new Error('provider is loading'); }; }),
+			// The provider does not list the account yet, so Microsoft was not asked for its credential.
+			accountNotListed: await recover(f => { f.authentication.sessions = []; }),
+			silentRequestFailed: await recover(f => { f.authentication.pending = new DeferredPromise(); void f.authentication.pending.error(new Error('provider unavailable')); }).catch(() => 'failed'),
 		}, {
 			askedTwice: { sent: ['service: none', 'service: none'], prompts: 0 },
 			hostDoesNotTakeIt: { sent: [], prompts: 0 },
@@ -665,6 +668,8 @@ suite('Agent Host Microsoft credential acquisition', () => {
 			windowOnGitHubAccount: { sent: [], prompts: 0 },
 			anotherAccountHasIt: { sent: [], prompts: 0 },
 			providerLoading: { sent: [], prompts: 0 },
+			accountNotListed: { sent: [], prompts: 0 },
+			silentRequestFailed: 'failed',
 		});
 	});
 

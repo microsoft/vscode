@@ -28234,7 +28234,7 @@ suite('AgentHostChatContribution', () => {
 					onDidChangeSessions: Event.None,
 					getOrActivateProviderIdForServer: async () => 'microsoft',
 					// The account is signed in and Microsoft issues it no token for the service.
-					getSessions: (async (_providerId: string, scopes?: ReadonlyArray<string>) => scopes ? [] : [{ id: 'selected', account: { id: 'selected', label: 'Selected' }, scopes: [], accessToken: 'account-list-placeholder' }]) as unknown as IAuthenticationService['getSessions'],
+					getSessions: async (_providerId, scopes) => scopes ? [] : [{ id: 'selected', account: { id: 'selected', label: 'Selected' }, scopes: [], accessToken: 'account-list-placeholder' }],
 				},
 				defaultAccountOverride: {
 					currentDefaultAccount: { authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false }, sessionId: 'selected', accountName: 'Selected', enterprise: false },
