@@ -65,7 +65,8 @@ type UnwrappedState =
 /** Room around the card for the page buttons beside it and the controls below it. */
 const navWidth = 40;
 const stageGap = 20;
-const belowHeight = 64;
+/** The controls under the card: their top margin, one row of buttons and the About summary, with a little slack. */
+const belowHeight = 72;
 const stagePadding = 20;
 /** A press shorter than this is a tap that turns the page; longer, it holds the page and pauses. */
 const holdDelay = 220;
