@@ -2134,12 +2134,17 @@ suite('ProtocolServerHandler', () => {
 		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/changed' });
 		// A dispatch on the channel once it is closed is dropped, and never reaches the host's state.
 		direct.simulateMessage(notification('dispatchAction', { channel: 'x-test:/a', clientSeq: 2, action: { type: 'x-test/late' } }));
+		// Subscribing again continues the channel's sequence, so the client can tell the earlier subscription's actions apart.
+		await subscribe(direct, 3, 'x-test:/a');
+		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/again' });
 		passive.simulateClose();
 		const initialize = findResponse(direct.sent, 1) as { readonly result: InitializeResult };
-		assert.deepStrictEqual({ meta: initialize.result._meta?.['vscode.customChannels'], subscribed, direct: actions(direct), passive: actions(passive), log, serverSeq: stateManager.serverSeq - fromSeq }, {
+		const resubscribed = findResponse(direct.sent, 3) as { readonly result: SubscribeResult };
+		assert.deepStrictEqual({ meta: initialize.result._meta?.['vscode.customChannels'], subscribed, fromSeq: resubscribed.result.snapshot?.fromSeq, direct: actions(direct), passive: actions(passive), log, serverSeq: stateManager.serverSeq - fromSeq }, {
 			meta: ['x-test'],
 			subscribed: [{ clientId: 'custom-direct' }, AHP_SESSION_NOT_FOUND, { clientId: 'custom-passive' }],
-			direct: ['x-test:/a x-test/changed 1'],
+			fromSeq: 1,
+			direct: ['x-test:/a x-test/changed 1', 'x-test:/a x-test/again 2'],
 			serverSeq: 0,
 			passive: [],
 			log: [
@@ -2148,6 +2153,7 @@ suite('ProtocolServerHandler', () => {
 				'open x-test:/a custom-passive',
 				'dispatch x-test:/a custom-direct x-test/ping',
 				'close x-test:/a custom-direct',
+				'open x-test:/a custom-direct',
 				'close x-test:/a custom-passive',
 			],
 		});

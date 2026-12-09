@@ -542,6 +542,8 @@ interface IConnectedClient {
 	expiredChatViews?: Map<string, ChatHistoryView>;
 	/** The custom channels this connection subscribed to, by channel URI. */
 	customChannels?: DisposableMap<string, { readonly channel: IAgentHostCustomChannel; dispose(): void }>;
+	/** The last action sequence number of each custom channel, which its next subscription continues. */
+	customChannelSeqs?: Map<string, number>;
 	readonly channels: AgentHostConnectionChannels;
 	readonly knownSessionSummaries: Set<string>;
 	readonly pendingAuthenticationSubscriptions: Set<string>;
@@ -5559,16 +5561,19 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			opened.dispose();
 			throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Resource not available to this client: ${channel}`);
 		}
-		// The channel's actions have a sequence of their own, apart from the host's state.
-		let serverSeq = 0;
+		// The channel's actions have a sequence of their own, apart from the host's state. It continues across the
+		// connection's subscriptions, so an earlier subscription's action never applies after a later one's snapshot.
+		const seqs = client.customChannelSeqs ??= new Map();
 		const listener = opened.onDidAction(action => {
 			if (visible()) {
-				client.channels.send({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: ++serverSeq, action } });
+				const serverSeq = (seqs.get(channel) ?? 0) + 1;
+				seqs.set(channel, serverSeq);
+				client.channels.send({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq, action } });
 			}
 		});
 		// Replaces an earlier subscription to the channel, which a failed one leaves in place.
 		(client.customChannels ??= client.disposables.add(new DisposableMap())).set(channel, { channel: opened, dispose: () => dispose([listener, opened]) });
-		return { snapshot: { resource: channel, state: opened.state as IStateSnapshot['state'], fromSeq: 0 } };
+		return { snapshot: { resource: channel, state: opened.state as IStateSnapshot['state'], fromSeq: seqs.get(channel) ?? 0 } };
 	}
 
 	/**
