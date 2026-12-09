@@ -5,7 +5,7 @@
 
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
-import { CDPTargetInfo, ICDPConnection, ICDPSessionCreatedEvent, ICDPTarget } from '../common/cdp/types.js';
+import { CDPServerError, CDPTargetInfo, ICDPConnection, ICDPSessionCreatedEvent, ICDPTarget } from '../common/cdp/types.js';
 import type { BrowserView } from './browserView.js';
 
 /**
@@ -90,6 +90,11 @@ export class BrowserViewCDPTarget extends Disposable implements ICDPTarget {
 
 	async attach(requesterSessionId?: string): Promise<ICDPConnection> {
 		const session = await this.view.debugger.attachToTarget(this.targetInfo.targetId);
+		if (this._isDisposed) {
+			// The target went away while attaching; don't leave the session behind.
+			session.dispose();
+			throw new CDPServerError('Target closed while attaching');
+		}
 		this.notifySessionCreated(session, false, requesterSessionId);
 		return session;
 	}

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -42,7 +43,7 @@ class TestSession extends Disposable implements ICDPConnection {
 suite('BrowserViewCDPTarget', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createTarget() {
+	function createTarget(attachToTarget?: (targetId: string) => Promise<ICDPConnection>) {
 		const discovered = disposables.add(new Emitter<CDPTargetInfo>());
 		const destroyed = disposables.add(new Emitter<string>());
 		const knownTargets = new Map([
@@ -57,6 +58,9 @@ suite('BrowserViewCDPTarget', () => {
 			override readonly onTargetInfoChanged = Event.None;
 			override get knownTargets() { return knownTargets; }
 			override async attachToTarget(targetId: string): Promise<ICDPConnection> {
+				if (attachToTarget) {
+					return attachToTarget(targetId);
+				}
 				return disposables.add(new TestSession(`session-${++sessionCount}`, targetId));
 			}
 		};
@@ -134,5 +138,20 @@ suite('BrowserViewCDPTarget', () => {
 			restored: [...page.subTargets].map(target => target.targetInfo.targetId),
 			replaced: [...page.subTargets].find(target => target.targetInfo.targetId === 'worker') !== worker,
 		}, { closed: ['session', 'target'], remaining: ['iframe'], restored: ['iframe', 'worker'], replaced: true });
+	});
+
+	test('disposes a session that finishes attaching after the target is disposed', async () => {
+		const pending = new DeferredPromise<ICDPConnection>();
+		const { page } = createTarget(() => pending.p);
+		const created: string[] = [];
+		disposables.add(page.onSessionCreated(({ session }) => created.push(session.sessionId)));
+		const attach = page.attach();
+		page.dispose();
+		const session = disposables.add(new TestSession('late', 'page'));
+		let closed = false;
+		disposables.add(session.onClose(() => closed = true));
+		pending.complete(session);
+		await assert.rejects(attach, /Target closed while attaching/);
+		assert.deepStrictEqual({ closed, created, sessions: page.sessions.size }, { closed: true, created: [], sessions: 0 });
 	});
 });
