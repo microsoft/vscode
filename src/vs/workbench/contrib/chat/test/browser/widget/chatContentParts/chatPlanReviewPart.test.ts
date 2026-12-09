@@ -1339,11 +1339,11 @@ suite('ChatPlanReviewPart', () => {
 	});
 
 	suite('Suggested decision (Next Action Prediction)', () => {
-		function suggesting(selectedOptions: string[], freeform?: string) {
+		function suggesting(decision: 'approve' | 'reject' | undefined, freeform?: string) {
 			const interactions: string[] = [];
 			const service = {
 				claimAnswerSurface: (_session, kind, requestId) => ({
-					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', selectedOptions, freeform } : undefined,
+					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', decision, ...(decision === 'approve' ? { approveInstead: { exit_only: 'interactive' } } : {}), freeform } : undefined,
 					onDidChangeAnswer: VSCodeEvent.None,
 					dispose() { },
 					submit() { },
@@ -1356,16 +1356,16 @@ suite('ChatPlanReviewPart', () => {
 		}
 		const starred = () => [...widget.domNode.querySelectorAll('.chat-plan-review-footer .chat-plan-review-suggested-action')].map(b => b.textContent?.trim());
 
-		test('the runtime\'s Approve stars the review\'s own action, never choosing it', () => {
-			const s = suggesting(['Approve']);
+		test('an approving suggestion stars the review\'s own action, never choosing it', () => {
+			const s = suggesting('approve');
 			createWidget(createMockReview({ resolveId: 'r1', actions: [{ label: 'Implement Plan', default: true }, { label: 'Autopilot' }] }), undefined, undefined, s.setup);
 			assert.deepStrictEqual(starred(), ['Implement Plan']);
 			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
 			assert.strictEqual(submitCount, 0);
 		});
 
-		test('the runtime\'s Approve stars the action that runs the plan when the agent recommends approving it only', () => {
-			const s = suggesting(['Approve']);
+		test('an approving suggestion stars the action it takes in place of the review\'s selected one', () => {
+			const s = suggesting('approve');
 			const actions = [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }, { id: 'interactive', label: 'Implement Plan' }];
 			createWidget(createMockReview({ resolveId: 'r1', actions }), undefined, undefined, s.setup);
 			assert.deepStrictEqual(starred(), ['Implement Plan']);
@@ -1375,20 +1375,20 @@ suite('ChatPlanReviewPart', () => {
 		});
 
 		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {
-			const s = suggesting(['Request changes']);
+			const s = suggesting('reject');
 			createWidget(createMockReview({ resolveId: 'r1', actions: [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'interactive', label: 'Implement Plan' }] }), undefined, undefined, s.setup);
 			assert.ok(getFooterButtons(widget).some(b => b.textContent?.trim() === 'Approve Plan Only'));
 		});
 
-		test('the runtime\'s Request changes stars Reject', () => {
-			const s = suggesting(['Request changes']);
+		test('a suggestion to request changes stars Reject', () => {
+			const s = suggesting('reject');
 			createWidget(createMockReview({ resolveId: 'r1' }), undefined, undefined, s.setup);
 			assert.deepStrictEqual(starred(), ['Reject']);
 			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
 		});
 
 		test('suggested feedback is reported shown once the feedback box opens', async () => {
-			const s = suggesting([], 'Split step two');
+			const s = suggesting(undefined, 'Split step two');
 			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
 			getReviewButton(widget)!.click();
 			await tick();
@@ -1396,7 +1396,7 @@ suite('ChatPlanReviewPart', () => {
 		});
 
 		test('a different review cannot show or insert the suggested decision and feedback', () => {
-			const s = suggesting(['Approve'], 'Split step two');
+			const s = suggesting('approve', 'Split step two');
 			createWidget(createMockReview({ resolveId: 'r2', canProvideFeedback: true }), undefined, undefined, s.setup);
 			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
 			textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true }));

@@ -45,7 +45,18 @@ export function toInputSuggestion(s: IAgentHostNextActionSuggestion): IChatInput
 		...(f?.text ? { freeform: f.text } : {}),
 	});
 	if (request === 'exit_plan_mode') {
-		return { id: s.id, answer: { reviewId: requestId, ...one(fields[0]) } };
+		// The runtime decides with words of its own; an approval runs the plan, so `exit_only`, which doesn't, gives way to `interactive`.
+		const picked = fields[0]?.selectedOptions ?? [];
+		const decision = picked.some(o => o.toLowerCase() === 'approve') ? 'approve' : picked.some(o => o.toLowerCase() === 'request changes') ? 'reject' : undefined;
+		const labels = picked.filter(o => !['approve', 'request changes'].includes(o.toLowerCase()));
+		return {
+			id: s.id, answer: {
+				reviewId: requestId,
+				...one({ ...fields[0], selectedOptions: labels }),
+				...(decision ? { decision } : {}),
+				...(decision === 'approve' ? { approveInstead: { exit_only: 'interactive' } } : {}),
+			},
+		};
 	}
 	if (fields.length === 1 && !fields[0].field) {
 		return { id: s.id, answer: { questionId: requestId, ...one(fields[0]) } };

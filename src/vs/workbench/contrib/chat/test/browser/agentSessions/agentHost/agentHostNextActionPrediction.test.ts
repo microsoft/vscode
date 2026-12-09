@@ -61,9 +61,13 @@ suite('AgentHostNextActionPrediction', () => {
 			})), { id: 'r', answer: { questionId: 'ahp-2', questions: [{ selectedOptions: ['x'] }, { freeform: 'y' }] } });
 		});
 
-		test('a plan review\'s reply suggests its action and feedback', () => {
-			assert.deepStrictEqual(toInputSuggestion(suggestion('r', { answers: { request: 'exit_plan_mode', requestId: 'ahp-3', fields: [{ selectedOptions: ['Approve'], text: 'go ahead' }] } })),
-				{ id: 'r', answer: { reviewId: 'ahp-3', selectedOptions: ['Approve'], freeform: 'go ahead' } });
+		test('a plan review\'s reply suggests its decision and feedback, in place of the runtime\'s words and action ids', () => {
+			const review = (selectedOptions: string[]) => toInputSuggestion(suggestion('r', { answers: { request: 'exit_plan_mode', requestId: 'ahp-3', fields: [{ selectedOptions, text: 'go ahead' }] } }));
+			assert.deepStrictEqual([review(['Approve']), review(['Request changes']), review(['Implement Plan'])], [
+				{ id: 'r', answer: { reviewId: 'ahp-3', freeform: 'go ahead', decision: 'approve', approveInstead: { exit_only: 'interactive' } } },
+				{ id: 'r', answer: { reviewId: 'ahp-3', freeform: 'go ahead', decision: 'reject' } },
+				{ id: 'r', answer: { reviewId: 'ahp-3', selectedOptions: ['Implement Plan'], freeform: 'go ahead' } },
+			]);
 		});
 	});
 

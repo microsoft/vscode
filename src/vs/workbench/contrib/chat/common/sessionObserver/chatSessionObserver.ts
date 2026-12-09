@@ -49,6 +49,10 @@ export interface IChatInputSuggestion {
 		readonly freeform?: string;
 		/** One per question of the carousel, in its order. Takes the place of `selectedOptions` and `freeform`. */
 		readonly questions?: readonly IChatInputSuggestionQuestionAnswer[];
+		/** For a plan review: whether the suggestion approves the plan or asks for changes. */
+		readonly decision?: 'approve' | 'reject';
+		/** For a plan review: the action an approval takes in place of the review's selected one, by action id. */
+		readonly approveInstead?: Readonly<Record<string, string>>;
 	};
 }
 

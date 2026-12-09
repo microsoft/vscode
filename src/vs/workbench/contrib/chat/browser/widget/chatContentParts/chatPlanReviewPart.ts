@@ -50,8 +50,6 @@ import './media/chatPlanReview.css';
 const MARKDOWN_EDITOR_ID = 'vscode.markdown.editor';
 
 /** The agent host's plan actions (`getPlanActionDescription`): approving without running the plan, and running it step by step. */
-const ExitOnlyPlanActionId = 'exit_only';
-const InteractivePlanActionId = 'interactive';
 
 export interface IChatPlanReviewPartOptions {
 	onSubmit: (result: IChatPlanReviewResult) => void;
@@ -460,12 +458,10 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		return this._answerClaim.value?.answer;
 	}
 
-	/**
-	 * Whether the suggestion picks this action: by its label, or by the runtime's words for a decision (`Approve`, the
-	 * review's own action, or `Request changes`, Reject).
-	 */
-	private isSuggestedAction(label: string, decision?: 'Approve' | 'Request changes'): boolean {
-		return !!this.suggestedAnswer?.selectedOptions?.some(o => [label, decision].some(l => l?.toLowerCase() === o.toLowerCase()));
+	/** Whether the suggestion picks this action: by its label, or by its decision (an approval, or a request for changes). */
+	private isSuggestedAction(label: string, decision?: 'approve' | 'reject'): boolean {
+		const answer = this.suggestedAnswer;
+		return !!answer && ((decision !== undefined && answer.decision === decision) || !!answer.selectedOptions?.some(o => o.toLowerCase() === label.toLowerCase()));
 	}
 
 	private updateFeedbackPlaceholder(): void {
@@ -695,7 +691,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		if (primary.description) {
 			approveButton.element.title = primary.description;
 		}
-		this.markSuggestedButton(approveButton, primary.label, 'Approve');
+		this.markSuggestedButton(approveButton, primary.label, 'approve');
 		approveButton.enabled = !this.review.planUri || !this.canSubmitFeedback();
 		this._buttonStore.add(approveButton.onDidClick(() => this.submitApproval(primary)));
 
@@ -705,26 +701,20 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		if (includeReject) {
 			const rejectButton = new Button(container, { ...defaultButtonStyles, secondary: true, supportIcons: true });
 			rejectButton.label = localize('chat.planReview.reject', 'Reject');
-			this.markSuggestedButton(rejectButton, rejectButton.label, 'Request changes');
+			this.markSuggestedButton(rejectButton, rejectButton.label, 'reject');
 			this._buttonStore.add(rejectButton);
 			this._buttonStore.add(rejectButton.onDidClick(() => this.submitRejection()));
 		}
 	}
 
-	/**
-	 * The action the primary button takes: the review's default, unless the suggestion approves the plan and that action
-	 * doesn't run it (`exit_only`, which an agent may recommend), then the one that implements it.
-	 */
+	/** The action the primary button takes: the review's default, unless the suggestion approves with another in its place. */
 	private get primaryAction(): IChatPlanApprovalAction {
 		const selected = this._selectedAction;
-		if (selected.id !== ExitOnlyPlanActionId || !this.isSuggestedAction(selected.label, 'Approve')) {
-			return selected;
-		}
-		const runs = this.review.actions.filter(a => a.id !== undefined && a.id !== ExitOnlyPlanActionId);
-		return runs.find(a => a.id === InteractivePlanActionId) ?? runs[0] ?? selected;
+		const instead = selected.id !== undefined && this.isSuggestedAction(selected.label, 'approve') ? this.suggestedAnswer?.approveInstead?.[selected.id] : undefined;
+		return (instead !== undefined && this.review.actions.find(a => a.id === instead)) || selected;
 	}
 
-	private markSuggestedButton(button: IButton, label: string, decision: 'Approve' | 'Request changes'): void {
+	private markSuggestedButton(button: IButton, label: string, decision: 'approve' | 'reject'): void {
 		if (!this.isSuggestedAction(label, decision)) {
 			return;
 		}
@@ -870,7 +860,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			// Only the textarea-only flow (no planUri) attaches a draft to the action click.
 			const ridesAlong = !this.review.planUri;
 			const textareaFeedback = ridesAlong ? this.getOverallFeedback() : undefined;
-			this.reportDecision([action.label], textareaFeedback, this.isSuggestedAction(action.label, action === this.primaryAction ? 'Approve' : undefined));
+			this.reportDecision([action.label], textareaFeedback, this.isSuggestedAction(action.label, action === this.primaryAction ? 'approve' : undefined));
 			this._options.onSubmit({
 				action: action.label,
 				...(action.id ? { actionId: action.id } : {}),
@@ -900,7 +890,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			const ridesAlong = !this.review.planUri;
 			const textareaFeedback = ridesAlong ? this.getOverallFeedback() : undefined;
 			const reject = localize('chat.planReview.reject', 'Reject');
-			this.reportDecision([reject], textareaFeedback, this.isSuggestedAction(reject, 'Request changes'));
+			this.reportDecision([reject], textareaFeedback, this.isSuggestedAction(reject, 'reject'));
 			this._options.onSubmit({
 				rejected: true,
 				...(textareaFeedback ? { feedback: textareaFeedback, feedbackOverall: textareaFeedback } : {}),
