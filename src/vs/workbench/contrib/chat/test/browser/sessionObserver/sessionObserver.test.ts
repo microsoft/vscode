@@ -28,6 +28,8 @@ import { ChatSessionObserver } from '../../../browser/sessionObserver/chatSessio
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
+import '../../../browser/sessionObserver/sessionObserver.contribution.js';
 
 suite('chatSessionObserver', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -521,5 +523,16 @@ suite('chatSessionObserver', () => {
 		service.clear();
 		await notified;
 		assert.deepStrictEqual(closed, [true]);
+	});
+
+	test('each kind of automatic suggestion mirrors to its agent host key, on unless the user turns it off', () => {
+		const patch = resolveAgentHostConfigurationSyncPatch(new TestConfigurationService({ 'chat.nextActionPrediction.suggest.steers': false }), AgentHostConfigurationSyncTarget.Local);
+		assert.deepStrictEqual(Object.fromEntries(Object.entries(patch).filter(([key]) => key.startsWith('nextActionPredictionSuggest'))), {
+			nextActionPredictionSuggestReplies: true,
+			nextActionPredictionSuggestSteers: false,
+			nextActionPredictionSuggestRedrafts: true,
+			nextActionPredictionSuggestAnswers: true,
+			nextActionPredictionSuggestPlanReviews: true,
+		});
 	});
 });
