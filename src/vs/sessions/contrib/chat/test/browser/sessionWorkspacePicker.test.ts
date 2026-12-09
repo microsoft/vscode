@@ -61,6 +61,7 @@ import { WebWorkspacePicker } from '../../../../../workbench/contrib/sessions/br
 import { NewSessionWorkspacePreselectionSource } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { ISelectNoWorkspaceOptions, WorkspaceSelectionOrigin } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { NewChatWidget } from '../../../../../workbench/contrib/sessions/browser/chat/newChatWidget.js';
+import { SessionFolderPills } from '../../../../../workbench/contrib/sessions/browser/chat/sessionFolderPills.js';
 import { ICreateNewSessionOptions } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { INewSessionTarget } from '../../../../../workbench/contrib/sessions/browser/parts/chatView.js';
 import '../../../../../workbench/contrib/sessions/browser/chat/media/chatWidget.css';
@@ -1556,23 +1557,17 @@ suite('WorkspacePicker - session folders', () => {
 
 	test('the composer\'s folder pills stay through a same-folder sync of its draft, which re-selects the folder', async () => {
 		const { picker } = setupPicker();
-		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
 		let attachments: IChatRequestVariableEntry[] = [];
 		const pillsAtEvents: string[][] = [];
-		const composer = {
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: false,
-			uriIdentityService: { extUri },
-			_workspacePicker: picker,
-			_newChatInput: {
-				get attachments() { return attachments; },
-				removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
-				addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
-			},
-		};
 		// As the composer syncs its pills on each selection change
+		store.add(new SessionFolderPills(picker, {
+			onDidChangeAttachments: Event.None,
+			onDidRemoveAttachments: Event.None,
+			get attachments() { return attachments; },
+			removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
+			addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
+		}, extUri, () => { }));
 		store.add(picker.onDidChangeSelection(() => {
-			syncSessionFolderPills.call(composer);
 			pillsAtEvents.push(attachments.map(attachment => attachment.name));
 		}));
 		await picker.dispatchFolder(app, 'local-agent-host');
@@ -1646,18 +1641,13 @@ suite('WorkspacePicker - session folders', () => {
 		const restored = setupPicker({ storage }).picker;
 		// As the composer's backup restores the pill with the text
 		let attachments: IChatRequestVariableEntry[] = [{ kind: 'directory', id: `session-folder:${lib.toString()}`, name: 'lib', fullName: lib.fsPath, value: lib }];
-		const composer = {
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: false,
-			uriIdentityService: { extUri },
-			_workspacePicker: restored,
-			_newChatInput: {
-				get attachments() { return attachments; },
-				removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
-				addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
-			},
-		};
-		(Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void).call(composer);
+		store.add(new SessionFolderPills(restored, {
+			onDidChangeAttachments: Event.None,
+			onDidRemoveAttachments: Event.None,
+			get attachments() { return attachments; },
+			removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
+			addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
+		}, extUri, () => { }));
 		assert.deepStrictEqual(attachments.map(attachment => attachment.id), [`session-folder:${lib.toString()}`]);
 	});
 
@@ -1671,22 +1661,17 @@ suite('WorkspacePicker - session folders', () => {
 		// As the composer's backup restores the pill with the text. A pill removed and added again moves to the cursor.
 		let attachments: IChatRequestVariableEntry[] = [{ kind: 'directory', id: `session-folder:${lib.toString()}`, name: 'lib', fullName: lib.fsPath, value: lib }];
 		const edits: string[] = [];
-		const composer = {
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: false,
-			uriIdentityService: { extUri },
-			_workspacePicker: restarted.picker,
-			_newChatInput: {
-				get attachments() { return attachments; },
-				removeAttachment: (id: string) => { edits.push(`remove ${id}`); attachments = attachments.filter(attachment => attachment.id !== id); },
-				addAttachments: (...entries: IChatRequestVariableEntry[]) => { edits.push(...entries.map(entry => `add ${entry.id}`)); attachments = [...attachments, ...entries]; },
-			},
-		};
-		const sync = () => (Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void).call(composer);
-		sync();
+		// As the composer shows its pills, from when it is created, and as the selection changes
+		const showPills = () => store.add(new SessionFolderPills(restarted.picker, {
+			onDidChangeAttachments: Event.None,
+			onDidRemoveAttachments: Event.None,
+			get attachments() { return attachments; },
+			removeAttachment: (id: string) => { edits.push(`remove ${id}`); attachments = attachments.filter(attachment => attachment.id !== id); },
+			addAttachments: (...entries: IChatRequestVariableEntry[]) => { edits.push(...entries.map(entry => `add ${entry.id}`)); attachments = [...attachments, ...entries]; },
+		}, extUri, () => { }));
+		showPills();
 		const beforeRegistered = { selected: restarted.picker.selectedFolderUri?.path, ...restarted.state() };
 		restarted.register();
-		sync();
 		assert.deepStrictEqual({ beforeRegistered, restored: restarted.state(), edits, pills: attachments.map(attachment => attachment.name) }, {
 			beforeRegistered: { selected: undefined, folders: undefined, added: [] },
 			restored: { folders: ['/agent-host/app', '/agent-host/lib'], added: ['/agent-host/lib'] },
@@ -1704,23 +1689,18 @@ suite('WorkspacePicker - session folders', () => {
 		// As the composer's backup restores the pills with the text, and the user removes the pill of lib
 		let attachments: IChatRequestVariableEntry[] = [lib, docs].map(folder => ({ kind: 'directory', id: `session-folder:${folder.toString()}`, name: basename(folder), fullName: folder.fsPath, value: folder }));
 		const edits: string[] = [];
-		const composer = {
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: false,
-			uriIdentityService: { extUri },
-			_workspacePicker: restarted.picker,
-			_newChatInput: {
-				get attachments() { return attachments; },
-				removeAttachment: (id: string) => { edits.push(`remove ${id}`); attachments = attachments.filter(attachment => attachment.id !== id); },
-				addAttachments: (...entries: IChatRequestVariableEntry[]) => { edits.push(...entries.map(entry => `add ${entry.id}`)); attachments = [...attachments, ...entries]; },
-			},
-		};
-		const sync = () => (Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void).call(composer);
+		// As the composer shows its pills, from when it is created, and as the selection changes
+		const showPills = () => store.add(new SessionFolderPills(restarted.picker, {
+			onDidChangeAttachments: Event.None,
+			onDidRemoveAttachments: Event.None,
+			get attachments() { return attachments; },
+			removeAttachment: (id: string) => { edits.push(`remove ${id}`); attachments = attachments.filter(attachment => attachment.id !== id); },
+			addAttachments: (...entries: IChatRequestVariableEntry[]) => { edits.push(...entries.map(entry => `add ${entry.id}`)); attachments = [...attachments, ...entries]; },
+		}, extUri, () => { }));
 		attachments = attachments.filter(attachment => !URI.isUri(attachment.value) || !extUri.isEqual(attachment.value, lib));
 		restarted.picker.removeSessionFolder(lib);
-		sync();
+		showPills();
 		restarted.register();
-		sync();
 		assert.deepStrictEqual({ restored: restarted.state(), edits, pills: attachments.map(attachment => attachment.name), afterAnotherRestart: setupPicker({ storage }).state() }, {
 			restored: { folders: ['/agent-host/app', '/agent-host/docs'], added: ['/agent-host/docs'] },
 			edits: [],
@@ -1809,19 +1789,27 @@ suite('WorkspacePicker - session folders', () => {
 			const { picker } = setupPicker({ storage });
 			await picker.dispatchFolder(app, 'local-agent-host');
 			picker.addSessionFolders([lib]);
+			let inputDisposed = false;
+			const pills = new SessionFolderPills(picker, {
+				onDidChangeAttachments: Event.None,
+				onDidRemoveAttachments: Event.None,
+				get attachments(): IChatRequestVariableEntry[] {
+					if (inputDisposed) {
+						throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`);
+					}
+					return [];
+				},
+				removeAttachment: () => { },
+				addAttachments: () => { },
+			}, extUri, () => { });
+			pills.willSend();
 			// As the session the send started replaced the composer, and with it the picker, before the send ended
+			pills.dispose();
 			picker.dispose();
+			inputDisposed = true;
 			// As another New Session for the same folder while the send is pending, which restores the saved folders
 			meanwhile?.(setupPicker({ storage }).picker);
-			const composer = {
-				_store: { isDisposed: true },
-				_sendingSessionFolders: true,
-				_workspacePicker: picker,
-				_newChatInput: {
-					get attachments(): IChatRequestVariableEntry[] { throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`); },
-				},
-			};
-			(Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void).call(composer, true);
+			pills.didSend(true);
 			return setupPicker({ storage }).state().added;
 		};
 		assert.deepStrictEqual({

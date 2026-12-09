@@ -8,7 +8,7 @@ import * as dom from '../../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Action, toAction } from '../../../../../base/common/actions.js';
-import { disposableTimeout, raceTimeout, RunOnceScheduler } from '../../../../../base/common/async.js';
+import { disposableTimeout, raceTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isErrorWithActions, toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
@@ -54,6 +54,7 @@ import { WorktreeSendChoiceTarget } from '../../../chat/browser/agentSessions/wo
 import { IChatSubmitRequest, IChatSubmitRequestHandlerService } from '../../../chat/browser/chatSubmitRequestHandlerService.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { WebWorkspacePicker } from './webWorkspacePicker.js';
+import { SessionFolderPills } from './sessionFolderPills.js';
 import { IPickedSessionType, IPreferredSessionType } from './sessionTypePicker.js';
 import { INewChatComposerInputOptions, NEW_SESSION_PROMPT_PLACEHOLDER } from './newChatComposerInput.js';
 import { SharedChatInputComposer } from './sharedChatInputComposer.js';
@@ -160,9 +161,6 @@ function getComparisonSessionFolder(session: ISession | undefined, selectedFolde
 export function areNewSessionWelcomePhrasesEnabled(configurationService: IConfigurationService): boolean {
 	return configurationService.getValue<boolean>(NEW_SESSION_WELCOME_PHRASES_SETTING);
 }
-
-/** The prefix of the ids of the pills of the folders the user added to a new session. */
-const SESSION_FOLDER_CONTEXT_ID_PREFIX = 'session-folder:';
 
 /**
  * The workspace configuration and folders a new session in `folderUri` is created in: those the picker selects, only
@@ -733,7 +731,7 @@ export class NewChatWidget extends Disposable {
 			getSavedDraftId: () => this._savedDraftComposer && this.sessionDraftsService.getDraftRevision(this._savedDraftComposer) ? this._savedDraftComposer.id : undefined,
 			onDidChangeDraft: this._savedDraftComposer ? input => this._savedDraftComposer!.updateInput(input) : undefined,
 			onWillSendDraft: input => {
-				this._sendingSessionFolders = true;
+				this._sessionFolderPills?.willSend();
 				if (this._savedDraftComposer) {
 					this._captureSavedDraftTarget();
 					this._savedDraftComposer.willSend(input);
@@ -741,7 +739,7 @@ export class NewChatWidget extends Disposable {
 			},
 			onDidSendDraft: accepted => {
 				this._savedDraftComposer?.didSend(accepted);
-				this._didSendSessionFolders(accepted);
+				this._sessionFolderPills?.didSend(accepted);
 			},
 			canSchedule: derived(this, reader => {
 				this.scheduledChatsService.enabled.read(reader);
@@ -1606,7 +1604,7 @@ export class NewChatWidget extends Disposable {
 				return () => {
 					this.sessionDraftsService.finishScheduledComposer(composer, revision);
 					// Clearing the input took the pills of the scheduled chat's folders
-					this._didSendSessionFolders(true);
+					this._sessionFolderPills?.didSend(true);
 					this.scheduledChatsService.releaseSource(compositionId);
 				};
 			}
@@ -2749,6 +2747,9 @@ export class NewChatWidget extends Disposable {
 		return { voiceTarget: this._isMainWindowComposer() };
 	}
 
+	/** Shows the folders the user added to the session of the selection as pills in the input. */
+	private _sessionFolderPills: SessionFolderPills | undefined;
+
 	/**
 	 * Offers Add Context's Folder... to add folders to the session of the selected folder, and shows the folders the user
 	 * added as pills in the input, which the user removes as attachments. The picker keeps the folders.
@@ -2769,24 +2770,7 @@ export class NewChatWidget extends Disposable {
 				return undefined;
 			},
 		}));
-		this._register(this._workspacePicker.onDidChangeSelection(() => this._syncSessionFolderPills()));
-		this._register(this._newChatInput.onDidRemoveAttachments(removed => {
-			for (const pill of removed) {
-				if (pill.id.startsWith(SESSION_FOLDER_CONTEXT_ID_PREFIX) && URI.isUri(pill.value)) {
-					const before = this._workspacePicker.addedSessionFolderUris.length;
-					this._workspacePicker.removeSessionFolder(pill.value);
-					// Not for a pill of a folder the session no longer had, such as one the pills are synced to drop
-					if (this._workspacePicker.addedSessionFolderUris.length < before) {
-						this._logSessionFoldersChanged('remove', 'removed');
-					}
-				}
-			}
-		}));
-		// The input's attachments are replaced, such as by a restored draft: show the folders again. Once the change is
-		// handled: a user's removal of a pill changes the attachments before it says which pill the user removed.
-		const syncAfterAttachmentChange = this._register(new RunOnceScheduler(() => this._syncSessionFolderPills(), 0));
-		this._register(this._newChatInput.onDidChangeAttachments(() => syncAfterAttachmentChange.schedule()));
-		this._syncSessionFolderPills();
+		this._sessionFolderPills = this._register(new SessionFolderPills(this._workspacePicker, this._newChatInput, this.uriIdentityService.extUri, () => this._logSessionFoldersChanged('remove', 'removed')));
 	}
 
 	/** Logs a change the user made to the folders of the session of the selection. */
@@ -2797,59 +2781,6 @@ export class NewChatWidget extends Disposable {
 			outcome,
 			folderCountAfter: this._workspacePicker.sessionFolderUris?.length ?? this._workspacePicker.selectedSessionWorkspace?.folders.length ?? (this._workspacePicker.selectedFolderUri && !this._workspacePicker.isNoWorkspaceSelected() ? 1 : 0),
 		});
-	}
-
-	private _syncingSessionFolderPills = false;
-	/** Whether the input is cleared for a send, which takes the pills of the folders the session is sent with. */
-	private _sendingSessionFolders = false;
-
-	/** Updates the pills to the folders the user added to the session of the selection, once the picker restored it. */
-	private _syncSessionFolderPills(): void {
-		// Until then the picker does not know its folders: dropping the pills of a restored draft and adding them back once
-		// it does would move them to the cursor
-		if (this._syncingSessionFolderPills || this._sendingSessionFolders || this._workspacePicker.isRestoringSelection) {
-			return;
-		}
-		const extUri = this.uriIdentityService.extUri;
-		const folders = this._workspacePicker.addedSessionFolderUris;
-		const pills = this._newChatInput.attachments.filter(attachment => attachment.id.startsWith(SESSION_FOLDER_CONTEXT_ID_PREFIX));
-		const stale = pills.filter(pill => !URI.isUri(pill.value) || !folders.some(folder => extUri.isEqual(folder, pill.value as URI)));
-		const missing = folders.filter(folder => !pills.some(pill => URI.isUri(pill.value) && extUri.isEqual(pill.value, folder)));
-		if (!stale.length && !missing.length) {
-			return;
-		}
-		this._syncingSessionFolderPills = true;
-		try {
-			for (const pill of stale) {
-				this._newChatInput.removeAttachment(pill.id);
-			}
-			if (missing.length) {
-				this._newChatInput.addAttachments(...missing.map(folder => ({
-					kind: 'directory' as const,
-					id: `${SESSION_FOLDER_CONTEXT_ID_PREFIX}${folder.toString()}`,
-					name: basename(folder),
-					fullName: folder.fsPath,
-					value: folder,
-				})));
-			}
-		} finally {
-			this._syncingSessionFolderPills = false;
-		}
-	}
-
-	/** Starts the next session without the folders the user added, once a sent one has taken them. */
-	private _didSendSessionFolders(accepted: boolean): void {
-		this._sendingSessionFolders = false;
-		if (accepted) {
-			// Also once the widget is disposed: its disposed picker still forgets the folders in the saved selection, which
-			// the next composer and a restart restore, unless another composer saved its own since
-			this._workspacePicker.resetSessionFolders();
-		}
-		// A send can end after the widget is disposed, such as when the session it started replaced the widget, whose input is gone.
-		if (this._store.isDisposed) {
-			return;
-		}
-		this._syncSessionFolderPills();
 	}
 
 	private _requestsDevContainer(folderUri: URI | undefined): boolean {

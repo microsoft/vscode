@@ -33,6 +33,7 @@ import { SessionsManagementService } from '../../../../../workbench/contrib/sess
 import { ISessionsProvidersService, SessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IPickedSessionType, IPreferredSessionType } from '../../../../../workbench/contrib/sessions/browser/chat/sessionTypePicker.js';
 import { BackgroundSendStatus, composesForAllSessions, getNewWorktreeFolders, NewChatWidget, shouldShowNewSessionChatTip } from '../../../../../workbench/contrib/sessions/browser/chat/newChatWidget.js';
+import { SessionFolderPills } from '../../../../../workbench/contrib/sessions/browser/chat/sessionFolderPills.js';
 import { INewSessionWorktreeSendChoiceProvider, NewSessionWorktreeSendChoiceService } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionWorktreeSendChoice.js';
 import { findOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { OnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/browser/onboardingService.js';
@@ -4417,38 +4418,33 @@ suite('NewChatWidget', () => {
 	});
 
 	test('shows the folders the user added as pills, and keeps them while a send clears the input', () => {
-		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
-		const didSendSessionFolders = Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void;
 		let added: URI[] = [URI.file('/lib'), URI.file('/docs')];
 		let attachments: IChatRequestVariableEntry[] = [{ kind: 'file', id: 'file:/readme', name: 'readme', value: URI.file('/readme') }];
-		const harness = {
-			_store: { isDisposed: false },
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: false,
-			uriIdentityService: { extUri },
-			_workspacePicker: {
-				get addedSessionFolderUris() { return added; },
-				resetSessionFolders: () => { added = []; },
-			},
-			_newChatInput: {
-				get attachments() { return attachments; },
-				removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
-				addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
-			},
-			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
-		};
+		const selectionChanged = disposables.add(new Emitter<void>());
+		const sessionFolderPills = disposables.add(new SessionFolderPills({
+			onDidChangeSelection: selectionChanged.event,
+			get addedSessionFolderUris() { return added; },
+			isRestoringSelection: false,
+			removeSessionFolder: () => { },
+			resetSessionFolders: () => { added = []; },
+		}, {
+			onDidChangeAttachments: Event.None,
+			onDidRemoveAttachments: Event.None,
+			get attachments() { return attachments; },
+			removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
+			addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
+		}, extUri, () => { }));
 		const pills = () => attachments.map(attachment => `${attachment.kind}:${attachment.name}`);
-		syncSessionFolderPills.call(harness);
 		const shown = pills();
 		added = [URI.file('/docs')];
-		syncSessionFolderPills.call(harness);
+		selectionChanged.fire();
 		const afterRemoval = pills();
 		// A send clears the input, which is restored if the send fails
-		harness._sendingSessionFolders = true;
+		sessionFolderPills.willSend();
 		attachments = [];
-		syncSessionFolderPills.call(harness);
+		selectionChanged.fire();
 		const whileSending = { pills: pills(), added: added.map(folder => folder.path) };
-		didSendSessionFolders.call(harness, true);
+		sessionFolderPills.didSend(true);
 		assert.deepStrictEqual({ shown, afterRemoval, whileSending, afterSend: { pills: pills(), added: added.map(folder => folder.path) } }, {
 			shown: ['file:readme', 'directory:lib', 'directory:docs'],
 			afterRemoval: ['file:readme', 'directory:docs'],
@@ -4458,33 +4454,40 @@ suite('NewChatWidget', () => {
 	});
 
 	test('a send that ends after the widget is disposed leaves its disposed input alone, but still leaves the added folders out of the next session', () => {
-		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
-		const didSendSessionFolders = Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void;
 		let resets = 0;
-		const harness = {
-			_store: { isDisposed: true },
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: true,
-			uriIdentityService: { extUri },
-			_workspacePicker: {
-				addedSessionFolderUris: [URI.file('/lib')],
-				resetSessionFolders: () => { resets++; },
-			},
-			_newChatInput: {
+		let inputDisposed = false;
+		let attachments: IChatRequestVariableEntry[] = [];
+		const sessionFolderPills = new SessionFolderPills({
+			onDidChangeSelection: Event.None,
+			addedSessionFolderUris: [URI.file('/lib')],
+			isRestoringSelection: false,
+			removeSessionFolder: () => { },
+			resetSessionFolders: () => { resets++; },
+		}, {
+			onDidChangeAttachments: Event.None,
+			onDidRemoveAttachments: Event.None,
+			get attachments(): IChatRequestVariableEntry[] {
 				// As the disposed composer, whose chat widget no longer has an input
-				get attachments(): IChatRequestVariableEntry[] { throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`); },
+				if (inputDisposed) {
+					throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`);
+				}
+				return attachments;
 			},
-			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
-		};
-		didSendSessionFolders.call(harness, false);
+			removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
+			addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
+		}, extUri, () => { });
+		sessionFolderPills.willSend();
+		// The session the send started replaced the widget, and with it its pills and input
+		sessionFolderPills.dispose();
+		inputDisposed = true;
+		sessionFolderPills.didSend(false);
 		const afterRejected = resets;
-		didSendSessionFolders.call(harness, true);
+		sessionFolderPills.didSend(true);
 		assert.deepStrictEqual({ afterRejected, afterAccepted: resets }, { afterRejected: 0, afterAccepted: 1 });
 	});
 
 	test('removing the last folder pill, as the input removes it before saying which, never shows it again, and logs the removal', async () => {
 		const registerSessionFolders = Reflect.get(NewChatWidget.prototype, '_registerSessionFolders') as (this: object) => void;
-		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
 		const logSessionFoldersChanged = Reflect.get(NewChatWidget.prototype, '_logSessionFoldersChanged') as (this: object, action: string, outcome: string) => void;
 		const folderChanges: unknown[] = [];
 		const telemetryService = new class extends NullTelemetryServiceShape {
@@ -4504,8 +4507,6 @@ suite('NewChatWidget', () => {
 		const attachmentsRemoved = disposables.add(new Emitter<readonly IChatRequestVariableEntry[]>());
 		const harness = {
 			_register: <T extends IDisposable>(disposable: T) => disposables.add(disposable),
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: false,
 			uriIdentityService: { extUri },
 			chatContextPickService: { registerChatContextItem: () => Disposable.None },
 			telemetryService,
@@ -4525,7 +4526,6 @@ suite('NewChatWidget', () => {
 				removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); attachmentsChanged.fire(); },
 				addAttachments: (...entries: IChatRequestVariableEntry[]) => { adds.push(...entries.map(entry => entry.name)); attachments = [...attachments, ...entries]; attachmentsChanged.fire(); },
 			},
-			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
 			_logSessionFoldersChanged: (action: string, outcome: string) => logSessionFoldersChanged.call(harness, action, outcome),
 		};
 		registerSessionFolders.call(harness);
