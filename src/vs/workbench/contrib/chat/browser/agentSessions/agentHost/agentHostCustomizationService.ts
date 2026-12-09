@@ -62,10 +62,6 @@ import { getLocalAgentHostSessionProvider, isLocalCopilotAgentHostSession } from
 
 export const IAgentHostCustomizationService = createDecorator<IAgentHostCustomizationService>('agentHostCustomizationService');
 
-export function getMcpSandboxDenial(state: McpServerState): string | undefined {
-	return state.kind === McpServerStatus.Error && /\bsandbox network host rules deny (?:host \S+|this destination\b)/.test(state.error.message) ? state.error.message : undefined;
-}
-
 export function scopedMcpServerId(sessionResource: URI, rawId: string): string {
 	return `${sessionResource.authority}/${rawId}`;
 }
@@ -510,10 +506,10 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 		return this._mcpLogRegistry.show(channelId, beforeShow);
 	}
 
-	/** Retains sandbox denials even if the server recovers before its Output channel is opened. */
+	/** Retains local Copilot MCP failures even if the server recovers before Output is opened. */
 	protected _trackMcpDiagnostics(sessionResource: URI, target: Pick<IAgentHostCustomizationTarget, 'connection' | 'customizations'>, revealed = false): void {
 		const servers = flattenMcpServerCustomizations(target.customizations);
-		if (!revealed && !this._mcpDiagnosticSessions.has(sessionResource) && !servers.some(({ server }) => readMcpServerLogsChannelTemplate(server._meta) || (isLocalCopilotAgentHostSession(sessionResource) && getMcpSandboxDenial(server.state)))) {
+		if (!revealed && !this._mcpDiagnosticSessions.has(sessionResource) && !servers.some(({ server }) => readMcpServerLogsChannelTemplate(server._meta) || (isLocalCopilotAgentHostSession(sessionResource) && server.state.kind === McpServerStatus.Error))) {
 			return;
 		}
 		this._mcpDiagnosticSessions.add(sessionResource);

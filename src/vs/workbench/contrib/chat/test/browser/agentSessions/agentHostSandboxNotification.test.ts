@@ -311,7 +311,7 @@ suite('AgentHostSandboxNotification', () => {
 		}
 	}
 
-	test('reports MCP sandbox denials in the affected chat and opens its server output', async () => {
+	test('shows the reported MCP error in the affected chat and opens its server output', async () => {
 		const resource = URI.parse('agent-host-copilotcli:///session-a');
 		const shown: [URI, string][] = [];
 		instantiationService.stub(IAgentHostCustomizationService, new class extends NullAgentHostCustomizationService {
@@ -322,10 +322,10 @@ suite('AgentHostSandboxNotification', () => {
 		const service = new NotificationService();
 		createNotification(resource, subscription, service);
 		const server = { type: CustomizationType.McpServer, id: 'opaque/server', uri: 'custom://source', name: 'context7' } as const;
-		for (const message of ['sandbox network host rules deny host mcp.context7.com', 'sandbox network host rules deny this destination']) {
+		for (const message of ['sandbox network host rules deny host mcp.context7.com', 'Connection closed before initialization completed.']) {
 			subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } }]);
 			const [notice] = service.notifications.values();
-			assert.deepStrictEqual([notice.description, notice.sessionResources], [message, [resource]]);
+			assert.deepStrictEqual([notice.message, notice.description, notice.sessionResources], ['MCP server \'context7\' failed', message, [resource]]);
 			const action = notice.actions[0];
 			assert.ok(action.kind === ChatInputNotificationActionKind.Command);
 			const command = CommandsRegistry.getCommand(action.commandId);

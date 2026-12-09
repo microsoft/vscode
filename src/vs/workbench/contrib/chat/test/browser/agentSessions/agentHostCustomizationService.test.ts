@@ -952,10 +952,10 @@ suite('AbstractAgentHostCustomizationService', () => {
 		assert.deepStrictEqual(operations, ['subscribe:other-logs://tenant/declared/info']);
 	});
 
-	test('Show Output retains a sandbox denial reported before the server recovered', async () => {
+	test('Show Output retains the runtime error reported before the server recovered', async () => {
 		const { sut, session, target, records } = createMcpLogsSut(LogLevel.Info, URI.parse('agent-host-copilotcli:///session'));
 		const server = mcpServer('opaque/server', 'context7');
-		const message = 'sandbox network host rules deny host mcp.context7.com';
+		const message = 'The server returned HTTP 503.';
 		target.customizations = [{ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } }];
 		const [failed] = sut.getMcpServers(session);
 		sut.updateTarget(target, [{ ...server, state: { kind: McpServerStatus.Ready } }]);
