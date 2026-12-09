@@ -7,6 +7,7 @@ import { execFile } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
+import { Sequencer, timeout } from '../../../base/common/async.js';
 import { join } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
 import {
@@ -16,6 +17,8 @@ import {
 	IAgentHostEndpointMetadata,
 	dedupeAgentHostEndpointMetadata,
 	getAgentHostEndpointIdentityHashInput,
+	isSameAgentHostEndpointIdentity,
+	isShareableAgentHostEndpoint,
 	parseAgentHostEndpointMetadataEntry,
 	parseAgentHostEndpointRegistry,
 	selectAgentHostEndpoint,
@@ -163,6 +166,78 @@ export async function readLocalAgentHostEndpointRegistry(userDataPath: string, l
 export async function readLocalAgentHostEndpoint(userDataPath: string, quality: string | undefined, preference?: RemoteAgentHostLocationPreference, logService?: ILogService): Promise<IAgentHostEndpointMetadata | undefined> {
 	const entries = await readLocalAgentHostEndpointRegistry(userDataPath, logService);
 	return selectAgentHostEndpoint(entries, quality, preference);
+}
+
+const automationOnlyHostExitTimeoutMs = 5000;
+const automationOnlyHostExitPollMs = 50;
+
+/**
+ * Like {@link readLocalAgentHostEndpoint}, for a VS Code server about to share
+ * or start an agent host. Shareable hosts that stay alive only for scheduled
+ * Automations (other than `ownConnectionToken`'s) are ended rather than shared,
+ * so the caller starts a fresh host that takes over their persisted schedules.
+ */
+export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath: string, quality: string | undefined, ownConnectionToken: string, preference?: RemoteAgentHostLocationPreference, logService?: ILogService): Promise<IAgentHostEndpointMetadata | undefined> {
+	const entries = await readLocalAgentHostEndpointRegistry(userDataPath, logService);
+	const replaced = entries.filter(entry => entry.automationOnly && entry.connectionToken !== ownConnectionToken && isShareableAgentHostEndpoint(entry, quality));
+	for (const entry of replaced) {
+		logService?.info(`[AgentHost] Replacing agent host PID ${entry.pid} (instance ${entry.instanceId}) that stays alive only for scheduled Automations`);
+		try {
+			process.kill(entry.pid);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ESRCH') {
+				logService?.warn(`[AgentHost] Failed to end agent host PID ${entry.pid}`, error);
+			}
+		}
+	}
+	for (const entry of replaced) {
+		const deadline = Date.now() + automationOnlyHostExitTimeoutMs;
+		while (isPidAlive(entry.pid) && Date.now() < deadline) {
+			await timeout(automationOnlyHostExitPollMs);
+		}
+		if (isPidAlive(entry.pid)) {
+			logService?.warn(`[AgentHost] Agent host PID ${entry.pid} is still running after it was asked to end`);
+		}
+	}
+	return selectAgentHostEndpoint(entries.filter(entry => !replaced.includes(entry)), quality, preference);
+}
+
+/**
+ * Advertises in a host's own registry entry whether scheduled Automations are
+ * the only reason it stays alive. The marker is only set while no other live
+ * host shares the registry, and that is checked again before every set.
+ */
+export class AgentHostAutomationOnlyRegistryMarker {
+	private readonly _sequencer = new Sequencer();
+	private _marked = false;
+
+	constructor(
+		private readonly _userDataPath: string,
+		private readonly _entry: IAgentHostEndpointMetadata,
+		private readonly _logService: ILogService,
+	) { }
+
+	/** Resolves with whether the published entry carries the marker. */
+	set(automationOnly: boolean): Promise<boolean> {
+		return this._sequencer.queue(async () => {
+			try {
+				const mark = automationOnly && await this._isOnlyLiveHost();
+				if (mark !== this._marked) {
+					await publishLocalAgentHostEndpointMetadata(this._userDataPath, mark ? { ...this._entry, automationOnly: true } : this._entry, this._logService);
+					this._marked = mark;
+					this._logService.info(`[AgentHost] ${mark ? 'Advertised' : 'Cleared'} that this agent host stays alive only for scheduled Automations`);
+				}
+			} catch (error) {
+				this._logService.error('[AgentHost] Failed to update the automation-only marker of our local agent host endpoint entry', error);
+			}
+			return this._marked;
+		});
+	}
+
+	private async _isOnlyLiveHost(): Promise<boolean> {
+		const entries = await readLocalAgentHostEndpointRegistry(this._userDataPath, this._logService);
+		return entries.every(entry => isSameAgentHostEndpointIdentity(entry, this._entry));
+	}
 }
 
 /**

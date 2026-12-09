@@ -4,14 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import { dirname, join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAgentHostEndpointIdentity, IAgentHostEndpointMetadata, getAgentHostEndpointIdentityHashInput } from '../../common/agentHostEndpointRegistry.js';
-import { ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, isPidAlive, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry, readLocalAgentHostEndpoint } from '../../node/localAgentHostMetadata.js';
+import { AgentHostAutomationOnlyRegistryMarker, ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, isPidAlive, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry, readLocalAgentHostEndpoint, readLocalAgentHostEndpointReplacingAutomationOnlyHosts } from '../../node/localAgentHostMetadata.js';
+import { NullLogService } from '../../../log/common/log.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 
 suite('Local Agent Host Endpoint Metadata', () => {
@@ -280,6 +281,57 @@ suite('Local Agent Host Endpoint Metadata', () => {
 			// to be a live PID on any real machine.
 			assert.strictEqual(isPidAlive(2147483646), false);
 		});
+	});
+
+	test('advertises the automation-only marker only while the host is alone in the registry', async () => {
+		const own = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'own' }, 'own-token');
+		const other = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'other' }, 'other-token');
+		await publishLocalAgentHostEndpointMetadata(userDataPath, own);
+		const marker = new AgentHostAutomationOnlyRegistryMarker(userDataPath, own, new NullLogService());
+		const ownMarker = async () => (await readLocalAgentHostEndpointRegistry(userDataPath)).find(entry => entry.instanceId === own.instanceId)?.automationOnly;
+		const steps: { marked: boolean; published: true | undefined }[] = [];
+		const record = async (marked: boolean) => { steps.push({ marked, published: await ownMarker() }); };
+
+		await record(await marker.set(true));
+		await record(await marker.set(false));
+		await publishLocalAgentHostEndpointMetadata(userDataPath, other);
+		await record(await marker.set(true));
+		cleanupLocalAgentHostEndpointMetadataSync(userDataPath, other);
+		await record(await marker.set(true));
+
+		assert.deepStrictEqual(steps, [
+			{ marked: true, published: true },
+			{ marked: false, published: undefined },
+			{ marked: false, published: undefined },
+			{ marked: true, published: true },
+		]);
+	});
+
+	test('ends shareable automation-only hosts of other servers instead of sharing them', async () => {
+		const child = spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
+		const childExit = new Promise<void>(resolve => child.once('exit', () => resolve()));
+		try {
+			const replaced = { ...makeEntry({ type: 'standalone', pid: child.pid!, instanceId: 'replaced' }, 'other-server-token'), automationOnly: true as const };
+			const own = { ...makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'own' }, 'own-token'), automationOnly: true as const };
+			await publishLocalAgentHostEndpointMetadata(userDataPath, own);
+			await fs.promises.utimes(join(entriesDirectory, entryFileName(own)), 1000, 1000);
+			await publishLocalAgentHostEndpointMetadata(userDataPath, replaced);
+
+			const selected = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath, undefined, 'own-token');
+			await childExit;
+
+			assert.deepStrictEqual({
+				selected: selected?.instanceId,
+				replacedAlive: isPidAlive(child.pid!),
+				remaining: (await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.instanceId),
+			}, {
+				selected: own.instanceId,
+				replacedAlive: false,
+				remaining: [own.instanceId],
+			});
+		} finally {
+			child.kill();
+		}
 	});
 
 	test('merges legacy metadata.json read-only and prefers the new entry on identity collision', async () => {

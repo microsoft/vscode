@@ -123,6 +123,7 @@ interface IConnectionTrackerService {
 	readonly onDidChangeScheduledWork: Event<boolean>;
 	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
 	waitForConfiguredWebSocketServer(): Promise<void>;
+	setAutomationOnly(automationOnly: boolean): Promise<boolean>;
 }
 
 enum Constants {
@@ -148,6 +149,10 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 	private _githubEnvironmentRegistered = false;
 	private _hasScheduledWork = false;
 
+	/** Whether the lazy host was last asked to advertise that scheduled Automations are its only work. */
+	private _automationOnlyRequested = false;
+	/** Whether the lazy host's registry entry carries that marker, so another server may replace it. */
+	private _automationOnlyMarked = false;
 	constructor(
 		private readonly _starter: IAgentHostStarter,
 		private readonly _options: IServerAgentHostManagerOptions = {},
@@ -298,6 +303,7 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 
 		this._connection = connection;
 		this._connectionStore.value = connection.store;
+		this._updateAutomationOnlyMarker();
 	}
 
 	private async _getGithubEnvironmentOptions(options: IServerGithubEnvironmentOptions): Promise<IMissionControlOptions> {
@@ -322,10 +328,13 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			return;
 		}
 
+		const replaced = this._startMode === 'lazy' && this._automationOnlyMarked;
 		this._hasActiveSessions = false;
 		this._connectionCount = 0;
 		this._githubEnvironmentRegistered = false;
 		this._hasScheduledWork = false;
+		this._automationOnlyRequested = false;
+		this._automationOnlyMarked = false;
 		this._lifetimeToken.clear();
 
 		if (e.code === AgentHostRestartRequestedExitCode) {
@@ -334,6 +343,15 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			this._connectionStore.clear();
 			this._startPromise = undefined;
 			void this.ensureStarted().catch(() => undefined);
+			return;
+		}
+
+		if (replaced) {
+			// Another server ended this host to take over its scheduled Automations; restarting it would run them twice.
+			this._logService.info(`ServerAgentHostManager: agent host exited with code ${e.code} while it stayed alive only for scheduled Automations; another server took over that work, so it is not restarted`);
+			this._connection = undefined;
+			this._connectionStore.clear();
+			this._startPromise = undefined;
 			return;
 		}
 
@@ -374,6 +392,8 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			const connection = this._connection;
 			this._startPromise = undefined;
 			this._shuttingDown = false;
+			this._automationOnlyRequested = false;
+			this._automationOnlyMarked = false;
 			if (connection) {
 				if (this._connection === connection) {
 					this._connection = undefined;
@@ -429,5 +449,29 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		} else {
 			this._lifetimeToken.clear();
 		}
+		this._updateAutomationOnlyMarker();
+	}
+
+	/**
+	 * A lazy host that stays alive only for scheduled Automations advertises
+	 * that in its registry entry, so a newly starting server replaces it rather
+	 * than sharing it. Any other activity clears the marker.
+	 */
+	private _updateAutomationOnlyMarker(): void {
+		const connection = this._connection;
+		if (this._startMode !== 'lazy' || !connection || this._shuttingDown) {
+			return;
+		}
+		const automationOnly = this._hasScheduledWork && !this._hasActiveSessions && this._connectionCount === 0 && !this._githubEnvironmentRegistered;
+		if (automationOnly === this._automationOnlyRequested) {
+			return;
+		}
+		this._automationOnlyRequested = automationOnly;
+		const connectionTracker = ProxyChannel.toService<IConnectionTrackerService>(connection.client.getChannel(AgentHostIpcChannels.ConnectionTracker));
+		connectionTracker.setAutomationOnly(automationOnly).then(marked => {
+			if (this._connection === connection) {
+				this._automationOnlyMarked = marked === true;
+			}
+		}, error => this._logService.warn('ServerAgentHostManager: failed to update the agent host automation-only marker', error));
 	}
 }

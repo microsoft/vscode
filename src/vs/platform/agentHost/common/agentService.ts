@@ -905,6 +905,13 @@ export interface IConnectionTrackerService {
 	waitForConfiguredWebSocketServer(): Promise<void>;
 
 	/**
+	 * Advertises in this host's registry entry whether scheduled Automations are
+	 * the only reason it stays alive. Resolves with whether the entry carries the
+	 * marker, which requires a published entry and no other live registered host.
+	 */
+	setAutomationOnly(automationOnly: boolean): Promise<boolean>;
+
+	/**
 	 * Request the agent host to start a WebSocket server on a local
 	 * pipe/socket. Returns the socket path.
 	 * If a server is already running, returns the existing info.

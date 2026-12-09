@@ -595,6 +595,7 @@ suite('ServerAgentHostManager', () => {
 			onDidChangeScheduledWork: scheduledWork.event,
 			onDidWithdrawGitHubEnvironmentForPolicy: Event.None,
 			waitForConfiguredWebSocketServer: async () => { },
+			setAutomationOnly: async () => false,
 		};
 		const serverChannel = ProxyChannel.fromService(tracker, ds.add(new DisposableStore()));
 		starter.connectionTrackerOverride = {
@@ -640,6 +641,45 @@ suite('ServerAgentHostManager', () => {
 
 		assert.deepStrictEqual({ states, starts: starter.startCount }, { states: [true, false], starts: 1 });
 	});
+
+	test('a lazy host advertises when scheduled Automations are its only work and clears that on other activity', async () => {
+		starter.connectionTrackerChannel.setCallResult('setAutomationOnly', true);
+		const manager = createManager({ startMode: 'lazy' });
+		await manager.ensureStarted();
+		for (const fire of [
+			() => fireScheduledWork(true),
+			() => fireConnectionCount(1),
+			() => fireConnectionCount(0),
+			() => fireActiveSessions(1),
+			() => fireActiveSessions(0),
+			() => fireGitHubEnvironmentRegistered(true),
+			() => fireGitHubEnvironmentRegistered(false),
+			() => fireScheduledWork(false),
+		]) {
+			fire();
+		}
+		const requests = starter.connectionTrackerChannel.calls.filter(call => call.command === 'setAutomationOnly').map(call => (call.arg as boolean[])[0]);
+		assert.deepStrictEqual(requests, [true, false, true, false, true, false, true, false]);
+	});
+
+	for (const marked of [true, false]) {
+		test(`a lazy host that exits while ${marked ? 'advertised' : 'not advertised'} as kept alive only for scheduled Automations is ${marked ? 'not ' : ''}restarted`, async () => {
+			starter.connectionTrackerChannel.setCallResult('setAutomationOnly', marked);
+			const manager = createManager({ startMode: 'lazy' });
+			await manager.ensureStarted();
+			fireScheduledWork(true);
+			await timeout(0);
+
+			starter.fireProcessExit(1);
+			const afterExit = { starts: starter.startCount, held: lifetimeService.hasActiveConsumers, errors: telemetryService.errorEvents.length };
+			await manager.ensureStarted();
+
+			assert.deepStrictEqual({ afterExit, starts: starter.startCount }, {
+				afterExit: { starts: marked ? 1 : 2, held: false, errors: marked ? 0 : 1 },
+				starts: 2,
+			});
+		});
+	}
 
 	test('process exit resets all signals and clears token', async () => {
 		const manager = createManager();

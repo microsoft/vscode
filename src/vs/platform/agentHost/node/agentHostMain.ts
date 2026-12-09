@@ -45,7 +45,7 @@ import { formatMissionControlEnvironmentName, getMissionControlEnvironmentName, 
 import { MissionControlClientRegistration } from './missionControl/missionControlClientRegistration.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { MessagePortProtocolServer } from './messagePortProtocolServer.js';
-import { cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
+import { AgentHostAutomationOnlyRegistryMarker, cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
 import { AgentHostManagementService } from './agentHostManagementService.js';
 import { NativeEnvironmentService } from '../../environment/node/environmentService.js';
 import { parseArgs, OPTIONS } from '../../environment/node/argv.js';
@@ -340,7 +340,7 @@ async function startAgentHost(): Promise<void> {
 	const scheduledWorkEmitter = disposables.add(new Emitter<boolean>());
 	const githubEnvironmentPolicyWithdrawnEmitter = disposables.add(new Emitter<string>());
 	let dynamicSocketInfo: IAgentHostSocketInfo | undefined;
-	const configuredWebSocketServer = new DeferredPromise<void>();
+	const configuredWebSocketServer = new DeferredPromise<AgentHostAutomationOnlyRegistryMarker | undefined>();
 	const clientConnections = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostClientConnectionService));
 	const connectionTrackerService: IConnectionTrackerService = {
 		onDidChangeConnectionCount: connectionCountEmitter.event,
@@ -349,7 +349,19 @@ async function startAgentHost(): Promise<void> {
 		onDidWithdrawGitHubEnvironmentForPolicy: githubEnvironmentPolicyWithdrawnEmitter.event,
 		onDidChangeRemoteDeviceCount: clientConnections.onDidChangeRemoteDeviceCount,
 		getRemoteDeviceCount: async () => clientConnections.getRemoteDeviceCount(),
-		waitForConfiguredWebSocketServer: () => configuredWebSocketServer.p,
+		waitForConfiguredWebSocketServer: async () => { await configuredWebSocketServer.p; },
+		async setAutomationOnly(automationOnly: boolean): Promise<boolean> {
+			let marker: AgentHostAutomationOnlyRegistryMarker | undefined;
+			try {
+				marker = await configuredWebSocketServer.p;
+			} catch {
+				return false;
+			}
+			if (!marker || protocolIngressDisposables.isDisposed) {
+				return false;
+			}
+			return marker.set(automationOnly);
+		},
 		async startWebSocketServer(): Promise<IAgentHostSocketInfo> {
 			if (protocolIngressDisposables.isDisposed) {
 				throw new Error('Agent Host is shutting down.');
@@ -727,12 +739,12 @@ async function startWebSocketServer(
 	onProtocolHandlerCreated: (handler: ProtocolServerHandler) => void,
 	githubEnvironment: IProtocolServerGitHubEnvironment | undefined,
 	requestRestart: () => void,
-): Promise<void> {
+): Promise<AgentHostAutomationOnlyRegistryMarker | undefined> {
 	const port = process.env['VSCODE_AGENT_HOST_PORT'];
 	const socketPath = process.env['VSCODE_AGENT_HOST_SOCKET_PATH'];
 
 	if (!port && !socketPath) {
-		return;
+		return undefined;
 	}
 
 	const connectionToken = process.env['VSCODE_AGENT_HOST_CONNECTION_TOKEN'];
@@ -757,7 +769,7 @@ async function startWebSocketServer(
 	);
 	if (disposables.isDisposed) {
 		wsServer.dispose();
-		return;
+		return undefined;
 	}
 	disposables.add(wsServer);
 
@@ -788,6 +800,7 @@ async function startWebSocketServer(
 	await wsServer.whenListening;
 	const registryUserDataPath = process.env['VSCODE_AGENT_HOST_REGISTRY_USER_DATA_PATH'];
 	const boundPort = wsServer.boundPort;
+	let automationOnlyMarker: AgentHostAutomationOnlyRegistryMarker | undefined;
 	if (registryUserDataPath && !socketPath && connectionToken && boundPort !== undefined && !disposables.isDisposed) {
 		const metadata: IAgentHostEndpointMetadata = {
 			schemaVersion: AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION,
@@ -802,6 +815,7 @@ async function startWebSocketServer(
 		try {
 			await publishLocalAgentHostEndpointMetadata(registryUserDataPath, metadata, logService);
 			disposables.add(toDisposable(() => cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService)));
+			automationOnlyMarker = new AgentHostAutomationOnlyRegistryMarker(registryUserDataPath, metadata, logService);
 		} catch (error) {
 			cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService);
 			logService.error('[AgentHost] Failed to publish standalone protocol endpoint; continuing without discovery', error);
@@ -811,4 +825,5 @@ async function startWebSocketServer(
 	logService.info(`[AgentHost] WebSocket server listening on ${listenTarget}`);
 	// Do not change this line. The CLI looks for this in the output.
 	console.log(`Agent host server listening on ${listenTarget}`);
+	return automationOnlyMarker;
 }
