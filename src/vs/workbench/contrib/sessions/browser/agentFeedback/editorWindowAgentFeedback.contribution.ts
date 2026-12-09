@@ -3,9 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, observableFromEvent } from '../../../../../base/common/observable.js';
+import { autorun } from '../../../../../base/common/observable.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../../editor/browser/editorExtensions.js';
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
@@ -14,17 +13,16 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
-import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
-import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { EditorWindowAgentFeedbackShownChat } from './editorWindowAgentFeedbackShownChat.js';
+import { observeEditorWindowAgentFeedbackEnabled } from './editorWindowAgentFeedbackService.js';
 import { AgentFeedbackAttachmentContribution } from './agentFeedbackAttachment.js';
 import { AgentFeedbackAttachmentWidgetContribution } from './agentFeedbackAttachmentWidget.js';
 import { ActiveSessionFeedbackContextContribution, registerAgentFeedbackEditorActions } from './agentFeedbackEditorActions.js';
 import { AgentFeedbackEditorCommentButtonContribution } from './agentFeedbackEditorCommentButton.js';
-import { AgentFeedbackEditorInputContribution } from './agentFeedbackEditorInputContribution.js';
+import { AgentFeedbackEditorInputContribution, registerAgentFeedbackEditorInputActions } from './agentFeedbackEditorInputContribution.js';
 import { AgentFeedbackEditorOverlay } from './agentFeedbackEditorOverlay.js';
 import { EDITOR_WINDOW_AGENT_FEEDBACK_SETTING } from './agentFeedbackEditorUtils.js';
 import { AgentFeedbackEditorWidgetContribution } from './agentFeedbackEditorWidgetContribution.js';
@@ -49,8 +47,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 const editorContributionIds = [AgentFeedbackEditorWidgetContribution.ID, AgentFeedbackEditorInputContribution.ID, AgentFeedbackEditorCommentButtonContribution.ID, AgentFeedbackOverviewRulerContribution.ID];
 
 /**
- * Offers agent feedback in an editor window while {@link EDITOR_WINDOW_AGENT_FEEDBACK_SETTING} is on and AI features are
- * enabled: the feedback widgets of the code editors, the toolbar of editors with feedback, the feedback attachment of chat
+ * Offers agent feedback in an editor window while it is on (see {@link observeEditorWindowAgentFeedbackEnabled}): the
+ * feedback widgets of the code editors, the toolbar of editors with feedback, the feedback attachment of chat
  * inputs, the comment widgets of the feedback, and its commands. Code editors get the editor contributions of agent
  * feedback once it is on, and keep them, without feedback, after it turns off. Chat inputs keep their feedback attachments
  * in sync with the feedback once it is on, so that turning it off removes them. Pull request reviews, which only the Agents
@@ -72,24 +70,18 @@ export class EditorWindowAgentFeedbackContribution extends Disposable implements
 	) {
 		super();
 
-		// Not in remote windows, which show no sessions
-		if (environmentService.remoteAuthority) {
-			return;
-		}
-
-		const enabled = observableConfigValue(EDITOR_WINDOW_AGENT_FEEDBACK_SETTING, false, configurationService);
-		const chatEnabledKeys = new Set(ChatContextKeys.enabled.keys());
-		const chatEnabled = observableFromEvent(this, Event.filter(contextKeyService.onDidChangeContext, e => e.affectsSome(chatEnabledKeys)), () => contextKeyService.contextMatchesRules(ChatContextKeys.enabled));
+		const enabled = observeEditorWindowAgentFeedbackEnabled(this, configurationService, contextKeyService, environmentService);
 		const createEditorContributions = (editor: ICodeEditor) => {
 			for (const id of editorContributionIds) {
 				editor.getContribution(id);
 			}
 		};
 		this._register(autorun(reader => {
-			if (!enabled.read(reader) || !chatEnabled.read(reader)) {
+			if (!enabled.read(reader)) {
 				return;
 			}
 			reader.store.add(registerAgentFeedbackEditorActions());
+			reader.store.add(registerAgentFeedbackEditorInputActions());
 			reader.store.add(registerAgentFeedbackWorkbenchCommentActions());
 			reader.store.add(registerAgentFeedbackReviewCommands());
 			reader.store.add(instantiationService.createInstance(EditorWindowAgentFeedbackShownChat));

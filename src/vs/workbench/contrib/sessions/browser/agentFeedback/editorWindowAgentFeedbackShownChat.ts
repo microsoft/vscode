@@ -48,7 +48,7 @@ export class EditorWindowAgentFeedbackShownChat extends Disposable {
 			return chatWidgetService.lastFocusedWidget?.viewModel?.sessionResource;
 		});
 		// Focusing a chat of no session, such as inline chat or Quick Chat, keeps the chat of a session focused before it,
-		// while a widget still shows that chat
+		// while a widget still shows that chat and it is still of a session
 		const focusedSessionChat = derivedObservableWithCache<URI | undefined>(this, (reader, last) => {
 			// Also as a widget closes or shows another chat, while the same chat stays focused
 			focusChanged.read(reader);
@@ -58,7 +58,7 @@ export class EditorWindowAgentFeedbackShownChat extends Disposable {
 			if (focused && sessionsManagementService.getSessionForChatResource(focused, reader)) {
 				return focused;
 			}
-			return last && chatWidgetService.getWidgetBySessionResource(last) ? last : undefined;
+			return last && chatWidgetService.getWidgetBySessionResource(last) && sessionsManagementService.getSessionForChatResource(last, reader) ? last : undefined;
 		});
 		const chatViewChat = derived(this, reader => chatViewHostService.shownSession.read(reader)?.resource);
 

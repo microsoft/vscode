@@ -39,7 +39,7 @@ import { IAgentFeedbackService } from '../agentFeedback.js';
 import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback } from '../agentFeedbackModel.js';
 import { ICodeReviewService } from '../codeReviewService.js';
 import { IGitHubPullRequestRef } from '../../../../services/sessions/common/session.js';
-import { AGENTS_WINDOW_PR_COMMENTS_SETTING, createAgentFeedbackContext, getPRCommentPullRequests } from './agentFeedbackEditorUtils.js';
+import { AGENTS_WINDOW_PR_COMMENTS_SETTING, createAgentFeedbackContext, getDraftFeedbackSessionResource, getPRCommentPullRequests } from './agentFeedbackEditorUtils.js';
 import { acceptIcon, deleteIcon, editIcon, hideIcon } from './agentFeedbackEditorWidget.js';
 import { shouldIncludeRawPRReviewComments } from './agentFeedbackService.js';
 import { getSessionEditorComments, ISessionEditorComment, SessionEditorCommentSource, toSessionEditorCommentId } from './sessionEditorComments.js';
@@ -155,8 +155,8 @@ class AgentFeedbackCommentThread extends Disposable implements CommentThread<IRa
 		return thread;
 	}
 
-	static forTemplate(handle: number, threadId: string, resource: URI, range: IRange, editorId: string | undefined): AgentFeedbackCommentThread {
-		const thread = new AgentFeedbackCommentThread(handle, threadId, undefined, resource, range, localize('agentFeedback.commentThreadLabel', "Agent Feedback"), 'agentFeedback', true, CommentThreadCollapsibleState.Expanded);
+	static forTemplate(handle: number, threadId: string, sessionResource: URI | undefined, resource: URI, range: IRange, editorId: string | undefined): AgentFeedbackCommentThread {
+		const thread = new AgentFeedbackCommentThread(handle, threadId, sessionResource, resource, range, localize('agentFeedback.commentThreadLabel', "Agent Feedback"), 'agentFeedback', true, CommentThreadCollapsibleState.Expanded);
 		thread.editorId = editorId;
 		return thread;
 	}
@@ -369,7 +369,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		}
 		const revivedResource = URI.revive(resource);
 		const threadId = `agentFeedback-template-${this._nextTemplateId++}`;
-		const thread = AgentFeedbackCommentThread.forTemplate(this._nextThreadHandle++, threadId, revivedResource, range, editorId);
+		const thread = AgentFeedbackCommentThread.forTemplate(this._nextThreadHandle++, threadId, this._agentFeedbackService.getFeedbackSessionResource(revivedResource), revivedResource, range, editorId);
 		this._templates.set(threadId, thread);
 		const pullRequests = this._peekPullRequestsForNewComment(thread);
 		if (pullRequests.length) {
@@ -483,13 +483,18 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		return true;
 	}
 
+	/** The session that the comment being written in a new thread goes to: see {@link getDraftFeedbackSessionResource}. */
+	private _getTemplateSessionResource(template: AgentFeedbackCommentThread): URI | undefined {
+		return getDraftFeedbackSessionResource(this._agentFeedbackService.getFeedbackSessionResource(template.resourceUri), template.sessionResource);
+	}
+
 	/** The new thread that a comment is being written in, and the session and code that the comment is about. */
 	private _getNewComment(thread: CommentThread): { template: AgentFeedbackCommentThread; sessionResource: URI; range: IRange; model: ITextModel | null } | undefined {
 		const template = this._templates.get(thread.threadId);
 		if (!template || !Range.isIRange(template.range)) {
 			return undefined;
 		}
-		const sessionResource = this._agentFeedbackService.getFeedbackSessionResource(template.resourceUri);
+		const sessionResource = this._getTemplateSessionResource(template);
 		if (!sessionResource) {
 			return undefined;
 		}
@@ -621,7 +626,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 	 */
 	private _updatePullRequestsOfNewComments(sessionResource: URI): void {
 		for (const template of this._templates.values()) {
-			if (!template.pullRequests.length && isEqual(this._agentFeedbackService.getFeedbackSessionResource(template.resourceUri), sessionResource)) {
+			if (!template.pullRequests.length && isEqual(this._getTemplateSessionResource(template), sessionResource)) {
 				void this._updatePullRequests(template);
 			}
 		}
@@ -682,7 +687,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 	 * itself, and which the user chose agent feedback over.
 	 */
 	private _getNewPRComment(template: AgentFeedbackCommentThread): { sessionResource: URI; range: IRange; model: ITextModel } | undefined {
-		const sessionResource = this._agentFeedbackService.getFeedbackSessionResource(template.resourceUri);
+		const sessionResource = this._getTemplateSessionResource(template);
 		if (!sessionResource
 			|| !getPRCommentPullRequests(this._configurationService, this._codeReviewService, sessionResource, template.resourceUri).length
 			|| this._isCommentableByOthers(template.resourceUri, template.range, template.editorId)) {

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AGENTS_WINDOW_PR_COMMENTS_SETTING } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorUtils.js';
-import { AgentFeedbackEditorInputContribution } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorInputContribution.js';
+import { AgentFeedbackEditorInputContribution, registerAgentFeedbackEditorInputActions } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorInputContribution.js';
 import { AgentFeedbackEditorCommentButtonContribution } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorCommentButton.js';
 import { AgentFeedbackEditorWidgetContribution } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorWidgetContribution.js';
 import { AgentFeedbackOverviewRulerContribution } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackOverviewRulerContribution.js';
@@ -42,6 +42,7 @@ registerWorkbenchContribution2(AgentEditorCommentsProviderContribution.ID, Agent
 registerWorkbenchContribution2(AgentFeedbackWorkbenchCommentsContribution.ID, AgentFeedbackWorkbenchCommentsContribution, WorkbenchPhase.BlockRestore);
 
 registerAgentFeedbackEditorActions();
+registerAgentFeedbackEditorInputActions();
 
 registerAgentFeedbackWorkbenchCommentActions();
 

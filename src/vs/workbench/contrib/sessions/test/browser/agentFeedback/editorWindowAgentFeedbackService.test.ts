@@ -13,6 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyExpression, IContextKeyChangeEvent, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IEditorService, IVisibleEditorsChangeEvent } from '../../../../../services/editor/common/editorService.js';
 import { IVisibleEditorPane } from '../../../../../common/editor.js';
@@ -24,6 +25,7 @@ import { IFocusedSessionHostService } from '../../../../../services/sessions/bro
 import { IChat, ISession, ISessionFileChange, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../../../chat/browser/chat.js';
 import { IChatViewHostService, IChatViewHostShownSession } from '../../../../chat/browser/chatViewHost.js';
+import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
 import { IChatEditingService } from '../../../../chat/common/editing/chatEditingService.js';
 import { LocalChatSessionUri } from '../../../../chat/common/model/chatUri.js';
 import { IChatViewModel } from '../../../../chat/common/model/chatViewModel.js';
@@ -54,12 +56,20 @@ suite('EditorWindowAgentFeedbackService', () => {
 	let service: IAgentFeedbackService;
 	let visibleEditorPanes: IVisibleEditorPane[];
 	let onDidVisibleEditorsChange: Emitter<IVisibleEditorsChangeEvent>;
+	let chatEnabled: boolean;
+	let onDidChangeContext: Emitter<IContextKeyChangeEvent>;
 	/** The name of a file that every name of it resolves to, as editors name it. */
 	let canonicalOf: (uri: URI) => URI;
 
 	function setEnabled(enabled: boolean): void {
 		configurationService.setUserConfiguration(EDITOR_WINDOW_AGENT_FEEDBACK_SETTING, enabled);
 		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === EDITOR_WINDOW_AGENT_FEEDBACK_SETTING }));
+	}
+
+	/** As AI features are enabled or disabled, which turns chat on or off. */
+	function setChatEnabled(enabled: boolean): void {
+		chatEnabled = enabled;
+		onDidChangeContext.fire(upcastPartial<IContextKeyChangeEvent>({ affectsSome: keys => ChatContextKeys.enabled.keys().some(key => keys.has(key)) }));
 	}
 
 	function scopeOf(resource: URI): string | undefined {
@@ -74,6 +84,8 @@ suite('EditorWindowAgentFeedbackService', () => {
 		shown = observableValue<ITestShownChat | undefined>('shown', { session, chat });
 		visibleEditorPanes = [];
 		onDidVisibleEditorsChange = store.add(new Emitter<IVisibleEditorsChangeEvent>());
+		chatEnabled = true;
+		onDidChangeContext = store.add(new Emitter<IContextKeyChangeEvent>());
 		// As the file system of Windows compares files, the first name of a file is the one every name of it resolves to
 		const canonicalUris = new Map<string, URI>();
 		canonicalOf = uri => {
@@ -85,6 +97,10 @@ suite('EditorWindowAgentFeedbackService', () => {
 
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IContextKeyService, new class extends mock<IContextKeyService>() {
+			override onDidChangeContext = onDidChangeContext.event;
+			override contextMatchesRules(rules: ContextKeyExpression | undefined) { return rules === ChatContextKeys.enabled ? chatEnabled : false; }
+		});
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority: undefined }));
 		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: extUriIgnorePathCase, asCanonicalUri: canonicalOf }));
 		instantiationService.stub(IChatEditingService, new class extends mock<IChatEditingService>() { });
@@ -125,23 +141,25 @@ suite('EditorWindowAgentFeedbackService', () => {
 		});
 	});
 
-	test('turning the setting off drops the feedback and its scope; turning it on again starts without feedback', () => {
-		service.addFeedback(sessionResource, changedFile, new Range(1, 1, 1, 1), 'feedback');
-		const events: string[] = [];
-		store.add(service.onDidChangeFeedback(e => events.push(`feedback ${e.sessionResource.toString()}: ${e.feedbackItems.length}`)));
-		store.add(service.onDidChangeFeedbackScope(() => events.push('scope')));
+	for (const { name, setOn } of [{ name: 'the setting', setOn: (on: boolean) => setEnabled(on) }, { name: 'AI features', setOn: (on: boolean) => setChatEnabled(on) }]) {
+		test(`turning ${name} off drops the feedback and its scope; turning it on again starts without feedback`, () => {
+			service.addFeedback(sessionResource, changedFile, new Range(1, 1, 1, 1), 'feedback');
+			const events: string[] = [];
+			store.add(service.onDidChangeFeedback(e => events.push(`feedback ${e.sessionResource.toString()}: ${e.feedbackItems.length}`)));
+			store.add(service.onDidChangeFeedbackScope(() => events.push('scope')));
 
-		setEnabled(false);
-		const off = { scope: scopeOf(changedFile), feedback: service.getFeedback(sessionResource).length };
-		setEnabled(true);
-		const on = { scope: scopeOf(changedFile), feedback: service.getFeedback(sessionResource).length };
+			setOn(false);
+			const off = { scope: scopeOf(changedFile), feedback: service.getFeedback(sessionResource).length };
+			setOn(true);
+			const on = { scope: scopeOf(changedFile), feedback: service.getFeedback(sessionResource).length };
 
-		assert.deepStrictEqual({ events, off, on }, {
-			events: [`feedback ${sessionResource.toString()}: 0`, 'scope', 'scope'],
-			off: { scope: undefined, feedback: 0 },
-			on: { scope: sessionResource.toString(), feedback: 0 },
+			assert.deepStrictEqual({ events, off, on }, {
+				events: [`feedback ${sessionResource.toString()}: 0`, 'scope', 'scope'],
+				off: { scope: undefined, feedback: 0 },
+				on: { scope: sessionResource.toString(), feedback: 0 },
+			});
 		});
-	});
+	}
 
 	test('changes the scope as the shown chat changes other files, not as the changes of the same files update', () => {
 		let scopeChanges = 0;
@@ -322,9 +340,11 @@ suite('EditorWindowAgentFeedbackShownChat', () => {
 		]);
 	});
 
-	test('shows the Chat view\'s chat as the widget of the chat of a session focused last shows another chat, while a chat of no session is focused', () => {
+	test('shows the Chat view\'s chat as the chat of a session focused last leaves its widget or its session, while a chat of no session is focused', () => {
+		const otherEditorChat = URI.parse('agent-host-copilot:/other-editor');
 		shownSession.set({ resource: chatViewChat, reason: 'open' }, undefined);
 		const chatEditor = addWidget(chatEditorChat);
+		addWidget(otherEditorChat);
 		addWidget(inlineChat);
 
 		store.add(instantiationService.createInstance(EditorWindowAgentFeedbackShownChat));
@@ -333,11 +353,19 @@ suite('EditorWindowAgentFeedbackShownChat', () => {
 		shown('inline chat focused');
 		showInWidget(chatEditor, LocalChatSessionUri.forSession('new'));
 		shown('chat editor shows a new chat');
+		focus(otherEditorChat);
+		focus(inlineChat);
+		shown('inline chat focused');
+		// Such as when its session is deleted, while its editor stays open
+		unloadedChats.set([otherEditorChat], undefined);
+		shown('other chat editor\'s chat leaves its session');
 
 		assert.deepStrictEqual(steps, [
 			'acquire',
 			'inline chat focused: /chat-editor',
 			'chat editor shows a new chat: /chat-view',
+			'inline chat focused: /other-editor',
+			'other chat editor\'s chat leaves its session: /chat-view',
 		]);
 	});
 

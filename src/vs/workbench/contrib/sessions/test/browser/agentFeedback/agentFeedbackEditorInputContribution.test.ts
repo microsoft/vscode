@@ -116,13 +116,13 @@ suite('AgentFeedbackEditorInputContribution', () => {
 		]);
 	});
 
-	test('a draft stays with the session it is written for as its file moves to another session; a draft for a new session goes with the session it becomes', async () => {
-		let fileSession = URI.parse('test://session/a');
+	test('a draft stays with the session it is written for as its file moves to another session, and goes nowhere while the file has none; a draft for a new session goes with the session it becomes', async () => {
+		let fileSession: URI | undefined = URI.parse('test://session/a');
 		const onDidChangeFeedbackScope = new Emitter<void>();
 		const added: string[] = [];
 		const agentFeedbackService = new class extends mock<IAgentFeedbackService>() {
 			override readonly onDidChangeFeedbackScope = onDidChangeFeedbackScope.event;
-			override getFeedbackSessionResource(): URI { return fileSession; }
+			override getFeedbackSessionResource(): URI | undefined { return fileSession; }
 			override getSessionForFile(): ISession | undefined { return undefined; }
 			override addFeedback(sessionResource: URI, _resourceUri: URI, _range: IRange, text: string): IAgentFeedback {
 				added.push(`${text}: ${sessionResource.toString()}`);
@@ -132,7 +132,7 @@ suite('AgentFeedbackEditorInputContribution', () => {
 
 		try {
 			await withFeedbackInput(agentFeedbackService, async (input, container) => {
-				const writeThenMoveFileTo = async (text: string, session: URI) => {
+				const writeThenMoveFileTo = async (text: string, session: URI | undefined) => {
 					input.showAtCurrentLine(false);
 					await timeout(0);
 					const textarea = container.querySelector<HTMLTextAreaElement>('.agent-feedback-input-widget textarea')!;
@@ -146,6 +146,9 @@ suite('AgentFeedbackEditorInputContribution', () => {
 				await writeThenMoveFileTo('for a', URI.parse('test://session/b'));
 				fileSession = AGENT_FEEDBACK_NEW_SESSION_RESOURCE;
 				await writeThenMoveFileTo('for the new session', URI.parse('test://session/created'));
+				// Such as when feedback is turned off
+				fileSession = URI.parse('test://session/a');
+				await writeThenMoveFileTo('for no session', undefined);
 			});
 		} finally {
 			onDidChangeFeedbackScope.dispose();

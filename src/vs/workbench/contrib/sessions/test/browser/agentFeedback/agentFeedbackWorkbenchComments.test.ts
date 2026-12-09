@@ -37,7 +37,7 @@ import { CommentContextKeys } from '../../../../comments/common/commentContextKe
 import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING } from '../../../../comments/common/commentsConfiguration.js';
 import { AgentFeedbackWorkbenchCommentsContribution, registerAgentFeedbackWorkbenchCommentActions } from '../../../browser/agentFeedback/agentFeedbackWorkbenchComments.js';
 import { AGENTS_WINDOW_PR_COMMENTS_SETTING } from '../../../browser/agentFeedback/agentFeedbackEditorUtils.js';
-import { IAgentFeedbackChangeEvent, IAgentFeedbackCommentRevealEvent, IAgentFeedbackContext, IAgentFeedbackService } from '../../../browser/agentFeedback.js';
+import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAgentFeedbackChangeEvent, IAgentFeedbackCommentRevealEvent, IAgentFeedbackContext, IAgentFeedbackService } from '../../../browser/agentFeedback.js';
 import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback } from '../../../browser/agentFeedbackModel.js';
 import { ICodeReviewService, ICodeReviewSuggestion, IPRReviewCommentTarget, IPRReviewState, PRReviewStateKind } from '../../../browser/codeReviewService.js';
 import { IGitHubPullRequestRef } from '../../../../../services/sessions/common/session.js';
@@ -86,8 +86,10 @@ suite('Agent Feedback Workbench Comments', () => {
 	function createFeedbackService(initialFeedback: readonly IAgentFeedback[] = [], visibleResolvedFeedbackIds: ReadonlySet<string> = new Set(), calls: string[] = []) {
 		let feedback = initialFeedback;
 		let isAgentHostSession = false;
+		let fileSession: URI | undefined = sessionResource;
 		let addedFeedbackText: string | undefined;
 		let addedFeedback: { readonly range: IRange; readonly context: IAgentFeedbackContext | undefined } | undefined;
+		const addedFeedbackSessions: string[] = [];
 		const onDidChangeFeedback = store.add(new Emitter<IAgentFeedbackChangeEvent>());
 		const onDidRevealSessionComment = store.add(new Emitter<IAgentFeedbackCommentRevealEvent>());
 		const feedbackService = new class extends mock<IAgentFeedbackService>() {
@@ -95,8 +97,8 @@ suite('Agent Feedback Workbench Comments', () => {
 			override readonly onDidChangeFeedbackVisibility = Event.None;
 			override readonly onDidChangeFeedbackScope = Event.None;
 			override readonly onDidRevealSessionComment = onDidRevealSessionComment.event;
-			override getFeedbackSessionResource(): URI {
-				return sessionResource;
+			override getFeedbackSessionResource(): URI | undefined {
+				return fileSession;
 			}
 			override getFeedback(): readonly IAgentFeedback[] {
 				return feedback;
@@ -110,9 +112,10 @@ suite('Agent Feedback Workbench Comments', () => {
 			override hasLoadedFeedback(): boolean {
 				return true;
 			}
-			override addFeedback(_sessionResource: URI, _resource: URI, range: IRange, text: string, _suggestion?: ICodeReviewSuggestion, context?: IAgentFeedbackContext): IAgentFeedback {
+			override addFeedback(addedSessionResource: URI, _resource: URI, range: IRange, text: string, _suggestion?: ICodeReviewSuggestion, context?: IAgentFeedbackContext): IAgentFeedback {
 				addedFeedbackText = text;
 				addedFeedback = { range, context };
+				addedFeedbackSessions.push(`${text}: ${addedSessionResource.toString()}`);
 				calls.push(`addFeedback:${text}`);
 				return { id: 'added', text, resourceUri: resource, range: new Range(5, 1, 5, 5), sessionResource, kind: AgentFeedbackKind.UserReview, state: AgentFeedbackState.Accepted };
 			}
@@ -143,7 +146,10 @@ suite('Agent Feedback Workbench Comments', () => {
 		const setAgentHostSession = (value: boolean) => {
 			isAgentHostSession = value;
 		};
-		return { feedbackService, setFeedback, reveal, setAgentHostSession, getAddedFeedbackText: () => addedFeedbackText, getAddedFeedback: () => addedFeedback };
+		const setFileSession = (value: URI | undefined) => {
+			fileSession = value;
+		};
+		return { feedbackService, setFeedback, reveal, setAgentHostSession, setFileSession, getAddedFeedbackText: () => addedFeedbackText, getAddedFeedback: () => addedFeedback, addedFeedbackSessions };
 	}
 
 	function createCodeReviewService(calls: string[] = [], initialPullRequests: readonly IGitHubPullRequestRef[] = []) {
@@ -541,6 +547,30 @@ suite('Agent Feedback Workbench Comments', () => {
 			range: new Range(2, 1, 2, 18),
 			context: { codeSelection: 'const second = 2;', diffHunks: undefined },
 		});
+	});
+
+	test('adds a new comment to the session its file had as it was started, also as the file moves to another session, and to none while the file has none; a comment for a new session goes with the session it becomes', async () => {
+		const { commentService } = createCommentService();
+		const { feedbackService, setFileSession, addedFeedbackSessions } = createFeedbackService();
+		const { codeReviewService } = createCodeReviewService();
+		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const contribution = store.add(new AgentFeedbackWorkbenchCommentsContribution(commentService, feedbackService, codeReviewService, modelService, codeEditorService, configurationService));
+		const startThenMoveFile = async (text: string, from: URI, to: URI | undefined) => {
+			setFileSession(from);
+			await contribution.createCommentThreadTemplate(resource, new Range(5, 1, 5, 5));
+			const template = (await contribution.getDocumentComments(resource)).threads.find(thread => thread.isTemplate);
+			assert.ok(template);
+			setFileSession(to);
+			await contribution.submitCommentThread(template, text);
+		};
+
+		// Such as when an editor window shows another chat that changed the file
+		await startThenMoveFile('for a', URI.parse('test://session/a'), URI.parse('test://session/b'));
+		await startThenMoveFile('for the new session', AGENT_FEEDBACK_NEW_SESSION_RESOURCE, URI.parse('test://session/created'));
+		// Such as when feedback is turned off
+		await startThenMoveFile('for no session', URI.parse('test://session/a'), undefined);
+
+		assert.deepStrictEqual(addedFeedbackSessions, ['for a: test://session/a', 'for the new session: test://session/created']);
 	});
 
 	test('offers adding a new comment to a pull request on the lines of its changes when the setting offers it and no other comment provider does', async () => {

@@ -5,7 +5,7 @@
 
 import './media/agentFeedbackEditorInput.css';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
-import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { toAction } from '../../../../../base/common/actions.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { ICodeEditor, IEditorMouseEvent, IOverlayWidget, IOverlayWidgetPosition } from '../../../../../editor/browser/editorBrowser.js';
@@ -23,8 +23,8 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { isIOS } from '../../../../../base/common/platform.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { Keybinding, KeyCodeChord, ResolvedKeybinding } from '../../../../../base/common/keybindings.js';
-import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAgentFeedbackService } from '../agentFeedback.js';
-import { createAgentFeedbackContext, getAddFeedbackLabel, getPRCommentPullRequests, getSelectionOverlayWidgetPosition } from './agentFeedbackEditorUtils.js';
+import { IAgentFeedbackService } from '../agentFeedback.js';
+import { createAgentFeedbackContext, getAddFeedbackLabel, getDraftFeedbackSessionResource, getPRCommentPullRequests, getSelectionOverlayWidgetPosition } from './agentFeedbackEditorUtils.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
@@ -273,14 +273,8 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 		this._store.add(this._editor.onDidFocusEditorText(() => this._onSelectionChanged()));
 		this._store.add(this._agentFeedbackService.onDidChangeFeedbackScope(() => {
 			this._clearHoverGlyph();
-			// A draft stays with the session it is written for as its file moves to another session, such as when an editor
-			// window shows another chat that changed the file. A draft for a new session goes with the session it becomes.
-			const draftSessionResource = this._visible && this._hasInputText() && this._sessionResource && !isEqual(this._sessionResource, AGENT_FEEDBACK_NEW_SESSION_RESOURCE) ? this._sessionResource : undefined;
-			this._sessionResource = this._getSessionForModel();
-			if (draftSessionResource) {
-				this._sessionResource = draftSessionResource;
-				return;
-			}
+			const draftSessionResource = this._visible && this._hasInputText() ? this._sessionResource : undefined;
+			this._sessionResource = getDraftFeedbackSessionResource(this._getSessionForModel(), draftSessionResource);
 			if (this._visible && this._widget) {
 				if (!this._sessionResource) {
 					this._autoHide();
@@ -952,4 +946,7 @@ class AddFeedbackAtCurrentLineAction extends Action2 {
 	}
 }
 
-registerAction2(AddFeedbackAtCurrentLineAction);
+/** Registers the command of {@link AgentFeedbackEditorInputContribution}, which editor windows only offer while agent feedback is on. */
+export function registerAgentFeedbackEditorInputActions(): IDisposable {
+	return registerAction2(AddFeedbackAtCurrentLineAction);
+}

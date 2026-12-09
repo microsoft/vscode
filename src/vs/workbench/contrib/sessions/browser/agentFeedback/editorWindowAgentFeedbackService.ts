@@ -3,20 +3,22 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../base/common/map.js';
-import { autorun, constObservable, derived, derivedDisposable, derivedOpts, IObservable, observableSignalFromEvent, runOnChange } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, derivedDisposable, derivedOpts, IObservable, observableFromEvent, observableSignalFromEvent, runOnChange } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { IFeedbackPullRequest } from '../../../../../platform/agentHost/common/meta/agentFeedbackAnnotations.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IFocusedSessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { ISession, ISessionFileChange, isSessionCreated } from '../../../../services/sessions/common/session.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAcceptFeedbackOptions, IAgentFeedbackAddedEvent, IAgentFeedbackChangeEvent, IAgentFeedbackCommentRevealEvent, IAgentFeedbackContext, IAgentFeedbackConvertedEvent, IAgentFeedbackNavigationBearing, IAgentFeedbackNavigationChangeEvent, IAgentFeedbackReplyAddedEvent, IAgentFeedbackService, IAgentFeedbackSubmittedEvent, INavigableSessionComment, ISubmitFeedbackOptions } from '../agentFeedback.js';
 import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback } from '../agentFeedbackModel.js';
 import { ICodeReviewSuggestion } from '../codeReviewService.js';
@@ -66,10 +68,24 @@ class EnabledAgentFeedback extends Disposable {
 }
 
 /**
- * The agent feedback of an editor window. While {@link EDITOR_WINDOW_AGENT_FEEDBACK_SETTING} is on, it is the feedback of
- * an {@link AgentFeedbackService}, on the files that the chat the window shows changed and the files that already have
- * feedback: an editor window shows any file, not only the files of a session as the Agents window does. It offers no
- * feedback for a new session, whose composer in an editor window does not send it. While the setting is off, it has no
+ * Whether an editor window offers agent feedback: while {@link EDITOR_WINDOW_AGENT_FEEDBACK_SETTING} is on and AI features
+ * are enabled, and not in a remote window, which shows no sessions.
+ */
+export function observeEditorWindowAgentFeedbackEnabled(owner: object, configurationService: IConfigurationService, contextKeyService: IContextKeyService, environmentService: IWorkbenchEnvironmentService): IObservable<boolean> {
+	if (environmentService.remoteAuthority) {
+		return constObservable(false);
+	}
+	const setting = observableConfigValue(EDITOR_WINDOW_AGENT_FEEDBACK_SETTING, false, configurationService);
+	const chatEnabledKeys = new Set(ChatContextKeys.enabled.keys());
+	const chatEnabled = observableFromEvent(owner, Event.filter(contextKeyService.onDidChangeContext, e => e.affectsSome(chatEnabledKeys)), () => contextKeyService.contextMatchesRules(ChatContextKeys.enabled));
+	return derived(owner, reader => setting.read(reader) && chatEnabled.read(reader));
+}
+
+/**
+ * The agent feedback of an editor window. While it is on (see {@link observeEditorWindowAgentFeedbackEnabled}), it is the
+ * feedback of an {@link AgentFeedbackService}, on the files that the chat the window shows changed and the files that
+ * already have feedback: an editor window shows any file, not only the files of a session as the Agents window does. It
+ * offers no feedback for a new session, whose composer in an editor window does not send it. While it is off, it has no
  * feedback and creates none of the sessions services that feedback reads; turning it off drops the feedback the window kept.
  */
 export class EditorWindowAgentFeedbackService extends Disposable implements IAgentFeedbackService {
@@ -108,14 +124,14 @@ export class EditorWindowAgentFeedbackService extends Disposable implements IAge
 
 	constructor(
 		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 	) {
 		super();
 
-		// Not in remote windows, which show no sessions
-		const enabled = environmentService.remoteAuthority ? constObservable(false) : observableConfigValue(EDITOR_WINDOW_AGENT_FEEDBACK_SETTING, false, configurationService);
+		const enabled = observeEditorWindowAgentFeedbackEnabled(this, configurationService, contextKeyService, environmentService);
 		this._enabled = derivedDisposable(this, reader => enabled.read(reader) ? instantiationService.createInstance(EnabledAgentFeedback) : undefined);
 		this._service = derived(this, reader => this._enabled.read(reader)?.service);
 		this.activeFeedbackSessionResource = derived(this, reader => this._service.read(reader)?.activeFeedbackSessionResource.read(reader) ?? AGENT_FEEDBACK_NEW_SESSION_RESOURCE);

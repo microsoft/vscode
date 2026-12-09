@@ -18,7 +18,7 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/edi
 import { MultiDiffEditorInput } from '../../../multiDiffEditor/browser/multiDiffEditorInput.js';
 import { ISessionFileChange, IGitHubPullRequestRef } from '../../../../services/sessions/common/session.js';
 import { SessionChangesEditorInput } from '../../../sessionChanges/browser/sessionChangesEditorInput.js';
-import { type IAgentFeedbackService, IAgentFeedbackContext } from '../agentFeedback.js';
+import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, type IAgentFeedbackService, IAgentFeedbackContext } from '../agentFeedback.js';
 import { isIChatSessionFileChange2 } from '../../../../common/chatSessionFileChange.js';
 import { type IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { type ICodeReviewService } from '../codeReviewService.js';
@@ -50,6 +50,16 @@ export function getChangeResources(change: ISessionFileChange): URI[] {
 		? [change.uri, change.originalUri, change.modifiedUri]
 		: [change.modifiedUri, change.originalUri];
 	return resources.filter(isDefined);
+}
+
+/**
+ * The session that feedback being written on a file goes to, as the file's feedback session changes to `sessionResource`
+ * from `draftSessionResource`, the one it had as the feedback was started: still that one, such as when an editor window
+ * shows another chat that changed the file. Feedback for a new session goes with the session it becomes, and none goes
+ * anywhere while the file has no feedback session, such as when feedback is turned off.
+ */
+export function getDraftFeedbackSessionResource(sessionResource: URI | undefined, draftSessionResource: URI | undefined): URI | undefined {
+	return sessionResource && draftSessionResource && !isEqual(draftSessionResource, AGENT_FEEDBACK_NEW_SESSION_RESOURCE) ? draftSessionResource : sessionResource;
 }
 
 /**
