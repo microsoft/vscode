@@ -612,12 +612,12 @@ suite('Copilot SDK bump', () => {
 			assert.equal(agentSteps.find(step => step.name === name)!.with!['github-token'], '${{ secrets.GITHUB_TOKEN }}', name);
 		}
 		// The firewall logs keep the models the Copilot token can use. In both jobs, they're removed before any
-		// upload that could carry them, and the job fails if any are left.
+		// upload that could carry them. Anything left is emptied, since the upload still runs, and the job fails.
 		for (const job of ['agent', 'detection']) {
 			const steps = lock.jobs[job].steps!;
 			const cleanup = steps.findIndex(step => step.name === 'Remove the Copilot model list from the firewall logs');
 			const run = (steps[cleanup] as { run?: string }).run ?? '';
-			assert.ok(cleanup !== -1 && /left="\$\(sudo -n find/.test(run) && run.includes('exit 1'), job);
+			assert.ok(cleanup !== -1 && /left="\$\(sudo -n find/.test(run) && run.includes('truncate -s 0') && run.includes('exit 1'), job);
 			const uploads = steps.map((step, index) => [step, index] as const).filter(([step]) => step.uses?.startsWith('actions/upload-artifact@') && /firewall|api-proxy/.test(String((step as { with?: Record<string, string> }).with?.path)));
 			assert.ok(uploads.length > 0 && uploads.every(([, index]) => index > cleanup), job);
 		}

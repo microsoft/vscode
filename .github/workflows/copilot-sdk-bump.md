@@ -266,7 +266,7 @@ steps:
 # The firewall's API proxy saves the models that the Copilot token can use, and the firewall logs are
 # uploaded in public artifacts. Only the token usage that gh-aw reports is kept. gh-aw generates those uploads
 # with its own conditions, so this step can't gate them: it removes the files as the runner user or with sudo,
-# then checks that none are left, and fails the job loudly if any are.
+# then empties anything left and fails the job.
 post-steps:
     - name: Remove the Copilot model list from the firewall logs
       if: always()
@@ -280,6 +280,10 @@ post-steps:
               left="$(sudo -n find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl 2>/dev/null \
                   || find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl)"
               if [ -n "$left" ]; then
+                  # The upload still runs, so leave nothing in what it publishes.
+                  printf '%s\n' "$left" | while IFS= read -r file; do
+                      truncate -s 0 "$file" 2>/dev/null || sudo -n truncate -s 0 "$file" || true
+                  done
                   echo "::error::The Copilot model list is still in the firewall logs: $left"
                   exit 1
               fi
@@ -330,6 +334,10 @@ safe-outputs:
                       left="$(sudo -n find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl 2>/dev/null \
                           || find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl)"
                       if [ -n "$left" ]; then
+                          # The upload still runs, so leave nothing in what it publishes.
+                          printf '%s\n' "$left" | while IFS= read -r file; do
+                              truncate -s 0 "$file" 2>/dev/null || sudo -n truncate -s 0 "$file" || true
+                          done
                           echo "::error::The Copilot model list is still in the firewall logs: $left"
                           exit 1
                       fi
