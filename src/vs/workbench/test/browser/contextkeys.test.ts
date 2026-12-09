@@ -26,6 +26,8 @@ import { WorkbenchContextKeysHandler } from '../../browser/contextkeys.js';
 import { canSwitchUntitledEditor, VirtualWorkspaceContext, WorkbenchModeContext, WorkbenchScopeContext, WorkspaceHasVirtualContentContext } from '../../common/contextkeys.js';
 import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities } from '../../common/editor.js';
 import { EditorInput } from '../../common/editor/editorInput.js';
+import { SideBySideEditorInput } from '../../common/editor/sideBySideEditorInput.js';
+import { IEditorService } from '../../services/editor/common/editorService.js';
 import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, Parts } from '../../services/layout/browser/layoutService.js';
 import { IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
 import { TestLayoutService, workbenchInstantiationService } from './workbenchTestServices.js';
@@ -250,15 +252,22 @@ suite('Workbench Context Keys', () => {
 		const textCustomUntitled = disposables.add(new TestEditorInput(untitled, 'vscode.markdown.editor', EditorInputCapabilities.Untitled | EditorInputCapabilities.UsesTextModel));
 		const binaryCustomUntitled = disposables.add(new TestEditorInput(untitled, 'luna.editor', EditorInputCapabilities.Untitled));
 		const binaryCustomFile = disposables.add(new TestEditorInput(file, 'luna.editor'));
+		const editorService = new class extends mock<IEditorService>() { };
+		const splitDefaultUntitled = disposables.add(new SideBySideEditorInput(undefined, undefined, defaultUntitled, defaultUntitled, editorService));
+		const splitBinaryUntitled = disposables.add(new SideBySideEditorInput(undefined, undefined, binaryCustomUntitled, binaryCustomUntitled, editorService));
 
 		assert.deepStrictEqual({
 			defaultUntitled: canSwitchUntitledEditor(defaultUntitled, noModels),
+			splitDefaultUntitled: canSwitchUntitledEditor(splitDefaultUntitled, withModel),
+			splitBinaryUntitled: canSwitchUntitledEditor(splitBinaryUntitled, withModel),
 			textCustomWithModel: canSwitchUntitledEditor(textCustomUntitled, withModel),
 			textCustomWithoutModel: canSwitchUntitledEditor(textCustomUntitled, noModels),
 			binaryCustomWithStaleModel: canSwitchUntitledEditor(binaryCustomUntitled, withModel),
 			binaryCustomFile: canSwitchUntitledEditor(binaryCustomFile, noModels),
 		}, {
 			defaultUntitled: true,
+			splitDefaultUntitled: true,
+			splitBinaryUntitled: false,
 			textCustomWithModel: true,
 			textCustomWithoutModel: false,
 			binaryCustomWithStaleModel: false,

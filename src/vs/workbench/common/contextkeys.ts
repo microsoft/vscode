@@ -16,7 +16,7 @@ import { Schemas } from '../../base/common/network.js';
 import { MenuSettings } from '../../platform/window/common/window.js';
 import { EditorInput } from './editor/editorInput.js';
 import { IEditorResolverService } from '../services/editor/common/editorResolverService.js';
-import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, EditorResourceAccessor, isDiffEditorInput } from './editor.js';
+import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, EditorResourceAccessor, isDiffEditorInput, isSideBySideEditorInput } from './editor.js';
 
 //#region < --- Workbench --- >
 
@@ -400,6 +400,12 @@ export function applyAvailableEditorIds(contextKey: IContextKey<string>, editor:
  * Other custom editors take over the contents, which cannot be easily serialized between extensions.
  */
 export function canSwitchUntitledEditor(editor: EditorInput, modelService: IModelService): boolean {
+	if (isDiffEditorInput(editor)) {
+		return canSwitchUntitledEditor(editor.original, modelService) && canSwitchUntitledEditor(editor.modified, modelService);
+	}
+	if (isSideBySideEditorInput(editor)) {
+		return canSwitchUntitledEditor(editor.primary, modelService);
+	}
 	if (editor.resource?.scheme !== Schemas.untitled) {
 		return true;
 	}
