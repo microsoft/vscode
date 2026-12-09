@@ -32,7 +32,7 @@ import { readNewChatDraftState } from '../../../../workbench/contrib/sessions/co
 import { IRemoteWorkspaceHandoffService } from '../../../common/remoteWorkspaceHandoff.js';
 import { IAgentsWindowRemoteWorkspace } from './agentsWindowOpenIntent.js';
 import { ISessionWorkspace, ISessionWorkspaceConfig, isSessionCreated } from '../../../../workbench/services/sessions/common/session.js';
-import { IRecentSessionWorkspace, isSessionWorkspaceFileTrustRequired, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, isSameSessionWorkspaceFolders, isSessionWorkspaceFileTrustRequired, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../../workbench/services/environment/common/environmentService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -416,8 +416,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		// A file it can't read the folders of now leaves the workspace as it last read it, marked missing, or, when it can't
 		// tell whether they are on this computer, unmarked: the editor window has the folders the file has now, so a
 		// workspace whose folders are not those selects the editor window's folders
-		const extUri = this.uriIdentityService.extUri;
-		if (known.missing || known.folders.length !== workspace.folders.length || known.folders.some((folder, index) => !extUri.isEqual(folder, workspace.folders[index]))) {
+		if (known.missing || !isSameSessionWorkspaceFolders(known.folders, workspace.folders, this.uriIdentityService.extUri)) {
 			return folders;
 		}
 		return { folderUri: known.folders[0], workspaceConfig: { uri: known.uri, name: known.name, folders: known.folders } };

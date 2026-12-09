@@ -33,6 +33,8 @@ import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/k
 import { KeybindingResolver, ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
+import { TestKeybindingService } from '../../../../../platform/keybinding/test/common/keybindingsTestUtils.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -42,7 +44,7 @@ import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions
 import { IEditorGroup, IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IPaneCompositePartService } from '../../../../../workbench/services/panecomposite/browser/panecomposite.js';
-import { CloseEditorTabAction } from '../../../../../workbench/browser/parts/editor/editorActions.js';
+import { CloseEditorTabAction, MoveGroupLeftAction } from '../../../../../workbench/browser/parts/editor/editorActions.js';
 import { NAVIGATE_VIEW_COMMANDS } from '../../../../../workbench/browser/actions/navigationActions.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
@@ -81,7 +83,7 @@ import { AGENT_HOST_SCHEME, agentHostAuthority, toAgentHostUri } from '../../../
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IAgentHostSessionsProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
-import { IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
+import { ChordRepeatContext, IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { IFocusedSessionHostService, ISessionHost, ISessionHostService, SessionHostKind } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { IChatWindow, IChatWindowService } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
 import { ISessionEditorWorkingSetService, SessionEditorWorkingSetService } from '../../../layout/common/sessionEditorWorkingSet.js';
@@ -1540,12 +1542,12 @@ suite('Sessions - Actions', () => {
 	}
 
 	/** A resolver of the default keybindings of `os`, limited to `commands` when given. */
-	function createKeybindingResolver(os: OperatingSystem, commands?: readonly string[]): KeybindingResolver {
+	function createKeybindingResolver(os: OperatingSystem, commands?: readonly string[], overrides: ResolvedKeybindingItem[] = []): KeybindingResolver {
 		const items = KeybindingsRegistry.getDefaultKeybindingsForOS(os)
 			.filter(binding => binding.command !== null && (!commands || commands.includes(binding.command)))
 			.flatMap(binding => binding.keybinding ? USLayoutResolvedKeybinding.resolveKeybinding(binding.keybinding, os)
-				.map(resolved => new ResolvedKeybindingItem(resolved, binding.command, binding.commandArgs, binding.when ?? undefined, true, null, false)) : []);
-		return new KeybindingResolver(items, [], () => { });
+				.map(resolved => new ResolvedKeybindingItem(resolved, binding.command, binding.commandArgs, binding.when ?? undefined, true, null, false, false, binding.repeat)) : []);
+		return new KeybindingResolver(items, overrides, () => { });
 	}
 
 	test('macOS Alt-arrow aliases preserve word movement in composers and native inputs', () => {
@@ -1640,6 +1642,47 @@ suite('Sessions - Actions', () => {
 				'Toggle Vertical/Horizontal Editor Layout': blocked,
 				'Move Editor into Next Group': blocked,
 				'Move Editor into First Group': blocked,
+			});
+		});
+	}
+
+	for (const os of [OperatingSystem.Macintosh, OperatingSystem.Windows, OperatingSystem.Linux]) {
+		test(`the chords of Focus, Move and Dock Session repeat with their last key alone, without arguments, and not once a user removed them, nor as those of editor groups (${os})`, () => {
+			disposables.add(registerAction2(MoveGroupLeftAction));
+			const gridCommands: readonly string[] = [SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SESSION_GRID_DOCK_COMMANDS].flatMap(commands => Object.values(commands));
+			const chord = KeyMod.CtrlCmd | KeyCode.KeyK;
+			// The chat input of a session pane beside others has focus.
+			const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			IsSessionsWindowContext.bindTo(context).set(true);
+			ChatContextKeys.enabled.bindTo(context).set(true);
+			for (const key of ['sessionsFocus', 'multipleSessionsVisible', 'inputFocus', 'textInputFocus']) {
+				context.createKey(key, true);
+			}
+			// Presses `keys` with the keybindings of the session grid, those of editor groups that it blocks, and `overrides`, and
+			// returns the commands they run.
+			const press = (keys: number[], ...overrides: ResolvedKeybindingItem[]) => {
+				const ran: string[] = [];
+				const commandService = upcastPartial<ICommandService>({ executeCommand: async (command: string) => { ran.push(command); return undefined; } });
+				const keybindingService = new TestKeybindingService(createKeybindingResolver(os, [...gridCommands, '', 'workbench.action.moveActiveEditorGroupLeft'], overrides), context, commandService, new TestNotificationService(), os);
+				keys.forEach(key => keybindingService.testDispatch(key));
+				keybindingService.dispose();
+				return ran;
+			};
+			const describe = (command: string) => KeybindingsRegistry.getDefaultKeybindingsForOS(os).filter(binding => binding.command === command)
+				.map(binding => `${USLayoutResolvedKeybinding.resolveKeybinding(binding.keybinding!, os)[0].getUserSettingsLabel()}${binding.repeat === ChordRepeatContext ? ' repeats' : ''}${binding.commandArgs === undefined ? '' : ' with arguments'}`);
+			const removal = new ResolvedKeybindingItem(USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(KeyChord(chord, KeyCode.LeftArrow), os)!, os)[0], `-${SESSION_GRID_MOVE_COMMANDS.left}`, null, undefined, false, null, false);
+			const ctrlCmd = os === OperatingSystem.Macintosh ? 'cmd' : 'ctrl';
+
+			assert.deepStrictEqual({
+				keybindings: gridCommands.map(describe),
+				labels: gridCommands.map(command => createKeybindingResolver(os, gridCommands).lookupPrimaryKeybinding(command, context)?.resolvedKeybinding?.getUserSettingsLabel()),
+				pressed: press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, chord, KeyMod.CtrlCmd | KeyCode.RightArrow, KeyMod.CtrlCmd | KeyCode.UpArrow, chord, KeyMod.Shift | KeyCode.RightArrow, KeyMod.Shift | KeyCode.DownArrow]),
+				removed: press([chord, KeyCode.RightArrow, KeyCode.LeftArrow], removal),
+			}, {
+				keybindings: [`${ctrlCmd}+`, '', 'shift+'].flatMap(modifier => ['left', 'right', 'up', 'down'].map(key => [`${ctrlCmd}+k ${modifier}${key} repeats`])),
+				labels: [`${ctrlCmd}+`, '', 'shift+'].flatMap(modifier => ['left', 'right', 'up', 'down'].map(key => `${ctrlCmd}+k ${modifier}${key}`)),
+				pressed: [SESSION_GRID_MOVE_COMMANDS.right, SESSION_GRID_MOVE_COMMANDS.left, SESSION_GRID_FOCUS_COMMANDS.right, SESSION_GRID_FOCUS_COMMANDS.up, SESSION_GRID_DOCK_COMMANDS.right, SESSION_GRID_DOCK_COMMANDS.down],
+				removed: [SESSION_GRID_MOVE_COMMANDS.right],
 			});
 		});
 	}
