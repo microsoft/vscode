@@ -780,10 +780,12 @@ export interface IAgentPluginMarketplace {
 	/** Set when the signed-in account's GitHub Team provides this marketplace. Absent when the runtime doesn't report it. */
 	readonly team?: boolean;
 	/**
-	 * The user's own per-marketplace auto-update preference. Absent when the marketplace is not registered
-	 * in the user's settings (built-in, managed, or Team marketplaces), so the preference cannot be changed.
+	 * Whether installed plugins from this marketplace auto-update. Absent when unknown or owned elsewhere (built-in
+	 * marketplaces unless policy turns auto-update off, and Team marketplaces).
 	 */
 	readonly autoUpdate?: boolean;
+	/** Set when the admin determines `autoUpdate` through managed settings, so the user can't change it. */
+	readonly autoUpdateManaged?: boolean;
 }
 
 /**
@@ -805,6 +807,8 @@ export interface IAgentPluginUpdateResult {
 	readonly success: boolean;
 	readonly previousVersion?: string;
 	readonly newVersion?: string;
+	readonly changed?: boolean;
+	readonly warnings?: readonly string[];
 	readonly error?: string;
 }
 

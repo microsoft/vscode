@@ -46,12 +46,14 @@ import { formatDisplayName, truncateToFirstLine } from './aiCustomizationListWid
 import { MiddleEllipsisPathLabel } from './aiCustomizationListWidgetUtils.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { CustomizationGroupHeaderRenderer, getCustomizationGroupAriaLabel, ICustomizationGroupHeaderEntry, CUSTOMIZATION_GROUP_HEADER_HEIGHT, CUSTOMIZATION_GROUP_HEADER_HEIGHT_WITH_SEPARATOR } from './customizationGroupHeaderRenderer.js';
-import { getCustomizationDisabledLabel, ICustomizationHarnessService, isPluginCustomizationItem, isSyncedFromClientCustomizationItem, type ICustomizationItem, type ICustomizationItemAction } from '../../common/customizationHarnessService.js';
+import { getCustomizationDisabledLabel, ICustomizationHarnessService, isPluginCustomizationItem, isSyncedFromClientCustomizationItem, type ICustomizationItem, type ICustomizationItemAction, type ICustomizationPluginUpdateResult } from '../../common/customizationHarnessService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { getHarnessPluginDisplayName, IAICustomizationItemsModel, partitionSessionPlugins } from './aiCustomizationItemsModel.js';
+import { IPluginUpdatesService, isManualPluginUpdateMarketplace } from './pluginUpdatesService.js';
+import { UpdateAgentPluginsCommandId } from '../chat.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { AICustomizationScope, AICustomizationScopes, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
@@ -841,6 +843,7 @@ export class PluginListWidget extends Disposable {
 	private readonly delayedFilter = new Delayer<void>(200);
 	private readonly delayedMarketplaceSearch = new Delayer<void>(400);
 	private filterGeneration = 0;
+	private readonly updateCommandRunning = observableValue(this, false);
 
 	constructor(
 		private readonly marketplaceBrowsingAvailable = !isWeb,
@@ -861,6 +864,7 @@ export class PluginListWidget extends Disposable {
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
 		@IManagedSettingsService private readonly managedSettingsService: IManagedSettingsService,
+		@IPluginUpdatesService private readonly pluginUpdatesService: IPluginUpdatesService,
 	) {
 		super();
 		this.pluginOperations = derived(this, reader => this.harnessService.activeOperations.read(reader)?.plugins.read(reader));
@@ -1308,13 +1312,23 @@ export class PluginListWidget extends Disposable {
 		];
 	}
 
+	private hasPluginUpdateProvider(): boolean {
+		return !!this.harnessService.getDescriptorForSession(this.harnessService.activeSessionResource.get())?.pluginUpdateProvider;
+	}
+
 	private async runUpdatePluginsAction(button: Button): Promise<void> {
-		const operations = this.pluginOperations.get();
-		if (!operations?.update) {
-			return;
-		}
 		button.enabled = false;
 		try {
+			if (this.hasPluginUpdateProvider()) {
+				// The command updates the plugins of both VS Code and the agent host, sequenced by the runtime.
+				this.updateCommandRunning.set(true, undefined);
+				await this.commandService.executeCommand(UpdateAgentPluginsCommandId);
+				return;
+			}
+			const operations = this.pluginOperations.get();
+			if (!operations?.update) {
+				return;
+			}
 			const updated = await operations.update();
 			if (updated.length === 0) {
 				this.notificationService.info(localize('pluginsUpToDate', "Plugins are up to date."));
@@ -1322,6 +1336,7 @@ export class PluginListWidget extends Disposable {
 		} catch (error) {
 			this.notificationService.error(localize('pluginsUpdateFailed', "Failed to update plugins: {0}", getErrorMessage(error)));
 		} finally {
+			this.updateCommandRunning.set(false, undefined);
 			button.enabled = true;
 		}
 	}
@@ -1669,7 +1684,7 @@ export class PluginListWidget extends Disposable {
 		const actions = DOM.append(container, $('.plugin-card-section-actions'));
 		const isMultiRootWorkspaceFallback = entry.group === 'workspace' && getAICustomizationWorkspaceGroups(this.workspaceContextService).length > 0;
 		if (entry.group === 'user' || (entry.group === 'workspace' && !isMultiRootWorkspaceFallback) || isAICustomizationWorkspaceGroupKey(entry.group)) {
-			if (this.pluginOperations.get()?.update && this.installedItems.some(item => item.plugin.marketplaceId !== undefined)) {
+			if (this.hasPluginUpdateProvider() ? entry.group === 'user' : this.pluginOperations.get()?.update && this.installedItems.some(item => item.plugin.marketplaceId !== undefined)) {
 				this.renderPluginUpdateAction(actions, disposables);
 			}
 			this.renderPluginAddAction(actions, disposables);
@@ -1741,7 +1756,7 @@ export class PluginListWidget extends Disposable {
 	}
 
 	private renderPluginUpdateAction(container: HTMLElement, disposables: DisposableStore): void {
-		const label = localize('checkForAndApplyPluginUpdates', "Check for and Apply Updates");
+		const label = localize('updatePluginsFromPluginList', "Update Plugins");
 		const button = disposables.add(new Button(container, {
 			...getButtonStyles({
 				buttonSecondaryBackground: undefined,
@@ -1753,14 +1768,26 @@ export class PluginListWidget extends Disposable {
 			supportIcons: true,
 			title: label,
 			ariaLabel: label,
+			hoverDelegate: getDefaultHoverDelegate('element'),
 		}));
 		button.element.classList.add('plugin-card-icon-button', 'plugin-card-ghost-button', 'plugin-update-button');
-		if (this.workspaceService.isSessionsWindow) {
-			button.icon = Codicon.refresh;
-		} else {
-			button.label = `$(${Codicon.refresh.id})`;
-		}
+		const setIcon = (icon: ThemeIcon) => {
+			if (this.workspaceService.isSessionsWindow) {
+				button.icon = icon;
+			} else {
+				button.label = `$(${icon.id})`;
+			}
+		};
+		setIcon(Codicon.refresh);
 		disposables.add(button.onDidClick(() => this.runUpdatePluginsAction(button)));
+		disposables.add(autorun(reader => {
+			const commandRunning = this.updateCommandRunning.read(reader);
+			const updating = this.pluginUpdatesService.updating.read(reader);
+			const state = this.pluginUpdatesService.state.read(reader);
+			const busy = commandRunning || updating;
+			button.enabled = !busy && !state.loading;
+			setIcon(busy ? ThemeIcon.modify(Codicon.sync, 'spin') : Codicon.refresh);
+		}));
 	}
 
 	private renderBrowseMarketplaceAction(container: HTMLElement, disposables: DisposableStore): void {
@@ -2250,6 +2277,10 @@ export class PluginListWidget extends Disposable {
 		if (operations) {
 			groups.push(this.getRemotePluginActions(this.toHarnessPluginActionsTarget(item, operations)).map(action => disposables.add(action)));
 		}
+		const updateAction = this.getCheckAndApplyUpdatesAction(item.plugin);
+		if (updateAction) {
+			groups.push([disposables.add(updateAction)]);
+		}
 		// Only a plugin whose content is on this machine has a folder and README to open.
 		const contentUri = item.plugin.contentUri;
 		if (contentUri?.scheme === Schemas.file) {
@@ -2266,6 +2297,62 @@ export class PluginListWidget extends Disposable {
 			}, !item.plugin.removable && requiredByOrganization))]);
 		}
 		return groups.filter(group => group.length > 0).flatMap((group, index) => index === 0 ? group : [new Separator(), ...group]);
+	}
+
+	/**
+	 * Checks a plugin of a marketplace whose updates the user applies manually. Plugins that an organization or team
+	 * controls, and marketplaces that update automatically or that the user can't manage, have no such action.
+	 */
+	private getCheckAndApplyUpdatesAction(plugin: ICustomizationPlugin): Action | undefined {
+		const session = this.harnessService.activeSessionResource.get();
+		if (!plugin.marketplaceId || plugin.enablement.organizationRequiredEnabled !== undefined || plugin.teamProvided || !this.hasPluginUpdateProvider()) {
+			return undefined;
+		}
+		const marketplace = this.pluginUpdatesService.state.get().marketplaces?.find(candidate => candidate.name === plugin.marketplaceId);
+		if (!marketplace || !isManualPluginUpdateMarketplace(marketplace)) {
+			return undefined;
+		}
+		const target = { name: plugin.label, marketplace: plugin.marketplaceId };
+		return new Action(
+			'agentPlugin.checkAndApplyUpdates',
+			localize('pluginList.checkAndApplyUpdates', "Check for and Apply Updates"),
+			undefined,
+			!this.pluginUpdatesService.state.get().loading && !this.pluginUpdatesService.updating.get(),
+			() => this.checkAndApplyPluginUpdates(target, session),
+		);
+	}
+
+	private async checkAndApplyPluginUpdates(plugin: { readonly name: string; readonly marketplace: string }, session: URI): Promise<void> {
+		if (!isEqual(this.harnessService.activeSessionResource.get(), session) || !this.pluginUpdatesService.state.get().provider) {
+			this.notificationService.warn(localize('pluginList.checkNoLongerAvailable', "Plugin update checking is no longer available for the selected chat."));
+			return;
+		}
+		status(localize('pluginList.checkingAndUpdatingPlugin', "Checking for and applying updates for {0}.", plugin.name));
+
+		try {
+			this.reportPluginUpdates(await this.pluginUpdatesService.checkAndApply(plugin));
+		} catch (error) {
+			this.notificationService.error(localize('pluginList.updateFailed', "Could not update plugins: {0}", getErrorMessage(error)));
+		}
+	}
+
+	private reportPluginUpdates(results: readonly ICustomizationPluginUpdateResult[]): void {
+		const failures = results.filter(result => !result.success);
+		const warnings = results.flatMap(result => result.warnings ?? []);
+		const updated = results.filter(result => result.success && result.changed === true);
+		if (failures.length > 0) {
+			this.notificationService.error(localize('pluginList.updatesFailed', "Could not update plugins: {0}", failures.map(result => localize('pluginList.pluginUpdateError', "{0}: {1}", result.name, result.error ?? localize('pluginList.unknownUpdateError', "Unknown error"))).join('; ')));
+		}
+		if (warnings.length > 0) {
+			this.notificationService.warn(warnings);
+		}
+		if (updated.length > 0) {
+			this.notificationService.info(localize('pluginList.updatedPlugins', "Updated plugins: {0}", updated.map(result => result.name).join(', ')));
+		} else if (failures.length === 0 && warnings.length === 0) {
+			this.notificationService.info(results.some(result => result.changed === undefined)
+				? localize('pluginList.updatesComplete', "Plugin update complete.")
+				: localize('pluginList.noUpdatesToApply', "No plugin updates to apply."));
+		}
 	}
 
 	private getRemotePluginItemActions(item: IPluginActionsTarget): readonly ICustomizationItemAction[] {
@@ -2353,7 +2440,26 @@ export class PluginListWidget extends Disposable {
 	}
 
 	private onContextMenu(e: IListContextMenuEvent<IPluginListEntry> | ITreeContextMenuEvent<IPluginListEntry | null>): void {
-		if (!e.element || e.element.type === 'group-header' || e.element.type === 'search-header' || e.element.type === 'marketplace-item') {
+		if (!e.element || e.element.type === 'search-header' || e.element.type === 'marketplace-item') {
+			return;
+		}
+		if (e.element.type === 'group-header') {
+			const session = this.harnessService.activeSessionResource.get();
+			if (e.element.group === 'user' && this.harnessService.getDescriptorForSession(session)?.pluginUpdateProvider) {
+				const disposables = new DisposableStore();
+				const action = disposables.add(new Action(
+					'agentPlugin.checkAndApplyAllUpdates',
+					localize('checkForAndApplyPluginUpdates', "Check for and Apply Updates"),
+					undefined,
+					!this.pluginUpdatesService.state.get().loading && !this.pluginUpdatesService.updating.get(),
+					() => this.checkAndApplyPluginUpdates(undefined, session),
+				));
+				this.contextMenuService.showContextMenu({
+					getAnchor: () => e.anchor,
+					getActions: () => [action],
+					onHide: () => disposables.dispose(),
+				});
+			}
 			return;
 		}
 

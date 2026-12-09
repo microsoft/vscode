@@ -401,7 +401,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				override readonly onAgentHostExit = Event.None;
 				override async refreshPluginMarketplaces(provider: string, session: URI, name?: string, chat?: URI) {
 					calls.push(['refresh', provider, session.toString(), name, chat?.toString()]);
-					return [];
+					return name ? [{ name, success: false, error: 'Marketplace offline' }] : [];
 				}
 				override async checkPluginUpdates(provider: string, session: URI, chat?: URI) {
 					calls.push(['check', provider, session.toString(), chat?.toString()]);
@@ -434,15 +434,19 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		const frontendSession = URI.parse('agent-host-copilotcli:/frontend-session');
 
 		const checks = await provider.refreshAndCheckForUpdates(frontendSession);
+		const scopedChecks = await provider.refreshAndCheckForUpdates(frontendSession, 'marketplace');
 		const results = await provider.update(['plugin@marketplace']);
 		await provider.update();
 		await provider.setAutoUpdate('marketplace', true);
 
-		assert.deepStrictEqual({ checks, results, calls, notified: [changes.includes('updates'), changes.includes('marketplaces')] }, {
+		assert.deepStrictEqual({ checks, scopedChecks, results, calls, notified: [changes.includes('updates'), changes.includes('marketplaces')] }, {
 			checks: [{ name: 'plugin', marketplace: 'marketplace', updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' }],
+			scopedChecks: [{ name: 'plugin', marketplace: 'marketplace', updateAvailable: false, installedVersion: '1.0.0', latestVersion: '2.0.0', error: 'Marketplace offline' }],
 			results: [{ name: 'plugin', marketplace: 'marketplace', success: true, previousVersion: '1.0.0', newVersion: '2.0.0' }],
 			calls: [
 				['refresh', 'copilotcli', backendSession.toString(), undefined, backendChat.toString()],
+				['check', 'copilotcli', backendSession.toString(), backendChat.toString()],
+				['refresh', 'copilotcli', backendSession.toString(), 'marketplace', backendChat.toString()],
 				['check', 'copilotcli', backendSession.toString(), backendChat.toString()],
 				['update', 'copilotcli', ['plugin@marketplace']],
 				['update', 'copilotcli', undefined],

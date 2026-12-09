@@ -78,7 +78,6 @@ export class AICustomizationWorkspaceService implements IAICustomizationWorkspac
 		AICustomizationManagementSection.Hooks,
 		AICustomizationManagementSection.Tools,
 		AICustomizationManagementSection.Prompts,
-		AICustomizationManagementSection.ActionsNeeded,
 		AICustomizationManagementSection.HarnessSettings,
 	];
 

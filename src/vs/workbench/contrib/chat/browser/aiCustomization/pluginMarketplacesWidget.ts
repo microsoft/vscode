@@ -16,6 +16,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -61,8 +62,10 @@ interface IMarketplaceEntry {
 	readonly reference?: IMarketplaceReference;
 	readonly provider?: ICustomizationMarketplaceManagementProvider;
 	readonly sessionResource: URI;
-	/** The user's auto-update preference, when the provider lets it be changed. */
+	/** Whether plugins auto-update, when the provider reports it and either the user or the admin can set it. */
 	readonly autoUpdate?: boolean;
+	/** Set when the admin determines `autoUpdate`, so it is shown read-only. */
+	readonly autoUpdateManaged?: boolean;
 	readonly managed?: boolean;
 }
 
@@ -267,17 +270,34 @@ export class PluginMarketplacesWidget extends Disposable {
 	}
 
 	private getEntryLabel(entry: IMarketplaceEntry): string {
-		return [entry.name, entry.source, entry.description].filter(Boolean).join('. ');
+		return [entry.name, entry.source, entry.description, entry.autoUpdateManaged ? this.getManagedAutoUpdateLabel(entry) : ''].filter(Boolean).join('. ');
+	}
+
+	private getManagedAutoUpdateLabel(entry: IMarketplaceEntry): string {
+		return entry.autoUpdate
+			? localize('marketplaces.autoUpdateManagedOn', "Auto update on, managed by your admin")
+			: localize('marketplaces.autoUpdateManagedOff', "Auto update off, managed by your admin");
 	}
 
 	private renderAutoUpdate(entry: IMarketplaceEntry, container: HTMLElement, store: DisposableStore): void {
 		DOM.clearNode(container);
-		if (entry.managed && entry.provider) {
+		const provider = entry.provider;
+		if (!provider) {
+			return;
+		}
+		if (entry.autoUpdateManaged) {
+			DOM.append(container, renderIcon(Codicon.briefcase)).setAttribute('aria-hidden', 'true');
+			DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', { 'aria-hidden': 'true' }, entry.autoUpdate
+				? localize('marketplaces.autoUpdateOn.label', "Auto Update On")
+				: localize('marketplaces.autoUpdateOff.label', "Auto Update Off")));
+			store.add(this.hoverService.setupDelayedHoverAtMouse(container, { content: this.getManagedAutoUpdateLabel(entry) }));
+			return;
+		}
+		if (entry.managed) {
 			DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', {}, localize('marketplaces.autoUpdateManaged', "Managed by your admin")));
 			return;
 		}
-		const provider = entry.provider;
-		if (entry.autoUpdate === undefined || !provider?.setAutoUpdate) {
+		if (entry.autoUpdate === undefined || !provider.setAutoUpdate) {
 			return;
 		}
 		DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', { 'aria-hidden': 'true' }, localize('marketplaces.autoUpdate', "Auto Update")));
@@ -362,7 +382,8 @@ export class PluginMarketplacesWidget extends Disposable {
 					type: 'marketplace', id: marketplace.name, name: marketplace.name, source: marketplace.source,
 					description: this.describeProviderMarketplace(marketplace),
 					removable: !marketplace.managed && !marketplace.isDefault, available: marketplace.available, targetGeneration: this.targetGeneration,
-					provider, sessionResource, autoUpdate: provider.setAutoUpdate ? marketplace.autoUpdate : undefined, managed: marketplace.managed,
+					provider, sessionResource, managed: marketplace.managed,
+					...(provider.setAutoUpdate ? { autoUpdate: marketplace.autoUpdate, autoUpdateManaged: marketplace.autoUpdateManaged } : {}),
 				}));
 			} else {
 				const { effectiveValues, extraValues } = readConfiguredMarketplaces(this.configurationService);

@@ -12,7 +12,7 @@ import { ResourceMap } from '../../../../../../base/common/map.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
-import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentPluginInstallation, IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agent.js';
+import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentPluginInstallation, IAgentPluginMarketplace, IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostService, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { CustomizationMarketplaceMediaType, CustomizationMarketplaceRecoveryGroup, ICustomizationMarketplaceResource, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
@@ -157,14 +157,14 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		await this.agentHostService.addMcpServerConfiguration(this.providerId, name, config);
 	}
 
-	async list(sessionResource: URI) {
+	async list(sessionResource: URI): Promise<readonly IAgentPluginMarketplace[]> {
 		if (!this.agentHostService.listPluginMarketplaces) {
 			throw new Error(localize('agentHost.marketplaceManagement.listUnavailable', "The selected agent does not support marketplace management."));
 		}
 		const marketplaces = await this.agentHostService.listPluginMarketplaces(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
 		return this.agentHostService.setPluginMarketplaceAutoUpdate
 			? marketplaces
-			: marketplaces.map(({ autoUpdate, ...marketplace }) => marketplace);
+			: marketplaces.map(({ autoUpdate, autoUpdateManaged, ...marketplace }) => marketplace);
 	}
 
 	async add(sessionResource: URI | undefined, source: string) {
@@ -260,9 +260,17 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		return this.agentHostService.checkPluginUpdates(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
 	}
 
-	async refreshAndCheckForUpdates(sessionResource: URI): Promise<readonly ICustomizationPluginUpdateCheck[]> {
-		await this.refresh(sessionResource);
-		return this.checkForUpdates(sessionResource);
+	async refreshAndCheckForUpdates(sessionResource: URI, marketplace?: string): Promise<readonly ICustomizationPluginUpdateCheck[]> {
+		const refreshed = await this.refresh(sessionResource, marketplace);
+		const failures = new Map(refreshed.filter(result => !result.success).map(result => [result.name, result.error ?? localize('agentHost.pluginUpdates.refreshFailed', "The marketplace could not be refreshed.")]));
+		if (marketplace && !refreshed.some(result => result.name === marketplace)) {
+			failures.set(marketplace, localize('agentHost.pluginUpdates.refreshMissing', "The marketplace refresh result is unavailable."));
+		}
+		const checks = await this.checkForUpdates(sessionResource);
+		return checks.map(check => {
+			const error = failures.get(check.marketplace);
+			return error !== undefined ? { ...check, updateAvailable: false, error } : check;
+		});
 	}
 
 	async update(plugins?: readonly string[]): Promise<readonly ICustomizationPluginUpdateResult[]> {

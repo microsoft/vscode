@@ -96,6 +96,7 @@ export const pluginMarketplaceResultValidator = vObj({
 	available: vBoolean(),
 	team: vOptionalProp(vBoolean()),
 	autoUpdate: vOptionalProp(vBoolean()),
+	autoUpdateManaged: vOptionalProp(vBoolean()),
 });
 export const pluginMarketplacesResultValidator = vArray(pluginMarketplaceResultValidator);
 export const pluginMarketplaceItemsResultValidator = vArray(vObj({ name: nonEmptyString, description: vOptionalProp(vString()) }));

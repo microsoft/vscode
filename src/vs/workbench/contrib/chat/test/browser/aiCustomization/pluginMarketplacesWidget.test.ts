@@ -334,7 +334,13 @@ suite('PluginMarketplacesWidget', () => {
 	test('toggles auto-update for user marketplaces and shows managed marketplaces as admin-controlled', async () => {
 		const toggled = new DeferredPromise<[string, boolean]>();
 		const fixture = await createFixture({
-			marketplaces: [marketplace('team', { autoUpdate: false }), marketplace('enterprise', { managed: true }), marketplace('default', { isDefault: true })],
+			marketplaces: [
+				marketplace('team', { autoUpdate: false }),
+				marketplace('enterprise', { managed: true }),
+				marketplace('admin-on', { managed: true, autoUpdate: true, autoUpdateManaged: true }),
+				marketplace('admin-off', { autoUpdate: false, autoUpdateManaged: true }),
+				marketplace('default', { isDefault: true }),
+			],
 			provider: { setAutoUpdate: async (name, enabled) => { toggled.complete([name, enabled]); } },
 		});
 		const rows = [...fixture.widget.element.querySelectorAll<HTMLElement>('.marketplace-list-item')];
@@ -342,18 +348,22 @@ suite('PluginMarketplacesWidget', () => {
 			const toggle = row.querySelector<HTMLElement>('.monaco-switch');
 			return {
 				label: row.querySelector('.marketplace-list-item-auto-update-label')?.textContent,
+				managed: !!row.querySelector('.marketplace-list-item-auto-update .codicon-briefcase'),
 				toggle: toggle ? [toggle.getAttribute('aria-label'), toggle.getAttribute('aria-checked')] : undefined,
 			};
 		};
 		const before = rows.map(describe);
 		rows[0].querySelector<HTMLElement>('.monaco-switch')!.click();
 
-		assert.deepStrictEqual({ before, toggled: await toggled.p, errors: fixture.errors }, {
+		assert.deepStrictEqual({ before, adminLabel: fixture.widget.getAccessibilityContent().split('\n\n')[4], toggled: await toggled.p, errors: fixture.errors }, {
 			before: [
-				{ label: 'Auto Update', toggle: ['Auto update plugins from team', 'false'] },
-				{ label: 'Managed by your admin', toggle: undefined },
-				{ label: undefined, toggle: undefined },
+				{ label: 'Auto Update', managed: false, toggle: ['Auto update plugins from team', 'false'] },
+				{ label: 'Managed by your admin', managed: false, toggle: undefined },
+				{ label: 'Auto Update On', managed: true, toggle: undefined },
+				{ label: 'Auto Update Off', managed: true, toggle: undefined },
+				{ label: undefined, managed: false, toggle: undefined },
 			],
+			adminLabel: 'admin-off. owner/admin-off. Auto update off, managed by your admin',
 			toggled: ['team', true],
 			errors: [],
 		});

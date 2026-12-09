@@ -159,6 +159,7 @@ import { CopilotCompletionSessions } from './copilotCompletionSessions.js';
 import { getLocalModelThinkingLevels, type LocalModelThinkingSupport } from './localModelBridge/localModelThinking.js';
 import { ICopilotSessionContext, projectFromCopilotContext } from './copilotGitProject.js';
 import { findRelocatedAgentName, parsedPluginsEqual, toChildCustomizations } from './copilotPluginConverters.js';
+import { CopilotPluginMutationQueue } from './copilotPluginMutationQueue.js';
 import { CopilotGitHubTelemetryForwarder, isHydraFusionTelemetryKind, type ICopilotModelCallCorrelationTelemetry } from './copilotGitHubTelemetryForwarder.js';
 import { COMPACTION_REQUEST_KIND, isCompactionTelemetryKind, type IForwardedCompactionCorrelation } from './compactionTurnCorrelation.js';
 import { CopilotGitHubCredentials, CopilotGitHubSessionCredentials } from './copilotGitHubCredentials.js';
@@ -317,18 +318,21 @@ function getMarketplaceEntrySource(entry: CopilotManagedSettingsValue | undefine
 	return source.ref ? `${value}#${source.ref}` : value;
 }
 
+function getManagedMarketplaceEntries(settings: CopilotManagedSettingsValue | undefined) {
+	const marketplaces = settings && typeof settings === 'object' && !Array.isArray(settings) ? settings.extraKnownMarketplaces : undefined;
+	return marketplaces && typeof marketplaces === 'object' && !Array.isArray(marketplaces) ? marketplaces : undefined;
+}
+
 /**
  * Returns the marketplaces delivered by managed `extraKnownMarketplaces`, mapped to their registered source.
  */
-function getManagedMarketplaceSources(settings: CopilotManagedSettingsValue): ReadonlyMap<string, string | undefined> {
-	if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-		return new Map();
-	}
-	const marketplaces = settings.extraKnownMarketplaces;
-	if (!marketplaces || typeof marketplaces !== 'object' || Array.isArray(marketplaces)) {
-		return new Map();
-	}
-	return new Map(Object.entries(marketplaces).map(([name, entry]) => [name, getMarketplaceEntrySource(entry)]));
+function getManagedMarketplaceSources(settings: CopilotManagedSettingsValue | undefined): ReadonlyMap<string, string | undefined> {
+	return new Map(Object.entries(getManagedMarketplaceEntries(settings) ?? {}).map(([name, entry]) => [name, getMarketplaceEntrySource(entry)]));
+}
+
+/** Whether managed settings turn off plugin auto-update for every marketplace. */
+function isPluginAutoUpdateOffByPolicy(settings: CopilotManagedSettingsValue | undefined): boolean {
+	return !!settings && typeof settings === 'object' && !Array.isArray(settings) && settings.autoUpdate === false;
 }
 
 /** The runtime's first-party marketplace that auto-updates without an opt-in. */
@@ -347,12 +351,10 @@ export function getAutoUpdatingMarketplaces(
 	userSettings: Awaited<ReturnType<CopilotClient['rpc']['user']['settings']['get']>>['settings'] | undefined,
 	managedSettings: CopilotManagedSettingsValue | undefined,
 ): ReadonlySet<string> {
-	const managed = managedSettings && typeof managedSettings === 'object' && !Array.isArray(managedSettings) ? managedSettings : undefined;
-	if (userSettings?.autoUpdate?.value === false || managed?.autoUpdate === false) {
+	if (userSettings?.autoUpdate?.value === false || isPluginAutoUpdateOffByPolicy(managedSettings)) {
 		return new Set();
 	}
-	const managedMarketplaces = managed?.extraKnownMarketplaces;
-	const managedEntries = managedMarketplaces && typeof managedMarketplaces === 'object' && !Array.isArray(managedMarketplaces) ? managedMarketplaces : undefined;
+	const managedEntries = getManagedMarketplaceEntries(managedSettings);
 	const userEntries = userSettings ? getUserMarketplaceEntries(userSettings) : undefined;
 	const result = new Set<string>();
 	for (const marketplace of marketplaces) {
@@ -1615,6 +1617,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 	/** Sessions that may issue SDK callbacks before joining `_chatEntriesBySdkId`. */
 	private readonly _sessionsPendingRegistration = this._register(new DisposableSet<CopilotAgentSession>());
 	private readonly _connectorRefreshTasks = new WeakMap<CopilotAgentSession, Promise<void>>();
+	private readonly _pluginMutations: CopilotPluginMutationQueue;
+	private readonly _pluginUpdateSequencer = new Sequencer();
+	private _pendingBulkPluginUpdate: Promise<readonly IAgentPluginUpdateResult[]> | undefined;
 	/** The runtime auto-updates plugins only for Copilot CLI sessions, so the host applies the same pass to its own sessions. */
 	private _pluginAutoUpdate: Promise<void> | undefined;
 	private _lastPluginAutoUpdate: number | undefined;
@@ -1786,6 +1791,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._sessionSync = new CopilotSessionSync(this._configurationService, this._sessionDataService, this._gitService, this._logService, this._fileService, requireSessionSyncWorkspace);
 		this._managedSettingsResolver = this._register(new CopilotManagedSettingsResolver(this._logService));
 		this._register(this._managedSettingsService.setSource(() => this._resolveHarnessPolicy()));
+		this._pluginMutations = this._register(new CopilotPluginMutationQueue(this._logService));
 		this._entraAuthentication = this._accountService.authentication;
 		if (this._entraAuthentication) {
 			this._register(autorun(reader => this._onDidChangeAccountContext(this._accountService.state.read(reader))));
@@ -1837,12 +1843,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 				return (await this._managedSettingsResolver.resolve(client.rpc.managedSettings, token)).resolved;
 			},
 			enablePlugin: () => this._retryAfterClosedConnection('setPluginEnabled', async client => {
-				await client.rpc.plugins.enable({ names: [COMPUTER_USE_PLUGIN_NAME] });
+				await this._pluginMutations.run('enable Computer Use plugin', () => client.rpc.plugins.enable({ names: [COMPUTER_USE_PLUGIN_NAME] }));
 			}),
-			reloadLiveChats: async () => {
-				await Promise.all(this._allLiveSessions().filter(session => !this._usesScopedClient(session)).map(session =>
-					this._queueChat(session.sessionId, session.sessionId, 'reloadPluginEnablement', () => session.reloadPlugins('enablement'))));
-			},
+			reloadLiveChats: () => this._reloadPluginSessions('enablement', this._allLiveSessions().filter(session => !this._usesScopedClient(session))),
 		}));
 		this._sessionTelemetryRevoked = !isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService);
 		this._plugins = this._register(this._instantiationService.createInstance(PluginController, () => this._ensureClient()));
@@ -3571,14 +3574,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (liveSession) {
 			await liveSession.uninstallPlugin(pluginSpec, request.directSourceId);
 		} else {
-			await this._retryAfterClosedConnection('uninstallPlugin', client => client.rpc.plugins.uninstall({
+			await this._retryAfterClosedConnection('uninstallPlugin', client => this._pluginMutations.run(`uninstall ${pluginSpec}`, () => client.rpc.plugins.uninstall({
 				name: pluginSpec,
 				directSourceId: request.directSourceId,
-			}));
+			})));
 		}
 		await Promises.settled([
-			...this._allLiveSessions().map(candidate =>
-				this._queueChat(candidate.sessionId, candidate.sessionId, 'reloadPluginUninstall', () => candidate.reloadPlugins('uninstall'))),
+			this._reloadPluginSessions('uninstall'),
 			this._refreshDiscoveredCustomizations(),
 		]);
 	}
@@ -4076,9 +4078,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 				return;
 			}
 			if (enabled) {
-				await client.rpc.plugins.enable({ names: [plugin] });
+				await this._pluginMutations.run(`enable ${plugin}`, () => client.rpc.plugins.enable({ names: [plugin] }));
 			} else {
-				await client.rpc.plugins.disable({ names: [plugin] });
+				await this._pluginMutations.run(`disable ${plugin}`, () => client.rpc.plugins.disable({ names: [plugin] }));
 			}
 			const updated = (await client.rpc.plugins.list()).plugins.find(candidate =>
 				candidate.directSourceId === plugin || (candidate.marketplace && `${candidate.name}@${candidate.marketplace}` === plugin));
@@ -4086,8 +4088,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				throw new Error(localize('copilot.pluginEnablementNotApplied', "The runtime did not change enablement for plugin '{0}'.", plugin));
 			}
 		});
-		await Promise.all(this._allLiveSessions().map(session =>
-			this._queueChat(session.sessionId, session.sessionId, 'reloadPluginEnablement', () => session.reloadPlugins('enablement'))));
+		await this._reloadPluginSessions('enablement');
 		await this._refreshDiscoveredCustomizations(false);
 		if (scope === 'repository') {
 			const installation = (await this.listPluginInstallations(session, chat)).find(candidate =>
@@ -4104,7 +4105,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (liveSession) {
 			await liveSession.installPlugin(request.source);
 		} else {
-			await this._retryAfterClosedConnection('installPlugin', client => client.rpc.plugins.install({ source: request.source }));
+			await this._retryAfterClosedConnection('installPlugin', client => this._pluginMutations.run('install plugin', () => client.rpc.plugins.install({ source: request.source })));
 		}
 		await this._refreshDiscoveredCustomizations();
 	}
@@ -4133,12 +4134,28 @@ export class CopilotAgent extends Disposable implements IAgent {
 				return undefined;
 			});
 		const userMarketplaces = userSettings ? getUserMarketplaceEntries(userSettings.settings) : undefined;
-		const managedSources = liveSession ? undefined : await this._getManagedMarketplaceSources();
+		const managedPolicy = await this._resolveManagedSettings('plugin marketplace inventory');
+		const managedSettings = managedPolicy?.settings;
+		const managedSources = liveSession ? undefined : getManagedMarketplaceSources(managedSettings);
+		// Like the auto-update pass, treat undetermined (fail-closed) policy as turning auto-update off.
+		const autoUpdateOffByPolicy = managedPolicy?.failClosed === true || isPluginAutoUpdateOffByPolicy(managedSettings);
+		const autoUpdating = autoUpdateOffByPolicy ? new Set<string>() : getAutoUpdatingMarketplaces(marketplaces, userSettings?.settings, managedSettings);
 		return marketplaces.map(marketplace => {
 			// Built-in marketplaces win same-name collisions with managed extraKnownMarketplaces.
 			const policyManaged = marketplace.managed !== true && !marketplace.isDefault && managedSources?.has(marketplace.name) === true;
 			const managed = marketplace.managed === true || policyManaged;
 			const userEntry = !managed && !marketplace.isDefault && marketplace.team !== true ? userMarketplaces?.[marketplace.name] : undefined;
+			const getAutoUpdate = (): Pick<IAgentPluginMarketplace, 'autoUpdate' | 'autoUpdateManaged'> => {
+				// Team marketplaces are updated by their owner.
+				if (marketplace.team === true || !userSettings) {
+					return {};
+				}
+				// The admin decides for managed marketplaces, and for every marketplace when policy turns auto-update off.
+				if ((managed && managedSettings !== undefined) || (autoUpdateOffByPolicy && (marketplace.isDefault || isJsonObject(userEntry)))) {
+					return { autoUpdate: autoUpdating.has(marketplace.name), autoUpdateManaged: true };
+				}
+				return isJsonObject(userEntry) ? { autoUpdate: userEntry.autoUpdate === true } : {};
+			};
 			return {
 				name: marketplace.name,
 				source: policyManaged
@@ -4150,7 +4167,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				managed,
 				available: marketplace.available !== false,
 				...(marketplace.team === true ? { team: true } : {}),
-				...(isJsonObject(userEntry) ? { autoUpdate: userEntry.autoUpdate === true } : {}),
+				...getAutoUpdate(),
 			};
 		});
 	}
@@ -4192,17 +4209,17 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/**
-	 * The runtime applies managed settings per SDK session, so its sessionless marketplace inventory does not mark
-	 * policy-delivered marketplaces as managed. Derive them from the resolved account and device policy instead.
+	 * Resolves the account and device managed settings. The runtime applies them per SDK session, so sessionless
+	 * inventories and host-wide plugin maintenance read them here. Returns undefined when they can't be resolved.
 	 */
-	private async _getManagedMarketplaceSources(): Promise<ReadonlyMap<string, string | undefined>> {
+	private async _resolveManagedSettings(purpose: string): Promise<{ readonly settings: CopilotManagedSettingsValue; readonly failClosed: boolean } | undefined> {
 		try {
 			const client = await this._ensureClient();
-			const policy = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token);
-			return getManagedMarketplaceSources(policy.resolved.settings);
+			const { resolved } = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token);
+			return { settings: resolved.settings, failClosed: resolved.failClosed };
 		} catch (error) {
-			this._logService.warn('[Copilot] Could not resolve managed settings for the plugin marketplace inventory', error);
-			return new Map();
+			this._logService.warn(`[Copilot] Could not resolve managed settings for the ${purpose}`, error);
+			return undefined;
 		}
 	}
 
@@ -4210,7 +4227,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const liveSession = this._findPluginOperationSession(session, chat);
 		const result = liveSession
 			? await liveSession.addPluginMarketplace(source)
-			: await this._retryAfterClosedConnection('addPluginMarketplace', client => client.rpc.plugins.marketplaces.add({ source }));
+			: await this._retryAfterClosedConnection('addPluginMarketplace', client => this._pluginMutations.run('add marketplace', () => client.rpc.plugins.marketplaces.add({ source })));
 		const marketplaces = await this.listPluginMarketplaces(session, chat);
 		const marketplace = marketplaces.find(marketplace => marketplace.name === result.name);
 		if (!marketplace) {
@@ -4234,7 +4251,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const liveSession = this._findPluginOperationSession(session, chat);
 		const result = liveSession
 			? await liveSession.removePluginMarketplace(name, force)
-			: await this._retryAfterClosedConnection('removePluginMarketplace', client => client.rpc.plugins.marketplaces.remove({ name, force }));
+			: await this._retryAfterClosedConnection('removePluginMarketplace', client => this._pluginMutations.run(`remove marketplace ${name}`, () => client.rpc.plugins.marketplaces.remove({ name, force })));
 		if (result.removed) {
 			await this._refreshDiscoveredCustomizations();
 		}
@@ -4248,7 +4265,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const liveSession = this._findPluginOperationSession(session, chat);
 		const results = liveSession
 			? await liveSession.refreshPluginMarketplaces(name)
-			: (await this._retryAfterClosedConnection('refreshPluginMarketplaces', client => client.rpc.plugins.marketplaces.refresh(name ? { name } : {}))).results;
+			: (await this._retryAfterClosedConnection('refreshPluginMarketplaces', client => this._pluginMutations.run(`refresh marketplace ${name ?? '(all)'}`, () => client.rpc.plugins.marketplaces.refresh(name ? { name } : {})))).results;
 		return results.map(entry => ({
 			name: entry.name,
 			success: entry.success,
@@ -4257,20 +4274,35 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async checkPluginUpdates(session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]> {
-		// The runtime compares versions against the session's cached catalogs, so a live chat is required.
-		const liveSession = this._findPluginOperationSession(session, chat);
-		const installed = await liveSession?.listInstalledPlugins();
-		if (!liveSession || !installed) {
-			throw new Error(localize('copilot.checkPluginUpdates.chatNotActive', "This chat is not active. Send a message in it, then try again."));
+		// The runtime compares versions against a session's cached catalogs, so a live chat is required.
+		// Installed plugins and marketplace caches are shared per user, so any active chat can answer
+		// when the requested one has not started yet.
+		const requested = this._findPluginOperationSession(session, chat);
+		let liveSession: CopilotAgentSession | undefined;
+		let installed: Awaited<ReturnType<CopilotAgentSession['listInstalledPlugins']>>;
+		for (const candidate of [...(requested ? [requested] : []), ...this._allLiveSessions().filter(candidate => candidate !== requested)]) {
+			installed = await candidate.listInstalledPlugins();
+			if (installed) {
+				liveSession = candidate;
+				break;
+			}
 		}
-		return Promise.all(installed.filter(plugin => plugin.marketplace).map(async (plugin): Promise<IAgentPluginUpdateCheck> => {
+		if (!liveSession || !installed) {
+			throw new Error(localize('copilot.checkPluginUpdates.noActiveChat', "Checking for plugin updates requires an active Copilot chat. Send a message in a chat, then try again."));
+		}
+		const updatable = new Set((await this._classifyPluginUpdateOwnership()).updatable);
+		// A chat that missed the post-update reload still reports its old versions; the user inventory is current.
+		const { plugins: userPlugins } = await this._retryAfterClosedConnection('listPluginInstallations', client => client.rpc.plugins.list());
+		return Promise.all(installed.filter(plugin => plugin.marketplace && updatable.has(`${plugin.name}@${plugin.marketplace}`)).map(async (plugin): Promise<IAgentPluginUpdateCheck> => {
 			try {
 				const result = await liveSession.checkPluginUpdate(plugin.name, plugin.marketplace);
+				const userVersion = userPlugins.find(candidate => candidate.name === plugin.name && candidate.marketplace === plugin.marketplace)?.version;
+				const current = userVersion !== undefined && userVersion === result.latestVersion;
 				return {
 					name: plugin.name,
 					marketplace: plugin.marketplace,
-					updateAvailable: !result.error && result.updateAvailable,
-					installedVersion: result.installedVersion ?? plugin.version ?? undefined,
+					updateAvailable: !result.error && result.updateAvailable && !current,
+					installedVersion: userVersion ?? result.installedVersion ?? plugin.version ?? undefined,
 					latestVersion: result.latestVersion ?? undefined,
 					...(result.error ? { error: result.error } : result.notFetched ? { error: localize('copilot.checkPluginUpdates.notFetched', "The marketplace catalog has not been fetched yet.") } : {}),
 				};
@@ -4281,40 +4313,96 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async updatePlugins(plugins?: readonly string[]): Promise<readonly IAgentPluginUpdateResult[]> {
-		let results: IAgentPluginUpdateResult[];
-		if (!plugins) {
-			const result = await this._retryAfterClosedConnection('updatePlugins', client => client.rpc.plugins.updateAll());
-			results = result.results.map(entry => ({
-				name: entry.name,
-				marketplace: entry.marketplace,
-				success: entry.success,
-				previousVersion: entry.previousVersion,
-				newVersion: entry.newVersion,
-				error: entry.error,
-			}));
-		} else {
-			results = [];
-			for (const spec of plugins) {
-				const separator = spec.lastIndexOf('@');
-				const name = separator > 0 ? spec.slice(0, separator) : spec;
-				const marketplace = separator > 0 ? spec.slice(separator + 1) : '';
-				try {
-					const result = await this._retryAfterClosedConnection('updatePlugins', client => client.rpc.plugins.update({ name: spec }));
-					results.push({ name, marketplace, success: true, previousVersion: result.previousVersion, newVersion: result.newVersion });
-				} catch (error) {
-					results.push({ name, marketplace, success: false, error: getErrorMessage(error) });
-				}
+		if (!plugins && this._pendingBulkPluginUpdate) {
+			return this._pendingBulkPluginUpdate;
+		}
+		const promise = this._pluginUpdateSequencer.queue(() => this._updatePlugins(plugins));
+		if (plugins) {
+			return promise;
+		}
+		this._pendingBulkPluginUpdate = promise;
+		try {
+			return await promise;
+		} finally {
+			this._pendingBulkPluginUpdate = undefined;
+		}
+	}
+
+	/**
+	 * Splits installed plugins into those this machine updates and those owned elsewhere. Enterprise-managed plugins
+	 * follow their policy, and plugins from marketplaces the user's runtime doesn't persist, such as GitHub Team
+	 * marketplaces, are updated by their owner. `plugins.updateAll` can't exclude them, so updating them here would
+	 * fail or override the organization.
+	 */
+	private async _classifyPluginUpdateOwnership(): Promise<{ readonly updatable: readonly string[]; readonly organizationOwned: ReadonlySet<string> }> {
+		const [{ plugins }, { marketplaces }] = await Promise.all([
+			this._retryAfterClosedConnection('listPluginInstallations', client => client.rpc.plugins.list()),
+			this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.plugins.marketplaces.list()),
+		]);
+		const effective = await this._allLiveSessions()[0]?.listInstalledPlugins().catch(() => undefined);
+		const localMarketplaces = new Set(marketplaces.filter(marketplace => marketplace.team !== true).map(marketplace => marketplace.name));
+		const updatable = new Set<string>();
+		const organizationOwned = new Set<string>();
+		for (const plugin of plugins) {
+			if (plugin.installed === false || plugin.source === 'builtin') {
+				continue;
+			}
+			const spec = plugin.marketplace ? `${plugin.name}@${plugin.marketplace}` : plugin.name;
+			const managed = plugin.managed === true || effective?.some(candidate => candidate.name === plugin.name && candidate.marketplace === plugin.marketplace && candidate.managed === true);
+			if (managed || (plugin.marketplace && !localMarketplaces.has(plugin.marketplace))) {
+				this._logService.debug(`[CopilotPlugins] Excluding '${spec}' from local updates: ${managed ? 'managed by your organization' : `marketplace '${plugin.marketplace}' is not registered locally`}`);
+				organizationOwned.add(spec);
+				continue;
+			}
+			updatable.add(spec);
+		}
+		return { updatable: [...updatable], organizationOwned };
+	}
+
+	private async _updatePlugins(plugins?: readonly string[]): Promise<readonly IAgentPluginUpdateResult[]> {
+		const results: IAgentPluginUpdateResult[] = [];
+		const { updatable, organizationOwned } = await this._classifyPluginUpdateOwnership();
+		for (const spec of plugins ?? updatable) {
+			const separator = spec.lastIndexOf('@');
+			const name = separator > 0 ? spec.slice(0, separator) : spec;
+			const marketplace = separator > 0 ? spec.slice(separator + 1) : '';
+			if (organizationOwned.has(spec)) {
+				results.push({ name, marketplace, success: false, error: localize('copilot.pluginUpdate.organizationOwned', "Plugin '{0}' is updated by your organization, not on this machine.", name) });
+				continue;
+			}
+			try {
+				const result = await this._retryAfterClosedConnection('updatePlugins', client => this._pluginMutations.run(`update ${spec}`, () => client.rpc.plugins.update({ name: spec })));
+				results.push({ name, marketplace, success: true, previousVersion: result.previousVersion, newVersion: result.newVersion, changed: result.changed, warnings: result.warnings });
+			} catch (error) {
+				results.push({ name, marketplace, success: false, error: getErrorMessage(error) });
 			}
 		}
 		if (results.some(result => result.success)) {
-			await Promise.all(this._allLiveSessions().map(session =>
-				this._queueChat(session.sessionId, session.sessionId, 'reloadPluginUpdate', () => session.reloadPlugins('update'))));
+			await this._reloadPluginSessions('update');
 			await this._refreshDiscoveredCustomizations();
 		}
 		return results;
 	}
 
+	private async _reloadPluginSessions(reason: 'update' | 'uninstall' | 'enablement', sessions: readonly CopilotAgentSession[] = this._allLiveSessions()): Promise<void> {
+		const errors: Error[] = [];
+		for (const session of sessions) {
+			try {
+				await this._queueChat(session.sessionId, session.sessionId, 'reloadPlugins', () => session.reloadPlugins(reason));
+			} catch (error) {
+				errors.push(error instanceof Error ? error : new Error(getErrorMessage(error)));
+			}
+		}
+		if (errors.length) {
+			throw new AggregateError(errors, localize('copilot.pluginReloadFailed', "Could not reload plugins in all active chats: {0}", errors.map(getErrorMessage).join('; ')));
+		}
+	}
+
 	async setPluginMarketplaceAutoUpdate(name: string, enabled: boolean): Promise<void> {
+		const managedPolicy = await this._resolveManagedSettings('marketplace auto-update preference');
+		if (managedPolicy?.failClosed || isPluginAutoUpdateOffByPolicy(managedPolicy?.settings) || getManagedMarketplaceEntries(managedPolicy?.settings)?.[name] !== undefined) {
+			throw new Error(localize('copilot.marketplaceAutoUpdate.managed', "Auto-update for this marketplace is managed by your admin."));
+		}
 		await this._retryAfterClosedConnection('setPluginMarketplaceAutoUpdate', async client => {
 			const { settings } = await client.rpc.user.settings.get();
 			const marketplaces = getUserMarketplaceEntries(settings);
@@ -4346,22 +4434,24 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private async _autoUpdatePlugins(session: CopilotAgentSession): Promise<void> {
-		const [installed, marketplaces, userSettings, managedSettings] = await Promise.all([
+		const [installed, marketplaces, userSettings, managedPolicy] = await Promise.all([
 			session.listInstalledPlugins(),
 			session.listPluginMarketplaces(),
 			this._retryAfterClosedConnection('autoUpdatePlugins', client => client.rpc.user.settings.get()),
-			this._ensureClient().then(client => this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token)).then(policy => policy.resolved.settings, error => {
-				this._logService.warn('[Copilot] Could not resolve managed settings for plugin auto-update', error);
-				return undefined;
-			}),
+			this._resolveManagedSettings('plugin auto-update'),
 		]);
-		const eligible = getAutoUpdatingMarketplaces(marketplaces.filter(marketplace => marketplace.available !== false), userSettings.settings, managedSettings);
+		// Without determined policy, the admin may have turned auto-update off, so don't apply updates.
+		if (!managedPolicy || managedPolicy.failClosed) {
+			return;
+		}
+		const eligible = getAutoUpdatingMarketplaces(marketplaces.filter(marketplace => marketplace.available !== false), userSettings.settings, managedPolicy.settings);
 		const candidates = installed?.filter(plugin => plugin.marketplace && eligible.has(plugin.marketplace)) ?? [];
 		if (!candidates.length) {
 			return;
 		}
 		const refreshed = new Set<string>();
-		for (const result of await Promise.all([...new Set(candidates.map(plugin => plugin.marketplace))].map(name => session.refreshPluginMarketplaces(name)))) {
+		for (const name of new Set(candidates.map(plugin => plugin.marketplace))) {
+			const result = await session.refreshPluginMarketplaces(name);
 			for (const entry of result) {
 				if (entry.success) {
 					refreshed.add(entry.name);
@@ -4408,7 +4498,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async applyCustomizationInstallation(request: IAgentCustomizationInstallationApplyRequest): Promise<IAgentCustomizationInstallationApplyResult | undefined> {
-		const result = await this._customizationInstallations.apply(request);
+		const result = await this._pluginMutations.queue('apply customization installation', () => this._customizationInstallations.apply(request));
 		await this._refreshDiscoveredCustomizations();
 		return result;
 	}
@@ -12232,6 +12322,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					const client = await this._ensureClient();
 					return (await client.rpc.plugins.list()).plugins;
 				},
+				pluginMutations: this._pluginMutations,
 				serverToolHost: this._serverToolHost,
 				onTurnEnded: () => this._onChatTurnEnded(),
 				computerUsePermissionSetup: () => this._computerUsePermissionSetup.value,
@@ -13555,6 +13646,8 @@ class SessionPluginController extends Disposable {
 	private readonly _runtimePluginsChangeCheck = this._register(new Throttler());
 	private readonly _runtimePluginContents = new ResourceMap<{ readonly version: string | undefined; readonly contentRevision: string; readonly parsed: Promise<IParsedPlugin | undefined> }>();
 	private readonly _runtimePluginWatchers = this._register(new DisposableResourceMap<DisposableStore>());
+	/** One recursive watcher on the runtime's install root, shared by the plugins installed under it. */
+	private readonly _installedPluginsRootWatcher = this._register(new MutableDisposable());
 
 	private readonly _previousDirectories: URI[] = [];
 	private _indexedDesiredCustomizations: readonly Customization[] | undefined;
@@ -13593,6 +13686,7 @@ class SessionPluginController extends Disposable {
 		@IAgentHostCustomizationEnablementService private readonly _customizationEnablementService: IAgentHostCustomizationEnablementService,
 		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
 		@IFileService private readonly _fileService: IFileService,
+		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 	) {
 		super();
 		this._enablementReady = this._customizationEnablementService.initializeSession(this._session.toString()).then(() => {
@@ -13748,6 +13842,9 @@ class SessionPluginController extends Disposable {
 				this._runtimePluginContents.delete(resource);
 			}
 		}
+		if (![...resources].some(resource => this._isUnderInstalledPluginsRoot(resource))) {
+			this._installedPluginsRootWatcher.clear();
+		}
 		const plugins = await Promise.all(installed.map(async installation => {
 			if (!installation.resource || installation.enabled === undefined) {
 				return undefined;
@@ -13790,8 +13887,17 @@ class SessionPluginController extends Disposable {
 		if (!this._runtimePluginWatchers.has(resource)) {
 			const store = new DisposableStore();
 			this._runtimePluginWatchers.set(resource, store);
+			// The runtime replaces a plugin's directory when it updates it. Watching that
+			// directory itself fails on Windows when it is deleted, so plugins under the
+			// install root share a watcher on the root, which the runtime never replaces.
 			// Correlated watchers do not support recursive content invalidation.
-			store.add(this._fileService.watch(resource, { recursive: true, excludes: [] }));
+			if (this._isUnderInstalledPluginsRoot(resource)) {
+				if (!this._installedPluginsRootWatcher.value) {
+					this._installedPluginsRootWatcher.value = this._fileService.watch(this._installedPluginsRoot(), { recursive: true, excludes: [] });
+				}
+			} else {
+				store.add(this._fileService.watch(resource, { recursive: true, excludes: [] }));
+			}
 			store.add(this._fileService.onDidFilesChange(event => {
 				if (event.affects(resource)) {
 					this._parent.invalidateRuntimePluginContents();
@@ -13806,6 +13912,15 @@ class SessionPluginController extends Disposable {
 			this._runtimePluginContents.set(resource, cached);
 		}
 		return cached;
+	}
+
+	private _installedPluginsRoot(): URI {
+		return resourceJoinPath(this._copilotHomeService.home, 'installed-plugins');
+	}
+
+	private _isUnderInstalledPluginsRoot(resource: URI): boolean {
+		const root = this._installedPluginsRoot();
+		return !extUriBiasedIgnorePathCase.isEqual(resource, root) && extUriBiasedIgnorePathCase.isEqualOrParent(resource, root);
 	}
 
 	private _onDidChangeAnchor(anchor: CustomizationAnchor): void {

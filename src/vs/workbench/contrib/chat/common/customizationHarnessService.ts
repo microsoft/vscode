@@ -127,10 +127,12 @@ export interface ICustomizationMarketplaceInfo {
 	/** Set when the user's GitHub Team provides this marketplace. */
 	readonly team?: boolean;
 	/**
-	 * The user's auto-update preference for this marketplace. Undefined when the preference cannot be
-	 * changed, for example for built-in, managed, or Team marketplaces.
+	 * Whether installed plugins from this marketplace auto-update. Undefined when unknown or owned elsewhere,
+	 * for example for built-in or Team marketplaces.
 	 */
 	readonly autoUpdate?: boolean;
+	/** Set when the admin determines `autoUpdate` through managed settings, so the user can't change it. */
+	readonly autoUpdateManaged?: boolean;
 }
 
 export interface ICustomizationMarketplaceRemoveResult {
@@ -185,6 +187,8 @@ export interface ICustomizationPluginUpdateResult {
 	readonly success: boolean;
 	readonly previousVersion?: string;
 	readonly newVersion?: string;
+	readonly changed?: boolean;
+	readonly warnings?: readonly string[];
 	readonly error?: string;
 }
 
@@ -195,7 +199,7 @@ export interface ICustomizationPluginUpdateProvider {
 	/** Compares installed plugins with cached catalogs without fetching. Requires an active session. */
 	checkForUpdates(sessionResource: URI): Promise<readonly ICustomizationPluginUpdateCheck[]>;
 	/** Refreshes marketplace catalogs, then compares installed plugins with them. */
-	refreshAndCheckForUpdates(sessionResource: URI): Promise<readonly ICustomizationPluginUpdateCheck[]>;
+	refreshAndCheckForUpdates(sessionResource: URI, marketplace?: string): Promise<readonly ICustomizationPluginUpdateCheck[]>;
 	/** Updates the given `name@marketplace` specs, or every installed plugin when omitted. */
 	update(plugins?: readonly string[]): Promise<readonly ICustomizationPluginUpdateResult[]>;
 }
