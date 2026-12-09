@@ -58,6 +58,7 @@ import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { FolderIsolationService, IFolderIsolationService } from './chatContributions/folderIsolation/folderIsolation.js';
 import { ISessionWorkspaceConversionService, SessionWorkspaceConversionService } from './chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { AgentHostScheduledChatMoves, IAgentHostScheduledChatMoves } from './chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { setChatDraftAgent } from './chatContributions/chatDraft/chatDraftAgent.js';
 import { AgentHostResumeAfterRestart, IAgentHostResumeAfterRestart } from './chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { ChatMoveConfigKey, chatMoveRootConfigSchema } from '../common/agentHostChatMove.js';
 import { IAgentHostArchivedChatWorkspaceService } from './chatContributions/chatArchive/archivedChatWorkspaceService.js';
@@ -366,6 +367,11 @@ export function createAgentServiceComposition(
 						chat, turnId, folder, isolation, turnTracker.getInitiatorClientId(chat.toString(), turnId), callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat),
 						{ pullRequestUrl, ...(checkOutInPlace ? { prepareFolder: checkOutInPlace } : {}) }),
 					linkPullRequest: (chat, pullRequestUrl, baseBranch) => agentService!.linkChatPullRequest(URI.parse(chatOwnership.requireChatOwner(chat.toString())), chat, pullRequestUrl, callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat), baseBranch),
+				},
+				{
+					canAskUser: chat => sessionServerToolAccessor.canAskUser(chat),
+					setDraftAgent: (chat, agent) => setChatDraftAgent(stateManager, sessionStateStore, chatOwnership.requireChatOwner(chat), chat, agent),
+					getCredentialSource: chat => callbackAdapter.sessionServerToolAccessor.getCredentialSource(URI.parse(chat)),
 				},
 			),
 		);
