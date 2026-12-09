@@ -116,7 +116,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 			override readonly viewModeObs = observableValue<ChangesViewMode>(this, ChangesViewMode.List);
 			override getSessionChanges() {
 				chainsCreated++;
-				return upcastPartial<IChangesSessionObservables>({ resourceObs: constObservable<URI | undefined>(sessionResource), changesObs: sessionChanges });
+				return upcastPartial<IChangesSessionObservables>({ resourceObs: constObservable<URI | undefined>(sessionResource), changesObs: sessionChanges, loadingObs: constObservable(false) });
 			}
 		}();
 		let resolver: IMultiDiffSourceResolver | undefined;
@@ -214,6 +214,63 @@ suite('ChangesMultiDiffSourceResolver', () => {
 		]);
 	});
 
+	test('keeps the changes of a session the main window stops showing while its own changes load', async () => {
+		const sessionResource = URI.parse('agent-host:test-session');
+		const sourceResource = URI.parse('changes-multi-diff-source:test-session');
+		const session = upcastPartial<ITestSessionWithChat>({ sessionId: 'test-session', resource: sessionResource });
+		const otherSession = upcastPartial<ITestSessionWithChat>({ sessionId: 'other-session', resource: URI.parse('agent-host:other-session') });
+		const mainWindowActiveSession = observableValue<ITestSessionWithChat | undefined>('mainWindowActiveSession', session);
+		const sessionsService = new class extends mock<ISessionsService>() {
+			readonly activeSession = mainWindowActiveSession;
+			readonly mainWindowActiveSession = mainWindowActiveSession;
+			readonly windowSessions = constObservable<readonly ITestSessionWithChat[]>([]);
+			// The main window still hosts the session after it shows another one, as it does while switching sessions.
+			readonly gridShown = constObservable<readonly (ITestSessionWithChat | undefined)[]>([session]);
+			override readonly slotPanes = testGridPanes(this.gridShown);
+		}();
+		const ownChanges = observableValue<readonly ISessionFileChange[]>('ownChanges', []);
+		const ownLoading = observableValue('ownLoading', true);
+		const changesViewService = new class extends mock<IChangesViewService>() {
+			override readonly activeSessionResourceObs = derived(reader => mainWindowActiveSession.read(reader)?.resource);
+			override readonly activeSessionChangesObs = derived(reader => [createChange(mainWindowActiveSession.read(reader) === session ? '/workspace/viewed.ts' : '/workspace/other.ts')]);
+			override readonly viewModeObs = observableValue<ChangesViewMode>(this, ChangesViewMode.List);
+			override getSessionChanges() {
+				return upcastPartial<IChangesSessionObservables>({ resourceObs: constObservable<URI | undefined>(sessionResource), changesObs: ownChanges, loadingObs: ownLoading });
+			}
+		}();
+		let resolver: IMultiDiffSourceResolver | undefined;
+		const resolverService = new class extends mock<IMultiDiffSourceResolverService>() {
+			override registerResolver(value: IMultiDiffSourceResolver) {
+				resolver = value;
+				return Disposable.None;
+			}
+		}();
+		const sessionChangesService = new class extends mock<ISessionChangesService>() {
+			override getChatResource(): URI | undefined { return undefined; }
+			override getSessionResource(): URI { return sessionResource; }
+		}();
+		// The resolver and its listeners go before the hosts they observe.
+		const resolverStore = disposables.add(new DisposableStore());
+		resolverStore.add(createResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, sessionsService), noManagement()));
+		const source = await resolver!.resolveDiffSource(sourceResource);
+		const observed: string[][] = [];
+		const record = () => observed.push(source.resources.value.map(item => item.modifiedUri!.path));
+
+		record();
+		resolverStore.add(source.resources.onDidChange(record));
+		mainWindowActiveSession.set(otherSession, undefined);
+		transaction(tx => {
+			ownChanges.set([createChange('/workspace/viewed.ts'), createChange('/workspace/new.ts')], tx);
+			ownLoading.set(false, tx);
+		});
+
+		// Reporting no changes meanwhile would drop the diffs and the view state of their files, such as which are collapsed.
+		assert.deepStrictEqual(observed, [
+			['/workspace/viewed.ts'],
+			['/workspace/new.ts', '/workspace/viewed.ts'],
+		]);
+	});
+
 	/** A session with two chats, X and Y, each with changes of its own, and the services a resolver reads them from. */
 	function twoChats() {
 		const sessionResource = URI.parse('agent-host:test-session');
@@ -256,6 +313,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 						const of = chatOf.read(reader);
 						return of ? changesOf.get(of)!.read(reader) : [];
 					}),
+					loadingObs: constObservable(false),
 				});
 			}
 		}();

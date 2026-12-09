@@ -181,6 +181,12 @@ export function getChangesEditorChanges(owner: object, changesViewService: IChan
 		if (!resource || !isEqual(resource, sessionResource)) {
 			return lastValue ?? emptyChangesEditorSnapshot;
 		}
+		// Once the main window shows another session, the session's own changes load from scratch. Until they did, keep
+		// the changes shown: reporting none would drop the diffs, and the view state the editor saves of them, such as
+		// which files are collapsed.
+		if (!isActive && lastValue && changes.loadingObs.read(reader)) {
+			return lastValue;
+		}
 
 		const session = (isActive ? mainWindowHost.session.read(reader) : undefined) ?? sessionObs.read(reader);
 		const chat = (isActive ? mainWindowHost.chat.read(reader) : undefined) ?? chatObs.read(reader);
