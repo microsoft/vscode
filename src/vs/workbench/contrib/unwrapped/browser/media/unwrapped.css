@@ -461,12 +461,13 @@
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-page.leaving {
-	animation: unwrapped-leave 240ms ease both;
+	animation: unwrapped-leave 200ms ease-in both;
 }
 
 @keyframes unwrapped-leave {
 	to {
 		opacity: 0;
+		transform: translateY(-6px);
 	}
 }
 

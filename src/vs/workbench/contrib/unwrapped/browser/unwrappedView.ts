@@ -388,6 +388,8 @@ export class UnwrappedView extends AbstractCustomView {
 		this.pageStore.clear();
 		this.blobbyAnimation.clear();
 		const animate = !this.isReduced() && how !== 'init';
+		// Focus inside the page that leaves follows to the next one, so the keyboard keeps working when autoplay turns the page.
+		const hadFocus = !!this.current && DOM.isAncestor(DOM.getActiveElement(), this.current.element);
 		this.leave(animate);
 		this.card.dataset.page = page.id;
 		this.card.dataset.kind = page.kind;
@@ -462,6 +464,9 @@ export class UnwrappedView extends AbstractCustomView {
 		}
 		const motif = page.motif?.(context) ?? undefined;
 		this.current = { page, element, heading, caption, motif };
+		if (hadFocus) {
+			heading.focus();
+		}
 		this.renderBlobby(page);
 		this.renderBelow(page);
 		this.readout.textContent = '';
