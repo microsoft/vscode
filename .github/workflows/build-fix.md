@@ -63,8 +63,16 @@ jobs:
                       }
                       // Its body is the agent's starting point, so only people who can write to the repository can write it.
                       if (!issue.pull_request) {
-                          const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: issue.user.login });
-                          if (!['admin', 'maintain', 'write'].includes(access.permission)) {
+                          let permission = 'none';
+                          try {
+                              ({ data: { permission } } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: issue.user.login }));
+                          } catch (error) {
+                              // An app's bot account has no permission to look up. Any other failure stops the run.
+                              if (error.status !== 404) {
+                                  throw error;
+                              }
+                          }
+                          if (!['admin', 'maintain', 'write'].includes(permission)) {
                               problems.push(`its author ${issue.user.login} can't write to ${owner}/${repo}`);
                           }
                       }

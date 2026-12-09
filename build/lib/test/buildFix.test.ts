@@ -78,7 +78,12 @@ async function check(issue: IIssue, candidates: readonly ICandidate[] = []): Pro
 				listForRepo,
 			},
 			repos: {
-				getCollaboratorPermissionLevel: async ({ username }: { username: string }) => ({ data: { permission: permissions[username] ?? 'read' } }),
+				getCollaboratorPermissionLevel: async ({ username }: { username: string }) => {
+					if (username === 'other-app[bot]' || username === 'outage') {
+						throw Object.assign(new Error(username === 'outage' ? 'Server Error' : 'Not Found'), { status: username === 'outage' ? 502 : 404 });
+					}
+					return { data: { permission: permissions[username] ?? 'read' } };
+				},
 			},
 		},
 		paginate: async (method: symbol, parameters: Record<string, unknown>) => {
@@ -234,6 +239,7 @@ suite('Build fix workflow', () => {
 			'it does not have the *build-fix label': [issue({ labels: ['vscode-build'] }), []],
 			'its author reader can\'t write to microsoft/vscode': [issue({ user: { login: 'reader' } }), []],
 			'its author some-app[bot] can\'t write to microsoft/vscode': [issue({ user: { login: 'some-app[bot]' } }), []],
+			'its author other-app[bot] can\'t write to microsoft/vscode': [issue({ user: { login: 'other-app[bot]' } }), []],
 			'pull request #7 already fixes it': [issue(), [{ number: 7, pull_request: {}, body: 'Some text\n\nResolves #123.' }]],
 			'pull request #8 already fixes it': [issue(), [{ number: 8, pull_request: {}, body: 'Fixes microsoft/vscode#123' }]],
 			'pull request #9 already fixes it': [issue(), [{ number: 9, pull_request: {}, body: 'closes: https://github.com/microsoft/vscode/issues/123' }]],
@@ -243,5 +249,7 @@ suite('Build fix workflow', () => {
 		for (const [reason, [skipped, candidates]] of Object.entries(cases)) {
 			assert.deepEqual(await check(skipped, candidates), { issue: undefined, notices: [`Not fixing #123: ${reason}.`] }, reason);
 		}
+		// When the permission can't be read, the job fails rather than guess.
+		await assert.rejects(check(issue({ user: { login: 'outage' } })), /Server Error/);
 	});
 });
