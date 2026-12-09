@@ -5818,9 +5818,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/**
 	 * Shares the answers the user types in a carousel with the host as drafts, while the host serves the chat's Next Action
-	 * Prediction.
+	 * Prediction. Returns the ids of the questions whose draft the host holds.
 	 */
-	private _syncAnswerDrafts(carousel: ChatQuestionCarouselData, part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): void {
+	private _syncAnswerDrafts(carousel: ChatQuestionCarouselData, part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): () => readonly string[] {
 		const requestId = part$.get().request.id;
 		const sent = new Map<string, string>();
 		const pending = new Map<string, string>();
@@ -5846,6 +5846,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 		};
 		store.add(toDisposable(() => carousel.onDidChangeAnswerText = undefined));
+		return () => [...sent].filter(([, text]) => !!text).map(([questionId]) => questionId);
 	}
 
 	private _setupInputRequestPart(
@@ -5888,7 +5889,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		const carousel = createInputRequestCarousel(inputReq, this._config.connectionAuthority);
-		this._syncAnswerDrafts(carousel, part$, store, opts);
+		const draftedQuestions = this._syncAnswerDrafts(carousel, part$, store, opts);
 		opts.sink([carousel]);
 
 		let completedFromServer = false;
@@ -5922,7 +5923,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return;
 			}
 			const completed: ChatInputCompletedAction = result.answers
-				? { type: ActionType.ChatInputCompleted, requestId: inputReq.id, response: ChatInputResponseKind.Accept, answers: convertCarouselAnswers(result.answers, inputReq.questions) }
+				// A question with a draft the host holds that the user skipped is skipped, not answered with its draft.
+				? { type: ActionType.ChatInputCompleted, requestId: inputReq.id, response: ChatInputResponseKind.Accept, answers: { ...Object.fromEntries(draftedQuestions().map(id => [id, { state: ChatInputAnswerState.Skipped }])), ...convertCarouselAnswers(result.answers, inputReq.questions) } }
 				: { type: ActionType.ChatInputCompleted, requestId: inputReq.id, response: ChatInputResponseKind.Cancel };
 			// The same completions follow cancellation, disposal, and answers submitted for the person.
 			this._config.connection.dispatch(opts.chatURI, carousel.submittedByUser ? withHumanChatInputResponse(completed) : completed);

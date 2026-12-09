@@ -13122,7 +13122,7 @@ suite('AgentHostChatContribution', () => {
 			await turnPromise;
 		}));
 
-		test('a carousel shares the answers the user types as drafts, each once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		test('a carousel shares the answers the user types as drafts, and a drafted question the user skips completes as skipped', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService, instantiationService } = createContribution(disposables);
 			const agentHostNextActionPredictionRegistry = instantiationService.get(IAgentHostNextActionPredictionRegistry);
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-answer-draft-sync' });
@@ -13152,7 +13152,7 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(agentHostService.dispatchedActions.map(({ action }) => action.type === ActionType.ChatInputAnswerChanged ? [action.questionId, action.answer]
 				: action.type === ActionType.ChatInputCompleted ? action.answers : undefined).filter(Boolean), [
 				['question-1', { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'a draft' } }],
-				{ 'question-2': { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: 'because' } } },
+				{ 'question-1': { state: ChatInputAnswerState.Skipped }, 'question-2': { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: 'because' } } },
 			]);
 			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
 			await turnPromise;
