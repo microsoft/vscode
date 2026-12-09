@@ -72,6 +72,7 @@ import '../workbench/services/secrets/electron-browser/secretStorageService.js';
 import '../workbench/services/localization/electron-browser/languagePackService.js';
 import '../workbench/services/telemetry/electron-browser/telemetryService.js';
 import '../workbench/services/extensions/electron-browser/extensionHostStarter.js';
+import '../workbench/services/extensions/electron-browser/extensionLockService.js';
 import '../platform/extensionResourceLoader/common/extensionResourceLoaderService.js';
 import '../workbench/services/localization/electron-browser/localeService.js';
 import '../workbench/services/extensions/electron-browser/extensionsScannerService.js';

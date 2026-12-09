@@ -15,6 +15,7 @@ import { INativeWorkbenchEnvironmentService, NativeWorkbenchEnvironmentService }
 import { ServiceCollection } from '../../platform/instantiation/common/serviceCollection.js';
 import { ILoggerService, ILogService, LogLevel } from '../../platform/log/common/log.js';
 import { NativeWorkbenchStorageService } from '../../workbench/services/storage/electron-browser/storageService.js';
+import { WillShutdownJoinerOrder } from '../../workbench/services/lifecycle/common/lifecycle.js';
 import { IWorkspaceContextService, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IAnyWorkspaceIdentifier, reviveIdentifier } from '../../platform/workspace/common/workspace.js';
 import { IWorkbenchConfigurationService } from '../../workbench/services/configuration/common/configuration.js';
 import { IStorageService } from '../../platform/storage/common/storage.js';
@@ -173,7 +174,10 @@ export class SessionsMain extends Disposable {
 	private registerListeners(workbench: AgenticWorkbench, storageService: NativeWorkbenchStorageService): void {
 
 		// Workbench Lifecycle
-		this._register(workbench.onWillShutdown(event => event.join(storageService.close(), { id: 'join.closeStorage', label: localize('join.closeStorage', "Saving UI state") })));
+		// Storage closes after the other joiners are done, because they may still store state: an
+		// extension host that stops lets the tasks that hold an extension lock finish, and those
+		// tasks store secrets.
+		this._register(workbench.onWillShutdown(event => event.join(() => storageService.close(), { id: 'join.closeStorage', label: localize('join.closeStorage', "Saving UI state"), order: WillShutdownJoinerOrder.Last })));
 		this._register(workbench.onDidShutdown(() => this.dispose()));
 	}
 

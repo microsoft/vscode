@@ -3,11 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IntervalTimer } from '../../../../base/common/async.js';
+import { IntervalTimer, raceTimeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import * as errors from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../base/common/observable.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IMessagePassingProtocol } from '../../../../base/parts/ipc/common/ipc.js';
@@ -24,7 +25,7 @@ import { IWorkbenchEnvironmentService } from '../../environment/common/environme
 import { ExtHostCustomersRegistry, IInternalExtHostContext } from './extHostCustomers.js';
 import { ExtensionHostKind, extensionHostKindToString } from './extensionHostKind.js';
 import { IExtensionHostManager } from './extensionHostManagers.js';
-import { IExtensionDescriptionDelta } from './extensionHostProtocol.js';
+import { extensionHostTerminationBudgetMs, IExtensionDescriptionDelta } from './extensionHostProtocol.js';
 import { IExtensionHostProxy, IResolveAuthorityResult } from './extensionHostProxy.js';
 import { ExtensionRunningLocation } from './extensionRunningLocation.js';
 import { ActivationKind, ExtensionActivationReason, ExtensionHostStartup, IExtensionHost, IExtensionInspectInfo, IInternalExtensionService } from './extensions.js';
@@ -72,6 +73,7 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 	private readonly _extensionHost: IExtensionHost;
 	private _proxy: Promise<IExtensionHostProxy | null> | null;
 	private _hasStarted: boolean = false;
+	private readonly _isConnected = observableValue<boolean>(this, true);
 
 	public get pid(): number | null {
 		return this._extensionHost.pid;
@@ -106,6 +108,10 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 
 		this._extensionHost = extensionHost;
 		this.onDidExit = this._extensionHost.onExit;
+		this._register(this._extensionHost.onExit(() => this._isConnected.set(false, undefined)));
+		if (this._extensionHost.onDidChangeConnection) {
+			this._register(this._extensionHost.onDidChangeConnection(isConnected => this._isConnected.set(isConnected, undefined)));
+		}
 
 		const startingTelemetryEvent: ExtensionHostStartupEvent = {
 			time: Date.now(),
@@ -163,6 +169,22 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 
 	public async disconnect(): Promise<void> {
 		await this._extensionHost?.disconnect?.();
+	}
+
+	public async drainExtensionLocks(): Promise<void> {
+		if (!this._hasStarted) {
+			return; // an extension host that is still starting holds no lock
+		}
+		const proxy = await this._proxy;
+		if (!proxy) {
+			return;
+		}
+		try {
+			// The extension host limits the time itself, this only guards against one that does not answer
+			await raceTimeout(proxy.drainExtensionLocks(), extensionHostTerminationBudgetMs);
+		} catch (err) {
+			this._logService.error(err);
+		}
 	}
 
 	public override dispose(): void {
@@ -271,6 +293,7 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 
 			//#region internal
 			internalExtensionService: this._internalExtensionService,
+			isConnected: this._isConnected,
 			_setExtensionHostProxy: (value: IExtensionHostProxy): void => {
 				extensionHostProxy = value;
 			},

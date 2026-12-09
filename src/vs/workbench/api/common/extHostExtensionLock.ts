@@ -1,0 +1,169 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import type * as vscode from 'vscode';
+import { DeferredPromise } from '../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { generateUuid } from '../../../base/common/uuid.js';
+import { ExtensionIdentifier, ExtensionIdentifierMap } from '../../../platform/extensions/common/extensions.js';
+import { createDecorator } from '../../../platform/instantiation/common/instantiation.js';
+import { MainContext, MainThreadExtensionServiceShape } from './extHost.protocol.js';
+import { IExtHostRpcService } from './extHostRpcService.js';
+
+export const IExtHostExtensionLocks = createDecorator<IExtHostExtensionLocks>('IExtHostExtensionLocks');
+
+export interface IExtHostExtensionLocks {
+
+	readonly _serviceBrand: undefined;
+
+	/**
+	 * Creates the lock an extension uses while it is activated.
+	 */
+	createLock(extensionId: ExtensionIdentifier): ExtensionLock;
+
+	/**
+	 * Prepares the extension for its deactivation: its lock rejects calls from now on and the
+	 * tasks that run are told to wrap up.
+	 *
+	 * @returns A promise that resolves once those tasks have settled.
+	 */
+	close(extensionId: ExtensionIdentifier): Promise<void>;
+
+	/**
+	 * {@link close Closes} the locks of all extensions, including the ones of extensions that
+	 * get activated later.
+	 */
+	closeAll(): Promise<void>;
+
+	/**
+	 * Tells the tasks that run to wrap up, because the main thread took their locks back when
+	 * it lost the connection to this extension host.
+	 */
+	cancelTasks(): void;
+}
+
+export class ExtHostExtensionLocks implements IExtHostExtensionLocks {
+
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _proxy: MainThreadExtensionServiceShape;
+	private readonly _locks = new ExtensionIdentifierMap<ExtensionLock>();
+	private _isClosed = false;
+
+	constructor(@IExtHostRpcService extHostRpc: IExtHostRpcService) {
+		this._proxy = extHostRpc.getProxy(MainContext.MainThreadExtensionService);
+	}
+
+	createLock(extensionId: ExtensionIdentifier): ExtensionLock {
+		const lock = new ExtensionLock(extensionId, this._proxy);
+		this._locks.set(extensionId, lock);
+		if (this._isClosed) {
+			void lock.close();
+		}
+		return lock;
+	}
+
+	close(extensionId: ExtensionIdentifier): Promise<void> {
+		return this._locks.get(extensionId)?.close() ?? Promise.resolve();
+	}
+
+	async closeAll(): Promise<void> {
+		this._isClosed = true;
+		await Promise.all([...this._locks.values()].map(lock => lock.close()));
+	}
+
+	cancelTasks(): void {
+		for (const lock of this._locks.values()) {
+			lock.cancelTasks();
+		}
+	}
+}
+
+interface IRunningTask {
+	readonly cancellation: CancellationTokenSource;
+	/**
+	 * Resolves once the task has settled and its lock is released.
+	 */
+	readonly done: Promise<void>;
+}
+
+/**
+ * The lock of one extension, as its `ExtensionContext.withLock` sees it.
+ *
+ * Every call queues in the main thread and only runs once the main thread says that it holds
+ * the lock. Nothing is queued here, so that two calls in this extension host wait for each other
+ * exactly like two calls in different windows do.
+ */
+export class ExtensionLock {
+
+	private readonly _extensionId: string;
+	private readonly _waiting = new Set<string>();
+	private readonly _running = new Set<IRunningTask>();
+	private _isClosed = false;
+
+	constructor(
+		extensionId: ExtensionIdentifier,
+		private readonly _proxy: MainThreadExtensionServiceShape,
+	) {
+		this._extensionId = extensionId.value;
+	}
+
+	async withLock<R>(task: (token: vscode.CancellationToken) => Thenable<R>): Promise<R> {
+		this._assertOpen();
+
+		const callId = generateUuid();
+		await this._acquire(callId);
+
+		const cancellation = new CancellationTokenSource();
+		const done = new DeferredPromise<void>();
+		const running: IRunningTask = { cancellation, done: done.p };
+		this._running.add(running);
+		try {
+			this._assertOpen(); // closed while this call waited, and granted nevertheless
+			return await task(cancellation.token);
+		} finally {
+			this._running.delete(running);
+			cancellation.dispose();
+			this._proxy.$releaseExtensionLock(callId);
+			void done.complete();
+		}
+	}
+
+	/**
+	 * @returns A promise that resolves once the tasks that run have settled.
+	 */
+	async close(): Promise<void> {
+		this._isClosed = true;
+		for (const callId of this._waiting) {
+			this._proxy.$releaseExtensionLock(callId); // makes the call that waits fail
+		}
+		this.cancelTasks();
+		await Promise.all([...this._running].map(running => running.done));
+	}
+
+	cancelTasks(): void {
+		for (const running of this._running) {
+			running.cancellation.cancel();
+		}
+	}
+
+	private async _acquire(callId: string): Promise<void> {
+		this._waiting.add(callId);
+		try {
+			await this._proxy.$acquireExtensionLock(callId, this._extensionId);
+		} catch (error) {
+			this._assertOpen(); // the call stopped waiting because the lock was closed
+			throw error;
+		} finally {
+			this._waiting.delete(callId);
+		}
+	}
+
+	private _assertOpen(): void {
+		if (this._isClosed) {
+			throw new Error(`The lock of extension '${this._extensionId}' is no longer available because the extension is being deactivated.`);
+		}
+	}
+}

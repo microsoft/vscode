@@ -44,6 +44,7 @@ import '../workbench/services/search/browser/searchService.js';
 import '../workbench/services/textfile/browser/browserTextFileService.js';
 import '../workbench/services/keybinding/browser/keyboardLayoutService.js';
 import '../workbench/services/extensions/browser/extensionService.js';
+import '../workbench/services/extensions/browser/extensionLockService.js';
 import '../workbench/services/extensionManagement/browser/extensionsProfileScannerService.js';
 import '../workbench/services/extensions/browser/extensionsScannerService.js';
 import '../workbench/services/extensionManagement/browser/webExtensionsScannerService.js';
