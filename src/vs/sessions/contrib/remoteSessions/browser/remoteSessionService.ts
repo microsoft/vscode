@@ -510,7 +510,7 @@ export class RemoteSessionService implements IRemoteSessionService {
 				...(settings.mode ? { modeId: settings.mode } : {}),
 				// An empty draft configuration keeps the user's remembered or configured permissions and mode, which can
 				// be more permissive than the creating chat's, from seeding a setting this session leaves unset.
-				// When the creating chat runs sandboxed, carry `sandboxEnabled: 'on'` so it cannot spawn an unsandboxed remote session.
+				// When the creating chat runs sandboxed, carry `sandboxEnabled: 'on'` so targets that support it stay sandboxed.
 				draftConfiguration: sourceSettings.sandboxEnabled
 					? { sessionTemplate: { config: { [SessionConfigKey.SandboxEnabled]: 'on' } } }
 					: {},
