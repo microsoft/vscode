@@ -348,7 +348,9 @@ suite('ManagementModalWidget', () => {
 		const { container, widget } = create();
 		const search = container.querySelector<HTMLElement>('.management-modal-search')!;
 		const segments = container.querySelector<HTMLElement>('.management-modal-segments')!;
-		const covered = () => ({ search: search.inert, segments: segments.inert });
+		// The Kind column sits fully under the details at this width, so the control each row renders in it hides too.
+		const kindControl = () => container.querySelector<HTMLElement>('.test-control')!;
+		const covered = () => ({ search: search.inert, segments: segments.inert, kindColumn: dom.getWindow(container).getComputedStyle(kindControl()).visibility === 'hidden' });
 		widget.openDetails('one');
 		await timeout(0);
 		const open = covered();
@@ -365,11 +367,28 @@ suite('ManagementModalWidget', () => {
 		const movedOn = covered();
 		widget.closeDetails();
 		assert.deepStrictEqual({ open, closed, focused, movedOn }, {
-			open: { search: true, segments: false },
-			closed: { search: false, segments: false },
-			focused: { search: false, segments: false },
-			movedOn: { search: true, segments: false },
+			open: { search: true, segments: false, kindColumn: true },
+			closed: { search: false, segments: false, kindColumn: false },
+			focused: { search: false, segments: false, kindColumn: true },
+			movedOn: { search: true, segments: false, kindColumn: true },
 		});
+	});
+
+	test('a control in a row scrolled partly out of view brings the row into view when it gets keyboard focus, not pointer focus', () => {
+		const { container, widget, setRows } = create();
+		setRows(Array.from({ length: 40 }, (_, index): IItem => ({ id: `item-${index}`, name: `Item ${String(index).padStart(2, '0')}`, size: index, kind: 'a' })));
+		widget.table.scrollTop = 12;
+		const control = container.querySelector<HTMLElement>('.monaco-list-row[data-index="0"] .test-control')!;
+		// The test window never has focus, so the browser sends no focus events; send the ones it would.
+		control.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		control.focus();
+		control.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		const pointer = widget.table.scrollTop;
+		control.blur();
+		control.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true }));
+		control.focus();
+		control.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		assert.deepStrictEqual({ pointer, keyboard: widget.table.scrollTop }, { pointer: 12, keyboard: 0 });
 	});
 
 	test('rows changing while details show beside the table leave the layout alone, and stacked details lay it out again', () => {

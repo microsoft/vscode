@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../base/browser/dom.js';
+import { createStyleSheet } from '../../../base/browser/domStylesheets.js';
 import { StandardKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { IActionViewItem } from '../../../base/browser/ui/actionbar/actionbar.js';
 import { IActionViewItemOptions } from '../../../base/browser/ui/actionbar/actionViewItems.js';
@@ -333,10 +334,16 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 	private readonly panelHovers: IHoverLifecycleOptions = { groupId: generateUuid() };
 	/** Controls the details cover, kept out of the tab order while they're covered. */
 	private readonly coveredControls = new Set<HTMLElement>();
+	/** Every header cell, sortable or not, to find the columns the details cover. */
+	private readonly headerCells: HTMLElement[] = [];
+	/** Hides the cells of columns the details cover, including rows the table renders later, so their controls leave the tab order too. */
+	private readonly coverStyle: HTMLStyleElement;
 	private readonly coverUpdate = this._register(new MutableDisposable());
 	private coverUpdateScheduled = false;
 	/** A covered control still had focus at the last update, so it's taken out once focus moves on. */
 	private coverPending = false;
+	/** Whether the last input was a key rather than a pointer, so only keyboard focus scrolls a row into view. */
+	private focusFromKeyboard = false;
 	private readonly collectionStatus: HTMLElement;
 	private readonly collection: HTMLElement;
 	private readonly collectionInner: HTMLElement;
@@ -407,6 +414,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			this.domNode.classList.add(...options.className.split(' '));
 		}
 		this._register(toDisposable(() => this.domNode.remove()));
+		this.coverStyle = createStyleSheet(this.domNode);
 		liveWidgets.add(this);
 		this._register(toDisposable(() => liveWidgets.delete(this)));
 		this._register(toDisposable(() => this.form?.cancellation.cancel()));
@@ -618,6 +626,19 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this._register(this.table.onDidOpen(event => {
 			if (event.element) {
 				this.openDetails(table.getId(event.element));
+			}
+		}));
+		// Tab can reach a control in a row the table has scrolled partly out of view, so that row scrolls fully into view.
+		// Pointer focus leaves the table where it is, so a row never moves under a click.
+		const targetWindow = dom.getWindow(this.domNode);
+		this._register(dom.addDisposableListener(targetWindow, dom.EventType.KEY_DOWN, () => { this.focusFromKeyboard = true; }, true));
+		this._register(dom.addDisposableListener(targetWindow, dom.EventType.POINTER_DOWN, () => { this.focusFromKeyboard = false; }, true));
+		this._register(dom.addDisposableListener(this.table.getHTMLElement(), dom.EventType.FOCUS_IN, event => {
+			const target = event.target;
+			const row = dom.isHTMLElement(target) ? target.closest<HTMLElement>('.monaco-list-row') : null;
+			const index = row && row !== target ? Number(row.dataset.index) : NaN;
+			if (this.focusFromKeyboard && Number.isInteger(index)) {
+				this.table.reveal(index);
 			}
 		}));
 		this._register(this.table.onContextMenu(event => {
@@ -1058,6 +1079,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 	private createSortHeaders(): void {
 		// eslint-disable-next-line eslint-js/no-restricted-syntax -- The base table renders its header cells and exposes no API for them.
 		const headers = this.table.getHTMLElement().querySelectorAll<HTMLElement>('.monaco-table-th');
+		this.headerCells.push(...headers);
 		// The rows are a list, so the header row gets its own table semantics for the column headers' sort state.
 		const headerRow = headers[0]?.closest<HTMLElement>('.split-view-container');
 		const headerTable = headers[0]?.closest<HTMLElement>('.monaco-split-view2');
@@ -1469,6 +1491,7 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 				element.toggleAttribute('inert', false);
 			}
 			this.coveredControls.clear();
+			this.setCoveredColumns([]);
 			return;
 		}
 		if (!this.coverUpdateScheduled) {
@@ -1486,13 +1509,17 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		}
 		this.coverPending = false;
 		const edge = this.detail.getBoundingClientRect().left;
-		const candidates = [...this.filterBar.children, this.headerActions, ...this.sortHeaders.map(sortHeader => sortHeader.header)];
-		for (const element of candidates) {
+		const isCovered = (element: HTMLElement) => {
+			const bounds = element.getBoundingClientRect();
+			return bounds.width > 0 && bounds.left >= edge - 1;
+		};
+		// The notices are a live region, so they stay in the accessibility tree to keep announcing.
+		const candidates = [...this.filterBar.children].filter(child => child !== this.noticesContainer);
+		for (const element of [...candidates, this.headerActions, ...this.sortHeaders.map(sortHeader => sortHeader.header)]) {
 			if (!dom.isHTMLElement(element)) {
 				continue;
 			}
-			const bounds = element.getBoundingClientRect();
-			let covered = bounds.width > 0 && bounds.left >= edge - 1;
+			let covered = isCovered(element);
 			if (covered && dom.isAncestorOfActiveElement(element)) {
 				// Taking focus away would drop it on the page, so the control keeps it until it moves on.
 				covered = false;
@@ -1504,6 +1531,29 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			} else {
 				this.coveredControls.delete(element);
 			}
+		}
+		const active = dom.getActiveElement();
+		const activeColumn = dom.isHTMLElement(active) ? active.closest<HTMLElement>('.monaco-table-td')?.dataset.colIndex : undefined;
+		const columns: string[] = [];
+		for (const cell of this.headerCells) {
+			const column = cell.dataset.colIndex;
+			if (column === undefined || !isCovered(cell)) {
+				continue;
+			}
+			if (column === activeColumn) {
+				this.coverPending = true;
+			} else {
+				columns.push(column);
+			}
+		}
+		this.setCoveredColumns(columns);
+	}
+
+	/** Hides the table cells of the given columns, which sit fully under the details. */
+	private setCoveredColumns(columns: readonly string[]): void {
+		const rules = columns.length ? `${columns.map(column => `.monaco-table.${this.table.domId} .monaco-table-td[data-col-index="${column}"]`).join(',\n')} { visibility: hidden; }` : '';
+		if (this.coverStyle.textContent !== rules) {
+			this.coverStyle.textContent = rules;
 		}
 	}
 
