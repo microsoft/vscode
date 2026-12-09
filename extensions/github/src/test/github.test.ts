@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { workspace, extensions, Uri, commands, window, env } from 'vscode';
 import { findPullRequestTemplates, pickPullRequestTemplate } from '../pushErrorHandler.js';
-import { getLink } from '../links.js';
+import { getLink, getVscodeDevHost } from '../links.js';
 import { copyVscodeDevLink } from '../commands.js';
 import type { API, Repository } from '../typings/git.d.ts';
 import { RefType } from '../typings/git.constants.js';
@@ -156,7 +156,7 @@ suite('github smoke test', function () {
 				}
 
 				// File > Share copies the repository link; the editor's own Copy vscode.dev Link copies nothing
-				assert.deepStrictEqual(copied, ['https://vscode.dev/github/microsoft/vscode/blob/main', 'unchanged']);
+				assert.deepStrictEqual(copied, [`${getVscodeDevHost()}/microsoft/vscode/blob/main`, 'unchanged']);
 			} finally {
 				await commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 			}
