@@ -384,7 +384,13 @@ function draftTarget(accessor: ServicesAccessor, args: unknown[]) {
 		return undefined;
 	}
 	const draft = accessor.get(IChatDraftRequestService).getDraft(context.id);
-	return draft && { draft, widget: accessor.get(IChatWidgetService).getWidgetBySessionResource(context.sessionResource) };
+	if (!draft) {
+		return undefined;
+	}
+	// The widget whose list shows this row: another widget may show the same chat.
+	const widgets = accessor.get(IChatWidgetService);
+	const widget = widgets.getAllWidgets().find(w => w.viewModel?.getItems().includes(context)) ?? widgets.getWidgetBySessionResource(context.sessionResource);
+	return { draft, widget };
 }
 
 const draftMenu = (order: number) => [{ id: ChatDraftRequestMenu, group: 'navigation', order }];
