@@ -276,13 +276,14 @@ function getTopInPage(viewport: PageViewport, [, mode, ...args]: unknown[]): num
 	// Like pdf.js, the size of the page as it shows, in page units
 	const width = viewport.width / viewport.scale, height = viewport.height / viewport.scale;
 	const [a, b, c, d] = args.map(arg => typeof arg === 'number' ? arg : undefined);
-	const name = (mode as { name?: string } | null)?.name;
+	const name = (mode as { name?: string } | null)?.name ?? '';
 	// Like pdf.js, the corners of the place in page units, where null coordinates are 0, but a missing top, or a negative one of FitH, is the top of the page
-	const corners = name === 'XYZ' ? [[a ?? 0, b ?? height]]
-		: name === 'FitH' || name === 'FitBH' ? [[0, a !== undefined && a >= 0 ? a : height]]
-		: name === 'FitV' || name === 'FitBV' ? [[a ?? 0, 0], [(a ?? 0) + width, height]]
-		: name === 'FitR' ? [[a ?? 0, b ?? 0], [c ?? 0, d ?? 0]]
-		: []; // Fit and FitB go to the top of the page
+	const corners = new Map([
+		['XYZ', [[a ?? 0, b ?? height]]],
+		['FitH', [[0, a !== undefined && a >= 0 ? a : height]]],
+		['FitV', [[a ?? 0, 0], [(a ?? 0) + width, height]]],
+		['FitR', [[a ?? 0, b ?? 0], [c ?? 0, d ?? 0]]],
+	]).get(name.replace(/^FitB(?=[HV]$)/, 'Fit')) ?? []; // Fit and FitB go to the top of the page
 	return corners.length ? Math.max(0, Math.min(...corners.map(([x, y]) => viewport.convertToViewportPoint(x, y)[1]))) : 0;
 }
 
