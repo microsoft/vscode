@@ -14,7 +14,7 @@ import { ContextKeyExpr, IContextKey, IContextKeyService, RawContextKey } from '
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -101,7 +101,7 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 		this._register(autorun(reader => {
 			this.missionControlSharingService.state.read(reader);
 			this.missionControlSharingService.enabled.read(reader);
-			this._enforceSharingBackend();
+			void this._enforceSharingBackend();
 			this._updateSharingContext();
 		}));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
@@ -118,7 +118,7 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 		this._register(this.remoteTunnelService.onDidChangeMode(mode => {
 			this._hasReceivedMode = true;
 			this._mode = mode;
-			this._enforceSharingBackend();
+			void this._enforceSharingBackend();
 			this._updateSharingContext();
 		}));
 
@@ -143,7 +143,7 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 		if (!this._hasReceivedStatus) {
 			this._status = status;
 		}
-		this._enforceSharingBackend();
+		void this._enforceSharingBackend();
 		this._updateSharingContext();
 	}
 
@@ -155,13 +155,29 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 	 * Only one method shares this computer, except for a Dev Tunnel shared next to its GitHub environment, which turns
 	 * off with it. Choosing Dev Tunnels changes the method before it withdraws the GitHub environment, which keeps the tunnel.
 	 */
-	private _enforceSharingBackend(): void {
-		if (this._mode.active && this._usesGitHubEnvironment() && (!this._mode.secondary || !this.missionControlSharingService.enabled.get())) {
+	private async _enforceSharingBackend(): Promise<void> {
+		if (!this._shouldStopDevTunnel()) {
+			return;
+		}
+		// Another window may have chosen Dev Tunnels, keeping the tunnel, before this window read the setting.
+		try {
+			await this.configurationService.reloadConfiguration(ConfigurationTarget.USER);
+		} catch (error) {
+			this.logService.warn('Failed to reload the sharing method before stopping the Dev Tunnel', error);
+		}
+		if (!this._store.isDisposed && this._shouldStopDevTunnel()) {
 			this._stopDevTunnelSharing();
 		}
 	}
 
-	/** Switching the method stops the Dev Tunnel, except one shared next to the GitHub environment, which becomes the method when Dev Tunnels are chosen. */
+	private _shouldStopDevTunnel(): boolean {
+		return this._mode.active && this._usesGitHubEnvironment() && (!this._mode.secondary || !this.missionControlSharingService.enabled.get());
+	}
+
+	/**
+	 * Choosing the GitHub environment stops a Dev Tunnel shared on its own. Choosing Dev Tunnels makes one shared next to
+	 * the GitHub environment the method, and keeps one that already is, as each window applies the change.
+	 */
 	private async _applySharingBackend(): Promise<void> {
 		let mode: TunnelMode;
 		try {
@@ -170,9 +186,11 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 			this.logService.error('Failed to read the Dev Tunnel sharing mode', error);
 			return;
 		}
-		if (!mode.active || !mode.secondary) {
-			this._stopDevTunnelSharing();
-		} else if (!this._usesGitHubEnvironment()) {
+		if (this._usesGitHubEnvironment()) {
+			if (!mode.active || !mode.secondary) {
+				this._stopDevTunnelSharing();
+			}
+		} else if (mode.active && mode.secondary) {
 			try {
 				await this.remoteTunnelService.startTunnel({ ...mode, secondary: false });
 			} catch (error) {

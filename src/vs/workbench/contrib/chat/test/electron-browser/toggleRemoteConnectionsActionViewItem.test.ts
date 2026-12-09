@@ -164,11 +164,27 @@ class TestConfigurationService extends mock<IConfigurationService>() {
 }
 
 class TestRemoteConnectionsConfigurationService extends TestExperimentConfigurationService {
+	private readonly _unread = new Map<string, unknown>();
+
 	override async updateValue(key: string, value: unknown): Promise<void> {
 		await this.setUserConfiguration(key, value);
 		this.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
 			override affectsConfiguration(section: string) { return section === key; }
 		});
+	}
+
+	/** Like another window changing a setting, which this window reads when it reloads its configuration. */
+	writeElsewhere(key: string, value: unknown): void {
+		this._unread.set(key, value);
+	}
+
+	override async reloadConfiguration<T>(): Promise<T> {
+		const unread = [...this._unread];
+		this._unread.clear();
+		for (const [key, value] of unread) {
+			await this.updateValue(key, value);
+		}
+		return super.reloadConfiguration<T>();
 	}
 }
 
@@ -1587,7 +1603,7 @@ suite('ToggleRemoteConnectionsActionViewItem', () => {
 		assert.deepStrictEqual({ mode: remoteTunnel.mode, stops: remoteTunnel.stops }, { mode: activeMode, stops: 0 });
 	});
 
-	for (const change of ['GitHub environment turned off', 'GitHub environment registered again', 'Dev Tunnels chosen', 'GitHub environment off at startup'] as const) {
+	for (const change of ['GitHub environment turned off', 'GitHub environment registered again', 'Dev Tunnels chosen', 'Dev Tunnels chosen in another window, promoting the tunnel before this one reads the method', 'Dev Tunnels chosen in another window, read after its other changes', 'GitHub environment off at startup'] as const) {
 		test(`a Dev Tunnel shared next to the GitHub environment and the ${change}`, async () => {
 			const remoteTunnel = store.add(new TestRemoteTunnelService());
 			const configuration = backendConfiguration('githubEnvironment');
@@ -1618,12 +1634,24 @@ suite('ToggleRemoteConnectionsActionViewItem', () => {
 				// Choosing Dev Tunnels changes the method first, and that withdraws the GitHub environment.
 				await configuration.updateValue(AgentHostRemoteConnectionsSettingId, 'devTunnel');
 				await sharing.setEnabled(false);
+			} else if (change === 'Dev Tunnels chosen in another window, promoting the tunnel before this one reads the method') {
+				remoteTunnel.mode = { ...secondary, secondary: false };
+				await configuration.updateValue(AgentHostRemoteConnectionsSettingId, 'devTunnel');
+				await timeout(0);
+				remoteTunnel.fireMode(remoteTunnel.mode);
+				await sharing.setEnabled(false);
+			} else if (change === 'Dev Tunnels chosen in another window, read after its other changes') {
+				configuration.writeElsewhere(AgentHostRemoteConnectionsSettingId, 'devTunnel');
+				remoteTunnel.fireMode({ ...secondary, secondary: false });
+				await sharing.setEnabled(false);
 			}
 			await timeout(0);
 			assert.deepStrictEqual(remoteTunnel.mode.active ? { secondary: !!remoteTunnel.mode.secondary } : 'off', {
 				'GitHub environment turned off': 'off',
 				'GitHub environment registered again': { secondary: true },
 				'Dev Tunnels chosen': { secondary: false },
+				'Dev Tunnels chosen in another window, promoting the tunnel before this one reads the method': { secondary: false },
+				'Dev Tunnels chosen in another window, read after its other changes': { secondary: false },
 				'GitHub environment off at startup': 'off',
 			}[change]);
 		});
