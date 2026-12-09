@@ -1481,7 +1481,7 @@ suite('WorkspacePicker - session folders', () => {
 		});
 	});
 
-	test('renaming the selected workspace or adding folders to its session keeps the recent folder where it was, as no new pick', async () => {
+	test('picking a workspace, renaming it or adding folders to its session keeps its default folder\'s recent entry where it was, as no pick of that folder', async () => {
 		const providersService = store.add(new MockSessionsProvidersService());
 		providersService.setProviders([{ ...createMockProvider('local-agent-host', { group: SESSION_WORKSPACE_GROUP_LOCAL }), supportsLocalWorkspaces: true }]);
 		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', [product]);
@@ -1499,23 +1499,27 @@ suite('WorkspacePicker - session folders', () => {
 			},
 		});
 		assert.ok(picker instanceof DispatchingWorkspacePicker);
+		// The workspace's default folder was picked before another folder
+		await picker.dispatchFolder(app, 'local-agent-host');
 		await picker.dispatchFolder(lib, 'local-agent-host');
-		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
-		// As if the workspace's folder and the other folder were picked at times the test can tell apart
-		storage.store('sessions.recentlyPickedWorkspacesLastUsed', JSON.stringify({ [extUri.getComparisonKey(app)]: 2000, [extUri.getComparisonKey(lib)]: 1000 }), StorageScope.PROFILE, StorageTarget.MACHINE);
+		storage.store('sessions.recentlyPickedWorkspacesLastUsed', JSON.stringify({ [extUri.getComparisonKey(lib)]: 2000, [extUri.getComparisonKey(app)]: 1000 }), StorageScope.PROFILE, StorageTarget.MACHINE);
 		const state = () => {
 			const listed = recents.getRecentWorkspaces(false);
 			return { order: listed.map(recent => [recent.workspace.uri.path, recent.lastUsed]), checked: listed.find(recent => recent.checked)?.sessionWorkspaceUri?.path };
 		};
 
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		const afterPick = state();
 		workspaces.set([{ ...product, uri: URI.file('/ws/renamed.code-workspace'), name: 'Renamed', previousUris: [product.uri] }], undefined);
 		const afterRename = state();
-		picker.addSessionFolders([lib]);
+		picker.addSessionFolders([docs]);
 		const afterFoldersAdded = state();
 
-		assert.deepStrictEqual({ afterRename, afterFoldersAdded }, {
-			afterRename: { order: [['/agent-host/app', 2000], ['/agent-host/lib', 1000]], checked: '/ws/renamed.code-workspace' },
-			afterFoldersAdded: { order: [['/agent-host/app', 2000], ['/agent-host/lib', 1000]], checked: '/ws/renamed.code-workspace' },
+		const lists = (checked: string) => ({ order: [['/agent-host/lib', 2000], ['/agent-host/app', 1000]], checked });
+		assert.deepStrictEqual({ afterPick, afterRename, afterFoldersAdded }, {
+			afterPick: lists('/ws/product.code-workspace'),
+			afterRename: lists('/ws/renamed.code-workspace'),
+			afterFoldersAdded: lists('/ws/renamed.code-workspace'),
 		});
 	});
 

@@ -180,7 +180,7 @@ suite('SessionsRecentWorkspacesService', () => {
 		});
 	});
 
-	test('updates a listed folder where it is without counting as a pick when asked to keep its recency, and records an unlisted one as picked', async () => {
+	test('keeping its recency, updates a listed folder where it is and adds an unlisted one last, neither counting as a pick', async () => {
 		const third = URI.file(isWindows ? 'c:\\third' : '/third');
 		const storage = disposables.add(new TestStorageService());
 		storage.store('sessions.recentlyPickedWorkspaces', JSON.stringify([
@@ -208,10 +208,41 @@ suite('SessionsRecentWorkspacesService', () => {
 				{ folder: 'second', lastUsed: 1000, checked: true, workspace: 'project.code-workspace' },
 			],
 			unlisted: [
-				{ folder: 'third', lastUsed: 'now', checked: false, workspace: undefined },
 				{ folder: 'first', lastUsed: 2000, checked: false, workspace: undefined },
 				{ folder: 'second', lastUsed: 1000, checked: true, workspace: 'project.code-workspace' },
+				{ folder: 'third', lastUsed: 0, checked: false, workspace: undefined },
 			],
+		});
+	});
+
+	test('restores the checked folder of a workspace selection also when it is listed past the first ten', async () => {
+		const storage = disposables.add(new TestStorageService());
+		storage.store('sessions.recentlyPickedWorkspaces', JSON.stringify(Array.from({ length: 10 }, (_, index) => ({ uri: URI.file(isWindows ? `c:\\folder${index}` : `/folder${index}`).toJSON(), providerId: 'provider', checked: false }))), StorageScope.PROFILE, StorageTarget.MACHINE);
+		const harness = createHarness([], new Map(), storage);
+		await harness.ready();
+		// As a picked workspace records its default folder, which was not listed
+		harness.service.addRecentWorkspace(firstFolder, 'provider', true, workspaceFile, undefined, { keepRecency: true });
+		const recents = harness.service.getRecentWorkspaces(false);
+		assert.deepStrictEqual({ count: recents.length, last: recents.at(-1) && { folder: extUri.basename(recents.at(-1)!.workspace.uri), checked: recents.at(-1)!.checked } }, {
+			count: 11,
+			last: { folder: 'first', checked: true },
+		});
+	});
+
+	test('orders by the recent folders alone when their stored times cannot be read', async () => {
+		const storage = disposables.add(new TestStorageService());
+		storage.store('sessions.recentlyPickedWorkspaces', JSON.stringify([
+			{ uri: firstFolder.toJSON(), providerId: 'provider', checked: false },
+			{ uri: secondFolder.toJSON(), providerId: 'provider', checked: false },
+		]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		storage.store('sessions.recentlyPickedWorkspacesLastUsed', '{ not json', StorageScope.PROFILE, StorageTarget.MACHINE);
+		const harness = createHarness([], new Map(), storage);
+		await harness.ready();
+		const restored = harness.service.getRecentWorkspaces(false).map(entry => [extUri.basename(entry.workspace.uri), entry.lastUsed]);
+		harness.service.addRecentWorkspace(secondFolder, 'provider', true);
+		assert.deepStrictEqual({ restored, repaired: Object.keys(JSON.parse(storage.get('sessions.recentlyPickedWorkspacesLastUsed', StorageScope.PROFILE)!)).length }, {
+			restored: [['first', 0], ['second', 0]],
+			repaired: 1,
 		});
 	});
 

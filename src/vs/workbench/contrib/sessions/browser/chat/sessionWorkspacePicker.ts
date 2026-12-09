@@ -2054,7 +2054,8 @@ export class WorkspacePicker extends Disposable {
 		this._selectionOrigin = origin;
 		this._selectionPersisted = persist && this._shouldPersistSelection();
 		if (this._selectionPersisted) {
-			this.recentWorkspacesService.addRecentWorkspace(folderUri, resolved?.providerId, true, sessionWorkspaceUri, addedSessionFolders);
+			// A workspace's selection records its default folder for a restart, as no pick of that folder: only the workspace was used
+			this.recentWorkspacesService.addRecentWorkspace(folderUri, resolved?.providerId, true, sessionWorkspaceUri, addedSessionFolders, { keepRecency: !!sessionWorkspaceUri });
 		}
 		this._updateTriggerLabel();
 		this._onDidChangeSelection.fire();

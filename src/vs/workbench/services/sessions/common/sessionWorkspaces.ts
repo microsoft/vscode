@@ -166,7 +166,7 @@ export interface ISessionWorkspacesService {
 	readonly enabled: IObservable<boolean>;
 	/** Workspaces created or explicitly opened in the Agents window, most recently used first. */
 	readonly managedWorkspaces: IObservable<readonly IRecentSessionWorkspace[]>;
-	/** Eligible, unmanaged `.code-workspace` files from VS Code history, most recently opened first. */
+	/** Eligible, unmanaged `.code-workspace` files from VS Code history: those used in the Agents window first, most recently used first, then the others most recently opened first. */
 	readonly recentWorkspaceFiles: IObservable<readonly IRecentSessionWorkspace[]>;
 	/** The managed workspaces followed by the eligible recent workspace files. */
 	readonly workspaces: IObservable<readonly IRecentSessionWorkspace[]>;
