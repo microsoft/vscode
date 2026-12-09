@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../../../base/common/async.js';
-import { Emitter } from '../../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../../base/common/map.js';
 import { observableValue } from '../../../../../../../base/common/observable.js';
@@ -30,6 +30,7 @@ import { NullLogService } from '../../../../../../../platform/log/common/log.js'
 import { InMemoryStorageService, type IStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import { ChatSessionObserver } from '../../../../browser/sessionObserver/chatSessionObserver.js';
+import type { IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostNextActionPredictionContribution, reportForDraftResolution, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { AgentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
@@ -248,18 +249,12 @@ suite('AgentHostNextActionPrediction', () => {
 				attention,
 				upcastPartial<IHostService>({ get hasFocus() { return hasFocus; }, onDidChangeFocus: focusChanged.event }),
 				configuration,
-				upcastPartial<IInstantiationService>({
-					createInstance: (() => observer) as never,
-					invokeFunction: ((fn: (accessor: { get(): unknown }) => unknown) => {
-						if (!options.ambient) {
-							throw new Error('no agent hosts');
-						}
-						return fn({ get: () => connections });
-					}) as never,
-				}),
+				upcastPartial<IInstantiationService>({ createInstance: (() => observer) as never }),
 				new NullLogService(),
 				options.storage ?? store.add(new InMemoryStorageService()),
 				agentHostNextActionPredictionRegistry,
+				// Without an ambient host, the window knows no host but those of the chats it shows.
+				(options.ambient ? connections : { connections: [], onDidChangeConnections: Event.None }) as unknown as IAgentHostConnectionsService,
 			));
 			if (!options.unbound) {
 				disposables.add(agentHostNextActionPredictionRegistry.bind(resource, chat, host.connection));

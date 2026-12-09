@@ -28,7 +28,6 @@ import { IContextMenuService } from '../../../../../../platform/contextview/brow
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { FileChangeType, IFileService } from '../../../../../../platform/files/common/files.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
-import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { CHAT_CARD_LARGE_CLASS, chatCardButtonStyles } from '../chatCard.js';
 import { IMarkdownRendererService } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -39,7 +38,7 @@ import { ITextFileService } from '../../../../../services/textfile/common/textfi
 import { IChatPlanApprovalAction, IChatPlanReview, IChatPlanReviewResult } from '../../../common/chatService/chatService.js';
 import { IPlanReviewFeedbackItem, IPlanReviewFeedbackService } from '../../planReviewFeedback/planReviewFeedbackService.js';
 import { ChatPlanReviewData } from '../../../common/model/chatProgressTypes/chatPlanReviewData.js';
-import { IChatInputAnswerSurface, IChatInputSuggestionService, optionalService } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionService } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem } from '../../chat.js';
 import { IChatContentPart } from './chatContentParts.js';
@@ -109,11 +108,9 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		@IModelService private readonly _modelService: IModelService,
 		@IFileService private readonly _fileService: IFileService,
 		@INotificationService private readonly _notificationService: INotificationService,
-		@IInstantiationService instantiationService: IInstantiationService,
+		@IChatInputSuggestionService suggestions: IChatInputSuggestionService,
 	) {
 		super();
-
-		const suggestions = optionalService(instantiationService, IChatInputSuggestionService);
 
 		this._selectedAction = review.actions.find(a => a.default) ?? review.actions[0];
 
@@ -123,7 +120,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 
 		const isResponseComplete = context.element.isComplete === true;
 		this._isSubmitted = !!review.isUsed || isResponseComplete;
-		if (suggestions && !this._isSubmitted) {
+		if (!this._isSubmitted) {
 			const claim = this._answerClaim.value = suggestions.claimAnswerSurface(context.element.sessionResource, 'planDecision', review.resolveId);
 			this._register(claim.onDidChangeAnswer(() => {
 				if (!this._isSubmitted) {

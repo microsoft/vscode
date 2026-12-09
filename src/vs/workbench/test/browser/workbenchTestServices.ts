@@ -147,7 +147,8 @@ import { IRegisterContributedProfileArgs, IShellLaunchConfigResolveOptions, ITer
 import { IChatEntitlementService } from '../../services/chat/common/chatEntitlementService.js';
 import { ChatSideChatService, IChatSideChatService } from '../../contrib/chat/common/chatSideChatService.js';
 import { IChatThinkingTitleService } from '../../contrib/chat/common/chatThinkingTitleService.js';
-import { IChatSessionAttentionService } from '../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService } from '../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
+import { ChatDraftRequestService } from '../../contrib/chat/browser/sessionObserver/chatDraftRequestService.js';
 import { ILocalChatAvailabilityService, LocalChatAvailabilityService } from '../../contrib/chat/common/localChatAvailability.js';
 import { stubChatViewSessionsListService } from '../../contrib/chat/test/common/chatViewSessionsListServiceTestUtils.js';
 import { ChatRequestOriginService, IChatRequestOriginService } from '../../contrib/chat/common/chatRequestOrigin.js';
@@ -407,6 +408,8 @@ export function workbenchInstantiationService(
 	stubChatViewSessionsListService(instantiationService);
 	instantiationService.stub(IChatThinkingTitleService, { getCachedTitle: () => undefined, generateTitle: async () => undefined });
 	instantiationService.stub(IChatSessionAttentionService, { onDidChangeAttention: Event.None, getAttention: () => undefined });
+	instantiationService.stub(IChatDraftRequestService, disposables.add(new ChatDraftRequestService()));
+	instantiationService.stub(IChatInputSuggestionService, { claimAnswerSurface: () => ({ answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, focusAnswer: () => { }, dispose: () => { } }), getFocusedAnswer: () => undefined, onDidChangeFocusedAnswer: Event.None });
 	instantiationService.stub(IChatRequestOriginService, disposables.add(new ChatRequestOriginService()));
 	instantiationService.stub(IAgentHostConnectionsService, { resolveSessionResourceIdentity: () => undefined, connections: [], onDidChangeConnections: Event.None, getConnectionByAddress: () => undefined });
 	instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());

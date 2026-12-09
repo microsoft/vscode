@@ -24,7 +24,7 @@ import { InputBox } from '../../../../../../base/browser/ui/inputbox/inputBox.js
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Checkbox } from '../../../../../../base/browser/ui/toggle/toggle.js';
 import { IChatQuestion, IChatQuestionCarousel, IChatQuestionAnswerValue, IChatQuestionValidation, IChatSingleSelectAnswer, IChatMultiSelectAnswer } from '../../../common/chatService/chatService.js';
-import { IChatInputAnswerSurface, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, optionalService, suggestedAnswerForQuestion } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, suggestedAnswerForQuestion } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { findQuestionValidationFailure, getDisplayedQuestionText, getOptionsWithDefaultsFirst, isBooleanQuestion } from '../../../common/chatService/chatQuestionCarouselHelpers.js';
 import { CHAT_QUESTION_PASSWORD_MASK, ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
@@ -224,6 +224,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@ITerminalChatService private readonly _terminalChatService: ITerminalChatService,
+		@IChatInputSuggestionService suggestions: IChatInputSuggestionService,
 	) {
 		super();
 
@@ -245,10 +246,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}));
 		this._register({ dispose: () => { this._inChatQuestionCarouselContextKey.reset(); this._chatQuestionCarouselHasTerminalContextKey.reset(); } });
 
-		const suggestions = optionalService(this._instantiationService, IChatInputSuggestionService);
 		const session = this.sessionResource;
 		const responseIsComplete = !!this._context && isResponseVM(this._context.element) && this._context.element.isComplete;
-		if (suggestions && session && !carousel.isUsed && !responseIsComplete) {
+		if (session && !carousel.isUsed && !responseIsComplete) {
 			const claim = this._answerClaim.value = suggestions.claimAnswerSurface(session, 'answer', carousel.resolveId);
 			this._register(claim.onDidChangeAnswer(() => {
 				const question = this.carousel.questions[this._currentIndex];

@@ -25,7 +25,7 @@ import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, optionalService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IAgentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 import { ChatSessionObserver } from '../../sessionObserver/chatSessionObserver.js';
 
@@ -181,7 +181,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/** By connection, what each session runs. */
 	private readonly _runs = new Map<IAgentConnection, Map<string, SessionRun>>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
-	private readonly _connectionsService: IAgentHostConnectionsService | undefined;
 	private readonly _observer: ChatSessionObserver;
 
 	constructor(
@@ -194,6 +193,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@ILogService private readonly _logService: ILogService,
 		@IStorageService private readonly _storage: IStorageService,
 		@IAgentHostNextActionPredictionRegistry private readonly _registry: IAgentHostNextActionPredictionRegistry,
+		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 	) {
 		super();
 		this._observer = this._register(this._instantiationService.createInstance(ChatSessionObserver));
@@ -224,11 +224,10 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				this._presenceScheduler.schedule();
 			}
 		}));
-		this._connectionsService = optionalService(this._instantiationService, IAgentHostConnectionsService);
 		// Every host the window connects to, from the start: a session it runs can have a steer before any chat of it opens here.
 		const syncConnections = () => {
 			const live = new Set<IAgentConnection>();
-			for (const { connection } of this._connectionsService?.connections ?? []) {
+			for (const { connection } of this._connectionsService.connections) {
 				if (connection) {
 					live.add(connection);
 					this._watchConnection(connection);
@@ -245,9 +244,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 		};
 		syncConnections();
-		if (this._connectionsService) {
-			this._register(this._connectionsService.onDidChangeConnections(syncConnections));
-		}
+		this._register(this._connectionsService.onDidChangeConnections(syncConnections));
 
 		this._register(this._suggestions.onDidChangeSuggestionState(e => this._onSuggestionState(e)));
 		this._register(this._suggestions.onDidSubmitRequest(s => {
@@ -532,8 +529,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return bound.resource;
 		}
 		const service = this._connectionsService;
-		const owner = service?.connections.find(info => info.connection === entry.connection);
-		if (!owner || !service) {
+		const owner = service.connections.find(info => info.connection === entry.connection);
+		if (!owner) {
 			return undefined;
 		}
 		const session = URI.parse(entry.session);

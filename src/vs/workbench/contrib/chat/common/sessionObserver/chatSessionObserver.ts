@@ -8,21 +8,12 @@ import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import type { ITextModel } from '../../../../../editor/common/model.js';
-import { createDecorator, IInstantiationService, ServiceIdentifier } from '../../../../../platform/instantiation/common/instantiation.js';
+import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 
 export interface IActiveChatSession {
 	readonly resource: URI;
 	readonly windowFocused: boolean;
 	readonly inputFocused: boolean;
-}
-
-/** Builds without Next Action Prediction's session observer (mobile, component fixtures) have none of its services. */
-export function optionalService<T>(instantiationService: IInstantiationService, id: ServiceIdentifier<T>): T | undefined {
-	try {
-		return instantiationService.invokeFunction(accessor => accessor.get(id));
-	} catch {
-		return undefined;
-	}
 }
 
 export interface IChatInputSuggestionQuestionAnswer {
