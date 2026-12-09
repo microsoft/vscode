@@ -19,7 +19,7 @@ import { IVSCodeExtensionContext } from '../../../extContext/common/extensionCon
 import { ILogService } from '../../../log/common/logService';
 import { IFetcherService, Response } from '../../../networking/common/fetcherService';
 import { MockExtensionContext } from '../../../test/node/extensionContext';
-import { ITelemetryService, TelemetryDestination, TelemetryEventProperties, TelemetryTrustedValue } from '../../common/telemetry';
+import { createTrackingIdGetter, ITelemetryService, TelemetryDestination, TelemetryEventProperties, TelemetryTrustedValue } from '../../common/telemetry';
 import { UserInfoStore } from '../../node/baseExperimentationService';
 import { MicrosoftExperimentationService } from '../microsoftExperimentationService';
 
@@ -92,7 +92,7 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		vi.useRealTimers();
 	});
 
-	function createService(token?: CopilotToken, state: ICopilotTokenStore['authenticationState'] = token ? 'signedIn' : 'signedOut', provider = AuthProviderId.GitHub, context = new ExperimentationExtensionContext(), telemetry: ITelemetryService = new class extends mock<ITelemetryService>() { }()) {
+	function createService(token?: CopilotToken, state: ICopilotTokenStore['authenticationState'] = token ? 'signedIn' : 'signedOut', provider = AuthProviderId.GitHub, context = new ExperimentationExtensionContext(), telemetry: (tokens: ICopilotTokenStore) => ITelemetryService = () => new class extends mock<ITelemetryService>() { }()) {
 		const tokens = store.add(new CopilotTokenStore());
 		tokens.authenticationState = state;
 		tokens.copilotToken = token;
@@ -113,7 +113,7 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 			override makeAbortController() { return new AbortController(); }
 		}();
 		const service = store.add(new MicrosoftExperimentationService(
-			telemetry,
+			telemetry(tokens),
 			context,
 			env,
 			tokens,
@@ -193,14 +193,18 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		]);
 	});
 
-	it('replaces signed-out assignments when a late token has no endpoint and cached user info matches', async () => {
+	async function contextWithCachedUserInfo() {
 		const context = new ExperimentationExtensionContext();
 		await context.globalState.update(UserInfoStore.SKU_STORAGE_KEY, 'free_limited_copilot');
 		await context.globalState.update(UserInfoStore.IS_FCV1_STORAGE_KEY, false);
 		await context.globalState.update(UserInfoStore.IS_SN_STORAGE_KEY, false);
 		await context.globalState.update(UserInfoStore.IS_VSCODE_TEAM_MEMBER_STORAGE_KEY, false);
 		await context.globalState.update(UserInfoStore.ORGANIZATION_LIST_STORAGE_KEY, []);
-		const { service, tokens } = createService(undefined, 'signedOut', AuthProviderId.GitHub, context);
+		return context;
+	}
+
+	it('replaces signed-out assignments when a late token has no endpoint and cached user info matches', async () => {
+		const { service, tokens } = createService(undefined, 'signedOut', AuthProviderId.GitHub, await contextWithCachedUserInfo());
 		await service.hasTreatments();
 		tokens.authenticationState = 'signedIn';
 		tokens.copilotToken = new CopilotToken(createTestExtendedTokenInfo({ token: 'tid=late-user', endpoints: undefined }));
@@ -441,23 +445,27 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		expect(fetcher.fetch.mock.calls.map(([url]) => url)).toEqual([endpoints[0], endpoints[2]]);
 	});
 
-	function exposingService(token: CopilotToken | undefined, state: ICopilotTokenStore['authenticationState']) {
+	function exposingService(token: CopilotToken | undefined, state: ICopilotTokenStore['authenticationState'], context = new ExperimentationExtensionContext()) {
 		treatments.set('/vscode/copilotexpexposureevents', true);
-		const sent: { destination: TelemetryDestination; properties: Record<string, string> }[] = [];
-		const telemetry = new class extends mock<ITelemetryService>() {
-			override sendTelemetryEvent(_eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) {
-				sent.push({ destination, properties: Object.fromEntries(Object.entries(properties ?? {}).map(([key, value]) => [key, value instanceof TelemetryTrustedValue ? value.value : value])) });
-			}
-			override setSharedProperty() { }
-		}();
-		const created = createService(token, state, AuthProviderId.GitHub, new ExperimentationExtensionContext(), telemetry);
+		const sent: { destination: TelemetryDestination; properties: Record<string, string>; senderTrackingId: string | undefined }[] = [];
+		// Created before the service, like the telemetry senders, so it refreshes its tracking ID first.
+		const telemetry = (tokens: ICopilotTokenStore) => {
+			const getSenderTrackingId = createTrackingIdGetter(tokens);
+			return new class extends mock<ITelemetryService>() {
+				override sendTelemetryEvent(_eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) {
+					sent.push({ destination, properties: Object.fromEntries(Object.entries(properties ?? {}).map(([key, value]) => [key, value instanceof TelemetryTrustedValue ? value.value : value])), senderTrackingId: getSenderTrackingId() });
+				}
+				override setSharedProperty() { }
+			}();
+		};
+		const created = createService(token, state, AuthProviderId.GitHub, context, telemetry);
 		const config = () => vi.mocked(getExperimentationServiceFromConfig).mock.calls.at(-1)![0];
 		const read = (flag: string, value: string) => {
 			treatments.set(`/vscode/${flag}`, value);
 			created.service.getTreatmentVariable(flag);
 		};
 		const exposures = () => sent.map(e => [e.properties.flag, e.properties['abexp.assignmentcontext'], e.destination.github ? 'github' : 'microsoft', e.properties['common.tid']]);
-		return { ...created, config, read, exposures };
+		return { ...created, config, read, sent, exposures };
 	}
 
 	const userToken = (tid: string) => new CopilotToken(createTestExtendedTokenInfo({ token: `tid=${tid}`, endpoints: { exp: 'https://exp.individual.githubcopilot.com' } }));
@@ -504,6 +512,24 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		]);
 	});
 
+	it('sends exposures for a token that arrives with unchanged targeting only once the telemetry senders have its tracking ID', async () => {
+		const { tokens, config, read, sent } = exposingService(undefined, 'signedIn', await contextWithCachedUserInfo());
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx;');
+		read('copilotchat.a', 'treatment');
+		const delegate = config();
+		store.add(tokens.onDidChangeTokenData(() => read('copilotchat.b', 'treatment')));
+
+		tokens.copilotToken = new CopilotToken(createTestExtendedTokenInfo({ token: 'tid=a', individual: false, endpoints: undefined }));
+
+		expect(config()).toBe(delegate);
+		expect(sent.map(e => [e.properties.flag, e.destination.github ? 'github' : 'microsoft', e.senderTrackingId])).toEqual([
+			['copilotchat.a', 'github', 'a'],
+			['copilotchat.a', 'microsoft', 'a'],
+			['copilotchat.b', 'github', 'a'],
+			['copilotchat.b', 'microsoft', 'a'],
+		]);
+	});
+
 	it('does not load assignments cached for another account', () => {
 		const { tokens, config } = exposingService(userToken('a'), 'signedIn');
 		const cacheA = config().memento;
@@ -516,6 +542,18 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 
 		tokens.copilotToken = undefined;
 		tokens.authenticationState = 'signedOut';
+		expect(config().memento.get('features')).toBeUndefined();
+	});
+
+	it('does not load assignments cached before sign-in settled for the account that signs in', () => {
+		const { tokens, config } = exposingService(undefined, 'unknown');
+		const startupCache = config().memento;
+		startupCache.update('features', { assignmentContext: 'startup;' });
+		expect(startupCache.get('features')).toEqual({ assignmentContext: 'startup;' });
+
+		tokens.copilotToken = userToken('a');
+		tokens.authenticationState = 'signedIn';
+		expect(config().memento).not.toBe(startupCache);
 		expect(config().memento.get('features')).toBeUndefined();
 	});
 });

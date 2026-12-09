@@ -117,7 +117,7 @@ import { ISimulationTestContext, NulSimulationTestContext } from '../../platform
 import { ISnippyService, NullSnippyService } from '../../platform/snippy/common/snippyService';
 import { ExposureEventName, ExposureGate, isExposureGate, NullExposureGate, toExposureValue, UnsetExposure } from '../../platform/telemetry/common/experimentExposure';
 import { IExperimentationService, IExposureReportingExperimentationService, TreatmentExposureReporter, TreatmentsChangeEvent } from '../../platform/telemetry/common/nullExperimentationService';
-import { ITelemetryService, TelemetryDestination, TelemetryEventMeasurements, TelemetryEventProperties } from '../../platform/telemetry/common/telemetry';
+import { ITelemetryService, TelemetryDestination, TelemetryEventMeasurements, TelemetryEventProperties, TelemetryTrustedValue } from '../../platform/telemetry/common/telemetry';
 import { eventPropertiesToSimpleObject } from '../../platform/telemetry/common/telemetryData';
 import { unwrapEventNameFromPrefix } from '../../platform/telemetry/node/azureInsightsReporter';
 import { ITerminalService, NullTerminalService } from '../../platform/terminal/common/terminalService';
@@ -800,7 +800,8 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 			}
 			this._telemetryService.sendGHTelemetryEvent(ExposureEventName, {
 				flag: name,
-				value: exposure.value,
+				// Trusted so that an empty-string value reaches the host; plain empty properties are dropped.
+				value: new TelemetryTrustedValue(exposure.value),
 				value_type: exposure.valueType,
 				trigger: 'automatic',
 				sdk: 'chat-lib',
@@ -886,7 +887,7 @@ class SingleFetcherService implements IFetcherService {
 	}
 }
 
-class SimpleTelemetryService implements ITelemetryService {
+export class SimpleTelemetryService implements ITelemetryService {
 	declare readonly _serviceBrand: undefined;
 
 	constructor(private readonly _telemetrySender: ITelemetrySender) { }

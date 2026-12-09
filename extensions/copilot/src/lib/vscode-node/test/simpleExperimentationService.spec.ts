@@ -8,15 +8,18 @@ import { DefaultsOnlyConfigurationService } from '../../../platform/configuratio
 import { packageJson } from '../../../platform/env/common/packagejson';
 import { ILogService } from '../../../platform/log/common/logService';
 import { NullTelemetryService } from '../../../platform/telemetry/common/nullTelemetryService';
-import { ITelemetryService, TelemetryEventProperties } from '../../../platform/telemetry/common/telemetry';
+import { ITelemetryService } from '../../../platform/telemetry/common/telemetry';
 import { TestLogService } from '../../../platform/testing/common/testLogService';
-import { SimpleExperimentationService } from '../../node/chatLibMain';
+import { SimpleExperimentationService, SimpleTelemetryService } from '../../node/chatLibMain';
 
-class RecordingTelemetryService extends NullTelemetryService {
-	readonly events: { eventName: string; properties: TelemetryEventProperties | undefined }[] = [];
+/** Records what chat-lib's telemetry service forwards to the host's telemetry sender. */
+class RecordingTelemetryService extends SimpleTelemetryService {
+	readonly events: { eventName: string; properties: Record<string, string | undefined> | undefined }[];
 
-	override sendGHTelemetryEvent(eventName: string, properties?: TelemetryEventProperties): void {
-		this.events.push({ eventName, properties });
+	constructor() {
+		const events: { eventName: string; properties: Record<string, string | undefined> | undefined }[] = [];
+		super({ sendTelemetryEvent: (eventName, properties) => { events.push({ eventName, properties }); } });
+		this.events = events;
 	}
 }
 

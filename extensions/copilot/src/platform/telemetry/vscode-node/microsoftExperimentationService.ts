@@ -362,13 +362,15 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 
 		self = this; // This is now fully initialized.
 
+		// The telemetry senders refresh their cached tracking ID on `onDidStoreUpdate`; an account's exposures wait until they have.
+		let senderTrackingId = copilotTokenStore.copilotToken?.getTokenValue('tid');
 		const logger = exposureLogger = new ExperimentExposureLogger(telemetryService, logService, () => {
 			const state = copilotTokenStore.authenticationState;
 			if (state === 'signedOut') {
 				return { signedIn: false };
 			}
 			const trackingId = state === 'signedIn' ? copilotTokenStore.copilotToken?.getTokenValue('tid') : undefined;
-			return trackingId ? { signedIn: true, trackingId } : undefined;
+			return trackingId && trackingId === senderTrackingId ? { signedIn: true, trackingId } : undefined;
 		}, () => assignmentContext);
 		this.enableExposureEvents(logger);
 
@@ -388,8 +390,11 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 		this._register(copilotTokenStore.onDidChangeAuthenticationState(updateAssignments));
 		this._register(copilotTokenStore.onDidChangeGitHubEnterpriseUri(updateAssignments));
 		this._register(runOnChange(configurationService.getConfigObservable(ConfigKey.Shared.AuthProvider), updateAssignments));
-		// After `updateAssignments`, so a replaced delegate's reads wait for its own assignment context.
-		this._register(copilotTokenStore.onDidChangeTokenData(() => logger.flushPending()));
+		// After `updateAssignments` and the telemetry senders, so a replaced delegate's reads wait for its own assignment context.
+		this._register(copilotTokenStore.onDidStoreUpdate(() => {
+			senderTrackingId = copilotTokenStore.copilotToken?.getTokenValue('tid') ?? senderTrackingId;
+			logger.flushPending();
+		}));
 		this._register(copilotTokenStore.onDidChangeAuthenticationState(() => logger.flushPending()));
 
 		if (fetcherService instanceof FetcherService) {
@@ -432,7 +437,7 @@ class ExpMementoWrapper implements vscode.Memento {
 
 	constructor(
 		private readonly _actual: vscode.Memento,
-		// The tracking ID or `signedOut`; undefined before sign-in settles. Assignments cached for another identity aren't loaded.
+		// The tracking ID or `signedOut`; undefined before sign-in settles. Once known, only assignments cached for it are loaded.
 		private readonly _identity: string | undefined,
 		@IEnvService private readonly _envService: IEnvService
 	) {
@@ -453,7 +458,7 @@ class ExpMementoWrapper implements vscode.Memento {
 			// The extension has been updated since this value was stored, so ignore it.
 			return defaultValue;
 		}
-		if (this._identity && value.identity && value.identity !== this._identity) {
+		if (this._identity && value.identity !== this._identity) {
 			return defaultValue;
 		}
 		const age = (new Date()).getTime() - (new Date(value.savedDateTime)).getTime();

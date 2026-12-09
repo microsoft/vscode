@@ -9,19 +9,20 @@ import { Features } from '../../../extension/completions-core/vscode-node/lib/sr
 import { FakeCopilotTokenManager } from '../../../extension/completions-core/vscode-node/lib/src/test/copilotTokenManager';
 import { DefaultsOnlyConfigurationService } from '../../../platform/configuration/common/defaultsOnlyConfigurationService';
 import { NullExperimentationService } from '../../../platform/telemetry/common/nullExperimentationService';
-import { NullTelemetryService } from '../../../platform/telemetry/common/nullTelemetryService';
-import { TelemetryEventProperties } from '../../../platform/telemetry/common/telemetry';
 import { TestLogService } from '../../../platform/testing/common/testLogService';
 import { InstantiationService } from '../../../util/vs/platform/instantiation/common/instantiationService';
-import { SimpleExperimentationService } from '../../node/chatLibMain';
+import { SimpleExperimentationService, SimpleTelemetryService } from '../../node/chatLibMain';
 
 vi.mock('../../../extension/completions-core/vscode-node/lib/src/experiments/defaultExpFilters', () => ({ createCompletionsFilters: () => new Map() }));
 
-class RecordingTelemetryService extends NullTelemetryService {
-	readonly events: { eventName: string; properties: TelemetryEventProperties | undefined }[] = [];
+/** Records what chat-lib's telemetry service forwards to the host's telemetry sender. */
+class RecordingTelemetryService extends SimpleTelemetryService {
+	readonly events: { eventName: string; properties: Record<string, string | undefined> | undefined }[];
 
-	override sendGHTelemetryEvent(eventName: string, properties?: TelemetryEventProperties): void {
-		this.events.push({ eventName, properties });
+	constructor() {
+		const events: { eventName: string; properties: Record<string, string | undefined> | undefined }[] = [];
+		super({ sendTelemetryEvent: (eventName, properties) => { events.push({ eventName, properties }); } });
+		this.events = events;
 	}
 }
 
