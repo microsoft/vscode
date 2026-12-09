@@ -4687,7 +4687,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		const genericChipsLane = this.options.renderSecondaryToolbar !== false
 			? this._register(this.instantiationService.createInstance(AgentHostGenericConfigChips, widget))
 			: undefined;
-		genericChipsLane?.render(genericChipsContainer);
+		if (genericChipsLane) {
+			this._register(autorun(reader => genericChipsLane.render(genericChipsContainer, this.chatPhoneInputPresenter.enabled.read(reader))));
+		}
 		const getSecondaryToolbarAvailableWidth = (): number => {
 			const laneWidth = responsivePickerContainer.getBoundingClientRect().width;
 			if (genericChipsContainer.parentElement !== responsivePickerContainer || genericChipsContainer.getClientRects().length === 0) {

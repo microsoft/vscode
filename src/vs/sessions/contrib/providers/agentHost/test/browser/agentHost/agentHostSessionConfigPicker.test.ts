@@ -605,6 +605,26 @@ suite('Agent Host Session Config Picker', () => {
 		assert.deepStrictEqual(Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).map(element => element.dataset.sessionConfigProperty), ['autoApprove']);
 	});
 
+	test('only the phone layout omits the Stay in Autopilot picker from new-session controls', () => {
+		const services = setupServices(store);
+		services.provider.isNew = true;
+		services.provider.config = {
+			schema: {
+				type: 'object', properties: {
+					stayInAutopilot: { type: 'boolean', title: 'Stay in Autopilot', sessionMutable: true },
+					customToggle: { type: 'boolean', title: 'Custom toggle', sessionMutable: true },
+				}
+			},
+			values: { stayInAutopilot: false, customToggle: true },
+		};
+		const properties = (phone: boolean) => {
+			services.instantiationService.get(IWorkbenchLayoutService).mainContainer.classList.toggle('phone-layout', phone);
+			const { container } = renderPicker(store, services);
+			return Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]'), slot => slot.dataset.sessionConfigProperty);
+		};
+		assert.deepStrictEqual([properties(true), properties(false)], [['customToggle'], ['stayInAutopilot', 'customToggle']]);
+	});
+
 	for (const isNew of [true, false]) {
 		test(`hides CLI bootstrap controls without changing ${isNew ? 'draft' : 'running'} session configuration`, () => {
 			const services = setupServices(store);

@@ -90,7 +90,7 @@ const SETTINGS_LOADING_ITEM_ID = 'chat-phone-picker-settings-loading';
  * rendered as generic rows in the combined sheet.
  */
 function isGenericPhoneSessionConfigProperty(property: string, schema: SessionConfigPropertySchema, isNewSession: boolean): boolean {
-	if (isHiddenSessionConfigProperty(property) || !isSessionConfigWritable(schema, isNewSession)) {
+	if (isHiddenSessionConfigProperty(property, true) || !isSessionConfigWritable(schema, isNewSession)) {
 		return false;
 	}
 	if (schema.type === 'boolean') {

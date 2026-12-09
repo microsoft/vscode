@@ -319,8 +319,8 @@ function applyAutoApproveFiltering(
 	return { items, policyRestricted };
 }
 
-function isRenderableSessionConfigProperty(property: string, schema: SessionConfigPropertySchema, configSchema: SessionConfigSchema, isNewSession: boolean): boolean {
-	if (isHiddenSessionConfigProperty(property)) {
+function isRenderableSessionConfigProperty(property: string, schema: SessionConfigPropertySchema, configSchema: SessionConfigSchema, isNewSession: boolean, phoneLayout: boolean): boolean {
+	if (isHiddenSessionConfigProperty(property, phoneLayout)) {
 		return false;
 	}
 	const presentation = getSessionConfigPresentationKey(property, configSchema);
@@ -689,6 +689,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		// non-mutable properties like `isolation` must remain visible and
 		// interactive there.
 		const isNewSession = provider.getCreateSessionConfig(session.sessionId) !== undefined;
+		const phoneLayout = isPhoneLayout(this._layoutService);
 		const properties = this._orderProperties(Object.entries(resolvedConfig.schema.properties));
 		let renderedIsolationCheckbox = false;
 
@@ -696,7 +697,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			if (this._property !== undefined && property !== this._property) {
 				continue;
 			}
-			if (!isRenderableSessionConfigProperty(property, schema, resolvedConfig.schema, isNewSession)) {
+			if (!isRenderableSessionConfigProperty(property, schema, resolvedConfig.schema, isNewSession, phoneLayout)) {
 				continue;
 			}
 			if (!this._shouldRenderProperty(property, schema, isNewSession)) {
@@ -2119,6 +2120,7 @@ export class AgentHostSessionConfigPickerContribution extends Disposable impleme
 
 	private _refreshRepositoryMenuItems(actionViewItemService: IActionViewItemService): void {
 		this._repositoryMenuItems.clear();
+		const phoneLayout = isPhoneLayout(this._layoutService);
 		for (const { session, chat } of this._readShownSessions(undefined)) {
 			const provider = this._sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 			if (!provider || !isAgentHostProvider(provider)) {
@@ -2132,14 +2134,14 @@ export class AgentHostSessionConfigPickerContribution extends Disposable impleme
 			const workspace = getSessionWorkspaceProperties(config.schema);
 			const properties = orderSessionConfigProperties(
 				Object.entries(config.schema.properties),
-				isPhoneLayout(this._layoutService),
+				phoneLayout,
 			).filter(([property, schema]) =>
-				isRenderableSessionConfigProperty(property, schema, config.schema, isNewSession) &&
+				isRenderableSessionConfigProperty(property, schema, config.schema, isNewSession, phoneLayout) &&
 				(isNewSession || schema.sessionMutable || property === workspace.isolation?.key || property === workspace.baseBranch?.key)
 			);
 			const branchIndex = properties.findIndex(([property]) => property === workspace.baseBranch?.key);
 			const isolationIndex = properties.findIndex(([property]) => property === workspace.isolation?.key);
-			if (!isPhoneLayout(this._layoutService) && isolationIndex > branchIndex && branchIndex >= 0) {
+			if (!phoneLayout && isolationIndex > branchIndex && branchIndex >= 0) {
 				[properties[branchIndex], properties[isolationIndex]] = [properties[isolationIndex], properties[branchIndex]];
 			}
 

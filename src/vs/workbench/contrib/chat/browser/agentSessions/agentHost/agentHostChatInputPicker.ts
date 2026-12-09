@@ -405,8 +405,8 @@ export function isClaimedByDedicatedPicker(property: string, schema: SessionConf
 	return WELL_KNOWN_PICKER_PROPERTIES.has(property);
 }
 
-export function isGenericConfigPickerProperty(property: string, schema: SessionConfigPropertySchema, isStartedSession: boolean, configSchema?: SessionConfigSchema): boolean {
-	return !isHiddenSessionConfigProperty(property)
+export function isGenericConfigPickerProperty(property: string, schema: SessionConfigPropertySchema, isStartedSession: boolean, configSchema?: SessionConfigSchema, phoneLayout = false): boolean {
+	return !isHiddenSessionConfigProperty(property, phoneLayout)
 		&& !isClaimedByDedicatedPicker(property, schema, configSchema)
 		&& (!isStartedSession || schema.sessionMutable === true)
 		&& (schema.type === 'boolean' || (schema.type === 'string' && (!!schema.enumDynamic || !!schema.enum?.length)));

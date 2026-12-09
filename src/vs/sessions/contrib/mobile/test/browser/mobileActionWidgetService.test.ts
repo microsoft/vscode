@@ -75,7 +75,7 @@ suite('MobileActionWidgetService', () => {
 	test('a sheet shows the list title and description instead of the widget aria label', () => {
 		const show = (listOptions?: { title?: string; description?: string }) => {
 			const { container, service } = createHarness();
-			service.show('test', false, [{ kind: ActionListItemKind.Action, label: 'On', item: 'on' }], { onHide: () => { }, onSelect: () => { } }, container, undefined, [], { getWidgetAriaLabel: () => 'Stay in Autopilot Picker' }, listOptions);
+			service.show('test', false, [{ kind: ActionListItemKind.Action, label: 'On', item: 'on' }], { onHide: () => { }, onSelect: () => { } }, container, undefined, [], { getWidgetAriaLabel: () => 'Notifications Picker' }, listOptions);
 			const sheet = container.querySelector<HTMLElement>('.mobile-picker-sheet')!;
 			const caption = container.querySelector<HTMLElement>('.mobile-picker-sheet-caption');
 			const result = {
@@ -87,11 +87,11 @@ suite('MobileActionWidgetService', () => {
 			return result;
 		};
 		assert.deepStrictEqual({
-			withOptions: show({ title: 'Stay in Autopilot', description: 'Keep working without asking after the plan is approved.' }),
+			withOptions: show({ title: 'Notifications', description: 'Notify when a task finishes.' }),
 			withoutOptions: show(),
 		}, {
-			withOptions: { title: 'Stay in Autopilot', caption: 'Keep working without asking after the plan is approved.', describedByCaption: true },
-			withoutOptions: { title: 'Stay in Autopilot Picker', caption: undefined, describedByCaption: false },
+			withOptions: { title: 'Notifications', caption: 'Notify when a task finishes.', describedByCaption: true },
+			withoutOptions: { title: 'Notifications Picker', caption: undefined, describedByCaption: false },
 		});
 	});
 

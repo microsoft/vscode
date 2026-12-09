@@ -41,6 +41,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 export class AgentHostGenericConfigChips extends Disposable {
 
 	private _container: HTMLElement | undefined;
+	private _phoneLayout = false;
 
 	private readonly _chips = this._register(new DisposableMap<string>());
 	private readonly _draftListeners = this._register(new DisposableStore());
@@ -112,8 +113,9 @@ export class AgentHostGenericConfigChips extends Disposable {
 		this._reattach();
 	}
 
-	render(container: HTMLElement): void {
+	render(container: HTMLElement, phoneLayout = false): void {
 		this._container = container;
+		this._phoneLayout = phoneLayout;
 		this._sync();
 	}
 
@@ -247,7 +249,7 @@ export class AgentHostGenericConfigChips extends Disposable {
 		if (entries) {
 			const configSchema = { type: 'object' as const, properties: Object.fromEntries(entries) };
 			for (const [property, schema] of entries) {
-				if (!isGenericConfigPickerProperty(property, schema, isStartedSession, configSchema)) {
+				if (!isGenericConfigPickerProperty(property, schema, isStartedSession, configSchema, this._phoneLayout)) {
 					continue;
 				}
 				desired.add(property);

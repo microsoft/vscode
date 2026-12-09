@@ -1077,6 +1077,31 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		});
 	});
 
+	test('Configure Session keeps Autopilot mode and other host toggles but omits Stay in Autopilot', async () => {
+		const harness = createHarness(2, { approvals: true });
+		harness.updateConfig({
+			schema: {
+				type: 'object', properties: {
+					mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan', 'autopilot'], enumLabels: ['Interactive', 'Plan', 'Autopilot'], sessionMutable: true },
+					stayInAutopilot: { type: 'boolean', title: 'Stay in Autopilot', sessionMutable: true },
+					notifyOnCompletion: { type: 'boolean', title: 'Notifications', sessionMutable: true },
+				}
+			},
+			values: { mode: 'interactive', stayInAutopilot: false, notifyOnCompletion: true },
+		});
+		const closed = harness.open(harness.session);
+		const sheet = harness.currentSheet()!;
+		const sections = Array.from(sheet.querySelectorAll('.mobile-picker-sheet-section-title'), element => element.textContent);
+		const labels = Array.from(sheet.querySelectorAll('.mobile-picker-sheet-label'), element => element.textContent);
+		harness.close();
+		await closed;
+		assert.deepStrictEqual({
+			hostToggles: sections.filter(title => title === 'Stay in Autopilot' || title === 'Notifications'),
+			choices: labels.filter(label => label === 'Autopilot' || label === 'On' || label === 'Off'),
+			writes: harness.configWrites,
+		}, { hostToggles: ['Notifications'], choices: ['Autopilot', 'On', 'Off'], writes: [] });
+	});
+
 	for (const worktreeFolders of [false, true]) {
 		// Without the property (one folder) this is a control; with it, it guards the hidden choice
 		test(`Configure Session has no worktree folders rows for a session of ${worktreeFolders ? 'several folders' : 'one folder'}`, async () => {
