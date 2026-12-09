@@ -254,6 +254,7 @@ suite('Default theme colors', () => {
 			const other = theme.getColor(editorFindMatchHighlight)?.makeOpaque(background);
 			const currentForeground = theme.getColor(editorFindMatchForeground);
 			const otherForeground = theme.getColor(editorFindMatchHighlightForeground);
+			const stackedCurrent = other && theme.getColor(editorFindMatch)?.makeOpaque(other);
 			const syntaxForegrounds = ['constant.regexp', 'string'].map(scope => getTokenForeground(theme, scope));
 			const border = theme.getColor(editorFindMatchHighlightBorder)!;
 
@@ -266,7 +267,8 @@ suite('Default theme colors', () => {
 					&& (otherForeground ?? Color.fromHex(tokenForeground)).getContrastRatio(other) >= 4.5),
 				matchTextReadable: current !== undefined && other !== undefined && currentForeground !== undefined && otherForeground !== undefined
 					&& currentForeground.getContrastRatio(current) >= 4.5 && otherForeground.getContrastRatio(other) >= 4.5,
-			}, { currentVisible: true, otherVisible: true, currentStandsOut: true, syntaxTextReadable: true, matchTextReadable: true });
+				overlappingMatchTextReadable: stackedCurrent !== undefined && currentForeground !== undefined && currentForeground.getContrastRatio(stackedCurrent) >= 4.5,
+			}, { currentVisible: true, otherVisible: true, currentStandsOut: true, syntaxTextReadable: true, matchTextReadable: true, overlappingMatchTextReadable: true });
 		});
 	}
 

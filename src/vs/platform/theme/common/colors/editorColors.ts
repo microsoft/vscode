@@ -7,7 +7,7 @@ import * as nls from '../../../../nls.js';
 
 // Import the effects we need
 import { Color, RGBA } from '../../../../base/common/color.js';
-import { registerColor, transparent, lessProminent, darken, lighten } from '../colorUtils.js';
+import { registerColor, transparent, opaque, lessProminent, darken, lighten } from '../colorUtils.js';
 
 // Import the colors we need
 import { foreground, contrastBorder, activeContrastBorder } from './baseColors.js';
@@ -146,7 +146,7 @@ export const editorCompositionBorder = registerColor('editor.compositionBorder',
 // ----- editor find
 
 export const editorFindMatch = registerColor('editor.findMatchBackground',
-	{ light: '#A8AC94', dark: '#515C6A', hcDark: transparent(activeContrastBorder, 0.6), hcLight: transparent(activeContrastBorder, 0.69) },
+	{ light: '#A8AC94', dark: '#515C6A', hcDark: opaque(transparent(activeContrastBorder, 0.6), editorBackground), hcLight: opaque(transparent(activeContrastBorder, 0.69), editorBackground) },
 	nls.localize('editorFindMatch', "Color of the current search match."));
 
 export const editorFindMatchForeground = registerColor('editor.findMatchForeground',
