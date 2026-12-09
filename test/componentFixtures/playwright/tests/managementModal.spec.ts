@@ -6,6 +6,19 @@
 import { expect, test } from '@playwright/test';
 import { openFixture } from './utils.js';
 
+test('focus returns to uncovered search when the selected details disappear', async ({ page }) => {
+	await openFixture(page, 'managementModal/DetailsOpen/Dark', '.management-modal-detail');
+	const search = page.getByRole('textbox', { name: 'Search skills', includeHidden: true });
+	await expect(page.locator('.management-modal-search')).toHaveAttribute('inert');
+	await page.getByRole('button', { name: 'Close Details' }).focus();
+	expect(await page.evaluate(() => document.hasFocus())).toBe(true);
+	await search.evaluate((input: HTMLInputElement) => {
+		input.value = 'no matching skills';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+	});
+	await expect(search).toBeFocused();
+});
+
 test('segment radios respond to vertical arrow keys', async ({ page }) => {
 	await openFixture(page, 'managementModal/Default/Dark', '.management-modal-segments');
 	const all = page.getByRole('radio', { name: /All/ });
