@@ -16,8 +16,6 @@ strictDepBuilds: true
 # (the pnpmfile sets npm_config_target to its version), so the key keeps pnpm's Node.js major and
 # leaves out npm_config_target and npm_config_ms_build_id: a Node.js patch release doesn't need new builds.
 sideEffectsCache:
-  read: false
-  write: false
   key:
     env:
       - npm_config_runtime

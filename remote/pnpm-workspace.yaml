@@ -19,8 +19,6 @@ strictDepBuilds: true
 # See sideEffectsCache in the root pnpm-workspace.yaml. remote builds for Node.js 24, not the
 # Node.js that runs pnpm, so that version stays out of the key.
 sideEffectsCache:
-  read: false
-  write: false
   key:
     env:
       - npm_config_runtime

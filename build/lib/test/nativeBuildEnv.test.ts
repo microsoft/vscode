@@ -8,7 +8,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { suite, test } from 'node:test';
-import { getNativeBuildExtraEnv, hashDirectory, headerOverlayDir, nativeBuildInputsVariable } from '../../npm/pnpm/nativeBuildEnv.ts';
+import { createNativeBuildHooks, getNativeBuildExtraEnv, hashDirectory, headerOverlayDir, isCI, nativeBuildInputsVariable } from '../../npm/pnpm/nativeBuildEnv.ts';
 
 const repoRoot = path.join(import.meta.dirname, '..', '..', '..');
 
@@ -36,5 +36,17 @@ suite('nativeBuildEnv', () => {
 			getNativeBuildExtraEnv(repoRoot)[nativeBuildInputsVariable],
 			getNativeBuildExtraEnv(path.join(repoRoot, 'remote'))[nativeBuildInputsVariable],
 		], [hashDirectory(headerOverlayDir), undefined, undefined]);
+	});
+
+	test('isCI recognizes the variables that GitHub Actions and Azure Pipelines set', () => {
+		assert.deepStrictEqual(
+			[{}, { CI: 'true' }, { TF_BUILD: 'True' }, { GITHUB_ACTIONS: 'true' }, { CI: '' }, { CI: 'false' }].map(env => isCI(env)),
+			[false, true, true, true, false, false]);
+	});
+
+	test('the hooks turn the side-effects cache off in CI and keep its key', () => {
+		const key = { env: ['npm_config_runtime'], excludeNodeVersion: true };
+		const sideEffectsCache = (env: NodeJS.ProcessEnv) => createNativeBuildHooks(path.join(repoRoot, 'remote'), {}, env).updateConfig({ sideEffectsCache: { key } }).sideEffectsCache;
+		assert.deepStrictEqual([sideEffectsCache({}), sideEffectsCache({ TF_BUILD: 'True' })], [{ key }, { key, read: false, write: false }]);
 	});
 });

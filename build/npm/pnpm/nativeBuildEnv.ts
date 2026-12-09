@@ -216,14 +216,34 @@ export interface NativeBuildHooks {
 }
 
 /**
+ * Whether `env` is a CI job: GitHub Actions and Azure Pipelines set `CI`, `GITHUB_ACTIONS` or
+ * `TF_BUILD`.
+ */
+export function isCI(env: NodeJS.ProcessEnv): boolean {
+	return ['CI', 'GITHUB_ACTIONS', 'TF_BUILD'].some(name => {
+		const value = env[name];
+		return value !== undefined && value !== '' && value.toLowerCase() !== 'false';
+	});
+}
+
+/**
  * Returns the hooks of the `.pnpmfile.mjs` of the install root `rootDir`. pnpm runs pnpmfiles in
  * a separate Node.js process, so a pnpmfile can't change the environment of pnpm or of the scripts
  * it runs. Instead, `updateConfig` returns the native module build variables as `extraEnv`, which
  * pnpm passes to every dependency install script and every lifecycle script of the root.
+ *
+ * In CI, `updateConfig` also turns off the side-effects cache, keeping its `key`. The Linux product
+ * builds compile native modules with sysroot toolchains (`CC`, `CXX`, `CXXFLAGS`, `LDFLAGS`) that
+ * the key doesn't cover, and the CI pnpm store cache is restored across builds, so a build made
+ * with another toolchain could be restored and shipped.
  */
-export function createNativeBuildHooks(rootDir: string, options: NativeBuildHookOptions = {}): NativeBuildHooks {
+export function createNativeBuildHooks(rootDir: string, options: NativeBuildHookOptions = {}, env: NodeJS.ProcessEnv = process.env): NativeBuildHooks {
 	return {
-		updateConfig: config => ({ ...config, extraEnv: getNativeBuildExtraEnv(rootDir, options, config.extraEnv) }),
+		updateConfig: config => ({
+			...config,
+			extraEnv: getNativeBuildExtraEnv(rootDir, options, config.extraEnv),
+			...(isCI(env) ? { sideEffectsCache: { ...(typeof config.sideEffectsCache === 'object' ? config.sideEffectsCache : {}), read: false, write: false } } : {}),
+		}),
 	};
 }
 
