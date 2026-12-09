@@ -91,7 +91,7 @@ import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionSupportsMultiple
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
-import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ICustomViewService, type ICustomViewDescriptor } from '../../../../../workbench/contrib/sessions/browser/customView.js';
@@ -227,6 +227,12 @@ suite('Sessions - SessionsList', () => {
 	const automationDefinition = (id: string, ownership: IAutomationDescriptor['ownership'] = 'user'): IAutomationDescriptor =>
 		upcastPartial<IAutomationDescriptor>({ id, ownership });
 
+	function createNestedStatusHarness(sessions: ISession[], options?: Parameters<typeof createListHarness>[2]) {
+		const harness = createListHarness(disposables, sessions, options);
+		void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_NESTED_STATUS_SETTING, true);
+		return harness;
+	}
+
 	suite('nested status rendering', () => {
 		class NestedStatusRendererTestList extends TestSessionsList {
 			get statusConfig() { return this.nestedStatus; }
@@ -245,7 +251,7 @@ suite('Sessions - SessionsList', () => {
 			if (failingCIPeer) {
 				fixture.chats.get('peer')!.status.set(SessionStatus.Completed, undefined);
 			}
-			const harness = createListHarness(disposables, [fixture.session]);
+			const harness = enabled ? createNestedStatusHarness([fixture.session]) : createListHarness(disposables, [fixture.session]);
 			if (failingCIPeer) {
 				const peer = fixture.chats.get('peer')!.chat;
 				harness.instantiationService.stubInstance(BlockedSessions, new class extends mock<BlockedSessions>() {
@@ -298,7 +304,7 @@ suite('Sessions - SessionsList', () => {
 			test(`indents session titles below the workspace and chats below their parent (compact: ${compact})`, () => {
 				const parent = buildTestSession({ id: 'parent', title: 'Parent', workspace: 'project', chats: [{ id: 'peer', title: 'Peer' }] });
 				const sibling = buildTestSession({ id: 'sibling', title: 'Sibling', workspace: 'project' });
-				const harness = createListHarness(disposables, [parent.session, sibling.session]);
+				const harness = createNestedStatusHarness([parent.session, sibling.session]);
 				(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
 				const container = harness.createContainer(400, 500);
 				for (const size of [2, 6, 8, 10, 12, 16, 36]) {
@@ -382,7 +388,7 @@ suite('Sessions - SessionsList', () => {
 				id: 'chat-units', title: 'Parent', workspace: 'project', workspaceFolders: ['api', 'web'], mainChatIsRead: true,
 				chats: [{ id: 'peer', title: 'Peer', status: SessionStatus.Error, workspace: 'web' }],
 			});
-			const harness = createListHarness(disposables, [fixture.session]);
+			const harness = createNestedStatusHarness([fixture.session]);
 			const container = harness.createContainer(400, 500);
 			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
 				enableNestedStatus: true, grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created, compact: () => false, onSessionOpen: () => { },
@@ -465,7 +471,7 @@ suite('Sessions - SessionsList', () => {
 			const renderStatus = (withPullRequest: boolean) => {
 				const fixture = buildTestSession({ id: `completed-${withPullRequest}`, title: 'Parent', workspace: 'project', mainChatIsRead: true });
 				const session: ISession = withPullRequest ? { ...fixture.session, completedStateIcon: constObservable(Codicon.gitPullRequest) } : fixture.session;
-				const harness = createListHarness(disposables, [session]);
+				const harness = createNestedStatusHarness([session]);
 				const container = harness.createContainer(400, 500);
 				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
 					enableNestedStatus: true,
@@ -486,7 +492,7 @@ suite('Sessions - SessionsList', () => {
 		test('a finished session that a decision model finds needs the user shows the input icon in its inline status', () => {
 			const renderStatus = (compact: boolean) => {
 				const fixture = buildTestSession({ id: `decided-needs-you-${compact}`, title: 'Parent', workspace: 'project', mainChatIsRead: true });
-				const harness = createListHarness(disposables, [fixture.session]);
+				const harness = createNestedStatusHarness([fixture.session]);
 				harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
 				harness.instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
 					override readonly decisions = constObservable(new Map<string, ISessionInboxDecision>([[fixture.session.sessionId, { needsYou: true }]]));
@@ -510,7 +516,7 @@ suite('Sessions - SessionsList', () => {
 			const fixture = buildTestSession({ id: 'adornment-transitions', title: 'Parent', workspace: 'project', mainChatIsRead: false });
 			const completedStateIcon = observableValue<ThemeIcon | undefined>('completedStateIcon', undefined);
 			const session = { ...fixture.session, completedStateIcon };
-			const harness = createListHarness(disposables, [session]);
+			const harness = createNestedStatusHarness([session]);
 			const container = harness.createContainer(400, 500);
 			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
 				enableNestedStatus: true, grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created, compact: () => false, onSessionOpen: () => { },
@@ -531,7 +537,7 @@ suite('Sessions - SessionsList', () => {
 		test('archived rows preserve the done glyph and title-only quick chats preserve the leading glyph', () => {
 			const archived = buildTestSession({ id: 'archived-glyph', title: 'Archived', workspace: 'project', isArchived: true });
 			const quick = buildTestSession({ id: 'title-only-glyph', title: 'Quick', isQuickChat: true, mainChatStatus: SessionStatus.InProgress });
-			const harness = createListHarness(disposables, [archived.session, quick.session]);
+			const harness = createNestedStatusHarness([archived.session, quick.session]);
 			harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
 			const container = harness.createContainer(400, 700);
 			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
@@ -583,7 +589,7 @@ suite('Sessions - SessionsList', () => {
 				}));
 				const group: ISessionGroup = { id: 'nested-header', name: 'Nested group', createdAt: 1, icon: 'rocket', color: 'terminal.ansiCyan' };
 				const subgroup: ISessionGroup = { id: 'subgroup', name: 'Subgroup', parentId: group.id, createdAt: 2 };
-				const harness = createListHarness(disposables, fixtures.map(fixture => fixture.session), grouped ? {
+				const harness = createNestedStatusHarness(fixtures.map(fixture => fixture.session), grouped ? {
 					groups: [group, subgroup], memberships: new Map(fixtures.map((fixture, index) => [fixture.session.sessionId, index === 0 ? subgroup.id : group.id])),
 				} : {});
 				(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, false);
@@ -679,7 +685,7 @@ suite('Sessions - SessionsList', () => {
 					chats: [{ id: 'peer', title: 'Peer', status: SessionStatus.NeedsInput, isRead: true }],
 				});
 				const telemetryService = new TestExperimentTriggerTelemetryService();
-				const harness = createListHarness(disposables, [fixture.session], instantiationService => {
+				const harness = createNestedStatusHarness([fixture.session], instantiationService => {
 					instantiationService.stub(ITelemetryService, telemetryService);
 					instantiationService.stub(IAccessibilityService, new class extends TestAccessibilityService {
 						override isScreenReaderOptimized(): boolean { return screenReader; }
@@ -703,7 +709,7 @@ suite('Sessions - SessionsList', () => {
 				id: 'sticky-hover', title: 'Parent', workspace: 'project',
 				chats: [{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }],
 			});
-			const harness = createListHarness(disposables, [fixture.session]);
+			const harness = createNestedStatusHarness([fixture.session]);
 			const hoverService = harness.store.add(harness.instantiationService.createInstance(HoverService));
 			harness.instantiationService.stub(IHoverService, hoverService);
 			const container = harness.createContainer(400, 500);
@@ -748,7 +754,7 @@ suite('Sessions - SessionsList', () => {
 				chats: [{ id: 'peer', title: 'Peer', status: SessionStatus.InProgress, isRead: true }],
 			});
 			const peer = fixture.chats.get('peer')!.chat;
-			const harness = createListHarness(disposables, [fixture.session]);
+			const harness = createNestedStatusHarness([fixture.session]);
 			harness.instantiationService.stubInstance(BlockedSessions, new class extends mock<BlockedSessions>() {
 				override readonly failingCIIncludingWorking = constObservable(new Map([[fixture.session, new Set([peer.resource])]]));
 				override dispose(): void { }
@@ -791,7 +797,7 @@ suite('Sessions - SessionsList', () => {
 				chats: [{ id: 'peer', title: 'Peer', status: SessionStatus.Completed, isRead: true }],
 			});
 			const peer = fixture.chats.get('peer')!.chat;
-			const harness = createListHarness(disposables, [fixture.session]);
+			const harness = createNestedStatusHarness([fixture.session]);
 			harness.instantiationService.stubInstance(BlockedSessions, new class extends mock<BlockedSessions>() {
 				override readonly failingCIIncludingWorking = constObservable(new Map([[fixture.session, new Set([peer.resource])]]));
 				override dispose(): void { }
@@ -833,7 +839,7 @@ suite('Sessions - SessionsList', () => {
 				id: `header-hover-${index}`, title: `Parent ${index}`, workspace: 'project', mainChatIsRead: true,
 				chats: [{ id: 'peer', title: 'Peer', status: index === 0 ? SessionStatus.Error : SessionStatus.Completed, isRead: true }],
 			}));
-			const harness = createListHarness(disposables, fixtures.map(fixture => fixture.session));
+			const harness = createNestedStatusHarness(fixtures.map(fixture => fixture.session));
 			const hoverService = harness.store.add(harness.instantiationService.createInstance(HoverService));
 			harness.instantiationService.stub(IHoverService, hoverService);
 			const container = harness.createContainer(400, 500);
@@ -934,7 +940,7 @@ suite('Sessions - SessionsList', () => {
 					return toDisposable(() => { });
 				},
 			};
-			const harness = createListHarness(disposables, [fixture.session]);
+			const harness = createNestedStatusHarness([fixture.session]);
 			harness.instantiationService.stub(IHoverService, hoverService);
 			const container = harness.createContainer(400, 500);
 			const list = harness.store.add(harness.instantiationService.createInstance(NestedStatusRendererTestList, container, {
@@ -20437,7 +20443,7 @@ suite('Sessions - SessionsList', () => {
 					return constObservable(undefined);
 				}
 			}();
-			const harness = createListHarness(disposables, [fixture.session]);
+			const harness = createNestedStatusHarness([fixture.session]);
 			harness.instantiationService.get(IStorageService).store(
 				'sessionsListControl.sectionCollapseState',
 				JSON.stringify({ 'workspace:project': true }),
