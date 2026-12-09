@@ -7,6 +7,7 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { ChatPetColor } from '../../../../../workbench/contrib/chat/browser/chatPetColors.js';
@@ -57,7 +58,9 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: { empt
 			});
 		},
 	});
-	services.get(IContextKeyService).createKey(ChatContextKeys.enabled.key, true);
+	const contextKeyService = disposableStore.add(services.createInstance(ContextKeyService));
+	ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+	services.stub(IContextKeyService, contextKeyService);
 	const view = disposableStore.add(services.createInstance(UnwrappedView));
 	view.render(container);
 	await waitForFixtureDomCondition(container, () => !!container.querySelector('h2'), disposableStore);
