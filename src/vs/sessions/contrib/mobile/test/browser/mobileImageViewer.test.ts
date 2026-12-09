@@ -9,8 +9,11 @@ import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { IOpenImageCarouselCollectionArgs } from '../../../../../workbench/contrib/imageCarousel/browser/imageCarouselCommand.js';
-import { MobileImageViewer } from '../../browser/mobileImageViewer.js';
+import { MobileImageViewer, MobileOpenImageCarouselAction } from '../../browser/mobileImageViewer.js';
 
 suite('MobileImageViewer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -55,6 +58,28 @@ suite('MobileImageViewer', () => {
 			})),
 		} : undefined;
 	}
+
+	test('replacing the viewer focuses the new Back button and restores the original opener on close', () => {
+		const trigger = container.appendChild(mainWindow.document.createElement('button'));
+		trigger.focus();
+		const services = store.add(new TestInstantiationService());
+		services.stub(ILayoutService, { mainContainer: container });
+		services.stub(IFileService, {});
+		const action = new MobileOpenImageCarouselAction();
+		try {
+			for (const name of ['first.png', 'second.png']) {
+				action.run(services, { name, mimeType: 'image/png', data: new Uint8Array([1]) });
+			}
+			const back = container.querySelector<HTMLButtonElement>('.mobile-overlay-back-btn')!;
+			const beforeClose = { viewers: container.querySelectorAll('.mobile-image-viewer').length, focused: mainWindow.document.activeElement === back };
+			back.click();
+			assert.deepStrictEqual({ beforeClose, focusRestored: mainWindow.document.activeElement === trigger }, {
+				beforeClose: { viewers: 1, focused: true }, focusRestored: true,
+			});
+		} finally {
+			container.querySelector<HTMLButtonElement>('.mobile-overlay-back-btn')?.click();
+		}
+	});
 
 	test('opens on the requested image, loads its neighbors, and closes on Escape', async () => {
 		const viewer = store.add(new MobileImageViewer(container, args, async () => { throw new Error('not found'); }));
