@@ -153,7 +153,12 @@ suite('SessionWorkspaceEditor', () => {
 		let saveConfirmAnswer: Promise<ConfirmResult> = Promise.resolve(ConfirmResult.CANCEL);
 		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({
 			showOpenDialog: async options => { dialogs.push(options); return pickedFolders; },
-			showSaveConfirm: async names => { saveConfirms.push(names.map(name => String(name)).join(', ')); return saveConfirmAnswer; },
+		}));
+		instantiationService.stub(IDialogService, upcastPartial<IDialogService>({
+			prompt: async prompt => {
+				saveConfirms.push(prompt.message);
+				return { result: await saveConfirmAnswer } as never;
+			},
 		}));
 		const calls: string[] = [];
 		const errors: string[] = [];
@@ -1971,32 +1976,33 @@ suite('SessionWorkspaceEditor', () => {
 			results[name] = await scenario();
 		}
 
+		const asked = ['Do you want to save the changes you made?'];
 		assert.deepStrictEqual(results, {
 			clean: { asked: [], open: false, name: undefined, calls: [] },
 			cleanNew: { asked: [], open: false, name: undefined, calls: [] },
 			cancelCleanNew: { asked: [], open: false, name: undefined, calls: [] },
 			cancelCleanEdit: { asked: [], open: false, name: undefined, calls: [] },
-			keep: { asked: ['Agents'], open: true, name: 'Platform', calls: [] },
-			discard: { asked: ['Agents'], open: false, name: undefined, calls: [] },
-			cancelEditKeep: { asked: ['Agents'], open: true, name: 'Platform', calls: [], loggedWhileOpen: [] },
-			cancelEditDiscard: { asked: ['Agents'], open: false, name: undefined, calls: [], logged: ['cancelled'] },
-			cancelEditSave: { asked: ['Agents'], open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'], logged: ['done'] },
-			cancelNewKeep: { asked: ['New Workspace'], open: true, name: 'Platform', calls: [], loggedWhileOpen: [] },
-			cancelNewDiscard: { asked: ['New Workspace'], open: false, name: undefined, calls: [], logged: ['cancelled'] },
-			cancelNewSave: { asked: ['New Workspace'], open: false, name: undefined, calls: ['create {"name":"Platform","folders":["/work/vscode"]}'], logged: ['done'] },
-			cancelNewFolderOnlySave: { asked: ['New Workspace'], open: false, name: undefined, calls: ['create {"name":"vscode","folders":["/work/vscode"]}'] },
-			cancelNewSaveWithoutFolder: { asked: ['New Workspace'], open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
-			cancelNewGroupDiscard: { asked: ['New Group'], open: false, name: undefined, calls: [] },
-			cancelEditGroupKeep: { asked: ['Release'], open: true, name: 'Release work', calls: [] },
-			save: { asked: ['Agents'], open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'] },
-			saveWithoutName: { asked: ['Agents'], open: true, name: '', calls: [], focused: 'Name' },
-			saveWithoutFolder: { asked: ['New Workspace'], open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
-			saveGroup: { asked: ['Release'], open: false, name: undefined, calls: ['renameGroup release Release work'] },
-			discardNewGroup: { asked: ['New Group'], open: false, name: undefined, calls: [] },
-			closeAllDiscard: { asked: ['Agents'], open: false, name: undefined, calls: [] },
-			closeAllSave: { asked: ['Release'], open: false, name: undefined, calls: ['renameGroup release Release work'] },
-			closeAllCancel: { asked: ['Agents'], open: true, name: 'Platform', calls: [] },
-			revertThenEdit: { asked: ['Agents'], open: true, name: 'Docs', calls: [], reverted: { name: 'Agents', asks: false } },
+			keep: { asked, open: true, name: 'Platform', calls: [] },
+			discard: { asked, open: false, name: undefined, calls: [] },
+			cancelEditKeep: { asked, open: true, name: 'Platform', calls: [], loggedWhileOpen: [] },
+			cancelEditDiscard: { asked, open: false, name: undefined, calls: [], logged: ['cancelled'] },
+			cancelEditSave: { asked, open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'], logged: ['done'] },
+			cancelNewKeep: { asked, open: true, name: 'Platform', calls: [], loggedWhileOpen: [] },
+			cancelNewDiscard: { asked, open: false, name: undefined, calls: [], logged: ['cancelled'] },
+			cancelNewSave: { asked, open: false, name: undefined, calls: ['create {"name":"Platform","folders":["/work/vscode"]}'], logged: ['done'] },
+			cancelNewFolderOnlySave: { asked, open: false, name: undefined, calls: ['create {"name":"vscode","folders":["/work/vscode"]}'] },
+			cancelNewSaveWithoutFolder: { asked, open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
+			cancelNewGroupDiscard: { asked, open: false, name: undefined, calls: [] },
+			cancelEditGroupKeep: { asked, open: true, name: 'Release work', calls: [] },
+			save: { asked, open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'] },
+			saveWithoutName: { asked, open: true, name: '', calls: [], focused: 'Name' },
+			saveWithoutFolder: { asked, open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
+			saveGroup: { asked, open: false, name: undefined, calls: ['renameGroup release Release work'] },
+			discardNewGroup: { asked, open: false, name: undefined, calls: [] },
+			closeAllDiscard: { asked, open: false, name: undefined, calls: [] },
+			closeAllSave: { asked, open: false, name: undefined, calls: ['renameGroup release Release work'] },
+			closeAllCancel: { asked, open: true, name: 'Platform', calls: [] },
+			revertThenEdit: { asked, open: true, name: 'Docs', calls: [], reverted: { name: 'Agents', asks: false } },
 		});
 	});
 

@@ -29,6 +29,7 @@ import { autorun } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
+import Severity from '../../../../../base/common/severity.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -36,7 +37,7 @@ import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
-import { ConfirmResult, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { ConfirmResult, IDialogService, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -331,6 +332,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		target: SessionWorkspaceEditorTarget,
 		@ISessionWorkspacesService private readonly workspacesService: ISessionWorkspacesService,
 		@ISessionGroupsService private readonly groupsService: ISessionGroupsService,
+		@IDialogService private readonly dialogService: IDialogService,
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
 		@ILabelService private readonly labelService: ILabelService,
 		@IHoverService private readonly hoverService: IHoverService,
@@ -626,11 +628,27 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	 * Asks whether to save the changes before the editor closes, as any editor with unsaved changes asks. Save creates or
 	 * saves them, as Create and Save do, and the editor closes once saved; without what it needs, a name or a folder, the
 	 * editor stays open with the keyboard on that field. Don't Save discards the changes, and Cancel keeps the editor open.
-	 * @param untitledName what the question calls a new workspace or group, which has no name of its own until created
 	 */
-	async confirmClose(untitledName: string): Promise<ConfirmResult> {
+	async confirmClose(): Promise<ConfirmResult> {
 		this.hideColors();
-		const result = await this.fileDialogService.showSaveConfirm([this.applied?.name ?? untitledName]);
+		const { result } = await this.dialogService.prompt<ConfirmResult>({
+			type: Severity.Warning,
+			message: localize('workspaceEditor.saveChangesMessage', "Do you want to save the changes you made?"),
+			detail: localize('workspaceEditor.saveChangesDetail', "Your changes will be lost if you don't save them."),
+			buttons: [
+				{
+					label: localize({ key: 'workspaceEditor.saveChanges', comment: ['&& denotes a mnemonic'] }, "&&Save"),
+					run: () => ConfirmResult.SAVE,
+				},
+				{
+					label: localize({ key: 'workspaceEditor.dontSaveChanges', comment: ['&& denotes a mnemonic'] }, "Do&&n't Save"),
+					run: () => ConfirmResult.DONT_SAVE,
+				},
+			],
+			cancelButton: {
+				run: () => ConfirmResult.CANCEL,
+			},
+		});
 		if (result !== ConfirmResult.SAVE) {
 			return result;
 		}
@@ -1477,7 +1495,7 @@ export class SessionWorkspaceEditor extends EditorPane {
 		// Closing the editor first asks whether to save the changes the user made
 		const changesCloseHandler: ISessionWorkspaceEditorChanges = {
 			showConfirm: () => widget.hasUnsavedChanges,
-			confirm: () => widget.confirmClose(input.getName()),
+			confirm: () => widget.confirmClose(),
 			revert: () => widget.revert(),
 		};
 		input.changesCloseHandler = changesCloseHandler;
