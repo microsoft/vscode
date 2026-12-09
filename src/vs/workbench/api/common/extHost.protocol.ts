@@ -2369,6 +2369,7 @@ export interface IOpenUriOptions {
 	readonly allowTunneling?: boolean;
 	readonly allowContributedOpeners?: boolean | string;
 	readonly openToSide?: boolean;
+	readonly openInModal?: boolean;
 }
 
 export interface MainThreadWindowShape extends IDisposable {

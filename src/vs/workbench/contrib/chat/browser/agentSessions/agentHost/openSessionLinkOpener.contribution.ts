@@ -21,7 +21,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IOpenerService, OpenOptions } from '../../../../../../platform/opener/common/opener.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
-import { ACTIVE_GROUP, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
+import { ACTIVE_GROUP, MODAL_GROUP, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { IChatRequestOriginService } from '../../../common/chatRequestOrigin.js';
@@ -133,7 +133,15 @@ export class AgentHostOpenSessionLinkOpenerContribution extends Disposable imple
 		}
 		const clientResource = await this._withoutDefaultChatFragment(linkedResource);
 		await this._chatSessionsService.activateChatSessionItemProvider(getChatSessionType(clientResource));
-		const openToSide = options?.openToSide === true;
+		const openInModal = options?.openInModal === true;
+		const openToSide = !openInModal && options?.openToSide === true;
+		if (openInModal) {
+			const widget = await this._chatWidgetService.openSession(clientResource, MODAL_GROUP, {
+				...options?.editorOptions,
+				revealIfOpened: shouldRevealSessionEditor(this._chatWidgetService, clientResource),
+			});
+			return !!widget;
+		}
 		// The Agents window keeps its own presentation: the setting is shared with it
 		if (!openToSide && this._configurationService.getValue<string>(ChatConfiguration.ChatViewSessionsOpenChatIn) === ChatViewSessionsOpenChatIn.EditorArea && !this._environmentService.isSessionsWindow) {
 			const widget = await this._chatWidgetService.openSession(clientResource, ACTIVE_GROUP, {
