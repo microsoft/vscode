@@ -40,63 +40,54 @@ export function toExposureValue(value: unknown): IExposureValue | undefined {
 	}
 }
 
-export type ExposureAccount = { readonly signedIn: true; readonly trackingId: string } | { readonly signedIn: false };
-
-/** The exposure gates, assignment context and account of a read, or of a snapshot that is read later. */
+/** The exposure gates, assignment context and tracking ID of a read, or of a snapshot that is read later. */
 export interface IExposureScope {
 	readonly assignmentContext: string;
 	readonly includeUnset: boolean;
-	/** Undefined when sign-in had not settled. */
-	readonly account: ExposureAccount | undefined;
+	readonly trackingId: string | undefined;
 }
 
-export interface IExperimentExposure {
+interface IExperimentExposure {
 	readonly flag: string;
 	readonly exposure: IExposureValue;
 	readonly assignmentContext: string;
-	readonly account: ExposureAccount;
-}
-
-interface IExposureRead extends Omit<IExperimentExposure, 'account'> {
-	readonly scopeAccount: ExposureAccount | undefined;
-}
-
-function accountKey(account: ExposureAccount): string {
-	return account.signedIn ? `tid:${account.trackingId}` : 'signedOut';
 }
 
 const MaxAssignmentContexts = 8;
 const MaxExposuresPerAssignmentContext = 4096;
-const MaxPendingExposures = 1024;
 
 /**
- * Sends `exp_exposure` once per account, assignment context, flag and value.
+ * Sends `exp_exposure` once per tracking ID, assignment context, flag and value.
+ * A read without a tracking ID or assignment context is dropped, not sent later.
  */
 export class ExperimentExposureLogger {
 	private readonly _reported = new LRUCache<string, Set<string>>(MaxAssignmentContexts);
-	private readonly _pending = new Map<string, IExposureRead>();
-	private _account: string | undefined;
+	private _trackingId: string | undefined;
 
 	/**
-	 * @param _getAccount Returns undefined until sign-in settles.
+	 * @param _getTrackingId The signed-in account's tracking ID, once the telemetry senders attach it.
 	 * @param _getAssignmentContext The current TAS assignment context; empty until it loads.
 	 */
 	constructor(
 		private readonly _telemetryService: Pick<ITelemetryService, 'sendTelemetryEvent'>,
 		private readonly _logService: ILogService,
-		private readonly _getAccount: () => ExposureAccount | undefined,
+		private readonly _getTrackingId: () => string | undefined,
 		private readonly _getAssignmentContext: () => string,
 	) { }
 
 	createScope(includeUnset: boolean): IExposureScope {
-		return { assignmentContext: this._getAssignmentContext(), includeUnset, account: this._getAccount() };
+		return { assignmentContext: this._getAssignmentContext(), includeUnset, trackingId: this._getTrackingId() };
 	}
 
 	report(scope: IExposureScope | undefined, flag: string, value: boolean | number | string | undefined): void {
-		if (!scope || isExposureGate(flag)) {
+		if (!scope?.trackingId || !scope.assignmentContext || isExposureGate(flag)) {
 			return;
 		}
 		try {
+			// A snapshot taken for another account holds that account's assignment.
+			if (this._getTrackingId() !== scope.trackingId) {
+				return;
+			}
 			const exposure = value === undefined || value === null ? (scope.includeUnset ? UnsetExposure : undefined) : toExposureValue(value);
 			if (!exposure) {
 				if (value !== undefined && value !== null) {
@@ -104,75 +95,15 @@ export class ExperimentExposureLogger {
 				}
 				return;
 			}
-			const read: IExposureRead = { flag, exposure, assignmentContext: scope.assignmentContext, scopeAccount: scope.account };
-			const account = this._getAccount();
-			if (account) {
-				this._flushPending(account);
-			}
-			if (!account || !this._deliver(read, account)) {
-				// Flags are often read only once, before sign-in settles, so keep the read until it does.
-				const key = `${read.scopeAccount ? accountKey(read.scopeAccount) : ''}\0${read.assignmentContext}\0${flag}\0${exposure.valueType}:${exposure.value}`;
-				if (this._pending.size < MaxPendingExposures || this._pending.has(key)) {
-					this._pending.set(key, read);
-				}
-			}
+			this._send(scope.trackingId, { flag, exposure, assignmentContext: scope.assignmentContext });
 		} catch (error) {
 			this._logService.error(error, `Failed to report ${ExposureEventName} for "${flag}"`);
 		}
 	}
 
-	/** Sends reads made before sign-in settled, once it has and its assignment has loaded. */
-	flushPending(): void {
-		if (this._pending.size === 0) {
-			return;
-		}
-		try {
-			const account = this._getAccount();
-			if (account) {
-				this._flushPending(account);
-			}
-		} catch (error) {
-			this._logService.error(error, `Failed to report pending ${ExposureEventName} events`);
-		}
-	}
-
-	private _flushPending(account: ExposureAccount): void {
-		if (this._pending.size === 0) {
-			return;
-		}
-		const pending = [...this._pending];
-		this._pending.clear();
-		for (const [key, read] of pending) {
-			if (!this._deliver(read, account)) {
-				this._pending.set(key, read);
-			}
-		}
-	}
-
-	/** Sends the read for the account, or drops it if it can't be attributed to it. Returns false to keep it. */
-	private _deliver(read: IExposureRead, account: ExposureAccount): boolean {
-		if (read.scopeAccount) {
-			// A snapshot taken for another account (or before signing in or out) holds that account's assignment.
-			if (accountKey(read.scopeAccount) === accountKey(account)) {
-				this._send({ flag: read.flag, exposure: read.exposure, assignmentContext: read.assignmentContext, account });
-			}
-			return true;
-		}
-		const assignmentContext = this._getAssignmentContext();
-		if (!assignmentContext) {
-			return false;
-		}
-		// A read from another assignment (e.g. one cached for another account) can't be attributed to this account.
-		if (read.assignmentContext === assignmentContext) {
-			this._send({ flag: read.flag, exposure: read.exposure, assignmentContext: read.assignmentContext, account });
-		}
-		return true;
-	}
-
-	private _send(exposure: IExperimentExposure): void {
-		const account = accountKey(exposure.account);
-		if (account !== this._account) {
-			this._account = account;
+	private _send(trackingId: string, exposure: IExperimentExposure): void {
+		if (trackingId !== this._trackingId) {
+			this._trackingId = trackingId;
 			this._reported.clear();
 		}
 		let reported = this._reported.get(exposure.assignmentContext);
@@ -189,11 +120,16 @@ export class ExperimentExposureLogger {
 		}
 		// Marked before sending: sending can read flags, and must not report this one again.
 		reported.add(key);
-		sendExperimentExposureTelemetry(this._telemetryService, exposure);
+		try {
+			sendExperimentExposureTelemetry(this._telemetryService, exposure);
+		} catch (error) {
+			reported.delete(key);
+			throw error;
+		}
 	}
 }
 
-export function sendExperimentExposureTelemetry(telemetryService: Pick<ITelemetryService, 'sendTelemetryEvent'>, exposure: IExperimentExposure): void {
+function sendExperimentExposureTelemetry(telemetryService: Pick<ITelemetryService, 'sendTelemetryEvent'>, exposure: IExperimentExposure): void {
 	/* __GDPR__
 		"exp_exposure" : {
 			"owner": "siddharth-ramesh",
@@ -218,10 +154,7 @@ export function sendExperimentExposureTelemetry(telemetryService: Pick<ITelemetr
 		'abexp.assignmentcontext': new TelemetryTrustedValue(exposure.assignmentContext),
 	};
 	const value = new TelemetryTrustedValue(exposure.exposure.value);
-	if (exposure.account.signedIn) {
-		telemetryService.sendTelemetryEvent(ExposureEventName, { github: true, microsoft: false }, { ...properties, value });
-	}
+	telemetryService.sendTelemetryEvent(ExposureEventName, { github: true, microsoft: false }, { ...properties, value });
 	// 1DS collapses a property bag that has a `value` key into that one value, so the Microsoft copy renames it.
-	// When signed out, the Microsoft sender would otherwise add the tracking ID cached from the last signed-in account.
-	telemetryService.sendTelemetryEvent(ExposureEventName, { github: false, microsoft: true }, { ...properties, flag_value: value, ...(exposure.account.signedIn ? {} : { 'common.tid': '' }) });
+	telemetryService.sendTelemetryEvent(ExposureEventName, { github: false, microsoft: true }, { ...properties, flag_value: value });
 }

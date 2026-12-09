@@ -14,7 +14,7 @@ import { IVSCodeExtensionContext } from '../../../extContext/common/extensionCon
 import { ILogService } from '../../../log/common/logService';
 import { TestLogService } from '../../../testing/common/testLogService';
 import { createPlatformServices } from '../../../test/node/services';
-import { ExperimentExposureLogger, ExposureAccount } from '../../common/experimentExposure';
+import { ExperimentExposureLogger } from '../../common/experimentExposure';
 import { isExposureReportingExperimentationService } from '../../common/nullExperimentationService';
 import { ITelemetryService, TelemetryDestination, TelemetryEventProperties, TelemetryTrustedValue } from '../../common/telemetry';
 import { BaseExperimentationService } from '../../node/baseExperimentationService';
@@ -67,7 +67,7 @@ class RecordingLogService extends TestLogService {
 
 const ContextA = 'exp-a:1;';
 const ContextB = 'exp-b:2;';
-const SignedIn: ExposureAccount = { signedIn: true, trackingId: 'tid-1' };
+const TrackingId = 'tid-1';
 
 describe('BaseExperimentationService exp_exposure', () => {
 	const store = new DisposableStore();
@@ -76,22 +76,22 @@ describe('BaseExperimentationService exp_exposure', () => {
 
 	function setup(treatments: Record<string, Treatment>, sendTelemetryEvent?: ITelemetryService['sendTelemetryEvent']) {
 		const sent: { eventName: string; destination: TelemetryDestination; properties: Record<string, string> }[] = [];
-		const state: { account: ExposureAccount | undefined; assignmentContext: string } = { account: SignedIn, assignmentContext: ContextA };
+		const state: { trackingId: string | undefined; assignmentContext: string } = { trackingId: TrackingId, assignmentContext: ContextA };
 		const logService = new RecordingLogService();
 		const logger = new ExperimentExposureLogger({
 			sendTelemetryEvent: sendTelemetryEvent ?? ((eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) => {
 				sent.push({ eventName, destination, properties: Object.fromEntries(Object.entries(properties ?? {}).map(([key, value]) => [key, value instanceof TelemetryTrustedValue ? value.value : value])) });
 			}),
-		}, logService, () => state.account, () => state.assignmentContext);
+		}, logService, () => state.trackingId, () => state.assignmentContext);
 		const variables = new Map(Object.entries(treatments).map(([name, value]) => [`/vscode/${name}`, value]));
 		const accessor = store.add(createPlatformServices().createTestingAccessor());
 		const service = store.add(accessor.get(IInstantiationService).createInstance(ExposingExperimentationService, variables, logger));
 		const set = (name: string, value: Treatment | undefined) => value === undefined ? variables.delete(`/vscode/${name}`) : variables.set(`/vscode/${name}`, value);
 		const exposures = () => sent.filter(e => e.destination.microsoft).map(e => [e.properties.flag, e.properties.flag_value, e.properties.value_type]);
-		return { service, logger, state, set, sent, exposures, logService };
+		return { service, state, set, sent, exposures, logService };
 	}
 
-	it('sends the exposure schema to GitHub, and to Microsoft with value renamed, when signed in', () => {
+	it('sends the exposure schema to GitHub, and to Microsoft with value renamed', () => {
 		const { service, sent, exposures } = setup({
 			copilotexpexposureevents: true,
 			'bool': false,
@@ -129,13 +129,20 @@ describe('BaseExperimentationService exp_exposure', () => {
 		]);
 	});
 
-	it('sends signed-out exposures to Microsoft only, without the cached tracking ID', () => {
-		const { service, state, sent } = setup({ copilotexpexposureevents: true, 'a': true });
-		state.account = { signedIn: false };
+	it('drops reads without a tracking ID or an assignment context instead of sending them later', () => {
+		const { service, state, exposures } = setup({ copilotexpexposureevents: true, 'a': true });
 
+		state.trackingId = undefined;
 		service.getTreatmentVariable('a');
+		state.trackingId = TrackingId;
+		state.assignmentContext = '';
+		service.getTreatmentVariable('a');
+		expect(exposures()).toEqual([]);
 
-		expect(sent.map(e => [e.destination, e.properties.flag_value, e.properties['common.tid']])).toEqual([[{ github: false, microsoft: true }, 'true', '']]);
+		state.assignmentContext = ContextA;
+		service.getTreatmentVariable('a');
+		service.getTreatmentVariable('a');
+		expect(exposures()).toEqual([['a', 'true', 'bool']]);
 	});
 
 	it('does not send unless the gate is exactly true, and never for the gates', () => {
@@ -174,26 +181,24 @@ describe('BaseExperimentationService exp_exposure', () => {
 		state.assignmentContext = ContextB;
 		read();
 		read();
-		state.account = { signedIn: true, trackingId: 'tid-2' };
+		state.trackingId = 'tid-2';
 		read();
-		state.account = SignedIn;
+		state.trackingId = undefined;
 		read();
-		state.account = { signedIn: false };
-		read();
+		state.trackingId = TrackingId;
 		read();
 
-		expect(sent.map(e => [e.destination.github ? 'github' : 'microsoft', e.properties.value ?? e.properties.flag_value, e.properties['abexp.assignmentcontext'], e.properties['common.tid']])).toEqual([
-			['github', 'control', ContextA, undefined],
-			['microsoft', 'control', ContextA, undefined],
-			['github', 'treatment', ContextA, undefined],
-			['microsoft', 'treatment', ContextA, undefined],
-			['github', 'treatment', ContextB, undefined],
-			['microsoft', 'treatment', ContextB, undefined],
-			['github', 'treatment', ContextB, undefined],
-			['microsoft', 'treatment', ContextB, undefined],
-			['github', 'treatment', ContextB, undefined],
-			['microsoft', 'treatment', ContextB, undefined],
-			['microsoft', 'treatment', ContextB, ''],
+		expect(sent.map(e => [e.destination.github ? 'github' : 'microsoft', e.properties.value ?? e.properties.flag_value, e.properties['abexp.assignmentcontext']])).toEqual([
+			['github', 'control', ContextA],
+			['microsoft', 'control', ContextA],
+			['github', 'treatment', ContextA],
+			['microsoft', 'treatment', ContextA],
+			['github', 'treatment', ContextB],
+			['microsoft', 'treatment', ContextB],
+			['github', 'treatment', ContextB],
+			['microsoft', 'treatment', ContextB],
+			['github', 'treatment', ContextB],
+			['microsoft', 'treatment', ContextB],
 		]);
 	});
 
@@ -217,67 +222,50 @@ describe('BaseExperimentationService exp_exposure', () => {
 
 	it('reports a snapshot only for the account it was taken for, even with the same assignment context', () => {
 		const sends: string[][] = [];
-		const { service, logger, state } = setup({ copilotexpexposureevents: true, 'a': 1, 'b': 2, 'c': 3, 'd': 4 }, (_eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) => {
+		const { service, state } = setup({ copilotexpexposureevents: true, 'a': 1, 'b': 2, 'c': 3 }, (_eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) => {
 			const unwrap = (value: unknown) => value instanceof TelemetryTrustedValue ? String(value.value) : String(value);
-			sends.push([destination.github ? 'github' : 'microsoft', unwrap(properties?.flag), unwrap(properties?.['abexp.assignmentcontext']), state.account?.signedIn ? state.account.trackingId : 'signedOut']);
+			sends.push([destination.github ? 'github' : 'microsoft', unwrap(properties?.flag), unwrap(properties?.['abexp.assignmentcontext']), String(state.trackingId)]);
 		});
 		const reportForA = service.createExposureReporter();
-		const OtherAccount: ExposureAccount = { signedIn: true, trackingId: 'tid-2' };
+		state.trackingId = undefined;
+		const reportBeforeSignIn = service.createExposureReporter();
 
-		state.account = undefined;
 		reportForA('a', 1);
-		state.account = OtherAccount;
-		logger.flushPending();
+		state.trackingId = 'tid-2';
 		reportForA('b', 2);
+		reportBeforeSignIn('c', 3);
 		service.getTreatmentVariable('a');
-		state.account = { signedIn: false };
-		reportForA('d', 4);
-		state.account = undefined;
-		reportForA('c', 3);
-		state.account = SignedIn;
-		logger.flushPending();
+		state.trackingId = TrackingId;
+		reportBeforeSignIn('c', 3);
 		reportForA('a', 1);
 
 		expect(sends).toEqual([
 			['github', 'a', ContextA, 'tid-2'],
 			['microsoft', 'a', ContextA, 'tid-2'],
-			['github', 'c', ContextA, 'tid-1'],
-			['microsoft', 'c', ContextA, 'tid-1'],
-			['github', 'a', ContextA, 'tid-1'],
-			['microsoft', 'a', ContextA, 'tid-1'],
+			['github', 'a', ContextA, TrackingId],
+			['microsoft', 'a', ContextA, TrackingId],
 		]);
 	});
 
-	it('keeps reads made before sign-in settles until the account\'s assignment context is known', () => {
-		const { service, logger, state, exposures } = setup({ copilotexpexposureevents: true, 'a': true, 'b': 2 });
-		state.account = undefined;
-
-		service.getTreatmentVariable('a');
-		state.assignmentContext = ContextB;
-		service.getTreatmentVariable('b');
-		logger.flushPending();
-		expect(exposures()).toEqual([]);
-
-		state.account = SignedIn;
-		state.assignmentContext = '';
-		logger.flushPending();
-		expect(exposures()).toEqual([]);
-
-		state.assignmentContext = ContextB;
-		logger.flushPending();
-		logger.flushPending();
-		expect(exposures()).toEqual([['b', '2', 'number']]);
-	});
-
-	it('returns the value and logs when an exposure cannot be sent', () => {
-		const { service, logService } = setup({ copilotexpexposureevents: true, 'a': 42, 'nan': NaN }, () => { throw new Error('sender failed'); });
+	it('returns the value and logs when an exposure cannot be sent, and sends it on a later read', () => {
+		let failures = 1;
+		const { service, sent, logService } = setup({ copilotexpexposureevents: true, 'a': 42, 'nan': NaN }, (eventName: string, destination: TelemetryDestination) => {
+			if (failures-- > 0) {
+				throw new Error('sender failed');
+			}
+			sent.push({ eventName, destination, properties: {} });
+		});
 
 		expect(service.getTreatmentVariable('a')).toBe(42);
 		expect(service.getTreatmentVariable('nan')).toBeNaN();
+		service.getTreatmentVariable('a');
 
-		expect(logService.messages).toEqual([
-			'error: Failed to report exp_exposure for "a"',
-			'debug: Skipped exp_exposure for "nan": its value cannot be stringified',
-		]);
+		expect({ messages: logService.messages, sent: sent.map(e => e.destination) }).toEqual({
+			messages: [
+				'error: Failed to report exp_exposure for "a"',
+				'debug: Skipped exp_exposure for "nan": its value cannot be stringified',
+			],
+			sent: [{ github: true, microsoft: false }, { github: false, microsoft: true }],
+		});
 	});
 });
