@@ -362,7 +362,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 	});
 
 	for (const [kind, consentError] of [['refused', new Error('access_denied')], ['declined', new CancellationError()]] as const) {
-		test(`a ${kind} permission for one service tells the host that the account has no credential for it and does not fail setup when the host offers another`, async () => {
+		test(`a ${kind} permission for one service sends the host an empty token that names the account, and setup succeeds with the other service`, async () => {
 			const f = fixture();
 			const pendingDiscovery = new DeferredPromise<void>();
 			f.state.discovery = pendingDiscovery;

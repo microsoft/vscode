@@ -407,7 +407,7 @@ suite('Copilot Entra authentication', () => {
 		}, { reason: AuthRequiredReason.Expired, identity: { kind: 'identity', accountId: 'replacement', tenantId: 'tenant' }, storedAccount: 'replacement' });
 	});
 
-	test('an empty token that names the account declines a service credential being asked for, and any other empty token ends the account or is refused', async () => {
+	test('an empty token keeps the account signed in only when it names the host\'s account and the host is waiting for that service credential', async () => {
 		const emu = tokenRequest();
 		const m365 = tokenRequest(copilotEntraM365Audience);
 		const emuResource = copilotEntraResources.get(copilotEntraEmuAudience)!;
@@ -431,7 +431,7 @@ suite('Copilot Entra authentication', () => {
 		askedFor.acquire(emu);
 		const declined = await askedFor.authenticate({ resource: emuResource, scopes: emu.scopes, token: '', accountId: 'selected' });
 
-		// Another account can neither decline for this one nor drop a credential it holds.
+		// The host rejects an empty token that names another account, and keeps the credential it holds.
 		const otherAccount = await signedIn();
 		otherAccount.acquire(emu);
 		otherAccount.acquire(m365);
@@ -441,12 +441,12 @@ suite('Copilot Entra authentication', () => {
 			await otherAccount.refused({ resource: m365Resource, scopes: m365.scopes, token: '', accountId: 'other' }),
 		];
 
-		// Without an account the empty token means what it always did.
+		// An empty token that names no account still signs the account out.
 		const unidentified = await signedIn();
 		unidentified.acquire(emu);
 		await unidentified.authenticate({ resource: emuResource, scopes: emu.scopes, token: '' });
 
-		// The identity is itself being asked for here, and its empty token still ends the account.
+		// The host is also waiting for the identity credential here, and its empty token still signs the account out.
 		const identityEnded = await signedIn();
 		identityEnded.acquire(emu);
 		identityEnded.acquire({ ...identity, reason: 'forceInteractive' });

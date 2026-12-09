@@ -252,12 +252,12 @@ type AuthenticationSessionResolution =
 	| { readonly kind: 'resolved'; readonly providerId: string; readonly session: AuthenticationSession; readonly match: 'exact' | 'superset'; readonly entitlement?: IAgentEntitlementHint }
 	/**
 	 * `accountMismatch` is set when the preferred account cannot satisfy the resource but other accounts are signed in.
-	 * `noCredentialIssued` names the preferred account when the provider was asked silently for its credential and returned none.
+	 * `noCredentialIssued` is the preferred account when a silent request for its credential returned no session.
 	 */
 	| { readonly kind: 'signedOut'; readonly accountMismatch?: true; readonly noCredentialIssued?: IAccountWithoutCredential }
 	| { readonly kind: 'unavailable'; readonly reason: 'provider' | 'sessions' };
 
-/** The provider and account to name when telling the host that the account was issued no credential. */
+/** The account that got no credential, with the provider and authorization server that identify it to the host. */
 interface IAccountWithoutCredential {
 	readonly providerId: string;
 	readonly account: AuthenticationSession['account'];
@@ -434,8 +434,8 @@ export class AgentHostAuthenticationRecovery {
 				initialSessionMatch: resolution.kind === 'signedOut' ? 'none' : 'unavailable',
 				quarantinePresent,
 			});
-			// Microsoft returned no credential for this service for the window's account. Tell the host with an empty token
-			// that names the account, as a credential would, so that it stops waiting for this account's credential.
+			// Microsoft returned no credential for this service for the window's account.
+			// Send the host an empty token that names the account so that it stops waiting.
 			const declined = resolution.kind === 'signedOut' ? resolution.noCredentialIssued : undefined;
 			if (options.canDeclineCredential && declined && resource.required === false && isCopilotEntraServiceResource(resource)) {
 				options.authTokenCache?.invalidate(resource.resource, scopes);
@@ -722,7 +722,7 @@ async function resolveAuthenticationSessionForResource(
 				const entitlement = defaultAccountEntitlement(defaultAccount, providerId, acquired.session);
 				return { kind: 'resolved', providerId, session: acquired.session, match: acquired.match, ...(entitlement ? { entitlement } : {}) };
 			}
-			// With no session ruled out as rejected, the provider issued the account none for these scopes.
+			// No session was excluded as rejected, so the provider has no credential for this account and these scopes.
 			if (rejectedSession === null) {
 				noCredentialIssued ??= { providerId, account, authorizationServer: preferredIdentity.authorizationServer };
 			}
@@ -764,8 +764,8 @@ export interface IAgentHostAuthenticationOptions {
 	/** Returns true after renewing a connection-owned credential, or false to use normal provider recovery. */
 	readonly renewAuthentication?: (resource: ProtectedResourceMetadata) => Promise<boolean>;
 	/**
-	 * Whether the host takes an empty token for a Microsoft service credential it asks for to mean that the window has none to give.
-	 * A host of another version takes it as a sign-out, so only a host of the window's own build is told.
+	 * Whether to send an empty token when the window's Microsoft account has no credential for a Copilot service.
+	 * Set it only for a host that runs the same build as this window, because an older host reads that token as a sign-out.
 	 */
 	readonly canDeclineCredential?: boolean;
 	readonly authenticate: (request: IAgentHostAuthenticateRequest) => Promise<unknown>;

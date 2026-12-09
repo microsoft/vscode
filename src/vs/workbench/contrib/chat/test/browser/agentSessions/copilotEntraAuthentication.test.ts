@@ -626,7 +626,7 @@ suite('Agent Host Microsoft credential acquisition', () => {
 		}, { interactiveAccounts: [], tokens: [] });
 	});
 
-	test('recovery sends an empty token naming the account of the window when Microsoft issues it no credential for a service, to a host that accepts one', async () => {
+	test('recovery sends an empty token that names the window\'s account when Microsoft has no service credential for it and the host accepts empty tokens', async () => {
 		const audience = [...copilotEntraResources.keys()][0];
 		const service: ProtectedResourceMetadata = {
 			resource: copilotEntraResources.get(audience)!, authorization_servers: [copilotEntraAuthorizationServer], scopes_supported: [`${audience}/.default`], required: false,

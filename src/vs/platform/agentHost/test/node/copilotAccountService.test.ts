@@ -358,7 +358,7 @@ suite('Copilot account resource authentication', () => {
 		});
 	});
 
-	test('an empty token for a service credential being asked for ends only the wait for it', async () => {
+	test('an empty token from the host\'s account for a service credential stops the wait for that credential and changes nothing else', async () => {
 		await runWithFakedTimers({}, async () => {
 			const requestToken = (f: ReturnType<typeof fixture>, service: 'github' | 'm365') => Promise.resolve(f.context.authenticationOptions!.tokenProvider!({
 				kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
@@ -370,7 +370,7 @@ suite('Copilot account resource authentication', () => {
 			const declineHeldRequest = async (f: ReturnType<typeof fixture>, service: 'github' | 'm365') => {
 				const asked = Date.now();
 				const requested = requestToken(f, service);
-				// Another Microsoft account's decline is refused and leaves the request waiting.
+				// The host rejects an empty token from another Microsoft account and keeps waiting.
 				const otherAccount = await f.authenticate({ ...f.credential(service, 'another-account'), token: '' }).then(() => undefined, error => error.message);
 				const answeredBeforeDecline = await raceTimeout(requested, 3_000);
 				await decline(f, service);

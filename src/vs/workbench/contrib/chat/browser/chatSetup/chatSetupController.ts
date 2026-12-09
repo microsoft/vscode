@@ -347,8 +347,8 @@ export class ChatSetupController extends Disposable {
 						try {
 							session = await this.getMicrosoftCredential(resource, identity.account, cancellation.token, reason === AuthRequiredReason.Expired);
 						} catch (error) {
-							// Microsoft gave no credential for this service. If the host still asks for one, tell it with an empty token
-							// that names the account, as a credential would, so that it stops waiting for this account's credential.
+							// Microsoft gave no credential for this service. If the host is still waiting for one,
+							// send it an empty token that names the account so that it stops waiting.
 							if (!cancellation.token.isCancellationRequested && targets.has(resource.resource) && currentResources().some(advertised => equals(advertised, resource))) {
 								await this.agentHostService.authenticate(toAuthenticateRequest(resource.resource, resource.scopes_supported, { accessToken: '', account: identity.account, authorizationServer: identity.authorizationServer }, 'microsoft'));
 							}
